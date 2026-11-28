@@ -796,6 +796,10 @@ class ExecutionFacade:
             room_ids
         )
 
+    async def get_runs_for_rooms(self, room_ids: list[str]) -> dict[str, list[RunInfo]]:
+        """Every active Run of each room; a room without one is left out."""
+        return await self._require_active_run_reader().get_runs_for_rooms(room_ids)
+
     async def cancel_inflight_tasks(self) -> int:
         """Interrupt local execution without terminalizing durable runs.
 

@@ -336,7 +336,7 @@ async def test_without_the_grant_the_check_reads_nothing_more():
     async def down(*_args, **_kwargs):
         raise RuntimeError("down")
 
-    s.h.facade._paused_agent_id = down
+    s.h.facade._step_agent_id = down
     s.h.approvals.get_pending_hitl = down
 
     status = await s.check(session_id, client)
@@ -687,7 +687,7 @@ async def test_a_failed_question_read_shows_the_plain_status(broken, caplog):
     if broken == "pending":
         s.h.approvals.get_pending_hitl = down
     else:
-        s.h.facade._paused_agent_id = down
+        s.h.facade._step_agent_id = down
 
     with caplog.at_level(logging.WARNING):
         status = await s.check(session_id, client)

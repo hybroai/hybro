@@ -164,8 +164,9 @@ class PermissionQuestions:
 
     async def visible(
         self, record: SessionRecord, message_ids: frozenset[str]
-    ) -> SessionQuestion | None:
-        """The one open permission question; the caller checked the grant.
+    ) -> tuple[SessionQuestion, str] | None:
+        """The one open permission question and its step's message id; the
+        caller checked the grant.
 
         ``message_ids`` are the steps' messages whose questions count. Several
         interactions waiting at once show none, as it is not clear which one
@@ -177,7 +178,10 @@ class PermissionQuestions:
         (current,) = groups.values()
         if not current.permission or not current.open:
             return None
-        return SessionQuestion(question_id=current.interaction_id, text=current.text)
+        question = SessionQuestion(
+            question_id=current.interaction_id, text=current.text
+        )
+        return question, current.rows[0].user_message_id
 
     async def answer(
         self,

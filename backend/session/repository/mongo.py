@@ -183,21 +183,49 @@ class MongoSessionRepository:
 
     async def steps(self, session_id: str) -> list[SessionStepRecord]:
         """Every step of the session, oldest first, read in bounded pages."""
+        return await self._read_steps({"session_id": session_id})
+
+    async def active_steps(
+        self,
+        session_id: str,
+        *,
+        user_message_ids: list[str],
+        sent_since: datetime,
+    ) -> list[SessionStepRecord]:
+        """The steps that may be active, oldest first.
+
+        A step is read when its message triggers one of the given Runs, or
+        when it was sent at or after ``sent_since`` (the start grace), so the
+        read is bounded by the active Runs and the grace window.
+        """
+        return await self._read_steps(
+            {
+                "session_id": session_id,
+                "$or": [
+                    {"user_message_id": {"$in": user_message_ids}},
+                    {"sent_at": {"$gte": sent_since}},
+                ],
+            }
+        )
+
+    async def _read_steps(self, query: dict[str, Any]) -> list[SessionStepRecord]:
         steps: list[SessionStepRecord] = []
-        query: dict[str, Any] = {"session_id": session_id}
+        page_query = query
         while True:
-            docs = await self._steps.find(query, sort=_STEP_ORDER, limit=_STEP_PAGE)
+            docs = await self._steps.find(
+                page_query, sort=_STEP_ORDER, limit=_STEP_PAGE
+            )
             steps.extend(SessionStepRecord.model_validate(doc) for doc in docs)
             if len(docs) < _STEP_PAGE:
                 return steps
             last = docs[-1]
-            query = {
-                "session_id": session_id,
+            after = {
                 "$or": [
                     {"sent_at": {"$gt": last["sent_at"]}},
                     {"sent_at": last["sent_at"], "_id": {"$gt": last["_id"]}},
-                ],
+                ]
             }
+            page_query = {"$and": [query, after]}
 
     async def latest_step(self, session_id: str) -> SessionStepRecord | None:
         docs = await self._steps.find(

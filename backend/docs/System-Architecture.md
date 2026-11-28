@@ -4054,7 +4054,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
-| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session whose latest run awaits the owner |
+| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps` |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
@@ -4205,18 +4205,32 @@ process still runs the message's orchestration task, which creates the run; a
 loaded backend can take longer than the grace to emit the first event, and
 reporting `failed` then would flip to `completed` later. With several workers,
 only the worker that accepted the send knows the task. `closed` takes precedence.
-The session's state is its latest Step's, read from that Step's `event_seq`.
+Each Step resolves on its own: the grace runs from its `sent_at`. The
+session's state is `closed` when it is closed; otherwise `waiting_on_owner`
+when any resolved Step waits on the owner, `working` when any is working, else
+the latest Step's state and reason. A session without a Step reads `failed`,
+`run_not_started`. The Steps resolved are the latest, those whose
+`user_message_id` triggers an active Run (one `get_runs_for_room`, or one
+`get_runs_for_rooms` for the owner's whole list), and those sent within the
+grace (`SessionStore.active_steps`, on `session_step_order`); a closed session
+resolves only its latest. They resolve from one pass of the log from the
+smallest `event_seq` among them (`SessionWaiter.outcomes`), each the same as
+from its own scan, so a Step and a session of one Step read the same. The
+Run's own state never sets the session's.
 The client `history` lists the session's Steps in send order, each resolved
-from one pass over the log
+from one pass over the log from 0
 grouped by `correlation_id`: the client message text from its
 `user_message_id`, the target agent from the message's
 `extend_info.candidate_agent_ids` (named from the container), and the text of the
 settled run's `final_message_id`. Agent-call rows and HITL frames are never read
 into it. `updated_at` and the owner's `last_activity_at` are the latest of the
-last send and the request's newest event or reply. The owner record's
-`paused_agent_id` comes from the awaiting run's trigger message
-`extend_info.candidate_agent_ids`, falling back to the latest Step's
-`agent_id`.
+last send and the resolved Steps' newest event or reply. The owner record's
+`paused_agent_id` is the agent of the oldest Step waiting on the owner: its
+message's `extend_info.candidate_agent_ids` while its Run awaits the owner,
+else the Step's `agent_id`, else (a copied Step with no agent) its message's.
+The client's permission question may belong to any of the session's Steps,
+and is labeled with the agent of the Step whose message it waits on, by the
+same rule; it is answered for any Step.
 
 Step records (`session_steps`, written only by `session`). One document per
 Step: `session_id`, `step_id` (the client's `client_request_id`),

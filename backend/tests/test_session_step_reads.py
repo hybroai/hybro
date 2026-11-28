@@ -1,0 +1,409 @@
+"""Per-step reads: the Session's state over its steps, each step's grace, the
+paused agent and the question label per step.
+
+Several steps are active at once only after the busy check goes; these tests
+reach that state through the fake engine, which refuses nothing, so the reads
+are pinned before the sends allow it.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from common.dto import ExecutionAck, RoomMessageInfo, RunInfo, RunState
+from common.errors import AppError
+from tests.test_session_facade import (
+    AGENT,
+    OTHER_AGENT,
+    OWNER,
+    WAITING,
+    Harness,
+    make_harness,
+    settled,
+    started,
+)
+from tests.test_session_questions import Setup, rule_ask
+
+
+def _message(message_id: str, agent_id: str) -> RoomMessageInfo:
+    return RoomMessageInfo(
+        conversation_id="conv-1",
+        message_id=message_id,
+        message_type="user",
+        content={"message_text": message_id},
+        metadata={"extend_info": {"candidate_agent_ids": [agent_id]}},
+    )
+
+
+def _run(run_id: str, state: RunState, trigger: str) -> RunInfo:
+    return RunInfo(
+        run_id=run_id, conversation_id="conv-1", state=state, trigger_message_id=trigger
+    )
+
+
+async def _step(
+    h: Harness,
+    step_id: str,
+    events: list[tuple[str, dict[str, Any]]],
+    *,
+    agent_id: str = AGENT,
+    at: float | None = None,
+) -> None:
+    """Send one step whose run emits ``events`` right after the receipt."""
+    if at is not None:
+        h.clock.now = at
+    number = len(h.engine.scheduled) + 1
+    h.engine.run_id = f"run-{number}"
+    h.engine.on_schedule = list(events)
+    h.messages.add(_message(f"msg-{number}", agent_id))
+    values: dict[str, Any] = {"client_request_id": step_id, "agent_id": agent_id}
+    if number > 1:
+        values.update(session_id="sess-1", client_label=None)
+    await h.send(**values)
+
+
+async def _states(h: Harness) -> tuple[str, str, str]:
+    """The Session's state on the client check, the owner record and the list."""
+    status = await h.check()
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+    [summary] = (await h.facade.list_for_owner(owner=OWNER)).sessions
+    return status.state, record.state, summary.state
+
+
+# -- The Session's state over its steps -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_step_waiting_on_the_owner_makes_the_session_wait():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), WAITING])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")])
+    h.engine.runs = [_run("run-1", RunState.AWAITING_INPUT, "msg-1")]
+
+    # The latest step completed; the earlier one still waits on the owner.
+    assert await _states(h) == ("waiting_on_owner",) * 3
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+    assert record.paused_agent_id == AGENT
+
+
+@pytest.mark.asyncio
+async def test_a_working_step_makes_the_session_work():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1")])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")])
+    h.engine.runs = [_run("run-1", RunState.PROCESSING, "msg-1")]
+
+    assert await _states(h) == ("working",) * 3
+
+
+@pytest.mark.asyncio
+async def test_waiting_wins_over_working():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1")])
+    await _step(h, "cr-b", [started("msg-2"), WAITING], agent_id=OTHER_AGENT)
+    h.engine.runs = [
+        _run("run-1", RunState.PROCESSING, "msg-1"),
+        _run("run-2", RunState.AWAITING_INPUT, "msg-2"),
+    ]
+
+    assert await _states(h) == ("waiting_on_owner",) * 3
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+    assert record.paused_agent_id == OTHER_AGENT
+
+
+@pytest.mark.asyncio
+async def test_with_no_active_step_the_session_reads_its_latest_step():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), settled("completed")])
+    await _step(
+        h, "cr-b", [started("msg-2"), settled("failed", error_summary="Agent down")]
+    )
+
+    status = await h.check()
+
+    assert (status.state, status.reason) == ("failed", "Agent down")
+
+
+@pytest.mark.asyncio
+async def test_an_ended_step_reads_from_its_own_log_position():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), WAITING])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")])
+    # The waiting step's run is no longer active: it is not resolved, and the
+    # Session reads its latest step.
+    h.engine.runs = []
+    h.clock.now = 60.0
+
+    assert await _states(h) == ("completed",) * 3
+
+
+@pytest.mark.asyncio
+async def test_the_paused_agent_is_the_oldest_waiting_steps():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), WAITING], agent_id=OTHER_AGENT)
+    await _step(h, "cr-b", [started("msg-2"), WAITING], agent_id=AGENT)
+    h.engine.runs = [
+        _run("run-2", RunState.AWAITING_INPUT, "msg-2"),
+        _run("run-1", RunState.AWAITING_INPUT, "msg-1"),
+    ]
+
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    assert record.paused_agent_id == OTHER_AGENT
+
+
+@pytest.mark.asyncio
+async def test_a_copied_step_without_an_agent_is_named_from_its_message():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), WAITING], agent_id=OTHER_AGENT)
+    h.engine.runs = [_run("run-1", RunState.AWAITING_INPUT, "msg-1")]
+    [step] = h.store.steps_by_session["sess-1"]
+    h.store.steps_by_session["sess-1"] = [step.model_copy(update={"agent_id": None})]
+
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    assert record.paused_agent_id == OTHER_AGENT
+
+
+# -- The grace, per step ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_second_send_does_not_extend_the_first_steps_grace():
+    h = make_harness(start_grace_seconds=10.0)
+    await _step(h, "cr-a", [])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")], at=8.0)
+
+    h.clock.now = 9.0
+    early = await h.check()
+    h.clock.now = 12.0
+    late = await h.check()
+
+    # Within its own grace the first step is still starting.
+    assert early.state == "working"
+    assert [(e.client_request_id, e.state) for e in early.history] == [
+        ("cr-a", "working"),
+        ("cr-b", "completed"),
+    ]
+    # After it, the first step failed to start and the Session reads its latest.
+    assert late.state == "completed"
+    assert [(e.client_request_id, e.state, e.reason) for e in late.history] == [
+        ("cr-a", "failed", "run_not_started"),
+        ("cr-b", "completed", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_is_read_with_the_steps_own_grace():
+    h = make_harness(start_grace_seconds=10.0)
+    await _step(h, "cr-a", [])
+    h.clock.now = 30.0
+    h.engine.on_schedule = []
+    h.messages.add(_message("msg-2", AGENT))
+    real_record_step = h.store.record_step
+
+    async def session_write_lost(step):
+        # The step is stored; the session read back is missing, so the send
+        # keeps the record it read before, whose activity is the first step's.
+        return (await real_record_step(step))._replace(session=None)
+
+    h.store.record_step = session_write_lost  # type: ignore[method-assign]
+    receipt = await h.send(
+        session_id="sess-1", client_request_id="cr-b", client_label=None
+    )
+
+    assert receipt.state == "working"
+
+
+@pytest.mark.asyncio
+async def test_a_grace_longer_than_a_date_can_hold_still_reads():
+    h = make_harness(start_grace_seconds=1e11)
+    await _step(h, "cr-a", [])
+
+    assert await _states(h) == ("working",) * 3
+
+
+# -- One step at a time reads as before -------------------------------------------
+
+
+TRANSITIONS: list[tuple[str, list[tuple[str, dict[str, Any]]], RunState | None]] = [
+    ("sent", [], None),
+    ("started", [started("msg-1")], RunState.PROCESSING),
+    ("waiting", [started("msg-1"), WAITING], RunState.AWAITING_INPUT),
+    (
+        "answered",
+        [
+            started("msg-1"),
+            WAITING,
+            ("run_resumed", {}),
+        ],
+        RunState.PROCESSING,
+    ),
+    ("completed", [started("msg-1"), settled("completed")], None),
+    ("failed", [started("msg-1"), settled("failed", error_summary="down")], None),
+    (
+        "denied",
+        [started("msg-1"), settled("canceled", cancellation_code="policy")],
+        None,
+    ),
+    (
+        "rejected",
+        [started("msg-1"), settled("canceled", cancellation_code="owner_refused")],
+        None,
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "events", "run_state"), TRANSITIONS)
+async def test_a_session_and_its_only_step_read_the_same_at_rest(
+    name, events, run_state
+):
+    h = make_harness(start_grace_seconds=10.0)
+    await _step(h, "cr-1", events)
+    h.engine.runs = [_run("run-1", run_state, "msg-1")] if run_state is not None else []
+
+    status = await h.check()
+    steps = (await h.facade.steps_for_owner("sess-1", owner=OWNER)).steps
+
+    assert [(e.state, e.reason) for e in status.history] == [
+        (status.state, status.reason)
+    ]
+    assert [(s.state, s.reason) for s in steps] == [(status.state, status.reason)]
+    assert await _states(h) == (status.state,) * 3
+
+
+@pytest.mark.asyncio
+async def test_a_session_without_a_step_reads_as_before():
+    h = make_harness()
+    h.engine.ack = ExecutionAck(success=False, error="refused", status_code=400)
+    with pytest.raises(AppError):
+        await h.send()
+
+    status = await h.check()
+
+    # The value open waits for a Session opened without a step.
+    assert (status.state, status.reason) == ("failed", "run_not_started")
+
+
+# -- The waiting list ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_owner_list_keeps_a_session_whose_older_run_waits():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), WAITING])
+    await _step(h, "cr-b", [started("msg-2")])
+    h.engine.runs = [
+        _run("run-2", RunState.PROCESSING, "msg-2"),
+        _run("run-1", RunState.AWAITING_INPUT, "msg-1"),
+    ]
+    waiting = h.store.records["sess-1"]
+    for index in range(100):
+        newer = waiting.model_copy(
+            update={
+                "session_id": f"newer-{index}",
+                "conversation_id": None,
+                "creation_request_id": f"newer-{index}",
+                "last_activity_at": waiting.last_activity_at
+                + timedelta(minutes=index + 1),
+            }
+        )
+        h.store.records[newer.session_id] = newer
+
+    sessions = (await h.facade.list_for_owner(owner=OWNER)).sessions
+
+    listed = {session.session_id: session.state for session in sessions}
+    assert listed["sess-1"] == "waiting_on_owner"
+
+
+# -- Questions across the Session's steps ----------------------------------------------
+
+
+async def _granted_two_steps(*rows) -> tuple[Setup, Any]:
+    s = Setup()
+    client = await s.granted_client()
+    h = s.h
+    h.engine.on_schedule = [started("msg-1"), WAITING]
+    h.messages.add(_message("msg-1", AGENT))
+    await h.send(client=client, client_label=None)
+    await h.engine.flush()
+    h.engine.run_id = "run-2"
+    h.engine.on_schedule = [started("msg-2")]
+    h.messages.add(_message("msg-2", OTHER_AGENT))
+    await h.send(
+        client=client,
+        session_id="sess-1",
+        client_request_id="cr-2",
+        agent_id=OTHER_AGENT,
+        client_label=None,
+    )
+    h.engine.runs = [
+        _run("run-1", RunState.AWAITING_INPUT, "msg-1"),
+        _run("run-2", RunState.PROCESSING, "msg-2"),
+    ]
+    s.pending(*rows)
+    return s, client
+
+
+@pytest.mark.asyncio
+async def test_the_question_of_an_earlier_step_is_shown_with_its_agent():
+    s, client = await _granted_two_steps(rule_ask())
+
+    status = await s.check("sess-1", client)
+
+    assert status.state == "waiting_on_owner"
+    assert status.question is not None
+    assert status.question.question_id == "int-1"
+    # Labeled by the step that asked, not by the latest step.
+    assert status.question.agent_id == AGENT
+    assert status.question.agent_name == "Travel Planner"
+
+
+@pytest.mark.asyncio
+async def test_a_question_of_a_step_that_is_not_the_latest_can_be_answered():
+    s, client = await _granted_two_steps(rule_ask())
+
+    answered = await s.answer("sess-1", "int-1", "approve", client)
+
+    assert answered.question_id == "int-1"
+    assert [call["interaction_id"] for call in s.answers.resolved] == ["int-1"]
+
+
+@pytest.mark.asyncio
+async def test_questions_of_two_steps_show_none():
+    s, client = await _granted_two_steps(
+        rule_ask(),
+        rule_ask(
+            request_id="req-2",
+            user_message_id="msg-2",
+            interaction_id="int-2",
+            client_request_id="cr-2",
+            orchestration_run_id="run-2",
+        ),
+    )
+
+    status = await s.check("sess-1", client)
+
+    assert status.question is None
+    await s.answer("sess-1", "int-2", "approve", client)
+    assert [call["interaction_id"] for call in s.answers.resolved] == ["int-2"]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_list_names_the_paused_agent_from_the_waiting_message():
+    h = make_harness()
+    await _step(h, "cr-a", [started("msg-1"), WAITING], agent_id=AGENT)
+    [step] = h.store.steps_by_session["sess-1"]
+    h.store.steps_by_session["sess-1"] = [
+        step.model_copy(update={"agent_id": OTHER_AGENT})
+    ]
+    h.engine.runs = [_run("run-1", RunState.AWAITING_INPUT, "msg-1")]
+
+    [summary] = (await h.facade.list_for_owner(owner=OWNER)).sessions
+
+    assert summary.state == "waiting_on_owner"
+    assert summary.paused_agent_id == AGENT

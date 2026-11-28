@@ -578,6 +578,7 @@ async def test_bound_canonical_active_run_reader_owns_public_room_queries():
     canonical_reader = SimpleNamespace(
         get_runs_for_room=AsyncMock(return_value=[canonical_run]),
         get_latest_runs_for_rooms=AsyncMock(return_value={"room-1": canonical_run}),
+        get_runs_for_rooms=AsyncMock(return_value={"room-1": [canonical_run]}),
     )
     facade.bind_active_run_reader(canonical_reader)
 
@@ -585,6 +586,11 @@ async def test_bound_canonical_active_run_reader_owns_public_room_queries():
     assert await facade.get_latest_runs_for_rooms(["room-1"]) == {
         "room-1": canonical_run
     }
+    # Every active Run of each room, not only the latest.
+    assert await facade.get_runs_for_rooms(["room-1", "room-2"]) == {
+        "room-1": [canonical_run]
+    }
+    canonical_reader.get_runs_for_rooms.assert_awaited_once_with(["room-1", "room-2"])
     canonical_reader.get_runs_for_room.assert_awaited_once_with("room-1")
     canonical_reader.get_latest_runs_for_rooms.assert_awaited_once_with(["room-1"])
     deps["run_reader"].get_runs_for_room.assert_not_awaited()

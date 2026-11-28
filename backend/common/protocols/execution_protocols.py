@@ -37,6 +37,9 @@ class ExecutionEngine(Protocol):
     async def get_latest_runs_for_rooms(
         self, room_ids: list[str]
     ) -> dict[str, RunInfo]: ...
+    async def get_runs_for_rooms(
+        self, room_ids: list[str]
+    ) -> dict[str, list[RunInfo]]: ...
     async def cancel_inflight_tasks(self) -> int: ...
 
 

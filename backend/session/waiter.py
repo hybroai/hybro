@@ -222,6 +222,8 @@ def _event_time(value: object) -> datetime | None:
 def _absorb_into(
     outcomes: dict[str, CorrelatedOutcome], record: dict[str, Any]
 ) -> None:
+    """Absorb one record into the outcome of each correlation id it concerns;
+    a run event of a correlation id not in ``outcomes`` is skipped."""
     payload = record.get("payload_public")
     if not isinstance(payload, dict):
         return
@@ -241,9 +243,9 @@ def _absorb_into(
         return
     correlation_id = payload.get("correlation_id")
     if record.get("kind") == _RUN_EVENT and isinstance(correlation_id, str):
-        outcomes.setdefault(correlation_id, CorrelatedOutcome()).absorb(
-            record, correlation_id
-        )
+        known = outcomes.get(correlation_id)
+        if known is not None:
+            known.absorb(record, correlation_id)
 
 
 class SessionWaiter:
@@ -271,10 +273,22 @@ class SessionWaiter:
         await self._read_new(conversation_id, correlation_id, outcome)
         return outcome
 
-    async def history(self, conversation_id: str) -> dict[str, CorrelatedOutcome]:
-        """Every request's outcome, keyed by correlation id, in one pass."""
-        outcomes: dict[str, CorrelatedOutcome] = {}
-        cursor = 0
+    async def outcomes(
+        self, conversation_id: str, correlation_ids: list[str], *, after: int
+    ) -> dict[str, CorrelatedOutcome]:
+        """Several requests' outcomes from one pass of the log after ``after``.
+
+        Each outcome is the one ``scan`` gives that request from the same
+        position, since every record is absorbed per correlation id; the
+        caller passes the smallest position among the requests.
+        """
+        outcomes = {
+            correlation_id: CorrelatedOutcome(last_seq=after)
+            for correlation_id in correlation_ids
+        }
+        if not outcomes:
+            return outcomes
+        cursor = after
         while True:
             page = await self._events.read_range(
                 conversation_id, after=cursor, limit=self._page_size

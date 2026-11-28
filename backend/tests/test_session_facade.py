@@ -118,6 +118,19 @@ class FakeSessionStore:
             None,
         )
 
+    async def active_steps(
+        self,
+        session_id: str,
+        *,
+        user_message_ids: list[str],
+        sent_since: datetime,
+    ) -> list[SessionStepRecord]:
+        return [
+            s
+            for s in self.steps_by_session.get(session_id, [])
+            if s.user_message_id in user_message_ids or s.sent_at >= sent_since
+        ]
+
     async def steps(self, session_id: str) -> list[SessionStepRecord]:
         return list(self.steps_by_session.get(session_id, []))
 
@@ -309,6 +322,13 @@ class FakeEngine:
 
     async def get_runs_for_room(self, conversation_id: str) -> list[RunInfo]:
         return [run for run in self.runs if run.conversation_id == conversation_id]
+
+    async def get_runs_for_rooms(self, room_ids: list[str]) -> dict[str, list[RunInfo]]:
+        grouped: dict[str, list[RunInfo]] = {}
+        for run in self.runs:
+            if run.conversation_id in room_ids:
+                grouped.setdefault(run.conversation_id, []).append(run)
+        return grouped
 
     async def get_latest_runs_for_rooms(self, room_ids):
         return {
@@ -2040,7 +2060,7 @@ async def test_an_unstarted_request_stays_in_history_after_the_next_send():
 
 
 @pytest.mark.asyncio
-async def test_waiter_history_reads_each_event_once_and_keeps_rejects_per_run(
+async def test_waiter_outcomes_read_each_event_once_and_keeps_rejects_per_run(
     monkeypatch,
 ):
     from session import waiter as waiter_module
@@ -2069,15 +2089,15 @@ async def test_waiter_history_reads_each_event_once_and_keeps_rejects_per_run(
     monkeypatch.setattr(waiter_module.CorrelatedOutcome, "absorb", counting)
     waiter = SessionWaiter(events, start_grace_seconds=1)
 
-    outcomes = await waiter.history("conv")
+    outcomes = await waiter.outcomes("conv", ["cr-1", "cr-2", "cr-3"], after=0)
 
     assert {key: o.rejected for key, o in outcomes.items()} == {
         "cr-1": False,
         "cr-2": True,
         "cr-3": False,
     }
-    # Six run events plus one owner frame fanned out to the two known requests.
-    assert calls == 8
+    # Six run events plus one owner frame fanned out to the three requests.
+    assert calls == 9
 
 
 # -- Clients ------------------------------------------------------------------

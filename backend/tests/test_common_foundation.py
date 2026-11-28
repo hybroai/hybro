@@ -617,6 +617,7 @@ def test_protocol_methods_match_design_doc():
             "cancel",
             "get_runs_for_room",
             "get_latest_runs_for_rooms",
+            "get_runs_for_rooms",
             "cancel_inflight_tasks",
         },
         protocols.HITLManager: {

@@ -2101,6 +2101,17 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     documents = await self._read([conversation_id])
                     return [self._to_run_info(document) for document in documents]
 
+                async def get_runs_for_rooms(self, room_ids: list[str]):
+                    documents = await self._read(room_ids)
+                    grouped: dict[str, list[Any]] = {}
+                    for document in documents:
+                        conversation_id = str(document.get("room_id") or "")
+                        if conversation_id:
+                            grouped.setdefault(conversation_id, []).append(
+                                self._to_run_info(document)
+                            )
+                    return grouped
+
                 async def get_latest_runs_for_rooms(self, room_ids: list[str]):
                     documents = await self._read(room_ids)
                     latest = {}

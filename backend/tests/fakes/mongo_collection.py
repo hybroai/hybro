@@ -1,7 +1,8 @@
 """A small in-memory stand-in for the Mongo collection adapter.
 
 It implements the subset the session store uses: equality, ``$ne``, ``$in``,
-``$exists``, ``$gt``, ``$gte`` and ``$type: "string"`` filters, ``$or``, the
+``$exists``, ``$gt``, ``$gte`` and ``$type: "string"`` filters, ``$or``,
+``$and``, the
 update operators ``$set``, ``$setOnInsert``, ``$max`` and ``$unset``,
 upserts, sorting, limits, and unique indexes (a duplicate raises
 ``DuplicateKeyError`` as the server does).
@@ -50,6 +51,10 @@ def matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
     for key, condition in query.items():
         if key == "$or":
             if not any(matches(doc, branch) for branch in condition):
+                return False
+            continue
+        if key == "$and":
+            if not all(matches(doc, branch) for branch in condition):
                 return False
             continue
         if not _matches_condition(_value(doc, key), condition):

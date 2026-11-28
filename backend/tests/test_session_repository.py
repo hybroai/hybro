@@ -502,3 +502,38 @@ async def test_steps_read_every_step_in_bounded_pages(monkeypatch):
 
     assert [step.step_id for step in steps] == [f"cr-{n}" for n in range(5)]
     assert limits == [2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_active_steps_read_run_triggers_and_steps_within_the_grace(monkeypatch):
+    repository, mongo = await _fake_repository()
+    monkeypatch.setattr("session.repository.mongo._STEP_PAGE", 2)
+    for index, offset in enumerate([0, 10, 20, 30, 40]):
+        await repository.record_step(
+            _step(
+                step_id=f"cr-{index}",
+                user_message_id=f"msg-{index}",
+                sent_at=NOW + timedelta(seconds=offset),
+            )
+        )
+    await repository.record_step(
+        _step(session_id="sess-other", step_id="cr-x", user_message_id="msg-0")
+    )
+    collection = mongo.collection("session_steps")
+    real_find = collection.find
+    limits: list[int | None] = []
+
+    async def find(query, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return await real_find(query, **kwargs)
+
+    collection.find = find  # type: ignore[method-assign]
+
+    active = await repository.active_steps(
+        "sess-1",
+        user_message_ids=["msg-0", "msg-2"],
+        sent_since=NOW + timedelta(seconds=30),
+    )
+
+    assert [step.step_id for step in active] == ["cr-0", "cr-2", "cr-3", "cr-4"]
+    assert limits == [2, 2, 2]

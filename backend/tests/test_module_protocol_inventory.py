@@ -209,6 +209,7 @@ EXPECTED_METHODS = {
             "steps_for_owner",
         },
         "SessionStore": {
+            "active_steps",
             "get",
             "list_for_owner",
             "list_open_conversations",
