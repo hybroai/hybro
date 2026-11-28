@@ -102,7 +102,7 @@ def is_permission_question(request: HITLRequest) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class PendingInteraction:
-    """Every member of one interaction the session's latest request waits on."""
+    """Every member of one interaction a step of the session waits on."""
 
     interaction_id: str
     rows: tuple[HITLRequest, ...]
@@ -162,13 +162,16 @@ class PermissionQuestions:
             # granted() logged the failure; the client sees its plain status.
             return False
 
-    async def visible(self, record: SessionRecord) -> SessionQuestion | None:
+    async def visible(
+        self, record: SessionRecord, message_ids: frozenset[str]
+    ) -> SessionQuestion | None:
         """The one open permission question; the caller checked the grant.
 
-        Several interactions waiting at once show none, as it is not clear
-        which one the client would be answering.
+        ``message_ids`` are the steps' messages whose questions count. Several
+        interactions waiting at once show none, as it is not clear which one
+        the client would be answering.
         """
-        groups = await self._pending(record)
+        groups = await self._pending(record, message_ids)
         if len(groups) != 1:
             return None
         (current,) = groups.values()
@@ -182,12 +185,13 @@ class PermissionQuestions:
         question_id: str,
         answer: SessionAnswer,
         *,
+        message_ids: frozenset[str],
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
         """Apply the answer as the owner; the caller checked the grant."""
         assert record.conversation_id is not None
-        current = (await self._pending(record)).get(question_id)
+        current = (await self._pending(record, message_ids)).get(question_id)
         if current is None:
             if await self._asked(record, question_id):
                 raise _error(NOT_PENDING)
@@ -244,11 +248,12 @@ class PermissionQuestions:
             session_id=record.session_id, question_id=question_id, answer=answer
         )
 
-    async def _pending(self, record: SessionRecord) -> dict[str, PendingInteraction]:
-        """The interactions the session's latest request waits on, by id."""
+    async def _pending(
+        self, record: SessionRecord, message_ids: frozenset[str]
+    ) -> dict[str, PendingInteraction]:
+        """The interactions the given steps' messages wait on, by id."""
         conversation_id = record.conversation_id
-        message_id = record.last_user_message_id
-        if not conversation_id or not message_id:
+        if not conversation_id or not message_ids:
             return {}
         try:
             pending = await self._approvals.get_pending_hitl(conversation_id)
@@ -263,7 +268,7 @@ class PermissionQuestions:
         for row in pending:
             if (
                 row.conversation_id == conversation_id
-                and row.user_message_id == message_id
+                and row.user_message_id in message_ids
                 and row.interaction_id
             ):
                 groups.setdefault(row.interaction_id, []).append(row)

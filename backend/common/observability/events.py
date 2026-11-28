@@ -965,6 +965,10 @@ CLIENT_TOKEN_NOT_REQUIRED_ON_PUBLIC_LISTENER = define(
 
 # session
 
+# Once, at the first start of the release that stores session steps apart.
+SESSION_STEPS_COPIED = define(
+    "session_steps_copied", INFO, required={"sessions", "steps"}, system=True
+)
 SESSION_ORPHAN_CONTAINER_DELETE_FAILED = define(
     "session_orphan_container_delete_failed",
     WARNING,

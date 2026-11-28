@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -16,16 +16,27 @@ def new_session_id() -> str:
     return secrets.token_urlsafe(24)
 
 
-class SessionRequest(BaseModel):
-    """One client message recorded in the session, in send order."""
+class SessionStepRecord(BaseModel):
+    """One client message recorded in a session (collection ``session_steps``).
+
+    ``step_id`` is the client's request id, unique within the session.
+    ``event_seq`` is where reading the step's events starts: the container's
+    log sequence read before its send, or 0 for a step first recorded by a
+    replay, whose own first send read a position no record kept. A step's
+    state is read from the log, never stored. ``agent_id`` is null on a step
+    copied from before steps had one; ``client_id`` is null on a step from
+    before clients.
+    """
 
     model_config = ConfigDict(frozen=True)
 
-    client_request_id: str
+    session_id: str
+    step_id: str
     user_message_id: str
-    # The client that sent this step; null on a step from before clients.
+    agent_id: str | None = None
     client_id: str | None = None
     sent_at: datetime
+    event_seq: int = 0
 
     @field_validator("sent_at")
     @classmethod
@@ -39,13 +50,12 @@ class SessionRecord(BaseModel):
     ``conversation_id`` is null until the conversation container exists; a
     send reserves the record first and creates the container second, so a
     retry with the same ``creation_request_id`` completes a crashed creation.
-    ``last_send_event_seq`` is the room event sequence read before the last
-    accepted send; state resolution pages events after it. ``requests`` lists
-    every recorded client message, so retries of earlier requests and the
-    client's history do not depend on a run having started. ``client_id`` is
-    the client that opened the session, which alone may reach it; a session
-    from before clients has none and counts as "No token". ``client_label`` is
-    the name the client gave, which a request with a token may leave out.
+    The session's client messages are its steps, stored apart
+    (``SessionStepRecord``); each send moves ``last_activity_at`` forward,
+    never back. ``client_id`` is the client that opened the session, which
+    alone may reach it; a session from before clients has none and counts as
+    "No token". ``client_label`` is the name the client gave, which a request
+    with a token may leave out.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -57,21 +67,10 @@ class SessionRecord(BaseModel):
     title: str | None = None
     conversation_id: str | None = None
     creation_request_id: str | None = None
-    last_client_request_id: str | None = None
-    last_user_message_id: str | None = None
-    last_accepted_agent_id: str | None = None
-    last_send_event_seq: int = 0
-    requests: tuple[SessionRequest, ...] = ()
     status: Literal["open", "closed"] = "open"
     opened_at: datetime
     last_activity_at: datetime
     closed_at: datetime | None = None
-
-    def request(self, client_request_id: str) -> SessionRequest | None:
-        return next(
-            (r for r in self.requests if r.client_request_id == client_request_id),
-            None,
-        )
 
     @field_validator("opened_at", "last_activity_at", "closed_at")
     @classmethod
@@ -80,4 +79,15 @@ class SessionRecord(BaseModel):
         return ensure_utc(value) if value is not None else None
 
 
-__all__ = ["SessionRecord", "SessionRequest", "new_session_id"]
+class RecordedStep(NamedTuple):
+    """A step write: the stored step, and whether this write created it.
+
+    ``session`` is the record after the write, null if it is gone.
+    """
+
+    session: SessionRecord | None
+    step: SessionStepRecord
+    created: bool
+
+
+__all__ = ["RecordedStep", "SessionRecord", "SessionStepRecord", "new_session_id"]

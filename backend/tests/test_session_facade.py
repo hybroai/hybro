@@ -31,7 +31,7 @@ from common.dto import (
 from common.errors import AppError, ConflictError, NotFoundError
 from models.session import SessionMessageRequest
 from session.facade import SessionFacade, SessionOwner
-from session.models import SessionRecord, SessionRequest
+from session.models import RecordedStep, SessionRecord, SessionStepRecord
 from session.steps import label_skill
 from session.waiter import SessionWaiter
 from tests.fakes.room_events import InMemoryRoomEventStore
@@ -57,6 +57,8 @@ ALREADY_PROCESSING = "Room is already processing another message."
 class FakeSessionStore:
     def __init__(self) -> None:
         self.records: dict[str, SessionRecord] = {}
+        # Steps per session, in record order.
+        self.steps_by_session: dict[str, list[SessionStepRecord]] = {}
         self.reserve_calls = 0
         # Simulates a concurrent winner that sets the container id between
         # this request's reservation and its own conditional write.
@@ -92,47 +94,36 @@ class FakeSessionStore:
         self.records[session_id] = record
         return record
 
-    async def record_send(
-        self,
-        session_id: str,
-        *,
-        client_request_id: str,
-        user_message_id: str,
-        client_id: str,
-        event_seq: int,
-        at: datetime,
-    ) -> SessionRecord | None:
-        current = self.records[session_id]
-        if current.request(client_request_id) is not None:
-            return current
+    async def record_step(self, step: SessionStepRecord) -> RecordedStep:
+        steps = self.steps_by_session.setdefault(step.session_id, [])
+        stored = next((s for s in steps if s.step_id == step.step_id), None)
+        created = stored is None
+        if stored is None:
+            steps.append(step)
+            stored = step
+        current = self.records[step.session_id]
         record = current.model_copy(
-            update={
-                "last_client_request_id": client_request_id,
-                "last_user_message_id": user_message_id,
-                "last_send_event_seq": event_seq,
-                "last_activity_at": at,
-                "requests": (
-                    *current.requests,
-                    SessionRequest(
-                        client_request_id=client_request_id,
-                        user_message_id=user_message_id,
-                        client_id=client_id,
-                        sent_at=at,
-                    ),
-                ),
-            }
+            update={"last_activity_at": max(current.last_activity_at, stored.sent_at)}
         )
-        self.records[session_id] = record
-        return record
+        self.records[step.session_id] = record
+        return RecordedStep(session=record, step=stored, created=created)
 
-    async def record_accepted_agent(
-        self, session_id: str, agent_id: str
-    ) -> SessionRecord | None:
-        record = self.records[session_id].model_copy(
-            update={"last_accepted_agent_id": agent_id}
+    async def step(self, session_id: str, step_id: str) -> SessionStepRecord | None:
+        return next(
+            (
+                s
+                for s in self.steps_by_session.get(session_id, [])
+                if s.step_id == step_id
+            ),
+            None,
         )
-        self.records[session_id] = record
-        return record
+
+    async def steps(self, session_id: str) -> list[SessionStepRecord]:
+        return list(self.steps_by_session.get(session_id, []))
+
+    async def latest_step(self, session_id: str) -> SessionStepRecord | None:
+        steps = self.steps_by_session.get(session_id, [])
+        return steps[-1] if steps else None
 
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
         record = self.records[session_id].model_copy(
@@ -600,15 +591,22 @@ async def test_execution_request_is_passthrough_with_one_agent_mention():
 
 
 @pytest.mark.asyncio
-async def test_member_and_last_accepted_agent_recorded_after_accepted_ack():
+async def test_member_and_step_recorded_after_accepted_ack():
     h = make_harness(on_schedule=[STARTED, settled("completed", final_message_id="f1")])
 
     await h.send()
 
-    record = h.store.records["sess-1"]
-    assert record.last_accepted_agent_id == AGENT
-    assert record.last_client_request_id == "cr-1"
-    assert record.last_user_message_id == "msg-1"
+    [step] = h.store.steps_by_session["sess-1"]
+    assert step == SessionStepRecord(
+        session_id="sess-1",
+        step_id="cr-1",
+        user_message_id="msg-1",
+        agent_id=AGENT,
+        client_id=CLIENT.client_id,
+        sent_at=NOW,
+        event_seq=0,
+    )
+    assert h.store.records["sess-1"].last_activity_at == NOW
     assert h.rooms.rooms["conv-1"].agent_ids == [AGENT]
 
 
@@ -616,10 +614,10 @@ async def test_member_and_last_accepted_agent_recorded_after_accepted_ack():
 async def test_failed_session_write_still_starts_the_run():
     h = make_harness(on_schedule=[STARTED, settled("completed", final_message_id="f1")])
 
-    async def failing_record_send(*args: Any, **kwargs: Any) -> None:
+    async def failing_record_step(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("session store unavailable")
 
-    h.store.record_send = failing_record_send  # type: ignore[method-assign]
+    h.store.record_step = failing_record_step  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="session store unavailable"):
         await h.send()
@@ -637,15 +635,15 @@ async def test_retry_after_failed_session_write_reports_the_run():
         start_grace_seconds=1.0,
     )
     h.messages.add(final_message("f1", "conv-1", "Here is your plan."))
-    record_send = h.store.record_send
+    record_step = h.store.record_step
 
-    async def failing_record_send(*args: Any, **kwargs: Any) -> None:
+    async def failing_record_step(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("session store unavailable")
 
-    h.store.record_send = failing_record_send  # type: ignore[method-assign]
+    h.store.record_step = failing_record_step  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await h.send()
-    h.store.record_send = record_send  # type: ignore[method-assign]
+    h.store.record_step = record_step  # type: ignore[method-assign]
     await h.engine.flush()
 
     # The retry is replayed after the run settled; it must not skip its events.
@@ -658,6 +656,8 @@ async def test_retry_after_failed_session_write_reports_the_run():
     assert status.state == "completed"
     assert status.history[-1].reply == "Here is your plan."
     assert len(h.engine.scheduled) == 1
+    # The step first recorded by the replay reads from the start of the log.
+    assert h.store.steps_by_session["sess-1"][0].event_seq == 0
 
 
 @pytest.mark.asyncio
@@ -671,9 +671,7 @@ async def test_rejected_ack_does_not_add_member_or_record_agent():
         await h.send()
 
     assert exc_info.value.code == "request_rejected"
-    record = h.store.records["sess-1"]
-    assert record.last_accepted_agent_id is None
-    assert record.last_client_request_id is None
+    assert h.store.steps_by_session.get("sess-1", []) == []
     assert h.rooms.rooms["conv-1"].agent_ids == []
     assert h.engine.scheduled == []
 
@@ -694,7 +692,10 @@ async def test_reuse_by_handle_adds_second_agent_to_same_container():
     assert len(h.rooms.created) == 1
     assert h.engine.executed[1].conversation_id == "conv-1"
     assert h.rooms.rooms["conv-1"].agent_ids == [AGENT, OTHER_AGENT]
-    assert h.store.records["sess-1"].last_accepted_agent_id == OTHER_AGENT
+    assert [s.agent_id for s in h.store.steps_by_session["sess-1"]] == [
+        AGENT,
+        OTHER_AGENT,
+    ]
 
 
 @pytest.mark.asyncio
@@ -1247,10 +1248,10 @@ async def test_check_resolves_from_events_and_returns_the_reply():
 async def test_owner_record_reports_paused_agent_from_trigger_message():
     h = make_harness(on_schedule=[STARTED, WAITING])
     first = await h.send()
-    second_agent_send = h.store.records["sess-1"].model_copy(
-        update={"last_accepted_agent_id": OTHER_AGENT}
-    )
-    h.store.records["sess-1"] = second_agent_send
+    [step] = h.store.steps_by_session["sess-1"]
+    h.store.steps_by_session["sess-1"] = [
+        step.model_copy(update={"agent_id": OTHER_AGENT})
+    ]
     h.engine.runs = [_run(RunState.AWAITING_INPUT, trigger="msg-1")]
     h.messages.add(
         RoomMessageInfo(
@@ -1269,7 +1270,7 @@ async def test_owner_record_reports_paused_agent_from_trigger_message():
 
 
 @pytest.mark.asyncio
-async def test_paused_agent_falls_back_to_last_accepted_agent():
+async def test_paused_agent_falls_back_to_the_latest_step_agent():
     h = make_harness(on_schedule=[STARTED, WAITING])
     first = await h.send()
 
@@ -1282,9 +1283,10 @@ async def test_paused_agent_falls_back_to_last_accepted_agent():
 async def test_check_without_correlated_events_reports_run_not_started():
     h = make_harness(on_schedule=[STARTED, settled("completed", final_message_id="f")])
     first = await h.send()
-    h.store.records["sess-1"] = h.store.records["sess-1"].model_copy(
-        update={"last_client_request_id": "never-ran"}
-    )
+    [step] = h.store.steps_by_session["sess-1"]
+    h.store.steps_by_session["sess-1"] = [
+        step.model_copy(update={"step_id": "never-ran"})
+    ]
     h.clock.now = 11.0
 
     status = await h.check(first.session_id)
@@ -1401,8 +1403,6 @@ async def test_owner_list_keeps_a_waiting_session_beyond_the_page():
                 "session_id": f"newer-{index}",
                 "conversation_id": None,
                 "creation_request_id": f"newer-{index}",
-                "requests": (),
-                "last_client_request_id": None,
                 "last_activity_at": waiting.last_activity_at
                 + timedelta(minutes=index + 1),
             }
@@ -1511,7 +1511,6 @@ def test_timestamps_round_trip():
     )
     assert record.status == "open"
     assert record.conversation_id is None
-    assert record.last_send_event_seq == 0
 
 
 @pytest.mark.asyncio
@@ -1688,10 +1687,11 @@ async def test_concurrent_sends_of_one_request_list_it_once():
         h.facade.send(data, owner=OWNER, client=CLIENT, resolver=h.resolver),
     )
 
-    record = h.store.records["sess-1"]
-    assert [r.client_request_id for r in record.requests] == ["cr-1", "cr-2"]
-    assert record.last_client_request_id == "cr-2"
-    assert record.last_user_message_id == record.requests[-1].user_message_id
+    steps = h.store.steps_by_session["sess-1"]
+    assert [(s.step_id, s.user_message_id) for s in steps] == [
+        ("cr-1", "msg-1"),
+        ("cr-2", "msg-2"),
+    ]
     # The replay starts nothing; only the first send scheduled a run.
     assert len(h.engine.scheduled) == 2
     assert [(r.status, r.state) for r in receipts] == [
@@ -1745,7 +1745,7 @@ async def test_the_creating_send_schedules_its_run_even_when_it_loses_the_record
     earlier_calls: list[str] = []
 
     async def earlier_receipt(record, earlier, agent_id):
-        earlier_calls.append(earlier.client_request_id)
+        earlier_calls.append(earlier.step_id)
         return await real_earlier(record, earlier, agent_id)
 
     h.engine.execute = execute  # type: ignore[method-assign]
@@ -1768,7 +1768,7 @@ async def test_the_creating_send_schedules_its_run_even_when_it_loses_the_record
     assert [r.status for r in receipts] == ["accepted", "accepted"]
     # The creating send lost the record and reported the recorded request.
     assert earlier_calls == ["cr-2"]
-    assert h.store.records["sess-1"].last_accepted_agent_id == AGENT
+    assert [s.agent_id for s in h.store.steps_by_session["sess-1"]] == [AGENT] * 2
 
 
 def _stale_get_once(h: Harness, snapshot: SessionRecord) -> None:
@@ -1782,6 +1782,19 @@ def _stale_get_once(h: Harness, snapshot: SessionRecord) -> None:
         return snapshot if calls == 1 else await real_get(session_id)
 
     h.store.get = get  # type: ignore[method-assign]
+
+
+def _step_unseen_once(h: Harness) -> None:
+    """The next step read misses a step a concurrent send records meanwhile."""
+    real_step = h.store.step
+    calls = 0
+
+    async def step(session_id: str, step_id: str) -> SessionStepRecord | None:
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else await real_step(session_id, step_id)
+
+    h.store.step = step  # type: ignore[method-assign]
 
 
 @pytest.mark.asyncio
@@ -1798,6 +1811,7 @@ async def test_a_losing_duplicate_send_reports_the_recorded_request():
         started("msg-2"),
         settled("completed", final_message_id="f2"),
     ]
+    h.clock.now = 5.0
     await h.send(
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
@@ -1812,13 +1826,17 @@ async def test_a_losing_duplicate_send_reports_the_recorded_request():
         should_start_orchestration=False,
     )
     _stale_get_once(h, snapshot)
+    _step_unseen_once(h)
 
     receipt = await h.send(
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
 
+    # It lost the step write and reports the recorded step, with its time.
     assert (receipt.status, receipt.state) == ("accepted", "completed")
+    assert receipt.updated_at == winner.last_activity_at == NOW + timedelta(seconds=5)
     assert h.store.records["sess-1"] == winner
+    assert len(h.store.steps_by_session["sess-1"]) == 2
 
 
 @pytest.mark.asyncio
@@ -1832,6 +1850,7 @@ async def test_a_losing_duplicate_send_is_not_reported_busy():
     snapshot = h.store.records["sess-1"]
     h.engine.run_id = "run-2"
     h.engine.on_schedule = [started("msg-2")]
+    h.clock.now = 5.0
     await h.send(
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
@@ -1845,12 +1864,39 @@ async def test_a_losing_duplicate_send_is_not_reported_busy():
         should_start_orchestration=False,
     )
     _stale_get_once(h, snapshot)
+    _step_unseen_once(h)
 
     receipt = await h.send(
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
 
+    # The busy check's second read finds the step and replays it.
     assert (receipt.status, receipt.state) == ("accepted", "working")
+    assert receipt.updated_at == NOW + timedelta(seconds=5)
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_step_whose_message_is_stored_only_now_starts_its_run():
+    h = make_harness(on_schedule=[started("msg-1")])
+    first = await h.send()
+    # The engine says it created the message, so this send must start its run.
+    h.engine.ack = ExecutionAck(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        success=True,
+        should_start_orchestration=True,
+        preflight_outcome="ready",
+    )
+    h.rooms.rooms["conv-1"] = h.rooms.rooms["conv-1"].model_copy(
+        update={"agent_ids": [], "agent_set": {}}
+    )
+
+    receipt = await h.send(session_id=first.session_id, client_label=None)
+
+    assert len(h.engine.scheduled) == 2
+    assert h.rooms.rooms["conv-1"].agent_ids == [AGENT]
+    assert (receipt.client_request_id, receipt.status) == ("cr-1", "created")
+    assert len(h.store.steps_by_session["sess-1"]) == 1
 
 
 @pytest.mark.asyncio
@@ -1896,6 +1942,31 @@ async def _two_completed_requests(h: Harness):
 
 
 @pytest.mark.asyncio
+async def test_a_session_copied_from_its_request_list_reads_the_same():
+    h = make_harness(start_grace_seconds=1.0)
+    first = await _two_completed_requests(h)
+    h.clock.now = 60.0
+    before_status = await h.check()
+    before_steps = await h.facade.steps_for_owner(first.session_id, owner=OWNER)
+    before_record = await h.facade.record_for_owner(first.session_id, owner=OWNER)
+    # The startup copy kept the log position and agent of the latest request
+    # only; older steps read from the start of the log.
+    older, latest = h.store.steps_by_session["sess-1"]
+    h.store.steps_by_session["sess-1"] = [
+        older.model_copy(update={"agent_id": None, "event_seq": 0}),
+        latest,
+    ]
+
+    assert await h.check() == before_status
+    assert (
+        await h.facade.steps_for_owner(first.session_id, owner=OWNER)
+    ) == before_steps
+    assert (
+        await h.facade.record_for_owner(first.session_id, owner=OWNER)
+    ) == before_record
+
+
+@pytest.mark.asyncio
 async def test_retrying_an_earlier_request_returns_its_receipt_without_resending():
     h = make_harness(start_grace_seconds=1.0)
     first = await _two_completed_requests(h)
@@ -1911,7 +1982,7 @@ async def test_retrying_an_earlier_request_returns_its_receipt_without_resending
     assert retry.state == "completed"
     # The engine replays the stored message; no run starts and no send is added.
     assert len(h.engine.scheduled) == 2
-    assert len(h.store.records["sess-1"].requests) == 2
+    assert len(h.store.steps_by_session["sess-1"]) == 2
     status = await h.check()
     assert status.state == "completed"
     assert [(e.client_request_id, e.state) for e in status.history] == [
@@ -2021,7 +2092,8 @@ async def test_a_session_and_each_step_name_the_client_that_sent_them():
 
     record = h.store.records[first.session_id]
     assert record.client_id == CI.client_id
-    assert [r.client_id for r in record.requests] == [CI.client_id] * 2
+    steps = h.store.steps_by_session[first.session_id]
+    assert [s.client_id for s in steps] == [CI.client_id] * 2
 
 
 @pytest.mark.asyncio
@@ -2032,7 +2104,8 @@ async def test_a_no_token_session_is_recorded_under_no_token():
 
     record = h.store.records[first.session_id]
     assert record.client_id == NO_TOKEN.client_id
-    assert record.requests[0].client_id == NO_TOKEN.client_id
+    steps = h.store.steps_by_session[first.session_id]
+    assert steps[0].client_id == NO_TOKEN.client_id
 
 
 @pytest.mark.asyncio
@@ -2759,3 +2832,33 @@ async def test_steps_of_another_owner_are_not_found():
         )
 
     assert error.value.code == "session_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_lost_activity_write_reports_the_steps_time():
+    h = make_harness(start_grace_seconds=1.0)
+    h.engine.on_schedule = [started("msg-1"), settled("completed")]
+    first = await h.send()
+    h.engine.run_id = "run-2"
+    h.engine.on_schedule = [started("msg-2"), settled("completed")]
+    h.clock.now = 5.0
+    h.messages.add(user_message("msg-2", "Make it three days"))
+    # The step is stored but the session's activity write failed.
+    h.store.steps_by_session["sess-1"].append(
+        SessionStepRecord(
+            session_id="sess-1",
+            step_id="cr-2",
+            user_message_id="msg-2",
+            agent_id=AGENT,
+            client_id=CLIENT.client_id,
+            sent_at=NOW + timedelta(seconds=5),
+        )
+    )
+    h.clock.now = 9.0
+
+    retry = await h.send(
+        session_id=first.session_id, client_request_id="cr-2", client_label=None
+    )
+
+    assert retry.updated_at >= NOW + timedelta(seconds=5)
+    assert h.store.records["sess-1"].last_activity_at == NOW + timedelta(seconds=5)

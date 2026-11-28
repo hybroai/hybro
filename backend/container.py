@@ -1538,6 +1538,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # approvals), and the durable room event log for the bounded wait.
         session_repository = MongoSessionRepository(mongo_dal)
         await session_repository.ensure_indexes()
+        # Before any route serves: existing sessions' steps move to their own
+        # collection, once; a failure stops startup.
+        await session_repository.copy_requests_to_steps()
         session_facade = SessionFacade(
             store=session_repository,
             rooms=_room_deps.room_management,

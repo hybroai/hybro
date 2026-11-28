@@ -1,4 +1,5 @@
-"""Mongo persistence for session records (collection ``sessions``)."""
+"""Mongo persistence for sessions (``sessions``) and their steps
+(``session_steps``)."""
 
 from __future__ import annotations
 
@@ -8,10 +9,17 @@ from typing import Any
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from common.observability import events as E
 from common.protocols import MongoDAL
-from session.models import SessionRecord
+from common.utils.logger import get_logger
+from common.utils.time import utcnow
+from session.models import RecordedStep, SessionRecord, SessionStepRecord
+
+logger = get_logger(__name__)
 
 _PROJECTION = {"_id": 0}
+# Oldest first; steps recorded in the same millisecond keep their insert order.
+_STEP_ORDER = [("sent_at", 1), ("_id", 1)]
 
 SESSION_INDEXES: tuple[dict[str, Any], ...] = (
     {"keys": [("session_id", 1)], "name": "session_id_unique", "unique": True},
@@ -35,6 +43,37 @@ SESSION_INDEXES: tuple[dict[str, Any], ...] = (
     },
 )
 
+SESSION_STEP_INDEXES: tuple[dict[str, Any], ...] = (
+    # A step's id is the client's request id, unique within its session; a
+    # retry or a concurrent send of the same request finds the stored step.
+    {
+        "keys": [("session_id", 1), ("step_id", 1)],
+        "name": "session_step_unique",
+        "unique": True,
+    },
+    # Steps read oldest first; ``_id`` keeps steps of the same millisecond in
+    # insert order, and the index serves that sort.
+    {
+        "keys": [("session_id", 1), ("sent_at", 1), ("_id", 1)],
+        "name": "session_step_order",
+    },
+)
+
+# The record of the one-time copy of ``requests[]`` into ``session_steps``.
+STEP_COPY_MARKER_COLLECTION = "migration_markers"
+STEP_COPY_MARKER_ID = "session_steps_copy"
+STEP_COPY_VERSION = 1
+# The record fields the steps replace; the copy removes them.
+_REQUEST_FIELDS = (
+    "requests",
+    "last_client_request_id",
+    "last_user_message_id",
+    "last_accepted_agent_id",
+    "last_send_event_seq",
+)
+_COPY_PAGE = 100
+_STEP_PAGE = 200
+
 
 # Unique per owner only, from before clients; it would refuse client B a request
 # id that client A already used. The second keyed on ``source_id``, the field's
@@ -42,9 +81,20 @@ SESSION_INDEXES: tuple[dict[str, Any], ...] = (
 _OBSOLETE_INDEXES = ("session_creation_request", "session_source_creation_request")
 
 
+def _create_options(index: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in index.items() if key != "keys"}
+
+
 class MongoSessionRepository:
-    def __init__(self, mongo: MongoDAL, collection_name: str = "sessions") -> None:
+    def __init__(
+        self,
+        mongo: MongoDAL,
+        collection_name: str = "sessions",
+        steps_collection_name: str = "session_steps",
+    ) -> None:
         self._sessions = mongo.collection(collection_name)
+        self._steps = mongo.collection(steps_collection_name)
+        self._markers = mongo.collection(STEP_COPY_MARKER_COLLECTION)
 
     async def ensure_indexes(self) -> None:
         existing = await self._sessions.index_information()
@@ -52,8 +102,9 @@ class MongoSessionRepository:
             if name in existing:
                 await self._sessions.drop_index(name)
         for index in SESSION_INDEXES:
-            options = {key: value for key, value in index.items() if key != "keys"}
-            await self._sessions.create_index(index["keys"], **options)
+            await self._sessions.create_index(index["keys"], **_create_options(index))
+        for index in SESSION_STEP_INDEXES:
+            await self._steps.create_index(index["keys"], **_create_options(index))
 
     async def reserve(self, record: SessionRecord) -> SessionRecord:
         try:
@@ -89,49 +140,73 @@ class MongoSessionRepository:
             return doc
         return await self.get(session_id)
 
-    async def record_send(
-        self,
-        session_id: str,
-        *,
-        client_request_id: str,
-        user_message_id: str,
-        client_id: str,
-        event_seq: int,
-        at: datetime,
-    ) -> SessionRecord | None:
-        fields = {
-            "last_client_request_id": client_request_id,
-            "last_user_message_id": user_message_id,
-            "last_send_event_seq": event_seq,
-            "last_activity_at": at,
-        }
-        # Concurrent sends of one request both record it. Only the first write
-        # lands; a later one must not undo a request recorded since.
-        appended = await self._update(
-            {
-                "session_id": session_id,
-                "requests.client_request_id": {"$ne": client_request_id},
-            },
-            fields,
-            push={
-                "requests": {
-                    "client_request_id": client_request_id,
-                    "user_message_id": user_message_id,
-                    "client_id": client_id,
-                    "sent_at": at,
-                }
-            },
-        )
-        if appended is not None:
-            return appended
-        return await self.get(session_id)
+    async def record_step(self, step: SessionStepRecord) -> RecordedStep:
+        """Record a step once; a later write of the same step changes nothing.
 
-    async def record_accepted_agent(
-        self, session_id: str, agent_id: str
-    ) -> SessionRecord | None:
-        return await self._update(
-            {"session_id": session_id}, {"last_accepted_agent_id": agent_id}
+        Concurrent sends of one request both reach here; the unique index lets
+        one insert, and ``created`` tells the caller which one did. The
+        session's activity moves to the stored step's time, never back, on
+        every write, so a write that stored the step but failed before moving
+        the session is repaired by the next write of the same step.
+        """
+        try:
+            created = await self._steps.update_one(
+                {"session_id": step.session_id, "step_id": step.step_id},
+                {"$setOnInsert": step.model_dump()},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            created = False
+        stored = step
+        if not created:
+            found = await self.step(step.session_id, step.step_id)
+            if found is None:
+                raise RuntimeError("The session step was not stored")
+            stored = found
+        doc = await self._sessions.find_one_and_update(
+            {"session_id": step.session_id},
+            {"$max": {"last_activity_at": stored.sent_at}},
+            projection=_PROJECTION,
+            return_document=ReturnDocument.AFTER,
         )
+        return RecordedStep(
+            session=SessionRecord.model_validate(doc) if doc is not None else None,
+            step=stored,
+            created=bool(created),
+        )
+
+    async def step(self, session_id: str, step_id: str) -> SessionStepRecord | None:
+        doc = await self._steps.find_one(
+            {"session_id": session_id, "step_id": step_id}, projection=_PROJECTION
+        )
+        return SessionStepRecord.model_validate(doc) if doc is not None else None
+
+    async def steps(self, session_id: str) -> list[SessionStepRecord]:
+        """Every step of the session, oldest first, read in bounded pages."""
+        steps: list[SessionStepRecord] = []
+        query: dict[str, Any] = {"session_id": session_id}
+        while True:
+            docs = await self._steps.find(query, sort=_STEP_ORDER, limit=_STEP_PAGE)
+            steps.extend(SessionStepRecord.model_validate(doc) for doc in docs)
+            if len(docs) < _STEP_PAGE:
+                return steps
+            last = docs[-1]
+            query = {
+                "session_id": session_id,
+                "$or": [
+                    {"sent_at": {"$gt": last["sent_at"]}},
+                    {"sent_at": last["sent_at"], "_id": {"$gt": last["_id"]}},
+                ],
+            }
+
+    async def latest_step(self, session_id: str) -> SessionStepRecord | None:
+        docs = await self._steps.find(
+            {"session_id": session_id},
+            projection=_PROJECTION,
+            sort=[(key, -1) for key, _direction in _STEP_ORDER],
+            limit=1,
+        )
+        return SessionStepRecord.model_validate(docs[0]) if docs else None
 
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
         return await self._update(
@@ -162,23 +237,99 @@ class MongoSessionRepository:
         )
         return {doc["conversation_id"]: doc["session_id"] for doc in docs}
 
+    async def copy_requests_to_steps(self, *, page_size: int = _COPY_PAGE) -> None:
+        """Copy every session's ``requests[]`` into ``session_steps``, once.
+
+        Runs at startup, before the routes serve. Each request becomes one
+        step; the latest keeps the record's log position and accepted agent,
+        the others read from the start of the log, as the history always did.
+        A session's old fields are removed only after its steps are written,
+        so a crash or a second process continues the copy, and the unique step
+        index keeps one step per request. The marker is written once no
+        session has ``requests`` left; a later start reads only the marker.
+        """
+        if await self._markers.find_one({"_id": STEP_COPY_MARKER_ID}) is not None:
+            return
+        sessions = steps = 0
+        cursor: Any = None
+        while True:
+            query: dict[str, Any] = {"requests": {"$exists": True}}
+            if cursor is not None:
+                query["_id"] = {"$gt": cursor}
+            page = await self._sessions.find(query, sort=[("_id", 1)], limit=page_size)
+            for doc in page:
+                steps += await self._copy_session(doc)
+                sessions += 1
+            if len(page) < page_size:
+                break
+            cursor = page[-1]["_id"]
+        left = await self._sessions.count({"requests": {"$exists": True}})
+        if left:
+            raise RuntimeError(
+                f"{left} sessions still hold requests after the copy to "
+                "session_steps; restart to continue the copy"
+            )
+        await self._markers.update_one(
+            {"_id": STEP_COPY_MARKER_ID},
+            {
+                "$set": {
+                    "marker_id": STEP_COPY_MARKER_ID,
+                    "version": STEP_COPY_VERSION,
+                    "status": "complete",
+                    "completed_at": utcnow(),
+                }
+            },
+            upsert=True,
+        )
+        logger.emit(E.SESSION_STEPS_COPIED, sessions=sessions, steps=steps)
+
+    async def _copy_session(self, doc: dict[str, Any]) -> int:
+        session_id = doc["session_id"]
+        requests = doc.get("requests") or []
+        latest = doc.get("last_client_request_id")
+        copied = 0
+        for request in requests:
+            is_latest = request["client_request_id"] == latest
+            step = SessionStepRecord(
+                session_id=session_id,
+                step_id=request["client_request_id"],
+                user_message_id=request["user_message_id"],
+                agent_id=doc.get("last_accepted_agent_id") if is_latest else None,
+                client_id=request.get("client_id"),
+                sent_at=request["sent_at"],
+                event_seq=int(doc.get("last_send_event_seq") or 0) if is_latest else 0,
+            )
+            try:
+                created = await self._steps.update_one(
+                    {"session_id": session_id, "step_id": step.step_id},
+                    {"$setOnInsert": step.model_dump()},
+                    upsert=True,
+                )
+            except DuplicateKeyError:
+                # A concurrent copy wrote this step first.
+                continue
+            copied += bool(created)
+        await self._sessions.update_one(
+            {"_id": doc["_id"]},
+            {"$unset": {field: "" for field in _REQUEST_FIELDS}},
+        )
+        return copied
+
     async def _update(
-        self,
-        query: dict[str, Any],
-        fields: dict[str, Any],
-        *,
-        push: dict[str, Any] | None = None,
+        self, query: dict[str, Any], fields: dict[str, Any]
     ) -> SessionRecord | None:
-        update: dict[str, Any] = {"$set": fields}
-        if push:
-            update["$push"] = push
         doc = await self._sessions.find_one_and_update(
             query,
-            update,
+            {"$set": fields},
             projection=_PROJECTION,
             return_document=ReturnDocument.AFTER,
         )
         return SessionRecord.model_validate(doc) if doc is not None else None
 
 
-__all__ = ["SESSION_INDEXES", "MongoSessionRepository"]
+__all__ = [
+    "SESSION_INDEXES",
+    "SESSION_STEP_INDEXES",
+    "STEP_COPY_MARKER_ID",
+    "MongoSessionRepository",
+]
