@@ -3813,12 +3813,25 @@ or, with the Turn's exact run, client and User root, a `hitl_request` or a
 `hitl_response` for a request the Turn never held. A skipped `hitl_response` is
 still recorded in `hitl.resolved`. A late `hitl_response` for a request the
 Turn holds still closes it, in the Turn and in the room's stored prompt, so
-the prompt is not offered again. The second is a `run_settled` whose `run_started` never reached the
+the prompt is not offered again. A late `hitl_request` that adds the missing
+question of a questionnaire the Turn holds open (`awaiting_input`, a new
+request id, a question index within that count and not already held, the same
+`question_count`, fewer requests than that count) is still taken: a
+questionnaire's rows are appended one per question, and the Run can settle
+between two of them, for
+example when the HITL reconciler projects the rest of an open interaction
+after the Run settled and before the Run's questions are closed, or when that
+close failed.
+Skipping the rest would leave the questionnaire incomplete for good. This does
+not cover a Stop that interrupts the rows: the Stop closes every question of
+the interaction before `run_settled`, and a close for a question whose request
+row was not yet appended is still refused. The second is a `run_settled` whose `run_started` never reached the
 Room: a Run stopped before its `run_started` was appended still settles. Each
 skip logs `room_snapshot_late_event_skipped` with ids only and a `reason`
 (`turn_settled` or `turn_not_started`), once per fold of that event. Still
 rejected: an event whose correlation does not match its Turn, an invalid
-payload, any other event before `run_started`, an event after the final
+payload (including a canonical `hitl_request` with no `interaction_id`), any
+other event before `run_started`, an event after the final
 Assistant message other than its `turn_end` and `run_settled`, and a second
 `run_settled` whose status differs from the settled one. No stored data is
 rewritten; a Room an earlier late event broke builds again on its next

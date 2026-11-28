@@ -465,7 +465,13 @@ Turn with the Turn's exact root, from a pass that kept running past the Run's
 end (a `run_event`, a `hitl_request`, or a `hitl_response` for a request the
 Turn never held), and a `run_settled` whose `run_started` never arrived are
 ignored with no violation and no snapshot request, matching the backend fold.
-A late `hitl_response` for a request the settled Turn holds still closes it. A
+A late `hitl_response` for a request the settled Turn holds still closes it,
+and a late `hitl_request` that adds the missing question of a questionnaire
+the Turn holds open is still taken, with the backend's exact rule, so a Run
+that settles between two of a questionnaire's rows does not leave it
+incomplete. (A Stop that interrupts the rows closes every question first; a
+close for a question whose request row was not yet appended is still a
+violation.) A
 `run_settled` that contradicts the settled status is still a violation. Known
 gap: the live `hitl_request` handler does not check for a settled Turn, so a
 late question can show a prompt that the next snapshot, which skips it, no

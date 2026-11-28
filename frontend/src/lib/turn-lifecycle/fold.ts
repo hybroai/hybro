@@ -493,13 +493,29 @@ function findExactRoot(
     : undefined
 }
 
+function completesQuestionnaire(turn: TurnProjection, data: CanonicalHITLRequestData): boolean {
+  const interaction = turn.hitlInteractions.find((item) => item.interactionId === data.interaction_id)
+  if (!interaction || interaction.state !== 'awaiting_input') return false
+  return !interaction.requestIds.includes(data.request_id)
+    && data.question_index >= 0
+    && data.question_index < data.question_count
+    && interaction.requests.length < data.question_count
+    && interaction.requests.every((request) => (
+      request.questionCount === data.question_count
+      && request.questionIndex !== data.question_index
+    ))
+}
+
 function foldHITLRequest(
   turns: TurnProjectionMap,
   data: CanonicalHITLRequestData,
 ): FoldResult {
   const existing = findExactRoot(turns, data.run_id, data.client_request_id, data.related_user_message_id)
   if (!existing) return failed(turns, 'Canonical HITL request does not match the exact Turn root')
-  if (isSettled(existing)) return unchanged(turns)
+  // A settled Turn takes only the missing question of a questionnaire it
+  // holds open, as in the backend snapshot: its rows are appended one per
+  // question, and the Run can settle between two of them.
+  if (isSettled(existing) && !completesQuestionnaire(existing, data)) return unchanged(turns)
   const turn = cloneTurn(existing)
   let interaction = turn.hitlInteractions.find((item) => item.interactionId === data.interaction_id)
   if (!interaction) {

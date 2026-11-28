@@ -66,6 +66,30 @@ def _skip_late_event(
     return True
 
 
+def _completes_questionnaire(
+    interaction: dict[str, Any] | None, data: dict[str, Any]
+) -> bool:
+    """Whether a request adds a missing question to an open questionnaire."""
+
+    if interaction is None or interaction.get("state") != "awaiting_input":
+        return False
+    requests = interaction["requests"]
+    count = data.get("question_count")
+    index = data.get("question_index")
+    return (
+        str(data.get("request_id") or "") not in interaction["request_ids"]
+        and isinstance(count, int)
+        and isinstance(index, int)
+        and 0 <= index < count
+        and len(requests) < count
+        and all(item.get("question_count") == count for item in requests)
+        and all(
+            item.get("question_index") != data.get("question_index")
+            for item in requests
+        )
+    )
+
+
 def _first_present(data: dict[str, Any], *keys: str) -> Any:
     for key in keys:
         if data.get(key) is not None:
@@ -963,10 +987,6 @@ class RoomEventFold:
         request_id = str(data.get("request_id") or "")
         if not request_id:
             return data.get("run_id") is None
-        if self._turn_settled_for(data):
-            return _skip_late_event(
-                record, str(data["run_id"]), "hitl_request", "turn_settled"
-            )
         request_key = _hitl_request_key(data)
         run_id = str(data.get("run_id") or "")
         turn = self.turns.get(run_id)
@@ -992,6 +1012,15 @@ class RoomEventFold:
             ),
             None,
         )
+        if turn.get("state") in _SETTLED_TURN_STATES and not _completes_questionnaire(
+            interaction, data
+        ):
+            # A settled Turn takes only the missing question of a
+            # questionnaire it holds open: its rows are appended one per
+            # question, and the Run can settle between two of them, for
+            # example when the HITL reconciler projects the rest after a
+            # restart.
+            return _skip_late_event(record, run_id, "hitl_request", "turn_settled")
         if interaction is not None and interaction.get("state") != "awaiting_input":
             # A late or CAS-losing observation can incorrectly re-emit a new
             # questionnaire under an already resumed interaction identity.
@@ -1030,16 +1059,6 @@ class RoomEventFold:
             }
         )
         return True
-
-    def _turn_settled_for(self, data: dict[str, Any]) -> bool:
-        """Whether a HITL event names the exact root of a settled Turn."""
-        turn = self.turns.get(str(data.get("run_id") or ""))
-        return (
-            turn is not None
-            and turn.get("state") in _SETTLED_TURN_STATES
-            and data.get("client_request_id") == turn.get("client_request_id")
-            and data.get("related_user_message_id") == turn.get("user_message_id")
-        )
 
     def _stored_hitl_request(self, data: dict[str, Any]) -> dict[str, Any] | None:
         request_key = _hitl_request_key(data)

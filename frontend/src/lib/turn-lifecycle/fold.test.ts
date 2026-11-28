@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { validateCanonicalRunEventData, validateCanonicalSnapshotTurns } from './contract'
-import { foldCanonicalEvent, snapshotTurnToProjection, type TurnProjectionMap } from './fold'
+import { foldCanonicalEvent, snapshotTurnToProjection, validateProjectionClosure, type TurnProjectionMap } from './fold'
 import type {
   CanonicalRunEventData,
   RoomSnapshotActivityItem,
@@ -796,6 +796,71 @@ describe('a late event for a settled Turn', () => {
     expect(interaction.state).toBe('canceled')
     expect(interaction.requests[0].status).toBe('canceled')
     expect(response.turns['run-1'].state).toBe('canceled')
+  })
+
+  // A questionnaire's rows are appended one at a time, and the Run can settle
+  // between two of them.
+  const question = (roomSeq: number, index: number, overrides: Record<string, unknown> = {}) => ({
+    kind: 'hitl_request' as const,
+    data: {
+      ...hitl(roomSeq), request_id: `q-${index}`, question_index: index, question_count: 2,
+      prompt: 'Which?', prompt_type: 'text' as const, source: 'agent' as const,
+      ...overrides,
+    },
+  }) as Parameters<typeof foldCanonicalEvent>[2]
+  const fold = (turns: TurnProjectionMap, event: Parameters<typeof foldCanonicalEvent>[2]) => {
+    const result = foldCanonicalEvent(turns, 'room-1', event)
+    expect(result.ok).toBe(true)
+    return result.ok ? result.turns : turns
+  }
+  const splitTurns = () => apply(fold(apply({}, started()), question(2, 0)), settled(3))
+
+  it('takes the missing question of a questionnaire the settled Turn holds', () => {
+    const turns = fold(splitTurns(), question(4, 1))
+    const turn = turns['run-1']
+    expect(turn.hitlInteractions[0].requestIds).toEqual(['q-0', 'q-1'])
+    expect(validateProjectionClosure(turn)).toBeNull()
+  })
+
+  it('closes a split questionnaire when its answers are canceled', () => {
+    let turns = fold(splitTurns(), question(4, 1))
+    for (const [roomSeq, index] of [[5, 0], [6, 1]]) {
+      turns = fold(turns, {
+        kind: 'hitl_response',
+        data: { ...hitl(roomSeq), request_id: `q-${index}`, question_index: index, question_count: 2, status: 'canceled' },
+      } as Parameters<typeof foldCanonicalEvent>[2])
+    }
+    const interaction = turns['run-1'].hitlInteractions[0]
+    expect(interaction.state).toBe('canceled')
+    expect(validateProjectionClosure(turns['run-1'])).toBeNull()
+  })
+
+  it.each([
+    ['a new interaction', { interaction_id: 'interaction-2', request_id: 'q-9', question_index: 0 }],
+    ['the same question again', { request_id: 'q-0', question_index: 0 }],
+    ['another request for an index already asked', { request_id: 'q-0b', question_index: 0 }],
+    ['a question count that does not match', { question_count: 3 }],
+    ['a question index outside the questionnaire', { request_id: 'q-7', question_index: 7 }],
+  ])('ignores a late question that does not complete the questionnaire: %s', (_name, overrides) => {
+    const turns = splitTurns()
+    expect(foldCanonicalEvent(turns, 'room-1', question(4, 1, overrides)))
+      .toEqual({ ok: true, turns, changed: false })
+  })
+
+  it('ignores a late question past the end of a one-question questionnaire', () => {
+    const turns = apply(fold(apply({}, started()), question(2, 0, { question_count: 1 })), settled(3))
+    expect(foldCanonicalEvent(turns, 'room-1', question(4, 1, { question_count: 1 })))
+      .toEqual({ ok: true, turns, changed: false })
+  })
+
+  it('ignores a late question of an interaction already closed', () => {
+    const turns = fold(splitTurns(), {
+      kind: 'hitl_response',
+      data: { ...hitl(4), request_id: 'q-0', question_index: 0, question_count: 2, status: 'canceled' },
+    } as Parameters<typeof foldCanonicalEvent>[2])
+    expect(turns['run-1'].hitlInteractions[0].state).toBe('canceled')
+    expect(foldCanonicalEvent(turns, 'room-1', question(5, 1)))
+      .toEqual({ ok: true, turns, changed: false })
   })
 
   it('ignores a settlement of a Run whose run_started never arrived', () => {

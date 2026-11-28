@@ -265,3 +265,122 @@ def test_a_late_hitl_request_with_another_root_is_rejected():
     record["payload_public"]["client_request_id"] = "client-other"
 
     assert fold.apply(record) is False
+
+
+# -- A questionnaire split by run_settled ---------------------------------------
+
+
+def _question(seq: int, index: int, *, count: int = 2, request_id: str = "") -> dict:
+    record = _hitl_request(seq, 1)
+    payload = record["payload_public"]
+    payload["request_id"] = request_id or f"q-{index}"
+    payload["interaction_id"] = "interaction-1"
+    payload["question_index"] = index
+    payload["question_count"] = count
+    return record
+
+
+def _requests_of(fold: RoomEventFold, seq: int) -> list[tuple[str, int]]:
+    (interaction,) = fold.state(room_seq=seq)["turns"][0]["hitl_interactions"]
+    return [(r["request_id"], r["question_index"]) for r in interaction["requests"]]
+
+
+def test_a_late_question_completes_the_questionnaire_the_turn_holds():
+    # The rows are appended one per question, and the Run settled between
+    # them, for example before the HITL reconciler projected the rest after
+    # a restart. The Turn must hold the whole questionnaire, or the page
+    # refuses every snapshot of the Room as incomplete.
+    fold = RoomEventFold()
+    for record in (_started(1, 1), _question(2, 0), _settled(3, 1)):
+        assert fold.apply(record) is True
+
+    assert fold.apply(_question(4, 1)) is True
+
+    assert _requests_of(fold, 4) == [("q-0", 0), ("q-1", 1)]
+    assert [r["request_id"] for r in fold.state(room_seq=4)["hitl"]["requests"]] == [
+        "q-0",
+        "q-1",
+    ]
+
+
+def test_a_split_questionnaire_closes_when_its_answers_are_canceled():
+    fold = RoomEventFold()
+    q0, q1 = _question(2, 0), _question(4, 1)
+    for record in (_started(1, 1), q0, _settled(3, 1), q1):
+        assert fold.apply(record) is True
+
+    assert fold.apply(_hitl_response(5, q0)) is True
+    assert fold.apply(_hitl_response(6, q1)) is True
+
+    (interaction,) = fold.state(room_seq=6)["turns"][0]["hitl_interactions"]
+    assert interaction["state"] == "canceled"
+    assert [r["status"] for r in interaction["requests"]] == ["canceled", "canceled"]
+
+
+def test_a_late_request_with_no_interaction_is_rejected():
+    fold = RoomEventFold()
+    for record in (_started(1, 1), _settled(2, 1)):
+        assert fold.apply(record) is True
+    record = _hitl_request(3, 1)
+    del record["payload_public"]["interaction_id"]
+
+    assert fold.apply(record) is False
+
+
+def _closed(fold: RoomEventFold, request: dict, seq: int) -> None:
+    assert fold.apply(_hitl_response(seq, request)) is True
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        # A question of an interaction the settled Turn never opened.
+        pytest.param(lambda: _hitl_request(4, 1), id="new_interaction"),
+        # The same question again.
+        pytest.param(lambda: _question(4, 0), id="duplicate_request"),
+        # Another request for a question index already asked.
+        pytest.param(lambda: _question(4, 0, request_id="q-0b"), id="same_index"),
+        # A question count that does not match the questionnaire.
+        pytest.param(lambda: _question(4, 1, count=3), id="other_count"),
+        # A question index outside the questionnaire.
+        pytest.param(lambda: _question(4, 7), id="index_out_of_range"),
+    ],
+)
+def test_a_late_question_that_does_not_complete_the_questionnaire_is_skipped(
+    late, caplog
+):
+    caplog.set_level(logging.INFO)
+    fold = RoomEventFold()
+    for record in (_started(1, 1), _question(2, 0), _settled(3, 1)):
+        assert fold.apply(record) is True
+    before = fold.state(room_seq=3)
+
+    assert fold.apply(late()) is True
+
+    after = fold.state(room_seq=4)
+    assert after["turns"][0] == before["turns"][0]
+    # No room prompt is stored for the skipped question either.
+    assert after["hitl"]["requests"] == before["hitl"]["requests"]
+    assert [r.reason for r in caplog.records if r.getMessage() == SKIPPED] == [
+        "turn_settled"
+    ]
+
+
+def test_a_late_question_past_the_end_or_of_a_closed_questionnaire_is_skipped():
+    fold = RoomEventFold()
+    q0 = _question(2, 0, count=1)
+    for record in (_started(1, 1), q0, _settled(3, 1)):
+        assert fold.apply(record) is True
+    # Past the end: a second question of a one-question questionnaire.
+    assert fold.apply(_question(4, 1, count=1)) is True
+    assert _requests_of(fold, 4) == [("q-0", 0)]
+
+    fold = RoomEventFold()
+    q0 = _question(2, 0)
+    for record in (_started(1, 1), q0, _settled(3, 1)):
+        assert fold.apply(record) is True
+    _closed(fold, q0, 4)
+    # Closing every request it held closed the interaction; as on an active
+    # Turn, a question for a closed interaction is not taken.
+    assert fold.apply(_question(5, 1)) is True
+    assert _requests_of(fold, 5) == [("q-0", 0)]
