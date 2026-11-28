@@ -1187,21 +1187,33 @@ class DualRuntimeRouter:
                 "orchestrator candidate scope resolved to zero agents"
             )
         session_host = self._runtime.session_host
-        session = session_host.get_session(conversation_id)
-        if session is not None:
-            if await session.has_active_run():
-                raise SessionConflict("a Run is already active for this Room")
-            # A session pins ONE Run id and ONE frozen catalog, so an idle
-            # (terminal) session is replaced by a freshly prepared one for
-            # every new message instead of replaying the stale Run id.
-            session_host.drop_session(conversation_id)
+        # A passthrough Run (a Session step) gets a session of its own, keyed
+        # by its Run id and dropped after its pass; it neither finds nor
+        # replaces the Room's session.
+        passthrough = profile.profile_id == "passthrough"
+        if not passthrough:
+            session = session_host.get_session(conversation_id)
+            if session is not None:
+                if await session.has_active_run():
+                    raise SessionConflict("a Run is already active for this Room")
+                # A session pins ONE Run id and ONE frozen catalog, so an idle
+                # (terminal) session is replaced by a freshly prepared one for
+                # every new message instead of replaying the stale Run id.
+                session_host.drop_session(conversation_id)
         epoch = await self._runtime.epoch_store.read_active(conversation_id)
         if epoch is None:
             raise UnsupportedEnvelopeError("Room epoch is not active")
-        room_context = await self._load_room_context(
-            conversation_id,
-            current_message_id=message_id,
-            room_epoch=epoch.epoch,
+        # A passthrough Run sends the step's text to one skill and makes no
+        # model turn, so it reads neither the Room's history nor its earlier
+        # files.
+        room_context = (
+            RoomContext()
+            if passthrough
+            else await self._load_room_context(
+                conversation_id,
+                current_message_id=message_id,
+                room_epoch=epoch.epoch,
+            )
         )
         resource_manifest = _build_resource_manifest(
             source_message_id=message_id,
@@ -1225,6 +1237,7 @@ class DualRuntimeRouter:
             ),
             created_at=datetime.now(UTC),
         )
+        session_key = run_id if passthrough else conversation_id
         await session_host.create_session(
             conversation_id=conversation_id,
             profile=profile,
@@ -1234,10 +1247,11 @@ class DualRuntimeRouter:
             resource_manifest=resource_manifest,
             conversation_history=room_context.history,
             run_factory=_PreparedRunFactory(run_id, self._run_factory),
+            session_key=run_id if passthrough else None,
         )
 
         if not before_run_start():
-            session_host.drop_session(conversation_id)
+            session_host.drop_session(session_key)
             return OrchestrationResponse(
                 conversation_id=conversation_id,
                 success=False,
@@ -1263,8 +1277,11 @@ class DualRuntimeRouter:
             ],
             created_at=datetime.now(UTC),
         )
+        # A passthrough Run's session is dropped by the host when its last
+        # pass ends; a suspended Run resumes through the run-addressed sink,
+        # as after a restart.
         result = await session_host.prompt(
-            conversation_id,
+            session_key,
             message,
             client_request_id=request.client_request_id,
         )

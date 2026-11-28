@@ -2756,10 +2756,14 @@ def create_policy_rules(*, mongo: MongoDAL) -> PolicyService:
 
 
 async def _deliver_run_level_answer(runtime: Any, run: Any, observation: Any):
-    """Deliver through the Run's live session, or the run-addressed sink."""
-    session = runtime.session_host.get_session(run.conversation_id)
-    if session is not None and session.owns_run(run.run_id):
-        return await runtime.session_host.observe_tool(run.conversation_id, observation)
+    """Deliver through the Run's live session, or the run-addressed sink.
+
+    A ``passthrough`` Run's session is keyed by the Run, any other by its Room.
+    """
+    for key in (run.run_id, run.conversation_id):
+        session = runtime.session_host.get_session(key)
+        if session is not None and session.owns_run(run.run_id):
+            return await runtime.session_host.observe_tool(key, observation)
     # Suspended Runs may outlive their process-local session (restart or
     # recovery). The run-addressed sink re-enters the same kernel observation
     # path with a fresh lifecycle emitter.

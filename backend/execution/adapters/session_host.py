@@ -1,4 +1,9 @@
-"""Process-local ``RoomAgentSession`` host (one active session per Room).
+"""Process-local ``RoomAgentSession`` host.
+
+A model-loop Run's session is keyed by its Room, so a Room has one at a time.
+A ``passthrough`` Run's session is keyed by its Run id: the router creates it
+for one pass and drops it when the pass ends, so several ``passthrough`` Runs
+of one Room never share a key.
 
 The host resolves the active Room epoch from the bound epoch store and builds a
 ``RoomAgentSession`` with a frozen profile/catalog/scope snapshot before Run
@@ -59,7 +64,7 @@ logger = get_logger(__name__)
 
 
 class RoomSessionHost:
-    """Registry of one active ``RoomAgentSession`` per Room."""
+    """Registry of the active ``RoomAgentSession`` values by session key."""
 
     def __init__(
         self,
@@ -84,6 +89,10 @@ class RoomSessionHost:
             clock=self._clock, id_factory=self._id_factory
         )
         self._sessions: dict[str, RoomAgentSession] = {}
+        # Run-keyed sessions, dropped when the last pass on them ends, and the
+        # number of passes running on each key.
+        self._one_pass_keys: set[str] = set()
+        self._passes: dict[str, int] = {}
         # Set by shutdown: no session and no run-addressed pass starts after.
         self._closed = False
 
@@ -98,10 +107,17 @@ class RoomSessionHost:
         resource_manifest: RunResourceManifestSnapshot | None = None,
         conversation_history: tuple[ModelMessage, ...] = (),
         run_factory: RunFactory | None = None,
+        session_key: str | None = None,
     ) -> RoomAgentSession:
+        """Create and register a session under ``session_key``.
+
+        The key defaults to the Room; a ``passthrough`` Run passes its Run id,
+        and its session is dropped when the last pass on it ends.
+        """
+        key = session_key or conversation_id
         if self._closed:
             raise SessionConflict("the runtime is shutting down")
-        if conversation_id in self._sessions:
+        if key in self._sessions:
             raise SessionConflict("a session is already active for this Room")
         epoch = await self._epoch_store.read_active(conversation_id)
         if epoch is None:
@@ -127,36 +143,67 @@ class RoomSessionHost:
             lifecycle=lifecycle,
             clock=self._clock,
         )
-        self._sessions[conversation_id] = session
+        self._sessions[key] = session
+        if session_key is not None:
+            self._one_pass_keys.add(key)
         return session
 
-    def get_session(self, conversation_id: str) -> RoomAgentSession | None:
-        return self._sessions.get(conversation_id)
+    def get_session(self, session_key: str) -> RoomAgentSession | None:
+        return self._sessions.get(session_key)
 
-    def drop_session(self, conversation_id: str) -> None:
-        self._sessions.pop(conversation_id, None)
+    def drop_session(self, session_key: str) -> None:
+        self._sessions.pop(session_key, None)
+        self._one_pass_keys.discard(session_key)
 
     async def prompt(
         self,
-        conversation_id: str,
+        session_key: str,
         message: UserMessage,
         *,
         client_request_id: str | None = None,
     ) -> KernelRunResult:
-        session = self._require_session(conversation_id)
-        return await self._await_recoverable(
-            session, session.prompt(message, client_request_id=client_request_id)
+        session = self._require_session(session_key)
+        return await self._pass(
+            session_key,
+            session,
+            session.prompt(message, client_request_id=client_request_id),
         )
 
-    async def continue_run(self, conversation_id: str) -> KernelRunResult:
-        session = self._require_session(conversation_id)
-        return await self._await_recoverable(session, session.continue_run())
+    async def continue_run(self, session_key: str) -> KernelRunResult:
+        session = self._require_session(session_key)
+        return await self._pass(session_key, session, session.continue_run())
 
     async def observe_tool(
-        self, conversation_id: str, observation: ToolObservation
+        self, session_key: str, observation: ToolObservation
     ) -> KernelRunResult:
-        session = self._require_session(conversation_id)
-        return await self._await_recoverable(session, session.observe_tool(observation))
+        session = self._require_session(session_key)
+        return await self._pass(session_key, session, session.observe_tool(observation))
+
+    async def _pass(
+        self,
+        session_key: str,
+        session: RoomAgentSession,
+        work: Awaitable[KernelRunResult],
+    ) -> KernelRunResult:
+        """Run one pass; a Run-keyed session goes when its last pass ends.
+
+        An answer can start a pass while the one before still emits its end,
+        so the session stays registered until no pass runs on it.
+        """
+        self._passes[session_key] = self._passes.get(session_key, 0) + 1
+        try:
+            return await self._await_recoverable(session, work)
+        finally:
+            left = self._passes[session_key] - 1
+            if left:
+                self._passes[session_key] = left
+            else:
+                del self._passes[session_key]
+                if (
+                    session_key in self._one_pass_keys
+                    and self._sessions.get(session_key) is session
+                ):
+                    self.drop_session(session_key)
 
     async def _await_recoverable(
         self, session: RoomAgentSession, work: Awaitable[KernelRunResult]
@@ -179,9 +226,15 @@ class RoomSessionHost:
         await self._require_session(conversation_id).abort()
 
     async def signal_run_cancellation(self, run, cancellation_command_id: str) -> None:
-        """Signal a matching hosted Run without waiting for it to stop."""
+        """Signal a matching hosted Run without waiting for it to stop.
 
-        session = self._sessions.get(run.conversation_id)
+        A ``passthrough`` Run's session is keyed by the Run; any other by its
+        Room.
+        """
+
+        session = self._sessions.get(run.run_id) or self._sessions.get(
+            run.conversation_id
+        )
         if session is None or not session.owns_run(run.run_id):
             return
         await session.signal_interrupt(run.run_id, cancellation_command_id)
@@ -189,7 +242,9 @@ class RoomSessionHost:
     async def interrupt_run(self, run, cancellation_command_id: str) -> bool:
         """Signal a matching hosted Run and wait briefly for it to stop."""
 
-        session = self._sessions.get(run.conversation_id)
+        session = self._sessions.get(run.run_id) or self._sessions.get(
+            run.conversation_id
+        )
         if session is None or not session.owns_run(run.run_id):
             return True
         return await session.interrupt(run.run_id, cancellation_command_id)
@@ -299,10 +354,10 @@ class RoomSessionHost:
             await session.shutdown()
         self._sessions.clear()
 
-    def _require_session(self, conversation_id: str) -> RoomAgentSession:
+    def _require_session(self, session_key: str) -> RoomAgentSession:
         if self._closed:
             raise SessionConflict("the runtime is shutting down")
-        session = self._sessions.get(conversation_id)
+        session = self._sessions.get(session_key)
         if session is None:
             raise SessionConflict("no active session for this Room")
         return session

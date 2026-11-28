@@ -405,7 +405,7 @@ async def test_router_does_not_start_the_run_when_the_gate_refuses(monkeypatch):
     monkeypatch.setattr(
         router,
         "_resolve_envelope_and_profile",
-        AsyncMock(return_value=(envelope, object())),
+        AsyncMock(return_value=(envelope, SimpleNamespace(profile_id="fast"))),
     )
     monkeypatch.setattr(
         orchestrator_routing,

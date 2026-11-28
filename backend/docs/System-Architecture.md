@@ -2789,6 +2789,20 @@ from the root.
    artifacts from the current Room epoch), and Agent tool catalog, loads up to
    ten recent canonical history turns from `room_memories` (4,000 characters
    each), creates the canonical Run, and prompts the room's `RoomSessionHost`.
+   A `passthrough` Run (a Session step) loads neither the history nor the
+   earlier files, since it makes no model turn and sends only its text; its
+   manifest holds the message's own attachments. Its hosted session is keyed
+   by its Run id, not the Room: the router neither reads nor replaces the
+   Room's session, and the host drops the Run's session when the last pass on
+   it ends, settled, suspended or raised; an answer pass that starts while the
+   first pass still emits its end keeps it registered until that pass ends (a
+   suspended `passthrough` Run then resumes through the run-addressed
+   observation sink, as every Run does after a restart).
+   `signal_run_cancellation`, `interrupt_run` and the run-level answer
+   delivery look a hosted session up by Run id, then by Room, so an answer
+   during a live pass is still refused as currently executing. Model-loop
+   Runs keep one session per Room. The lease owner stays
+   `room:{conversation_id}:epoch:{epoch}`; leases are filtered per Run.
    Right before the Run is created it asks the facade's `before_run_start`
    gate, which refuses when the message was canceled first; the router then
    drops the prepared session and creates no Run. If the task raises before a
