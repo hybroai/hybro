@@ -1,9 +1,9 @@
 """Process-local ``RoomAgentSession`` host.
 
 A model-loop Run's session is keyed by its Room, so a Room has one at a time.
-A ``passthrough`` Run's session is keyed by its Run id: the router creates it
-for one pass and drops it when the pass ends, so several ``passthrough`` Runs
-of one Room never share a key.
+A ``passthrough`` Run's session is keyed by its Run id: the router creates it,
+and the host drops it when the last pass on it ends, so several ``passthrough``
+Runs of one Room never share a key.
 
 The host resolves the active Room epoch from the bound epoch store and builds a
 ``RoomAgentSession`` with a frozen profile/catalog/scope snapshot before Run
@@ -114,7 +114,8 @@ class RoomSessionHost:
         The key defaults to the Room; a ``passthrough`` Run passes its Run id,
         and its session is dropped when the last pass on it ends.
         """
-        key = session_key or conversation_id
+        one_pass = session_key is not None
+        key = session_key if one_pass else conversation_id
         if self._closed:
             raise SessionConflict("the runtime is shutting down")
         if key in self._sessions:
@@ -144,7 +145,7 @@ class RoomSessionHost:
             clock=self._clock,
         )
         self._sessions[key] = session
-        if session_key is not None:
+        if one_pass:
             self._one_pass_keys.add(key)
         return session
 
@@ -353,6 +354,8 @@ class RoomSessionHost:
         for session in list(self._sessions.values()):
             await session.shutdown()
         self._sessions.clear()
+        # A pass still running finds its session gone and drops nothing.
+        self._one_pass_keys.clear()
 
     def _require_session(self, session_key: str) -> RoomAgentSession:
         if self._closed:

@@ -1,8 +1,8 @@
 """A ``passthrough`` Run's hosted session is keyed by its Run and lives one pass.
 
 Model-loop profiles keep one hosted session per Room. A ``passthrough`` Run
-(a Session step) gets its own session, keyed by its Run id, which the router
-drops when the pass ends, whether the Run settled or suspended. It skips the
+(a Session step) gets its own session, keyed by its Run id, which the host
+drops when the last pass on it ends, whether the Run settled or suspended. It skips the
 Room context load, which a ``passthrough`` Run never reads.
 """
 
@@ -18,17 +18,27 @@ import pytest
 import container
 from common.dto import CancellationAck, ExecutionRequest
 from execution import orchestrator_routing
+from execution.adapters.session_host import RoomSessionHost
+from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
 from execution.orchestrator.models import FrozenToolCatalogSnapshot
 from execution.orchestrator.session import DefaultRunFactory, SessionConflict
 from execution.orchestrator_routing import DualRuntimeRouter, _PreparedRunFactory
 from tests.orchestrator_harness.a2a_in_memory import InMemoryRoomEpochStore
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
+from tests.test_orchestrator_passthrough import (
+    passthrough_profile,
+)
 from tests.test_orchestrator_session_host import (
     CancellationAwareBlockingModelRuntime,
     _host,
 )
 
-from ._orchestrator_helpers import NOW, make_run, profile, user_message
+from ._orchestrator_helpers import (
+    NOW,
+    make_run,
+    profile,
+    user_message,
+)
 
 
 @pytest.fixture
@@ -245,6 +255,7 @@ async def test_cancel_reaches_a_run_keyed_session_during_its_live_pass(catalog):
     )
     assert result.outcome == "cancellation_pending"
     assert run_store.runs["run-fixed"].status == "canceled"
+    assert host.get_session("run-fixed") is None
 
 
 def _answer_runtime(sessions: dict[str, Any]) -> SimpleNamespace:
@@ -480,3 +491,221 @@ async def test_a_model_loop_run_keeps_the_rooms_session(monkeypatch, profile_id)
         ("prompt", "room-1"),
     ]
     assert loaded == ["room-1"]
+
+
+# -- The host forgets a Run-keyed session on every way a pass ends --------------
+
+
+def _assert_forgotten(host: RoomSessionHost) -> None:
+    assert host._sessions == {}
+    assert host._passes == {}
+    assert host._one_pass_keys == set()
+
+
+async def _real_pass_host(catalog) -> tuple[RoomSessionHost, Any]:
+    """A host whose passes go through the real ``_await_recoverable``."""
+    epoch_store = InMemoryRoomEpochStore()
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    host = _host(run_store=InMemoryOrchestratorRunStore(), epoch_store=epoch_store)
+    session = await host.create_session(
+        **await _session_args(catalog), session_key="run-1"
+    )
+    return host, session
+
+
+async def test_a_cancelled_pass_forgets_its_run_keyed_session(catalog, monkeypatch):
+    host, session = await _real_pass_host(catalog)
+    entered = asyncio.Event()
+
+    async def prompt(*_args, **_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(session, "prompt", prompt)
+    task = asyncio.create_task(host.prompt("run-1", user_message()))
+    await entered.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    _assert_forgotten(host)
+
+
+async def test_a_recoverable_error_forgets_its_run_keyed_session(catalog, monkeypatch):
+    host, session = await _real_pass_host(catalog)
+    monkeypatch.setattr(
+        session, "prompt", AsyncMock(side_effect=RecoverableAdapterError("store"))
+    )
+    schedule = AsyncMock()
+    monkeypatch.setattr(session, "schedule_recovery", schedule)
+
+    with pytest.raises(RecoverableAdapterError):
+        await host.prompt("run-1", user_message())
+
+    schedule.assert_awaited_once()
+    _assert_forgotten(host)
+
+
+async def test_a_pass_ending_after_its_key_was_dropped_forgets_it(catalog, monkeypatch):
+    host, session = await _real_pass_host(catalog)
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def prompt(*_args, **_kwargs):
+        entered.set()
+        await finish.wait()
+        return "suspended"
+
+    monkeypatch.setattr(session, "prompt", prompt)
+    task = asyncio.create_task(host.prompt("run-1", user_message()))
+    await entered.wait()
+
+    host.drop_session("run-1")
+    finish.set()
+
+    assert await task == "suspended"
+    _assert_forgotten(host)
+
+
+async def test_shutdown_during_a_run_keyed_pass_forgets_its_session(catalog):
+    run_store = InMemoryOrchestratorRunStore()
+    epoch_store = InMemoryRoomEpochStore()
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    blocking = CancellationAwareBlockingModelRuntime()
+    host = _host(
+        run_store=run_store,
+        epoch_store=epoch_store,
+        runtime=blocking,
+        run_factory=DefaultRunFactory(),
+    )
+    await host.create_session(
+        **await _session_args(catalog),
+        session_key="run-fixed",
+        run_factory=_PreparedRunFactory("run-fixed", DefaultRunFactory()),
+    )
+    task = asyncio.create_task(
+        host.prompt("run-fixed", user_message(), client_request_id="request-1")
+    )
+    await asyncio.wait_for(blocking.started.wait(), 5)
+
+    await asyncio.wait_for(host.shutdown(), 5)
+    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+
+    assert run_store.runs["run-fixed"].status == "failed"
+    _assert_forgotten(host)
+
+
+async def test_a_pass_outliving_shutdown_leaves_no_run_keyed_session(
+    catalog, monkeypatch
+):
+    host, session = await _real_pass_host(catalog)
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def prompt(*_args, **_kwargs):
+        entered.set()
+        await finish.wait()
+        return "suspended"
+
+    monkeypatch.setattr(session, "prompt", prompt)
+    task = asyncio.create_task(host.prompt("run-1", user_message()))
+    await entered.wait()
+
+    # The session has no task of its own to cancel, so its pass ends later.
+    await host.shutdown()
+    finish.set()
+
+    assert await asyncio.wait_for(task, 5) == "suspended"
+    _assert_forgotten(host)
+
+
+# -- The router and the real host -----------------------------------------------
+
+
+async def test_a_real_passthrough_pass_leaves_the_rooms_live_session_alone(
+    catalog, monkeypatch
+):
+    run_store = InMemoryOrchestratorRunStore()
+    epoch_store = InMemoryRoomEpochStore()
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    blocking = CancellationAwareBlockingModelRuntime()
+    host = _host(
+        run_store=run_store,
+        epoch_store=epoch_store,
+        runtime=blocking,
+        run_factory=DefaultRunFactory(),
+    )
+    # The Room's model-loop Run is mid-pass.
+    room = await host.create_session(
+        **await _session_args(catalog),
+        run_factory=_PreparedRunFactory("run-room", DefaultRunFactory()),
+    )
+    room_pass = asyncio.create_task(
+        host.prompt("room-1", user_message(), client_request_id="request-room")
+    )
+    await asyncio.wait_for(blocking.started.wait(), 5)
+
+    prepare = AsyncMock(return_value=SimpleNamespace(snapshot=catalog))
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            session_host=host,
+            epoch_store=epoch_store,
+            catalog_assembler=SimpleNamespace(prepare=prepare),
+        )
+    )
+    envelope = SimpleNamespace(
+        requesting_subject_id="user-1",
+        candidate_agent_ids=["agent-1"],
+        scope_source="mention",
+        group_id=None,
+        message_text="hi",
+        attachments=[],
+        addressed_agents=[],
+        model_text=None,
+        attachment_texts=[],
+    )
+    monkeypatch.setattr(
+        router,
+        "_resolve_envelope_and_profile",
+        AsyncMock(return_value=(envelope, passthrough_profile())),
+    )
+    _no_room_context(monkeypatch, router)
+
+    response = await asyncio.wait_for(
+        router.process_room_user_message(
+            _request(), message_id="msg-1", before_run_start=lambda: True
+        ),
+        5,
+    )
+
+    run_id = prepare.await_args.kwargs["run_id"]
+    assert response.success is True
+    assert run_store.runs[run_id].request.user_message_id == "msg-1"
+    assert host.get_session(run_id) is None
+    assert host._one_pass_keys == set()
+    assert host.get_session("room-1") is room
+    assert await room.has_active_run()
+    assert not room_pass.done()
+
+    await host.shutdown()
+    await asyncio.wait_for(asyncio.gather(room_pass, return_exceptions=True), 5)
+
+
+async def test_a_passthrough_raise_before_its_prompt_drops_its_session(
+    monkeypatch,
+):
+    host = RecordingHost()
+    router, prepare = _router(monkeypatch, host, profile_id="passthrough")
+    _no_room_context(monkeypatch, router)
+
+    def before_run_start() -> bool:
+        raise RuntimeError("cancel check failed")
+
+    with pytest.raises(RuntimeError, match="cancel check failed"):
+        await router.process_room_user_message(
+            _request(), message_id="msg-1", before_run_start=before_run_start
+        )
+
+    run_id = prepare.await_args.kwargs["run_id"]
+    assert host.calls == [("create", run_id), ("drop", run_id)]

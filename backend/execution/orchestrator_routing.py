@@ -409,6 +409,29 @@ def _build_candidate_scope(
     )
 
 
+def _run_user_message(message_id: str, envelope: RoomMessageEnvelope) -> UserMessage:
+    """The user message a Run's first pass is prompted with."""
+    return UserMessage(
+        message_id=message_id,
+        content=[
+            *(
+                [TextPart(text=_addressed_agents_note(envelope.addressed_agents))]
+                if envelope.addressed_agents
+                else []
+            ),
+            TextPart(
+                text=(
+                    envelope.model_text
+                    if envelope.model_text is not None
+                    else envelope.message_text
+                )
+            ),
+            *[TextPart(text=block) for block in envelope.attachment_texts],
+        ],
+        created_at=datetime.now(UTC),
+    )
+
+
 def _addressed_agents_note(names: tuple[str, ...]) -> str:
     """Platform-authored line naming the Agents the user explicitly addressed.
 
@@ -1250,7 +1273,14 @@ class DualRuntimeRouter:
             session_key=run_id if passthrough else None,
         )
 
-        if not before_run_start():
+        try:
+            started = before_run_start()
+            message = _run_user_message(message_id, envelope) if started else None
+        except BaseException:
+            # The pass never started, so the host would never drop the session.
+            session_host.drop_session(session_key)
+            raise
+        if message is None:
             session_host.drop_session(session_key)
             return OrchestrationResponse(
                 conversation_id=conversation_id,
@@ -1258,25 +1288,6 @@ class DualRuntimeRouter:
                 error="Message was canceled before its Run started.",
                 status_code=409,
             )
-        message = UserMessage(
-            message_id=message_id,
-            content=[
-                *(
-                    [TextPart(text=_addressed_agents_note(envelope.addressed_agents))]
-                    if envelope.addressed_agents
-                    else []
-                ),
-                TextPart(
-                    text=(
-                        envelope.model_text
-                        if envelope.model_text is not None
-                        else envelope.message_text
-                    )
-                ),
-                *[TextPart(text=block) for block in envelope.attachment_texts],
-            ],
-            created_at=datetime.now(UTC),
-        )
         # A passthrough Run's session is dropped by the host when its last
         # pass ends; a suspended Run resumes through the run-addressed sink,
         # as after a restart.

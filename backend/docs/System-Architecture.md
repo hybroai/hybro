@@ -2805,9 +2805,11 @@ from the root.
    `room:{conversation_id}:epoch:{epoch}`; leases are filtered per Run.
    Right before the Run is created it asks the facade's `before_run_start`
    gate, which refuses when the message was canceled first; the router then
-   drops the prepared session and creates no Run. If the task raises before a
-   Run exists (for example `SessionConflict`, an unsupported envelope, catalog
-   preparation, or a store outage), the facade emits a terminal `failed`
+   drops the prepared session and creates no Run. A raise in that gate or
+   while building the prompt also drops the session, since no pass started.
+   If the task raises before a Run exists (for example `SessionConflict`, an
+   unsupported envelope, catalog preparation, or a store outage), the facade
+   emits a terminal `failed`
    `processing_status` for the message with the request's `client_request_id`
    and the safe detail "Message processing could not start."; once a Run
    exists, the Run's own lifecycle reports its end. If the process stops

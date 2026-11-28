@@ -1016,3 +1016,74 @@ async def test_hitl_continuation_with_fenced_heartbeat_succeeds_past_lease_ttl()
     assert persisted is not None
     assert persisted.state == "completed"
     assert persisted.state_version >= 5
+
+
+@pytest.mark.asyncio
+async def test_a_local_cancel_ends_a_dispatch_whose_signal_never_fires():
+    """A pass with an unreachable signal (the run-addressed sink's) still stops.
+
+    The cancel writes the call's canceled terminal, which clears the claim; the
+    next heartbeat finds the claim gone and the dispatch is cancelled.
+    """
+    from execution.orchestrator.a2a_runtime.cancellation import (
+        persist_local_cancellation,
+    )
+    from execution.orchestrator.session import EventCancellationSignal
+
+    ledger = InMemoryAgentCallLedgerStore()
+    epochs = InMemoryRoomEpochStore()
+    await epochs.activate("room-1", "creation-1", activated_at=NOW)
+    ingress = A2AObservationIngress(
+        inbox=InMemoryObservationInboxStore(),
+        conflicts=InMemoryObservationConflictStore(),
+        ledger=ledger,
+        authenticator=RejectExternalIngressAuthenticator(),
+    )
+    prep_reader = InMemoryPreparedInvocationSnapshotReader()
+    prep_reader.put(prepared())
+    policy = A2ARuntimePolicy(
+        claim_lease_seconds=5.0,
+        claim_renew_interval_seconds=0.04,
+    )
+    dispatching = asyncio.Event()
+    cancelled_event = asyncio.Event()
+
+    class WorkingAgent:
+        async def dispatch(self, command):
+            dispatching.set()
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                cancelled_event.set()
+                raise
+
+    runtime = A2AAgentToolRuntime(
+        ledger=ledger,
+        prepared_reader=prep_reader,
+        checkpoint_reader=SimpleCheckpoints(),
+        authorization=SimpleAuthorization(),
+        room_epochs=epochs,
+        resources=SimpleResources(),
+        dispatch=WorkingAgent(),
+        observations=ingress,
+        terminal_finalizer=TerminalInteractionFinalizer(InMemoryHITLApplicationPort()),
+        policy=policy,
+    )
+    inv = invocation()
+    accepted = await runtime.accept(inv)
+    signal = EventCancellationSignal()
+    execution = asyncio.create_task(runtime.execute(inv, accepted, signal=signal))
+    await asyncio.wait_for(dispatching.wait(), 5)
+
+    held = await ledger.load(inv.run_id, inv.invocation_id)
+    assert held is not None and held.state == "dispatching"
+    canceled = await persist_local_cancellation(ledger, held, reason="user:user-1")
+    assert canceled.state == "canceled"
+    assert canceled.claim_owner is None
+
+    result = await asyncio.wait_for(execution, 1)
+
+    assert isinstance(result, ToolSuspension)
+    assert cancelled_event.is_set()
+    assert not signal.cancelled
+    assert (await ledger.load(inv.run_id, inv.invocation_id)).state == "canceled"
