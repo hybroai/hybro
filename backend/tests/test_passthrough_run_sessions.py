@@ -709,3 +709,64 @@ async def test_a_passthrough_raise_before_its_prompt_drops_its_session(
 
     run_id = prepare.await_args.kwargs["run_id"]
     assert host.calls == [("create", run_id), ("drop", run_id)]
+
+
+# -- A Stop during an answer pass the observation sink delivered ---------------
+
+
+@pytest.mark.parametrize("late", ["result", "suspension"])
+async def test_a_stop_during_a_sink_answer_pass_ends_the_run_and_leaves_it_alone(
+    late,
+):
+    from execution.orchestrator.a2a_runtime.observations import (
+        RunAddressedToolObservationSink,
+    )
+    from execution.orchestrator.kernel import held_call_answer_observation
+    from tests._orchestrator_helpers import NeverCancelled
+    from tests.test_ended_run_late_writes import _Blocking, _cancel
+    from tests.test_orchestrator_passthrough import AGENT, answer, waiting
+    from tests.test_orchestrator_rule_ask import passthrough
+
+    kernel, store, runtime, _port, room, run_id = await passthrough()
+    runtime.answers[AGENT] = [answer("Done.") if late == "result" else waiting()]
+    held = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=room.lifecycle)
+    assert held.outcome == "awaiting_user"
+    call_id = held.run.tool_batches[0].entries[0].call_id
+    blocking = _Blocking(runtime)
+    # The owner's approval starts the next pass through the sink, as a
+    # passthrough answer does once the first pass has ended and its hosted
+    # session is gone.
+    sink = RunAddressedToolObservationSink(
+        run_store=store,
+        kernel_factory=lambda _run: kernel,
+        signal_factory=NeverCancelled,
+        lifecycle_factory=lambda _run: room.lifecycle,
+    )
+    task = asyncio.create_task(
+        sink.deliver(
+            run_id, held_call_answer_observation(run_id, call_id, "Approve", NOW)
+        )
+    )
+    await asyncio.wait_for(blocking.entered.wait(), 5)
+
+    # The Stop records the cancel and settles the Run through the kernel's
+    # terminalizer while the Agent call is still out. (The call's own close
+    # and the dispatch heartbeat are covered by the cancellation tests.)
+    settled = await _cancel(kernel, store, room, run_id)
+    assert settled.status == "canceled"
+    assert settled.cancellation_cause == "user_requested"
+    # The projection worker appends run_settled.
+    await room.settle(settled)
+    emitted = list(room.emitted)
+    public = await room.public_types()
+    turn = await room.snapshot_turn(settled)
+
+    blocking.release.set()
+    assert await asyncio.wait_for(task, 5) is None
+
+    # The late outcome reaches neither the Run's record nor its Room.
+    assert store.runs[run_id] == settled
+    assert room.emitted == emitted
+    assert await room.public_types() == public
+    assert await room.snapshot_turn(settled) == turn
+    assert turn["state"] == "canceled"

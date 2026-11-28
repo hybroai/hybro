@@ -2797,7 +2797,26 @@ from the root.
    it ends, settled, suspended or raised; an answer pass that starts while the
    first pass still emits its end keeps it registered until that pass ends (a
    suspended `passthrough` Run then resumes through the run-addressed
-   observation sink, as every Run does after a restart).
+   observation sink, as every Run does after a restart). A pass the sink
+   delivers, such as the pass after the owner answers a held call, differs
+   from a hosted pass in four ways:
+   - Its cancellation signal is new and nothing sets it;
+     `signal_run_cancellation` finds no session for it. A Stop still ends
+     the Run at once: `cancel_run` closes the call and the Stop route settles
+     the Run `canceled` with the Stop's cause. The Agent call ends only when
+     the dispatch heartbeat finds its claim gone, within one
+     `claim_renew_interval_seconds`, and cancels the stream. The pass's late
+     outcome is discarded (see the ended-Run rule under Cancellation).
+   - It takes no `session:` execution lease, so a crash during the pass is
+     recovered as a resume, not settled as `interrupted`.
+   - `RoomSessionHost.shutdown` does not settle it; the Run stays
+     non-terminal until recovery picks it up.
+   - `deliver` returns no result, so the resume port's `cancellation_pending`
+     check never refuses an answer for such a Run. The answer is still
+     refused for a Run that is canceling or ended when the port reads it
+     (before delivery), that is canceling when the kernel loads it or ends
+     before the answer's checkpoint (`KernelConflict`), or that turns
+     canceling before that checkpoint (`KernelCancellationPending`).
    `signal_run_cancellation`, `interrupt_run` and the run-level answer
    delivery look a hosted session up by Run id, then by Room, so an answer
    during a live pass is still refused as currently executing. Model-loop
