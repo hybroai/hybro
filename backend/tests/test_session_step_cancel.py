@@ -15,10 +15,12 @@ import pytest
 
 from common.dto import CancellationAck, ExecutionAck
 from common.errors import AppError, NotFoundError
+from session.models import RecordedStep
 from session.projection import CLIENT_CANCELED
 from tests.test_session_facade import (
     AGENT,
     CI,
+    NOW,
     OTHER,
     OWNER,
     REJECTED_FRAME,
@@ -614,3 +616,23 @@ async def test_a_failed_step_read_after_scheduling_cancels_the_send_and_fails_it
     # does not run on.
     assert h.engine.canceled == [("conv-1", "msg-1", OWNER.user_id)]
     assert h.engine.causes == ["user_requested"]
+
+
+@pytest.mark.asyncio
+async def test_a_send_whose_step_a_replay_recorded_reports_the_clients_cancel():
+    h = make_harness()
+    original = h.store.record_step
+
+    async def replay_recorded_then_canceled(step):
+        # A replay of the same request recorded the step first; the client
+        # canceled it before this send's own step write.
+        written = await original(step)
+        await h.store.mark_step_canceled(step.session_id, step.step_id, NOW)
+        return RecordedStep(session=written.session, step=written.step, created=False)
+
+    h.store.record_step = replay_recorded_then_canceled  # type: ignore[method-assign]
+
+    receipt = await h.send(client=CI, client_label=None)
+
+    assert h.engine.causes == ["user_requested"]
+    assert receipt.state == "failed"

@@ -251,7 +251,9 @@ class SessionFacade:
             )
         if not written.created:
             # Report the recorded step, not this send's view of the log.
-            return await self._earlier_receipt(record, written.step, request.agent_id)
+            return await self._earlier_receipt(
+                record, stopped or written.step, request.agent_id
+            )
 
         # The receipt returns at once; the client queries for the responses.
         outcome = await self._waiter.scan(
