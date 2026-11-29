@@ -4308,6 +4308,18 @@ supervisor's question stay with the owner.
   later cycle; the
   close route logs the same event when its own finish raises and still
   returns `closed`.
+- Limit: one backend process. Cancel and close of a Step still starting are
+  exact within one backend process (the image runs one uvicorn worker). With
+  several workers (gunicorn with Redis) they can miss a start pending in
+  another process: Execution holds a pending orchestration start only in the
+  process that scheduled it (`ExecutionFacade._orchestrating`, read by
+  `pending_orchestration_message_ids` and the cancel before the Run), so a
+  cancel or close handled by another process finds no Run and no start
+  (`NotFoundError`). A Step cancel can then read `canceled:client_canceled`
+  while that start goes on to create the Run, and a close, or the sweep
+  after the Step's grace, can clear its marker before the Run exists, leaving
+  the Run going in a closed session. Fixing this needs a durable cancel
+  record that every Run start in Execution checks.
 
 State resolution (`session/waiter.py`, `session/projection.py`) reads only the
 durable room event log (`app.state.room_event_store`), matching run events by
