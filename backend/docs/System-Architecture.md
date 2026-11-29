@@ -4308,8 +4308,8 @@ supervisor's question stay with the owner.
   write fails still schedules the Step and then reads the session the same
   way: if it is closed, the send cancels the Step with `room_closed` (a
   cancel that fails, or a read that fails, sets `close_pending_at` again so
-  the sweep finds the Run of a Step with no record) and raises the write's
-  own error. The close marks then reads the pending starts, the send
+  the sweep finds the Run of a Step with no record, and a read that fails
+  logs `session_close_step_cancel_failed`) and raises the write's own error. The close marks then reads the pending starts, the send
   schedules then reads the session, so one of them sees the other. Closed
   sessions keep their record.
 - The close sweep (`jobs.session_close_sweep.SessionCloseSweep`, leader-held,

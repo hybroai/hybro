@@ -682,7 +682,7 @@ async def test_a_failed_step_write_during_a_close_cancels_the_started_step_at_on
 
 
 @pytest.mark.asyncio
-async def test_a_failed_step_write_keeps_its_error_when_the_recheck_fails():
+async def test_a_failed_step_write_keeps_its_error_when_the_recheck_fails(caplog):
     h = make_harness(on_schedule=[STARTED])
     await h.send(client=CI, client_label=None)
 
@@ -702,7 +702,14 @@ async def test_a_failed_step_write_keeps_its_error_when_the_recheck_fails():
     h.store.record_step = fail  # type: ignore[method-assign]
     h.store.get = get  # type: ignore[method-assign]
 
-    with pytest.raises(RuntimeError, match="write failed"):
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(RuntimeError, match="write failed"),
+    ):
         await h.send(
             client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
         )
+
+    # The swallowed read failure is logged, without its message.
+    assert "session_close_step_cancel_failed" in caplog.text
+    assert "read failed" not in caplog.text

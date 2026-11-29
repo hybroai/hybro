@@ -1000,12 +1000,25 @@ class SessionFacade:
         assert ack.message_id is not None
         try:
             await self._refuse_if_closed(record, ack.message_id)
-        except AppError:
-            # session_closed: the step is canceled or the close is pending.
-            pass
-        except Exception:
+        except AppError as exc:
+            if exc.code == "session_closed":
+                # The step is canceled, or the close is pending again.
+                return
+            self._log_unrecorded_stop_failed(record, ack.message_id, exc)
+        except Exception as exc:
             # The read failed; _refuse_if_closed marked the close pending.
-            pass
+            self._log_unrecorded_stop_failed(record, ack.message_id, exc)
+
+    @staticmethod
+    def _log_unrecorded_stop_failed(
+        record: SessionRecord, message_id: str, exc: Exception
+    ) -> None:
+        logger.emit(
+            E.SESSION_CLOSE_STEP_CANCEL_FAILED,
+            exc=exc,
+            session_id=log_id(record.session_id),
+            user_message_id=log_id(message_id),
+        )
 
     async def _earlier_receipt(
         self, record: SessionRecord, earlier: SessionStepRecord, agent_id: str
