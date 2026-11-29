@@ -449,3 +449,64 @@ async def test_canceling_one_step_leaves_the_other_steps_running():
         ("cr-1", "failed"),
         ("cr-2", "working"),
     ]
+
+
+# -- A cancel that lands before the send schedules the step -----------------------
+
+
+def _not_found_until_scheduled(h: Harness) -> list[tuple[str, str]]:
+    """The engine finds a message only once its send scheduled it."""
+    calls: list[tuple[str, str]] = []
+
+    async def cancel(conversation_id, message_id, **kwargs: Any):
+        calls.append((message_id, kwargs["cause"]))
+        if message_id not in {ack.message_id for _req, ack in h.engine.scheduled}:
+            raise NotFoundError("Message processing", message_id)
+        return APPLIED
+
+    h.engine.cancel = cancel  # type: ignore[method-assign]
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_a_step_with_no_run_yet_marks_it_and_cancels_again():
+    h = make_harness()
+    await h.send(client=CI, client_label=None)
+    calls = _not_found_until_scheduled(h)
+    h.engine.scheduled.clear()
+
+    step = await _cancel(h)
+
+    # Marked first, then the engine is asked again, so a send that schedules
+    # in between is either found by the second cancel or sees the mark.
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+    assert (await _stored(h)).client_canceled_at is not None
+    assert calls == [("msg-1", "user_requested"), ("msg-1", "user_requested")]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_between_the_step_write_and_its_scheduling_stops_the_step():
+    h = make_harness(on_schedule=[STARTED])
+    calls = _not_found_until_scheduled(h)
+    original = h.store.record_step
+
+    async def record_then_cancel(step):
+        written = await original(step)
+        # The client cancels the recorded step before the send schedules it.
+        await _cancel(h)
+        return written
+
+    h.store.record_step = record_then_cancel  # type: ignore[method-assign]
+
+    receipt = await h.send(client=CI, client_label=None)
+
+    # The send sees the client's mark after scheduling and cancels its Run.
+    assert calls[-1] == ("msg-1", "user_requested")
+    assert [request.client_request_id for request, _ack in h.engine.scheduled] == [
+        "cr-1"
+    ]
+    assert receipt.state == "failed"
+    assert ((await _step(h)).state, (await _step(h)).reason) == (
+        "failed",
+        CLIENT_CANCELED,
+    )

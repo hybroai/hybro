@@ -4139,8 +4139,13 @@ Step as it reads, so the cancel is idempotent. When the engine's
 Run exists and one whose agent-call cancel is still pending, the Step's
 `client_canceled_at` is set once (`SessionStore.mark_step_canceled`, a write
 conditional on the field being unset). An ack not applied leaves the Step
-unmarked; a `NotFoundError` (nothing left to cancel) returns the Step as it
-reads; any other failure, and a failed mark after an applied cancel, is 500
+unmarked. A `NotFoundError` for a Step the log has seen (nothing left to
+cancel) returns the Step as it reads. For a Step the log has not seen (no Run
+and no start yet: its send may not have scheduled it) the Step is marked
+first and the engine asked once more; a send reads its Step after scheduling
+it and, when it is marked, cancels its message with `user_requested` and
+returns the Step's state. The cancel marks then asks, the send schedules
+then reads, so one of them sees the other. Any other failure, and a failed mark after an applied cancel, is 500
 `execution_error` with fixed text and logs `session_step_cancel_failed`
 (`session_id`, `step_id` through `log_id`). A `step_id` may hold `/`: both
 routes take it as a path parameter. A failed mark, or a crash between the

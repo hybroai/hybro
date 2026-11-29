@@ -213,6 +213,12 @@ class SessionFacade:
                 self._engine.schedule_orchestration(execution_request, ack)
                 await self._accept_agent(record, request.agent_id)
                 await self._refuse_if_closed(record, ack.message_id)
+                recorded = (
+                    await self._stop_if_canceled(
+                        record, client_request_id, ack.message_id
+                    )
+                    or recorded
+                )
             return await self._earlier_receipt(record, recorded, request.agent_id)
         # A replay of a request this session never recorded (its first session
         # write failed) may already have run; its own first send read a log
@@ -235,10 +241,14 @@ class SessionFacade:
         record = written.session or record
         # Only the engine call that created the message may start its run, and
         # it can still lose the step to a faster replay of the same request.
+        stopped: SessionStepRecord | None = None
         if ack.should_start_orchestration:
             self._engine.schedule_orchestration(execution_request, ack)
             await self._accept_agent(record, request.agent_id)
             await self._refuse_if_closed(record, ack.message_id)
+            stopped = await self._stop_if_canceled(
+                record, client_request_id, ack.message_id
+            )
         if not written.created:
             # Report the recorded step, not this send's view of the log.
             return await self._earlier_receipt(record, written.step, request.agent_id)
@@ -247,8 +257,8 @@ class SessionFacade:
         outcome = await self._waiter.scan(
             conversation_id, client_request_id, after=after
         )
-        state, _reason = self._resolve(
-            outcome, sent_at=written.step.sent_at, message_id=ack.message_id
+        state, _reason = self._step_state(
+            stopped or written.step, outcome, closed=False
         )
         return self._receipt(
             record,
@@ -328,17 +338,41 @@ class SessionFacade:
             or outcome.question_canceled
         ):
             return status
+        try:
+            ack = await self._cancel_step_run(record, step, owner)
+        except NotFoundError:
+            if outcome.seen:
+                # Nothing runs for the step any more.
+                return status
+            # No Run and no start yet: its send may not have scheduled it.
+            # Mark first, then ask again: a send that schedules in between
+            # is found by the second cancel, or reads the mark after
+            # scheduling and cancels its own step (``_stop_if_canceled``).
+            step = await self._mark_canceled(record, step)
+            try:
+                await self._cancel_step_run(record, step, owner)
+            except NotFoundError:
+                pass
+        else:
+            if _cancel_applied(ack):
+                step = await self._mark_canceled(record, step)
+        status, _outcome = await self._step_status(record, step, client)
+        return status
+
+    async def _cancel_step_run(
+        self, record: SessionRecord, step: SessionStepRecord, owner: SessionOwner
+    ) -> bool | CancellationAck:
+        """The engine's cancel of a step for its client; NotFoundError passes."""
         assert record.conversation_id is not None
         try:
-            ack = await self._engine.cancel(
+            return await self._engine.cancel(
                 record.conversation_id,
                 step.user_message_id,
                 requested_by_user_id=owner.user_id,
                 cause="user_requested",
             )
         except NotFoundError:
-            # Nothing runs for the step any more.
-            return status
+            raise
         except Exception as exc:
             logger.emit(
                 E.SESSION_STEP_CANCEL_FAILED,
@@ -347,28 +381,60 @@ class SessionFacade:
                 step_id=log_id(step.step_id),
             )
             raise _error("execution_error", "The step could not be canceled") from exc
-        if _cancel_applied(ack):
-            try:
-                step = (
-                    await self._store.mark_step_canceled(
-                        record.session_id, step.step_id, self._now()
-                    )
-                    or step
+
+    async def _mark_canceled(
+        self, record: SessionRecord, step: SessionStepRecord
+    ) -> SessionStepRecord:
+        try:
+            return (
+                await self._store.mark_step_canceled(
+                    record.session_id, step.step_id, self._now()
                 )
-            except Exception as exc:
-                # The cancel stands; only its label is lost: the step reads
-                # its Run's cause instead of its client's.
-                logger.emit(
-                    E.SESSION_STEP_CANCEL_FAILED,
-                    exc=exc,
-                    session_id=log_id(record.session_id),
-                    step_id=log_id(step.step_id),
-                )
-                raise _error(
-                    "execution_error", "The step was canceled but not marked"
-                ) from exc
-        status, _outcome = await self._step_status(record, step, client)
-        return status
+                or step
+            )
+        except Exception as exc:
+            # The cancel stands; only its label is lost: the step reads its
+            # Run's cause instead of its client's.
+            logger.emit(
+                E.SESSION_STEP_CANCEL_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+                step_id=log_id(step.step_id),
+            )
+            raise _error(
+                "execution_error", "The step was canceled but not marked"
+            ) from exc
+
+    async def _stop_if_canceled(
+        self, record: SessionRecord, step_id: str, message_id: str
+    ) -> SessionStepRecord | None:
+        """Cancel the step this send started if its client canceled it before.
+
+        The client's cancel marks the step, then asks the engine; this send
+        schedules the step, then reads it. One of the two sees the other.
+        Returns the stored step when it is marked.
+        """
+        stored = await self._store.step(record.session_id, step_id)
+        if stored is None or stored.client_canceled_at is None:
+            return None
+        assert record.conversation_id is not None
+        try:
+            await self._engine.cancel(
+                record.conversation_id,
+                message_id,
+                requested_by_user_id=record.owner_user_id,
+                cause="user_requested",
+            )
+        except NotFoundError:
+            pass
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_STEP_CANCEL_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+                step_id=log_id(step_id),
+            )
+        return stored
 
     async def answer(
         self,
