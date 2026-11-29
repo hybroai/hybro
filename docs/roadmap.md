@@ -577,8 +577,8 @@ An existing client can notice three changes:
 
 - A send to a Session that is running a step is accepted. Before this
   phase it got a `busy` receipt.
-- Close stops every step of the Session. Today it returns once it has
-  canceled a waiting Question.
+- Close stops every step of the Session. Before this phase it returned
+  once it had canceled a waiting Question.
 - `/agents/discovery` leaves out excluded agents.
 
 On the new path, chat loses two things until a later change: the detail of

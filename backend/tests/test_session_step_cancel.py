@@ -636,3 +636,95 @@ async def test_a_send_whose_step_a_replay_recorded_reports_the_clients_cancel():
 
     assert h.engine.causes == ["user_requested"]
     assert receipt.state == "failed"
+
+
+# -- A Run that settled on its own after the client's mark ------------------------
+
+
+async def _marked_then_settled(h: Harness, settlement: tuple[str, dict[str, Any]]):
+    """Step cr-1 marked by its client, whose Run then settled as ``settlement``.
+
+    The mark can land while the Run settles on its own: the cancel's mark comes
+    before its second engine call, or before the send reads the step.
+    """
+    await _working(h)
+    await h.store.mark_step_canceled("sess-1", "cr-1", NOW)
+    h.engine.on_schedule = [settlement]
+    h.engine.schedule_orchestration(h.engine.executed[0], None)
+    await h.engine.flush()
+
+
+@pytest.mark.asyncio
+async def test_a_marked_step_whose_run_completed_reads_completed():
+    h = make_harness()
+    h.messages.add(final_message("f1", "conv-1", "Here is a plan"))
+    await _marked_then_settled(h, settled("completed", final_message_id="f1"))
+
+    step = await _step(h)
+    status = await h.check(client=CI)
+
+    assert (step.state, step.reason, step.reply) == (
+        "completed",
+        None,
+        "Here is a plan",
+    )
+    assert (status.state, status.reason) == ("completed", None)
+    [owner_step] = (await h.facade.steps_for_owner("sess-1", owner=OWNER)).steps
+    assert owner_step.state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_marked_step_whose_run_a_check_rule_denied_reads_denied():
+    h = make_harness()
+    await _marked_then_settled(
+        h, settled("canceled", cancellation_code="policy", rule_id="r1")
+    )
+
+    assert (await _step(h)).state == "denied"
+
+
+@pytest.mark.asyncio
+async def test_a_marked_step_whose_run_failed_reads_its_failure():
+    h = make_harness()
+    await _marked_then_settled(
+        h, settled("failed", failure_code="agent_error", error_summary="Boom")
+    )
+
+    step = await _step(h)
+
+    assert (step.state, step.reason) == ("failed", "Boom")
+
+
+@pytest.mark.asyncio
+async def test_a_marked_step_whose_run_the_close_canceled_keeps_the_clients_reason():
+    h = make_harness()
+    await _marked_then_settled(h, settled("canceled", cancellation_code="room_closed"))
+
+    step = await _step(h)
+
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cancel_of_a_step_its_client_marked_fails_the_send(caplog):
+    h = make_harness(on_schedule=[STARTED])
+    original = h.store.record_step
+
+    async def record_then_mark(step):
+        written = await original(step)
+        # The client canceled the recorded step before the send scheduled it.
+        await h.store.mark_step_canceled(step.session_id, step.step_id, NOW)
+        return written
+
+    async def broken(*args: Any, **kwargs: Any):
+        raise RuntimeError("down")
+
+    h.store.record_step = record_then_mark  # type: ignore[method-assign]
+    h.engine.cancel = broken  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.WARNING), pytest.raises(AppError) as exc_info:
+        await h.send(client=CI, client_label=None)
+
+    # The client was told the step is canceled; a Run that goes on is an error.
+    assert exc_info.value.code == "execution_error"
+    assert "session_step_cancel_failed" in caplog.text

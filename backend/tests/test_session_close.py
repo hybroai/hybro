@@ -21,6 +21,7 @@ from session.facade import CLOSE_FINISH_AFTER_SECONDS
 from tests.test_session_facade import (
     CI,
     NOW,
+    OTHER_AGENT,
     OWNER,
     STARTED,
     WAITING,
@@ -713,3 +714,95 @@ async def test_a_failed_step_write_keeps_its_error_when_the_recheck_fails(caplog
     # The swallowed read failure is logged, without its message.
     assert "session_close_step_cancel_failed" in caplog.text
     assert "read failed" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_send_refused_for_a_close_adds_no_agent_to_the_room():
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+    original = h.store.record_step
+
+    async def close_then_record(step):
+        await h.facade.close("sess-1", owner=OWNER, client=CI)
+        return await original(step)
+
+    h.store.record_step = close_then_record  # type: ignore[method-assign]
+    adds_before = list(h.rooms.agent_adds)
+
+    with pytest.raises(AppError) as exc_info:
+        await h.send(
+            client=CI,
+            session_id="sess-1",
+            client_label=None,
+            client_request_id="cr-2",
+            agent_id=OTHER_AGENT,
+        )
+
+    assert exc_info.value.code == "session_closed"
+    assert h.rooms.agent_adds == adds_before
+
+
+@pytest.mark.asyncio
+async def test_a_send_that_fails_after_scheduling_in_an_open_session_adds_its_agent():
+    # The read after scheduling fails while the session is open: the send
+    # fails, but its Run goes on, so its agent is still a member.
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+    original_schedule = h.engine.schedule_orchestration
+    original_get = h.store.get
+    scheduled = False
+
+    def schedule(request, ack):
+        nonlocal scheduled
+        scheduled = True
+        original_schedule(request, ack)
+
+    async def get(session_id):
+        if scheduled:
+            raise RuntimeError("down")
+        return await original_get(session_id)
+
+    h.engine.schedule_orchestration = schedule  # type: ignore[method-assign]
+    h.store.get = get  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        await h.send(
+            client=CI,
+            session_id="sess-1",
+            client_label=None,
+            client_request_id="cr-2",
+            agent_id=OTHER_AGENT,
+        )
+
+    assert ("conv-1", OTHER_AGENT) in h.rooms.agent_adds
+
+
+@pytest.mark.asyncio
+async def test_a_send_whose_cancel_of_its_marked_step_fails_still_adds_its_agent():
+    # The Run may go on after the failed cancel, so its agent is a member.
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+    original = h.store.record_step
+
+    async def record_then_mark(step):
+        written = await original(step)
+        await h.store.mark_step_canceled(step.session_id, step.step_id, NOW)
+        return written
+
+    async def broken(*args: Any, **kwargs: Any):
+        raise RuntimeError("down")
+
+    h.store.record_step = record_then_mark  # type: ignore[method-assign]
+    h.engine.cancel = broken  # type: ignore[method-assign]
+
+    with pytest.raises(AppError) as exc_info:
+        await h.send(
+            client=CI,
+            session_id="sess-1",
+            client_label=None,
+            client_request_id="cr-2",
+            agent_id=OTHER_AGENT,
+        )
+
+    assert exc_info.value.code == "execution_error"
+    assert ("conv-1", OTHER_AGENT) in h.rooms.agent_adds

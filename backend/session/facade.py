@@ -211,11 +211,9 @@ class SessionFacade:
             # engine stored the message only now.
             if ack.should_start_orchestration:
                 self._engine.schedule_orchestration(execution_request, ack)
-                await self._accept_agent(record, request.agent_id)
-                await self._refuse_if_closed(record, ack.message_id)
                 recorded = (
-                    await self._stop_if_canceled(
-                        record, client_request_id, ack.message_id
+                    await self._stop_then_accept(
+                        record, request.agent_id, client_request_id, ack.message_id
                     )
                     or recorded
                 )
@@ -244,10 +242,8 @@ class SessionFacade:
         stopped: SessionStepRecord | None = None
         if ack.should_start_orchestration:
             self._engine.schedule_orchestration(execution_request, ack)
-            await self._accept_agent(record, request.agent_id)
-            await self._refuse_if_closed(record, ack.message_id)
-            stopped = await self._stop_if_canceled(
-                record, client_request_id, ack.message_id
+            stopped = await self._stop_then_accept(
+                record, request.agent_id, client_request_id, ack.message_id
             )
         if not written.created:
             # Report the recorded step, not this send's view of the log.
@@ -412,6 +408,30 @@ class SessionFacade:
             )
             raise _error("execution_error", failure) from exc
 
+    async def _stop_then_accept(
+        self,
+        record: SessionRecord,
+        agent_id: str,
+        step_id: str,
+        message_id: str,
+    ) -> SessionStepRecord | None:
+        """After scheduling: stop the step if the session closed or its client
+        canceled it, then add its agent to the room.
+
+        A closed session gets no new member. Any other failure fails the send
+        while its Run may go on, so the agent is still added.
+        """
+        closed = False
+        try:
+            await self._refuse_if_closed(record, message_id)
+            return await self._stop_if_canceled(record, step_id, message_id)
+        except AppError as exc:
+            closed = exc.code == "session_closed"
+            raise
+        finally:
+            if not closed:
+                await self._accept_agent(record, agent_id)
+
     async def _stop_if_canceled(
         self, record: SessionRecord, step_id: str, message_id: str
     ) -> SessionStepRecord | None:
@@ -425,18 +445,28 @@ class SessionFacade:
             stored = await self._store.step(record.session_id, step_id)
         except Exception:
             # Unknown whether the client canceled it: the send fails, so its
-            # step does not run on either.
-            await self._cancel_own_step(record, step_id, message_id)
+            # step does not run on either. The read's own error is raised.
+            await self._cancel_own_step(record, step_id, message_id, strict=False)
             raise
         if stored is None or stored.client_canceled_at is None:
             return None
-        await self._cancel_own_step(record, step_id, message_id)
+        # The client was told the step is canceled: a Run left going is an
+        # error, not a receipt.
+        await self._cancel_own_step(record, step_id, message_id, strict=True)
         return stored
 
     async def _cancel_own_step(
-        self, record: SessionRecord, step_id: str, message_id: str
+        self,
+        record: SessionRecord,
+        step_id: str,
+        message_id: str,
+        *,
+        strict: bool,
     ) -> None:
-        """Cancel the step this send started for its client; best effort."""
+        """Cancel the step this send started for its client.
+
+        A failure is logged; with ``strict`` it also fails the send.
+        """
         assert record.conversation_id is not None
         try:
             await self._engine.cancel(
@@ -454,6 +484,10 @@ class SessionFacade:
                 session_id=log_id(record.session_id),
                 step_id=log_id(step_id),
             )
+            if strict:
+                raise _error(
+                    "execution_error", "The step could not be canceled"
+                ) from exc
 
     async def answer(
         self,
@@ -1094,9 +1128,11 @@ class SessionFacade:
 
         The client's cancel is read before the log because canceling the step
         also cancels its question, which the log reads as a rejection, and a
-        cancel before the Run leaves nothing in the log.
+        cancel before the Run leaves nothing in the log. A Run that settled
+        another way (it completed, failed, or a check rule or the owner
+        refused it) before the cancel reached it keeps its own outcome.
         """
-        if step.client_canceled_at is not None:
+        if step.client_canceled_at is not None and _client_cancel_holds(outcome):
             return "failed", CLIENT_CANCELED
         return self._resolve(
             outcome,
@@ -1455,6 +1491,20 @@ def _with_latest(
         len(steps),
     )
     return [*steps[:newer], latest, *steps[newer:]]
+
+
+def _client_cancel_holds(outcome: CorrelatedOutcome | None) -> bool:
+    """Whether a step its client marked reads the client's cancel.
+
+    It does while its Run has not settled, or once it settled canceled by a
+    stop (the client's own, or a later close).
+    """
+    settlement = outcome.settlement if outcome is not None else None
+    if settlement is None:
+        return True
+    return settlement.get("status") == "canceled" and settlement.get(
+        "cancellation_code"
+    ) in ("user_requested", "room_closed")
 
 
 def _cancel_applied(ack: bool | CancellationAck) -> bool:

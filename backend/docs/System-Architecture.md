@@ -4348,7 +4348,11 @@ owner wrote), or `failed` (the public `error_summary`) once `run_settled` arrive
 or settlement; otherwise `working`. A Step with `client_canceled_at` reads
 `failed`, `canceled:client_canceled` before anything else, also in a closed
 session and before its Run exists (a cancel before the Run leaves nothing in
-the log); then the close; then the log. A request with no correlated run event
+the log), unless its Run settled another way first: a Run that completed,
+failed, or was refused by a check rule or the owner keeps its own outcome; one
+canceled with `user_requested` or `room_closed` reads the client's cancel. Then
+the close; then the log. A send that finds its Step marked after scheduling it
+and cannot cancel its Run fails with `execution_error`. A request with no correlated run event
 `session_run_start_grace_seconds` after its send reports `failed` with
 `run_not_started`, unless `ExecutionEngine.is_orchestration_pending` says this
 process still runs the message's orchestration task, which creates the run; a
