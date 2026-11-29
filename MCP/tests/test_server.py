@@ -77,6 +77,7 @@ def session_reply(status="created", state="working", **extra):
     return {
         "session_id": "sess-1",
         "client_request_id": "turn-1",
+        "step_id": "turn-1",
         "agent_id": "story",
         "status": status,
         "state": state,
@@ -194,20 +195,37 @@ async def test_receipts_point_the_client_to_check_session(
     assert "do not resend" in summary["next_action"]
 
 
-async def test_busy_send_says_the_message_was_not_recorded():
-    reply = session_reply("busy", "waiting_on_owner")
-
+async def test_a_receipt_names_its_step():
     result = await call_with_transport(
-        lambda _: httpx.Response(200, json=reply),
+        lambda _: httpx.Response(200, json=session_reply("accepted", "working")),
         "send_message",
         {"agent_id": "story", "text": "Go", "session_id": "sess-1"},
     )
 
     assert not result.is_error
-    summary = result.structured_content
-    assert summary["status"] == "busy"
-    assert "not recorded" in summary["next_action"]
-    assert "check_session" in summary["next_action"]
+    assert result.structured_content["step_id"] == "turn-1"
+
+
+async def test_send_message_has_no_busy_status():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    send = tools["send_message"]
+    schema = json.dumps(send.output_schema)
+
+    assert "busy" not in schema
+    assert "busy" not in (send.description or "")
+    assert "step_id" in send.output_schema["properties"]
+    assert not hasattr(server, "BUSY_NEXT_ACTION")
+
+
+async def test_instructions_say_steps_of_one_session_run_at_once():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        instructions = create_server(http).instructions
+
+    assert "busy" not in instructions
+    assert "run at once" in instructions
+    assert "step_id" in instructions
 
 
 async def test_include_raw_returns_the_backend_response():

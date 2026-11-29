@@ -231,12 +231,16 @@ async def test_session_send_retry_returns_the_same_outcome(
     assert retry["status"] == "created"
     assert retry["state"] in {"waiting_on_owner", "working"} | TERMINAL
 
-    busy = await _send(
+    # Steps of one session run at once: a second step is accepted.
+    second = await _send(
         client,
         travel_planner_agent_id,
         session_id=first["session_id"],
         text="A second question",
     )
-    if retry["state"] in {"waiting_on_owner", "working"}:
-        assert busy["status"] == "busy"
+    assert second["status"] == "accepted"
+    assert second["step_id"] == second["client_request_id"]
+    check = await client.get(f"/sessions/{first['session_id']}")
+    assert check.status_code == 200, check.text
+    assert len(check.json()["history"]) == 2
     await client.post(f"/sessions/{first['session_id']}/close")

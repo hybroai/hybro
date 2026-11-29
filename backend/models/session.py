@@ -95,7 +95,7 @@ def _utc(value: datetime | None) -> datetime | None:
     return ensure_utc(value) if value is not None else None
 
 
-SessionReceiptStatus = Literal["created", "accepted", "busy"]
+SessionReceiptStatus = Literal["created", "accepted"]
 
 RECEIPT_TIP = (
     "Use session_id to query this session (MCP check_session, or "
@@ -106,13 +106,16 @@ RECEIPT_TIP = (
 class SessionMessageResponse(BaseModel):
     """The receipt for one client message, returned as soon as Hybro has it.
 
-    ``created`` opened the session, ``accepted`` recorded a message in an
-    existing session, and ``busy`` means the message was not recorded because
-    an earlier one is still active. Agents' responses come from the query.
+    ``created`` opened the session and ``accepted`` recorded a message in an
+    existing session. Each message is a Step, named by ``step_id``; the steps
+    of one session run at once. Agents' responses come from the query.
     """
 
     session_id: str
     client_request_id: str
+    step_id: str = Field(
+        description="The Step this message recorded: its client_request_id."
+    )
     agent_id: str
     status: SessionReceiptStatus
     state: SessionState

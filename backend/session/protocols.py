@@ -58,6 +58,7 @@ class RoomManagement(Protocol):
     async def update_membership(
         self, conversation_id: str, request: MembershipUpdateRequest
     ) -> RoomInfo: ...
+    async def add_agent(self, conversation_id: str, agent_id: str) -> RoomInfo: ...
 
 
 @runtime_checkable

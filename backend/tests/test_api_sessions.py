@@ -91,6 +91,7 @@ class AccessStub:
         return SessionMessageResponse(
             session_id="sess-1",
             client_request_id=request.client_request_id,
+            step_id=request.client_request_id,
             agent_id=request.agent_id,
             status="created",
             state="working",
@@ -223,6 +224,7 @@ async def test_send_returns_a_receipt():
     assert response.json() == {
         "session_id": "sess-1",
         "client_request_id": "cr-1",
+        "step_id": "cr-1",
         "agent_id": "agent-1",
         "status": "created",
         "state": "working",

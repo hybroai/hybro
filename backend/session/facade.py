@@ -27,7 +27,6 @@ from common.dto import (
     ExecutionAck,
     ExecutionRequest,
     MembershipSeed,
-    MembershipUpdateRequest,
     RoomMessageInfo,
     RunInfo,
 )
@@ -72,11 +71,7 @@ from session.models import (
     SessionStepRecord,
     new_session_id,
 )
-from session.projection import (
-    busy_state,
-    final_message_id,
-    resolve_state,
-)
+from session.projection import final_message_id, resolve_state
 from session.protocols import (
     AnswerGrants,
     ClientDirectory,
@@ -106,10 +101,6 @@ FINGERPRINT_CONFLICT_ERROR = (
 _RECEIPT_MESSAGES: dict[str, str] = {
     "created": "Created.",
     "accepted": "Received.",
-    "busy": (
-        "Not recorded: an earlier message in this session is still active. "
-        "Send it again once that request finishes."
-    ),
 }
 _ROOM_NAME_WORDS = 8
 _ROOM_NAME_MAX = 80
@@ -180,14 +171,9 @@ class SessionFacade:
         conversation_id = record.conversation_id
         assert conversation_id is not None
 
-        # A retry of a recorded step replays it; it is not a new send.
-        record, recorded, busy_runs = await self._recorded_step(
-            record, client_request_id
-        )
-        if busy_runs:
-            return await self._busy(
-                record, busy_runs, client_request_id, request.agent_id
-            )
+        # A retry of a recorded step replays it; it is not a new send. Steps
+        # of one session run at once, so nothing waits for another step.
+        record, recorded = await self._recorded_step(record, client_request_id)
 
         seq_before = await self._waiter.latest_seq(conversation_id)
         execution_request = ExecutionRequest(
@@ -207,7 +193,7 @@ class SessionFacade:
         )
         ack = await self._engine.execute(execution_request)
         if not ack.success:
-            return await self._refused(record, ack, client_request_id, request.agent_id)
+            raise self._refused(ack)
         if not ack.message_id:
             raise _error("execution_error", "The message was not recorded")
 
@@ -634,10 +620,8 @@ class SessionFacade:
         try:
             members = await self._registry.get_room_agents(conversation_id)
             if agent_id not in members:
-                await self._rooms.update_membership(
-                    conversation_id,
-                    MembershipUpdateRequest(add_agent_ids=[agent_id]),
-                )
+                # One atomic add: steps to two new agents at once keep both.
+                await self._rooms.add_agent(conversation_id, agent_id)
         except Exception as exc:
             # The run is already scheduled; membership is presentation only.
             logger.emit(
@@ -649,28 +633,20 @@ class SessionFacade:
 
     async def _recorded_step(
         self, record: SessionRecord, client_request_id: str
-    ) -> tuple[SessionRecord, SessionStepRecord | None, list[RunInfo]]:
-        """The recorded step of this request, or the runs that make it busy.
+    ) -> tuple[SessionRecord, SessionStepRecord | None]:
+        """The recorded step of this request, if any, and the session as of it.
 
-        Returns the session as of the step read, the step if recorded, and
-        the active runs when there is no step and the session is busy.
+        A concurrent send of the same request that records it after this read
+        is found by this send's own step write, which reports that step.
         """
-        assert record.conversation_id is not None
         recorded = await self._store.step(record.session_id, client_request_id)
         if recorded is None:
-            runs = await self._engine.get_runs_for_room(record.conversation_id)
-            if not runs:
-                return record, None, []
-            # A concurrent send of this request may have recorded it and
-            # started its run since this send read the session.
-            recorded = await self._store.step(record.session_id, client_request_id)
-            if recorded is None:
-                return record, None, runs
+            return record, None
         # The send that recorded the step may have moved the session since
         # this send read it, or failed before it did: writing the stored step
         # again moves the session to the step's time and reports it.
         written = await self._store.record_step(recorded)
-        return written.session or record, written.step, []
+        return written.session or record, written.step
 
     async def _record_step_or_start(
         self,
@@ -711,40 +687,17 @@ class SessionFacade:
             state=state,
         )
 
-    async def _busy(
-        self,
-        record: SessionRecord,
-        runs: list[RunInfo],
-        client_request_id: str,
-        agent_id: str,
-    ) -> SessionMessageResponse:
-        return self._receipt(
-            record,
-            client_request_id,
-            agent_id,
-            status="busy",
-            state=busy_state([_state_value(run) for run in runs]),
-        )
-
-    async def _refused(
-        self,
-        record: SessionRecord,
-        ack: ExecutionAck,
-        client_request_id: str,
-        agent_id: str,
-    ) -> SessionMessageResponse:
+    @staticmethod
+    def _refused(ack: ExecutionAck) -> AppError:
+        """The error for an engine refusal; another 409 is ``request_rejected``."""
         message = ack.error or "The message was not accepted"
-        if ack.status_code == 409:
-            if message == FINGERPRINT_CONFLICT_ERROR:
-                raise _error("request_conflict", message)
-            # The engine saw an active run after the busy check: a race.
-            runs = await self._engine.get_runs_for_room(record.conversation_id or "")
-            return await self._busy(record, runs, client_request_id, agent_id)
+        if ack.status_code == 409 and message == FINGERPRINT_CONFLICT_ERROR:
+            return _error("request_conflict", message)
         if ack.status_code == 404:
-            raise _error("not_found", message)
+            return _error("not_found", message)
         if 400 <= ack.status_code < 500:
-            raise _error("request_rejected", message)
-        raise _error("execution_error", message)
+            return _error("request_rejected", message)
+        return _error("execution_error", message)
 
     def _resolve(
         self,
@@ -788,6 +741,7 @@ class SessionFacade:
         return SessionMessageResponse(
             session_id=record.session_id,
             client_request_id=client_request_id,
+            step_id=client_request_id,
             agent_id=agent_id,
             status=status,
             state=state,
@@ -941,13 +895,12 @@ class SessionFacade:
             outcome = outcomes.get(request.step_id)
             user = messages.get(request.user_message_id)
             reply = messages.get(final_message_id(outcome) or "")
-            # Only the latest request can be closed.
-            latest = request is steps[-1]
+            # Each step the close ended reads closed, as in the steps view.
             state, reason = self._resolve(
                 outcome or CorrelatedOutcome(),
                 sent_at=request.sent_at,
                 message_id=request.user_message_id,
-                closed=closed and latest,
+                closed=closed and _ended_by_close(outcome),
             )
             agent_id = _target_agent(user)
             entries.append(

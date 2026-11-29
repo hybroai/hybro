@@ -144,10 +144,6 @@ ANSWERED_NEXT_ACTION = (
     "Hybro applied the answer as the owner's. Call check_session with this "
     "session_id for the agent's progress; do not answer again."
 )
-BUSY_NEXT_ACTION = (
-    "The message was not recorded: an earlier message in this session is still "
-    "active. Call check_session and send it again once that request finishes."
-)
 HTTP_NEXT_ACTIONS = {
     401: (
         "Hybro refused the client token. Ask the user to put a current client "
@@ -352,7 +348,8 @@ class SendResult(BaseModel):
     session_id: str
     agent_id: str
     client_request_id: str
-    status: Literal["created", "accepted", "busy"]
+    step_id: str
+    status: Literal["created", "accepted"]
     state: SessionState
     message: str
     created_at: str
@@ -610,10 +607,12 @@ def create_server(
             "2) Choose by skills and input modes; call get_agent only when unsure, "
             "and ask the user when top matches are close. "
             "3) Call send_message with plain text. It returns a receipt at once: "
-            "status created (a new session) or accepted, the session_id, and its "
-            "created_at and updated_at; status busy means the message was not "
-            "recorded because an earlier one is still active. Pass session_id back "
-            "to continue, with the same or another agent. "
+            "status created (a new session) or accepted, the session_id, the "
+            "step_id of this message, and its created_at and updated_at. Pass "
+            "session_id back to continue, with the same or another agent. The "
+            "steps of one session run at once: when one step needs another's "
+            "result, wait until check_session shows the first step ended before "
+            "you send the next. "
             "4) Call check_session for the agents' responses: history lists each "
             "of your messages with its state and the agent's reply. working or "
             "waiting_on_owner (the agent needs the Hybro owner's decision) is not "
@@ -946,9 +945,10 @@ def create_server(
         """Send a message to an agent in a session and get a receipt.
 
         Returns at once with status created (the first call opens a session) or
-        accepted, plus session_id, created_at and updated_at. status busy means
-        the message was not recorded because an earlier one is still active.
-        Agents' responses come from check_session. Never resend automatically.
+        accepted, plus session_id, step_id, created_at and updated_at. Steps of
+        one session run at once; a step that needs an earlier step's result
+        waits until check_session shows that step ended. Agents' responses come
+        from check_session. Never resend automatically.
         Sending may incur cost or external side effects.
         """
         request_id = uuid4().hex if client_request_id is None else client_request_id
@@ -976,18 +976,17 @@ def create_server(
             "session_id": str(body.get("session_id")),
             "agent_id": agent_id,
             "client_request_id": str(body.get("client_request_id", request_id)),
+            "step_id": str(body.get("step_id", request_id)),
             "status": status,
             "state": state,
             "message": str(body.get("message", "")),
             "created_at": str(body.get("created_at", "")),
             "updated_at": str(body.get("updated_at", "")),
-            "next_action": (
-                BUSY_NEXT_ACTION if status == "busy" else RECEIPT_NEXT_ACTION
-            ),
+            "next_action": RECEIPT_NEXT_ACTION,
         }
         if include_raw:
             result["raw"] = body
-        return tool_result(result, is_error=status != "busy" and state == "failed")
+        return tool_result(result, is_error=state == "failed")
 
     @server.tool(
         annotations=ToolAnnotations(

@@ -11,7 +11,6 @@ from models.session import SessionState
 from session.waiter import CorrelatedOutcome
 
 RUN_NOT_STARTED = "run_not_started"
-BUSY = "busy"
 
 
 def resolve_state(
@@ -60,17 +59,8 @@ def final_message_id(outcome: CorrelatedOutcome | None) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def busy_state(states: list[str]) -> SessionState:
-    """The state of an earlier, still-active run that refused a send."""
-    if any(state == "awaiting_input" for state in states):
-        return "waiting_on_owner"
-    return "working"
-
-
 __all__ = [
-    "BUSY",
     "RUN_NOT_STARTED",
-    "busy_state",
     "denied_reason",
     "final_message_id",
     "resolve_state",

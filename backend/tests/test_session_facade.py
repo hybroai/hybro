@@ -43,6 +43,7 @@ CI = ClientIdentity(client_id="client_ci", name="CI bot", has_token=True)
 OTHER = ClientIdentity(client_id="client_other", name="Other bot", has_token=True)
 AGENT = "agent-travel"
 OTHER_AGENT = "agent-other"
+THIRD_AGENT = "agent-third"
 
 FINGERPRINT_CONFLICT = "The client_request_id was already used for a different request"
 WAITING_FOR_INPUT = (
@@ -168,8 +169,12 @@ class FakeRooms:
         self.rooms: dict[str, RoomInfo] = {}
         self.created: list[CreateRoomRequest] = []
         self.deleted: list[tuple[str, str]] = []
-        self.membership_updates: list[tuple[str, MembershipUpdateRequest]] = []
-        self.names = {AGENT: "Travel Planner", OTHER_AGENT: "Other"}
+        self.agent_adds: list[tuple[str, str]] = []
+        self.names = {
+            AGENT: "Travel Planner",
+            OTHER_AGENT: "Other",
+            THIRD_AGENT: "Third",
+        }
         self._ids = iter(f"conv-{n}" for n in range(1, 100))
 
     async def create_room(self, request: CreateRoomRequest) -> RoomInfo:
@@ -197,11 +202,14 @@ class FakeRooms:
     async def update_membership(
         self, conversation_id: str, request: MembershipUpdateRequest
     ) -> RoomInfo:
-        self.membership_updates.append((conversation_id, request))
+        raise AssertionError("a session adds one agent atomically")
+
+    async def add_agent(self, conversation_id: str, agent_id: str) -> RoomInfo:
+        self.agent_adds.append((conversation_id, agent_id))
+        # Interleave as a real write does; the add itself is one atomic write.
+        await asyncio.sleep(0)
         room = self.rooms[conversation_id]
-        agent_set = dict(room.agent_set)
-        for agent_id in request.add_agent_ids or []:
-            agent_set[agent_id] = self.names[agent_id]
+        agent_set = {**room.agent_set, agent_id: self.names[agent_id]}
         room = room.model_copy(
             update={"agent_set": agent_set, "agent_ids": list(agent_set)}
         )
@@ -250,7 +258,6 @@ class FakeEngine:
     ack: ExecutionAck | None = None
     acks: list[ExecutionAck] = field(default_factory=list)
     runs: list[RunInfo] = field(default_factory=list)
-    runs_after_conflict: list[RunInfo] | None = None
     executed: list[ExecutionRequest] = field(default_factory=list)
     scheduled: list[tuple[ExecutionRequest, ExecutionAck]] = field(default_factory=list)
     canceled: list[tuple[str, str, str]] = field(default_factory=list)
@@ -280,8 +287,6 @@ class FakeEngine:
                 should_start_orchestration=True,
                 preflight_outcome="ready",
             )
-        if ack.status_code == 409 and self.runs_after_conflict is not None:
-            self.runs = self.runs_after_conflict
         return ack
 
     async def start_orchestration(self, request, ack) -> None:
@@ -881,7 +886,7 @@ async def test_first_send_requires_client_label():
     assert exc_info.value.code == "invalid_request"
 
 
-# -- Busy and conflicts -------------------------------------------------------
+# -- Several steps and conflicts ----------------------------------------------
 
 
 def _run(state, *, trigger="msg-1", room="conv-1") -> RunInfo:
@@ -890,17 +895,20 @@ def _run(state, *, trigger="msg-1", room="conv-1") -> RunInfo:
     )
 
 
+def test_the_receipt_has_no_busy_status():
+    from typing import get_args
+
+    from models.session import SessionReceiptStatus
+
+    assert get_args(SessionReceiptStatus) == ("created", "accepted")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("state", "expected"),
-    [
-        (RunState.AWAITING_INPUT, "waiting_on_owner"),
-        (RunState.QUEUED, "working"),
-        (RunState.PROCESSING, "working"),
-        ("canceling", "working"),
-    ],
+    "state",
+    [RunState.AWAITING_INPUT, RunState.QUEUED, RunState.PROCESSING, "canceling"],
 )
-async def test_busy_send_is_not_accepted(state, expected):
+async def test_a_send_while_another_step_is_active_is_recorded_and_runs(state):
     h = make_harness(on_schedule=[STARTED, WAITING])
     first = await h.send()
     h.engine.runs = [_run(state)]
@@ -909,10 +917,79 @@ async def test_busy_send_is_not_accepted(state, expected):
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
 
-    assert result.status == "busy"
-    assert result.state == expected
-    assert result.message.startswith("Not recorded")
-    assert len(h.engine.executed) == 1
+    assert (result.status, result.step_id) == ("accepted", "cr-2")
+    assert result.message.startswith("Received.")
+    assert len(h.engine.executed) == 2
+    assert [ack.message_id for _, ack in h.engine.scheduled] == ["msg-1", "msg-2"]
+    assert [s.step_id for s in h.store.steps_by_session["sess-1"]] == ["cr-1", "cr-2"]
+
+
+@pytest.mark.asyncio
+async def test_the_receipt_names_its_step():
+    h = make_harness()
+
+    receipt = await h.send(client_request_id="  cr-1  ")
+
+    assert receipt.step_id == receipt.client_request_id == "cr-1"
+    assert receipt.model_dump()["step_id"] == "cr-1"
+
+
+@pytest.mark.asyncio
+async def test_many_sends_to_one_session_at_once_are_all_recorded_and_run():
+    h = make_harness()
+    first = await h.send()
+
+    receipts = await asyncio.gather(
+        *(
+            h.send(
+                session_id=first.session_id,
+                client_request_id=f"cr-{n}",
+                client_label=None,
+            )
+            for n in range(2, 12)
+        )
+    )
+
+    assert {r.status for r in receipts} == {"accepted"}
+    assert len(h.store.steps_by_session["sess-1"]) == 11
+    assert len(h.engine.scheduled) == 11
+    assert len({ack.message_id for _, ack in h.engine.scheduled}) == 11
+
+
+@pytest.mark.asyncio
+async def test_two_sends_to_two_new_agents_at_once_add_both():
+    h = make_harness()
+    first = await h.send()
+
+    await asyncio.gather(
+        h.send(
+            session_id=first.session_id,
+            client_request_id="cr-2",
+            client_label=None,
+            agent_id=OTHER_AGENT,
+        ),
+        h.send(
+            session_id=first.session_id,
+            client_request_id="cr-3",
+            client_label=None,
+            agent_id=THIRD_AGENT,
+        ),
+    )
+
+    assert set(h.rooms.rooms["conv-1"].agent_ids) == {AGENT, OTHER_AGENT, THIRD_AGENT}
+    assert ("conv-1", OTHER_AGENT) in h.rooms.agent_adds
+    assert ("conv-1", THIRD_AGENT) in h.rooms.agent_adds
+
+
+@pytest.mark.asyncio
+async def test_a_step_to_an_agent_already_in_the_session_adds_nothing():
+    h = make_harness()
+    first = await h.send()
+    await h.send(
+        session_id=first.session_id, client_request_id="cr-2", client_label=None
+    )
+
+    assert h.rooms.agent_adds == [("conv-1", AGENT)]
 
 
 @pytest.mark.asyncio
@@ -929,34 +1006,25 @@ async def test_fingerprint_conflict_maps_to_request_conflict():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("message", "runs", "expected"),
-    [
-        (WAITING_FOR_INPUT, [_run(RunState.AWAITING_INPUT)], "waiting_on_owner"),
-        (ALREADY_PROCESSING, [_run(RunState.AWAITING_INPUT)], "waiting_on_owner"),
-        (ALREADY_PROCESSING, [_run(RunState.PROCESSING)], "working"),
-    ],
-)
-async def test_other_execute_conflicts_reread_runs(message, runs, expected):
+@pytest.mark.parametrize("message", [WAITING_FOR_INPUT, ALREADY_PROCESSING])
+async def test_another_execute_conflict_is_request_rejected(message):
     h = make_harness()
     h.engine.ack = ExecutionAck(success=False, error=message, status_code=409)
-    h.engine.runs_after_conflict = runs
 
-    result = await h.send()
+    with pytest.raises(AppError) as exc_info:
+        await h.send()
 
-    assert result.status == "busy"
-    assert result.state == expected
+    assert exc_info.value.code == "request_rejected"
+    assert exc_info.value.message == message
+    assert h.engine.scheduled == []
 
 
 def test_pinned_execute_conflict_strings_match_the_engine():
-    """The facade maps 409 acks by their fixed messages; pin them at source."""
+    """The facade maps the fingerprint 409 by its fixed message; pin it."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    facade_source = (root / "execution/facade.py").read_text()
     runtime_source = (root / "conversation/message_sending.py").read_text()
-    assert WAITING_FOR_INPUT in facade_source
-    assert ALREADY_PROCESSING in facade_source
     assert '"The client_request_id was already used for a different request"' in (
         runtime_source
     )
@@ -1204,7 +1272,7 @@ async def test_replay_after_settlement_returns_the_settled_outcome():
 
 
 @pytest.mark.asyncio
-async def test_replay_during_active_run_skips_busy_check():
+async def test_a_replay_during_its_active_run_replays_it():
     h = make_harness(on_schedule=[STARTED])
     first = await h.send()
     h.engine.runs = [_run(RunState.PROCESSING)]
@@ -1469,6 +1537,29 @@ async def test_closed_session_refuses_sends_and_takes_state_precedence():
     with pytest.raises(AppError) as exc_info:
         await h.send(session_id=first.session_id, client_label=None)
     assert exc_info.value.code == "session_closed"
+
+
+@pytest.mark.asyncio
+async def test_history_after_close_marks_closed_each_step_the_close_ended():
+    """A step still running reads closed; one that ended first keeps its state,
+    whether or not it is the latest."""
+    h = make_harness()
+    h.engine.on_schedule = [started("msg-1")]
+    first = await h.send()
+    h.engine.run_id = "run-2"
+    h.engine.on_schedule = [started("msg-2"), settled("completed")]
+    await h.send(
+        session_id=first.session_id, client_request_id="cr-2", client_label=None
+    )
+
+    await h.facade.close(first.session_id, owner=OWNER, client=CLIENT)
+    status = await h.check(first.session_id)
+
+    assert status.state == "closed"
+    assert [(e.client_request_id, e.state) for e in status.history] == [
+        ("cr-1", "closed"),
+        ("cr-2", "completed"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1863,7 +1954,7 @@ async def test_a_losing_duplicate_send_reports_the_recorded_request():
 
 
 @pytest.mark.asyncio
-async def test_a_losing_duplicate_send_is_not_reported_busy():
+async def test_a_losing_duplicate_send_reports_the_recorded_step():
     h = make_harness()
     h.engine.on_schedule = [
         started("msg-1"),
@@ -1878,7 +1969,7 @@ async def test_a_losing_duplicate_send_is_not_reported_busy():
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
     # cr-2's run is active when the losing send, holding the old record,
-    # reaches the busy check.
+    # misses the step on its first read.
     h.engine.runs = [_run(RunState.PROCESSING, trigger="msg-2")]
     h.engine.ack = ExecutionAck(
         conversation_id="conv-1",
@@ -1893,7 +1984,8 @@ async def test_a_losing_duplicate_send_is_not_reported_busy():
         session_id=first.session_id, client_request_id="cr-2", client_label=None
     )
 
-    # The busy check's second read finds the step and replays it.
+    # The engine replays the stored message, and the step write finds the
+    # step recorded.
     assert (receipt.status, receipt.state) == ("accepted", "working")
     assert receipt.updated_at == NOW + timedelta(seconds=5)
 

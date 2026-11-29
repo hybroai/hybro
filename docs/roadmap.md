@@ -575,8 +575,8 @@ routes keep working, and new fields are optional.
 
 An existing client can notice three changes:
 
-- A send to a Session that is running a step is accepted. Today it gets a
-  `busy` receipt.
+- A send to a Session that is running a step is accepted. Before this
+  phase it got a `busy` receipt.
 - Close stops every step of the Session. Today it returns once it has
   canceled a waiting Question.
 - `/agents/discovery` leaves out excluded agents.

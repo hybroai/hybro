@@ -184,6 +184,7 @@ EXPECTED_METHODS = {
     "session.protocols": {
         "ConversationEventsPort": {"latest_seq", "read_range"},
         "RoomManagement": {
+            "add_agent",
             "create_room",
             "delete_room",
             "update_membership",

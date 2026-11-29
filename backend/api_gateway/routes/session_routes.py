@@ -109,11 +109,13 @@ async def send_session_message(
     """Send one text message to one agent, opening a session without `session_id`.
 
     Returns a receipt as soon as Hybro has the message: `status` is `created`
-    when this message opened the session, `accepted` for a later message, or
-    `busy` when it was not recorded because an earlier message is still
-    active. The receipt carries the session's `created_at` and `updated_at`.
-    The agents' responses come from `GET /sessions/{session_id}`. Retrying
-    with the same `client_request_id` returns the same receipt.
+    when this message opened the session and `accepted` for a later message.
+    Each message is a Step, named by `step_id` (its `client_request_id`); the
+    steps of one session run at once, so a client that needs them in order
+    waits for each step's state. The receipt carries the session's
+    `created_at` and `updated_at`. The agents' responses come from
+    `GET /sessions/{session_id}`. Retrying with the same `client_request_id`
+    returns the same receipt.
 
     Send the client token as `Authorization: Bearer <token>`. The session
     belongs to the client that opened it. `client_label` is required to open

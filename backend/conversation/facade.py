@@ -268,13 +268,7 @@ class ConversationFacade:
         )
         agent_set.update(additions)
 
-        origin = room.membership_origin
-        status = room.membership_origin_status
-        if origin in {"saved_group", "all_current_agents"}:
-            status = "seeded_edited"
-        else:
-            origin = "manual"
-            status = "manual"
+        origin, status = _edited_membership_origin(room)
 
         updated = await self._repository.set_membership(
             conversation_id,
@@ -283,6 +277,33 @@ class ConversationFacade:
             membership_origin_status=status,
             source_group_id=room.source_group_id,
             source_group_name=room.source_group_name,
+        )
+        if updated is None:
+            raise ValueError("Room not found")
+        return room_info_from_doc(updated)
+
+    async def add_agent(self, conversation_id: str, agent_id: str) -> RoomInfo:
+        """Add one agent to the Room's membership in one atomic write.
+
+        Unlike ``update_membership``, which writes the whole set it read, two
+        concurrent adds of different agents both stay.
+        """
+        doc = await self._repository.get_by_id(conversation_id)
+        if doc is None:
+            raise ValueError("Room not found")
+        room = room_info_from_doc(doc)
+        if agent_id in room.agent_set:
+            return room
+        additions = await self._resolve_agent_ids_for_update(
+            [agent_id], requesting_user_id=room.owner_id
+        )
+        origin, status = _edited_membership_origin(room)
+        updated = await self._repository.add_agent_member(
+            conversation_id,
+            agent_id=agent_id,
+            agent_name=additions[agent_id],
+            membership_origin=origin,
+            membership_origin_status=status,
         )
         if updated is None:
             raise ValueError("Room not found")
@@ -808,6 +829,13 @@ class ConversationFacade:
         if doc is None:
             raise ValueError("Room not found")
         return doc
+
+
+def _edited_membership_origin(room: RoomInfo) -> tuple[str, str]:
+    """The membership provenance once the owner or a session edits the set."""
+    if room.membership_origin in {"saved_group", "all_current_agents"}:
+        return room.membership_origin, "seeded_edited"
+    return "manual", "manual"
 
 
 def _is_visible(agent: AgentInfo, user_id: str | None) -> bool:

@@ -607,7 +607,11 @@ timeline and its public projection, attachments, user-message commit and
 preflight, quotes, deletion, and candidate scope.
 
 - `ConversationFacade`: canonical room and message reads and writes, history,
-  threads, ownership and lineage checks.
+  threads, ownership and lineage checks. `update_membership` writes the whole
+  agent set it read; `add_agent` adds one agent in one write
+  (`RoomRepository.add_agent_member`, a `$set` of `room_agent_set.<agent_id>`,
+  refusing an id that is not one plain field), so concurrent adds of different
+  agents all stay. Sessions use `add_agent`.
 - `ConversationRuntime` (one instance per application lifespan, kept on
   `app.state.conversation_runtime`): implements Execution's `RoomCenterPort`
   (persist, preflight, discard, idempotent replay) and the chat message read. It
@@ -4095,7 +4099,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 
 | Method | Path | Returns |
 |---|---|---|
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `agent_id`, `status` (`created`, `accepted`, `busy`), `state`, `message`, `created_at`, `updated_at` |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
@@ -4109,7 +4113,8 @@ requests; it returns the receipt without waiting for the run. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable` 409,
-`request_rejected` 400.
+`request_rejected` 400 (also for an engine 409 that is not the fingerprint
+conflict).
 
 Permission questions (`session/questions.py`). A permission question is a
 check rule's ask (stored source `system`, prompt type `approval`) or an Agent's
@@ -4189,16 +4194,16 @@ supervisor's question stay with the owner.
   (`owner_product="session"`, empty manual membership) and sets `conversation_id`
   only if it is still null; a concurrent loser deletes its container. A retry
   completes a crashed creation.
-- Busy check before execute: a non-terminal run refuses the send with a
-  `status: busy` receipt carrying the earlier run's state (`waiting_on_owner` for
-  `awaiting_input`, else `working`). A retry of a request id the session already
-  recorded skips the busy check and replays through the engine (which still
-  rejects a changed request with the fingerprint conflict); a retry of an earlier
+- Several Steps of one session run at once: a send is never refused because
+  another Step is active, and there is no limit on active Steps. A client that
+  needs its Steps in order waits for each Step's state. A retry of a request id
+  the session already recorded replays through the engine (which still rejects
+  a changed request with the fingerprint conflict); a retry of an earlier
   request records nothing new and returns that request's receipt.
 - The `ExecutionRequest` uses `mode="passthrough"` and
   `agent_scope={"source": "mention", "agent_ids": [agent_id]}`; the facade never
   accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
-  `request_conflict`; any other 409 re-reads the active runs and reports busy. An
+  `request_conflict`; any other 409 is `request_rejected`. An
   accepted new send records one Step in `session_steps` (below) with an upsert
   that writes only when the Step is new, and moves the session's
   `last_activity_at` forward with `$max`; if a concurrent send of the same id
@@ -4209,10 +4214,11 @@ supervisor's question stay with the owner.
   that already started from the start of the log. The send whose engine call
   created the message always schedules its run, after this session write, or
   before raising if the write fails, so a failed write cannot leave the stored
-  message without a run. A duplicate that meets the other send's active run at
-  the busy check re-reads the Step and replays instead of reporting busy. The
+  message without a run. A duplicate that misses the Step on its first read
+  finds it at its own Step write and returns the recorded Step's receipt. The
   facade calls `schedule_orchestration` (never `start_orchestration`), then adds
-  the agent to the container membership.
+  the agent to the container membership with the atomic `add_agent`, so two
+  Steps to two new agents at once add both.
 - Each session stores the `client_id` that opened it, and each Step the
   `client_id` that sent it. A client reaches only its own
   sessions: a send, check or close of another client's session, or of one
@@ -4273,8 +4279,10 @@ from one pass over the log from 0
 grouped by `correlation_id`: the client message text from its
 `user_message_id`, the target agent from the message's
 `extend_info.candidate_agent_ids` (named from the container), and the text of the
-settled run's `final_message_id`. Agent-call rows and HITL frames are never read
-into it. `updated_at` and the owner's `last_activity_at` are the latest of the
+settled run's `final_message_id`. In a closed session each Step the close
+ended reads `closed`, by the same rule as the Steps view (below); a Step that
+ended before the close keeps its state, latest or not. Agent-call rows and
+HITL frames are never read into it. `updated_at` and the owner's `last_activity_at` are the latest of the
 last send and the resolved Steps' newest event or reply. The owner record's
 `paused_agent_id` is the agent of the oldest Step waiting on the owner: its
 message's `extend_info.candidate_agent_ids` while its Run awaits the owner,
@@ -4318,7 +4326,7 @@ recorded request: `step_id` (its `client_request_id`), `client_id`, `prompt`
 `skill` (the called agent's tool label, `Agent - skill`, after the agent's
 room name and ` - `; none when the label does not start with that name),
 `chosen_by` (`named`), `state` and `reason` (the same resolution as
-`history`, except that in a closed session a Step the close ended is
+`history`; in a closed session a Step the close ended is
 `closed`: every Step that has not settled, and a Step that settled canceled
 with the code `room_closed`. A Step the owner stopped or rejected before the
 close, and every other settled Step, keeps its state), `result` (the final

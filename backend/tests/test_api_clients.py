@@ -65,6 +65,7 @@ class RecordingFacade:
         return SessionMessageResponse(
             session_id="sess-1",
             client_request_id=request.client_request_id,
+            step_id=request.client_request_id,
             agent_id=request.agent_id,
             status="created",
             state="working",
