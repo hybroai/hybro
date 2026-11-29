@@ -1712,3 +1712,18 @@ async def test_an_answer_refusal_never_says_to_start_a_new_session(code):
 
     assert "new session" not in result.structured_content["next_action"]
     assert "send_message" not in result.structured_content["next_action"]
+
+
+async def test_the_ci_image_check_lists_exactly_the_servers_tools():
+    # The single-image CI job checks the running MCP's tools against a list of
+    # its own; a tool added here must be added there too.
+    import re
+    from pathlib import Path
+
+    ci = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+    block = ci.split("assert {tool.name for tool in tools.tools} == {", 1)[1]
+    listed = set(re.findall(r'"([a-z_]+)"', block.split("}", 1)[0]))
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name for tool in (await client.list_tools()).tools}
+    assert listed == tools
