@@ -28,6 +28,7 @@ from models.session import (
     SessionMessageResponse,
     SessionQuestionAnswered,
     SessionStatus,
+    SessionStepStatus,
 )
 from session.protocols import SessionOwner
 from tests.fakes.account import build_service, sign_out, store_with_owner
@@ -47,6 +48,8 @@ SOURCE_ROUTES = (
     ("GET", f"{API}/sessions/sess-1", None),
     ("POST", f"{API}/sessions/sess-1/close", None),
     ("POST", f"{API}/sessions/sess-1/questions/int-1/answer", {"answer": "approve"}),
+    ("GET", f"{API}/sessions/sess-1/steps/cr-1", None),
+    ("POST", f"{API}/sessions/sess-1/steps/cr-1/cancel", None),
     ("GET", f"{API}/agents/discovery", None),
     ("GET", f"{API}/agents/search?query=trip", None),
     ("GET", f"{API}/agents/groups", None),
@@ -88,6 +91,18 @@ class RecordingFacade:
         self.calls.append(("answer", owner, client))
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=request.answer
+        )
+
+    async def step_status(self, session_id, step_id, *, owner, client):
+        self.calls.append(("step_status", owner, client))
+        return SessionStepStatus(
+            step_id=step_id, text="Plan a trip", state="working", sent_at=NOW
+        )
+
+    async def cancel_step(self, session_id, step_id, *, owner, client):
+        self.calls.append(("cancel_step", owner, client))
+        return SessionStepStatus(
+            step_id=step_id, text="Plan a trip", state="working", sent_at=NOW
         )
 
     async def close_for_owner(self, session_id, *, owner):

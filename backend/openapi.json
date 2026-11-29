@@ -5224,6 +5224,220 @@
           }
         }
       }
+    },
+    "/api/v1/sessions/{session_id}/steps/{step_id}": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Check Session Step",
+        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. A Step its client\ncanceled reads `failed` with reason `canceled:client_canceled`. For a\nclient the owner allowed to answer permission questions, a waiting Step\nalso carries its `question`.",
+        "operationId": "check_session_step_api_v1_sessions__session_id__steps__step_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "step_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Step Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStepStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{session_id}/steps/{step_id}/cancel": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Cancel Session Step",
+        "description": "Cancel one Step of the session and return it.\n\nA working or waiting Step is canceled and reads `failed` with reason\n`canceled:client_canceled`. A Step that has ended, or whose question the\nowner already answered with a rejection, is returned as it reads; cancel\nis idempotent. While the agent call's cancel is still going, the Step may\nread `working` for a moment. The other Steps of the session keep running.",
+        "operationId": "cancel_session_step_api_v1_sessions__session_id__steps__step_id__cancel_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "step_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Step Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStepStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable"
+          },
+          "500": {
+            "description": "Not canceled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7622,6 +7836,17 @@
               }
             ],
             "title": "Question Id"
+          },
+          "step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Id"
           }
         },
         "type": "object",
@@ -8932,11 +9157,17 @@
               }
             ],
             "title": "Replied At"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id",
+            "description": "The Step: its client_request_id."
           }
         },
         "type": "object",
         "required": [
           "client_request_id",
+          "step_id",
           "text",
           "state"
         ],
@@ -11880,6 +12111,113 @@
         ],
         "title": "SessionInvalidRequestDetail",
         "description": "A 422 of the answer route: fixed text and the fields at fault."
+      },
+      "SessionStepStatus": {
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "title": "Step Id",
+            "description": "The Step: its client_request_id."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "working",
+              "waiting_on_owner",
+              "rejected",
+              "denied",
+              "failed",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply"
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Sent At"
+          },
+          "replied_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replied At"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Step's permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_id",
+          "text",
+          "state",
+          "sent_at"
+        ],
+        "title": "SessionStepStatus",
+        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nIt never carries the owner's decisions."
       }
     },
     "securitySchemes": {

@@ -365,6 +365,17 @@ describe('SessionRecordView', () => {
     expect(within(record).getByText('stopped after 2s; the request was canceled')).toBeInTheDocument()
   })
 
+  it('credits a Step its client canceled to the client', async () => {
+    api.pending = []
+    api.steps = [settledAt({ state: 'failed', reason: 'canceled:client_canceled', duration_ms: 2000, questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    const canceled = within(record).getByText('canceled the request').closest('li') as HTMLElement
+    expect(within(canceled).getByText('No token')).toBeInTheDocument()
+    expect(within(record).queryByText('stopped after 2s; the request was canceled')).toBeNull()
+  })
+
   it('shows the spinner for a Step still working after an answered question', async () => {
     api.pending = []
     api.steps = [step({

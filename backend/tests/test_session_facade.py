@@ -139,6 +139,17 @@ class FakeSessionStore:
         steps = self.steps_by_session.get(session_id, [])
         return steps[-1] if steps else None
 
+    async def mark_step_canceled(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None:
+        steps = self.steps_by_session.get(session_id, [])
+        for index, step in enumerate(steps):
+            if step.step_id == step_id:
+                if step.client_canceled_at is None:
+                    steps[index] = step.model_copy(update={"client_canceled_at": at})
+                return steps[index]
+        return None
+
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
         record = self.records[session_id].model_copy(
             update={"status": "closed", "closed_at": at, "last_activity_at": at}

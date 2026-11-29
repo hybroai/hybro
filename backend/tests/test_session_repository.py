@@ -537,3 +537,43 @@ async def test_active_steps_read_run_triggers_and_steps_within_the_grace(monkeyp
 
     assert [step.step_id for step in active] == ["cr-0", "cr-2", "cr-3", "cr-4"]
     assert limits == [2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_mark_step_canceled_sets_the_time_once():
+    repository, _mongo = await _fake_repository()
+    await repository.record_step(_step())
+    later = NOW + timedelta(seconds=9)
+
+    first = await repository.mark_step_canceled("sess-1", "cr-1", NOW)
+    second = await repository.mark_step_canceled("sess-1", "cr-1", later)
+
+    assert first is not None and first.client_canceled_at == NOW
+    assert second is not None and second.client_canceled_at == NOW
+    stored = await repository.step("sess-1", "cr-1")
+    assert stored is not None and stored.client_canceled_at == NOW
+
+
+@pytest.mark.asyncio
+async def test_mark_step_canceled_of_an_unknown_step_is_none():
+    repository, mongo = await _fake_repository()
+    await repository.record_step(_step())
+
+    assert await repository.mark_step_canceled("sess-1", "cr-9", NOW) is None
+    assert await repository.mark_step_canceled("sess-2", "cr-1", NOW) is None
+    assert len(mongo.collection("session_steps").rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_step_reads_back_utc_aware():
+    repository, mongo = await _fake_repository()
+    await repository.record_step(_step())
+    await repository.mark_step_canceled("sess-1", "cr-1", NOW)
+    mongo.collection("session_steps").rows[0]["client_canceled_at"] = datetime(
+        2026, 10, 14
+    )
+
+    stored = await repository.step("sess-1", "cr-1")
+
+    assert stored is not None and stored.client_canceled_at is not None
+    assert stored.client_canceled_at.tzinfo is UTC

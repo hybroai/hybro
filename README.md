@@ -347,12 +347,14 @@ with `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
 `{"answer": "approve"}` or `{"answer": "refuse"}`.
 
 To continue a session, send again with its `session_id` and a new
-`client_request_id`. A session takes one message at a time: a send while an
-earlier one is still active returns `busy`.
+`client_request_id`. Each message is a step, named by the receipt's `step_id`,
+and the steps of one session run at once. `GET /api/v1/sessions/<session_id>/steps/<step_id>`
+reads one step, and `POST /api/v1/sessions/<session_id>/steps/<step_id>/cancel`
+cancels it while the session's other steps keep running.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
-`send_message`, and `check_session`, and a client with the grant answers with
-`answer_question`.
+`send_message`, and `check_session`; `cancel_step` cancels one step, and a
+client with the grant answers with `answer_question`.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when

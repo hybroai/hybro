@@ -1,0 +1,451 @@
+"""Read and cancel one step of a Session.
+
+The client reads one step by its id and cancels it. The cancel reaches the
+engine only through the stored step's message, only while the step reads
+working or waiting on the owner, and marks the step only when the engine
+applied it; such a step reads ``failed``, ``canceled:client_canceled``.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+
+from common.dto import CancellationAck, ExecutionAck
+from common.errors import AppError, NotFoundError
+from session.projection import CLIENT_CANCELED
+from tests.test_session_facade import (
+    AGENT,
+    CI,
+    OTHER,
+    OWNER,
+    REJECTED_FRAME,
+    STARTED,
+    WAITING,
+    Harness,
+    final_message,
+    make_harness,
+    settled,
+    user_message,
+)
+from tests.test_session_questions import Setup, rule_ask
+
+APPLIED = CancellationAck(status="canceled", cancellation_applied=True, reconciled=True)
+NOT_APPLIED = CancellationAck(
+    status="canceled", cancellation_applied=False, reconciled=False
+)
+
+
+def _ack(h: Harness, ack: Any) -> None:
+    """Make the engine's cancel answer ``ack`` (or raise it)."""
+    original = h.engine.cancel
+
+    async def cancel(*args: Any, **kwargs: Any):
+        await original(*args, **kwargs)
+        if isinstance(ack, Exception):
+            raise ack
+        return ack
+
+    h.engine.cancel = cancel  # type: ignore[method-assign]
+
+
+async def _working(h: Harness, client=CI) -> str:
+    h.engine.on_schedule = [STARTED]
+    h.messages.add(user_message("msg-1", "Plan a weekend in Lyon"))
+    receipt = await h.send(client=client, client_label=None)
+    return receipt.session_id
+
+
+async def _step(h: Harness, step_id: str = "cr-1", client=CI):
+    return await h.facade.step_status("sess-1", step_id, owner=OWNER, client=client)
+
+
+async def _cancel(h: Harness, step_id: str = "cr-1", client=CI):
+    return await h.facade.cancel_step("sess-1", step_id, owner=OWNER, client=client)
+
+
+async def _stored(h: Harness, step_id: str = "cr-1"):
+    return await h.store.step("sess-1", step_id)
+
+
+# -- Read one step ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_working_step_reads_working():
+    h = make_harness()
+    await _working(h)
+
+    step = await _step(h)
+
+    assert step.step_id == "cr-1"
+    assert step.text == "Plan a weekend in Lyon"
+    assert step.agent_id == AGENT
+    assert step.agent_name == "Travel Planner"
+    assert step.state == "working"
+    assert step.reply is None
+    assert step.question is None
+
+
+@pytest.mark.asyncio
+async def test_a_completed_step_reads_its_reply():
+    h = make_harness()
+    h.engine.on_schedule = [STARTED, settled("completed", final_message_id="f1")]
+    h.messages.add(user_message("msg-1", "Plan a weekend in Lyon"))
+    h.messages.add(final_message("f1", "conv-1", "Here is a plan"))
+    await h.send(client=CI, client_label=None)
+
+    step = await _step(h)
+
+    assert step.state == "completed"
+    assert step.reply == "Here is a plan"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_step_is_step_not_found():
+    h = make_harness()
+    await _working(h)
+
+    for call in (_step, _cancel):
+        with pytest.raises(AppError) as exc_info:
+            await call(h, "cr-unknown")
+        assert exc_info.value.code == "step_not_found"
+    assert h.engine.canceled == []
+
+
+@pytest.mark.asyncio
+async def test_another_clients_session_is_session_not_found():
+    h = make_harness()
+    await _working(h)
+
+    for call in (_step, _cancel):
+        with pytest.raises(AppError) as exc_info:
+            await call(h, client=OTHER)
+        assert exc_info.value.code == "session_not_found"
+    assert h.engine.canceled == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_of_another_session_is_never_canceled():
+    h = make_harness()
+    await _working(h)
+    # A second Session of the same client, whose step cr-2 is working.
+    h.engine.on_schedule = [STARTED]
+    await h.send(client=CI, client_label=None, client_request_id="cr-2")
+
+    with pytest.raises(AppError) as exc_info:
+        await _cancel(h, "cr-2")
+
+    assert exc_info.value.code == "step_not_found"
+    assert h.engine.canceled == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_reads_the_question_of_its_own_with_the_grant():
+    s = Setup()
+    client = await s.granted_client()
+    await s.open_session(client)
+    s.pending(rule_ask())
+
+    step = await s.h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=client)
+
+    assert step.state == "waiting_on_owner"
+    assert step.question is not None
+    assert step.question.question_id == "int-1"
+    assert step.question.agent_id == AGENT
+
+
+@pytest.mark.asyncio
+async def test_a_step_shows_no_question_without_the_grant():
+    h = make_harness(on_schedule=[STARTED, WAITING])
+    await h.send(client=CI, client_label=None)
+    h.approvals.pending = [rule_ask()]
+
+    step = await _step(h)
+
+    assert step.state == "waiting_on_owner"
+    assert step.question is None
+
+
+# -- Cancel one step --------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cancel_cancels_the_stored_steps_message_as_the_client():
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+
+    step = await _cancel(h)
+
+    assert h.engine.canceled == [("conv-1", "msg-1", OWNER.user_id)]
+    assert h.engine.causes == ["user_requested"]
+    assert (await _stored(h)).client_canceled_at is not None
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_step_keeps_the_clients_reason_after_its_run_settles():
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+    await _cancel(h)
+    h.engine.on_schedule = [
+        settled("canceled", cancellation_code="user_requested"),
+    ]
+    h.engine.schedule_orchestration(h.engine.executed[0], None)
+    await h.engine.flush()
+
+    step = await _step(h)
+    status = await h.check(client=CI)
+
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+    assert (status.state, status.reason) == ("failed", CLIENT_CANCELED)
+    assert [(e.step_id, e.state, e.reason) for e in status.history] == [
+        ("cr-1", "failed", CLIENT_CANCELED)
+    ]
+    [owner_step] = (await h.facade.steps_for_owner("sess-1", owner=OWNER)).steps
+    assert (owner_step.state, owner_step.reason) == ("failed", CLIENT_CANCELED)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_before_the_run_reads_canceled_at_once_and_after_a_close():
+    h = make_harness()
+    # The run has not started: no events at all.
+    await h.send(client=CI, client_label=None)
+    h.engine.pending_messages.add("msg-1")
+    _ack(h, APPLIED)
+
+    step = await _cancel(h)
+
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+    assert (await h.check(client=CI)).state == "failed"
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+    status = await h.check(client=CI)
+    assert status.state == "closed"
+    assert [(e.state, e.reason) for e in status.history] == [
+        ("failed", CLIENT_CANCELED)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_the_engine_did_not_apply_leaves_the_step_unmarked():
+    h = make_harness()
+    await _working(h)
+    _ack(h, NOT_APPLIED)
+
+    step = await _cancel(h)
+
+    assert len(h.engine.canceled) == 1
+    assert (await _stored(h)).client_canceled_at is None
+    assert step.state == "working"
+
+
+@pytest.mark.asyncio
+async def test_an_ended_step_is_returned_unchanged():
+    h = make_harness()
+    h.engine.on_schedule = [STARTED, settled("completed", final_message_id="f1")]
+    await h.send(client=CI, client_label=None)
+
+    step = await _cancel(h)
+
+    assert h.engine.canceled == []
+    assert step.state == "completed"
+    assert (await _stored(h)).client_canceled_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_step_whose_question_the_owner_canceled_is_not_canceled_again():
+    h = make_harness(on_schedule=[STARTED, WAITING, REJECTED_FRAME])
+    await h.send(client=CI, client_label=None)
+
+    await _cancel(h)
+
+    assert h.engine.canceled == []
+    assert (await _stored(h)).client_canceled_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_step_the_owner_rejected_keeps_rejected():
+    h = make_harness(
+        on_schedule=[
+            STARTED,
+            WAITING,
+            REJECTED_FRAME,
+            settled("canceled", cancellation_code="user_requested"),
+        ]
+    )
+    await h.send(client=CI, client_label=None)
+
+    step = await _cancel(h)
+
+    assert h.engine.canceled == []
+    assert step.state == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_on_a_closed_session_returns_the_step_as_it_reads():
+    h = make_harness()
+    await _working(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+    h.engine.canceled.clear()
+
+    step = await _cancel(h)
+
+    assert h.engine.canceled == []
+    assert step.state == "closed"
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_does_not_reach_the_engine():
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+    await _cancel(h)
+    first = (await _stored(h)).client_canceled_at
+
+    step = await _cancel(h)
+
+    assert len(h.engine.canceled) == 1
+    assert (await _stored(h)).client_canceled_at == first
+    assert step.reason == CLIENT_CANCELED
+
+
+@pytest.mark.asyncio
+async def test_a_step_with_nothing_left_to_cancel_is_returned_as_it_reads():
+    h = make_harness()
+    await _working(h)
+    _ack(h, NotFoundError("Message processing", "msg-1"))
+
+    step = await _cancel(h)
+
+    assert step.state == "working"
+    assert (await _stored(h)).client_canceled_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_engine_cancel_is_an_execution_error(caplog):
+    h = make_harness()
+    await _working(h)
+    _ack(h, RuntimeError("database down with secret detail"))
+
+    with caplog.at_level(logging.WARNING), pytest.raises(AppError) as exc_info:
+        await _cancel(h)
+
+    assert exc_info.value.code == "execution_error"
+    assert "secret" not in exc_info.value.message
+    assert (await _stored(h)).client_canceled_at is None
+    assert "session_step_cancel_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_whose_latest_step_its_client_canceled_reads_closed():
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+    await _cancel(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    status = await h.check(client=CI)
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    assert (status.state, status.reason) == ("closed", None)
+    assert record.state == "closed"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_of_a_canceled_step_reads_canceled():
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+    await _cancel(h)
+    # The engine replays the recorded request.
+    h.engine.acks = [
+        ExecutionAck(
+            conversation_id="conv-1",
+            message_id="msg-1",
+            success=True,
+            should_start_orchestration=False,
+        )
+    ]
+
+    receipt = await h.send(
+        client=CI, session_id="sess-1", client_label=None, client_request_id="cr-1"
+    )
+
+    assert receipt.step_id == "cr-1"
+    assert receipt.state == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_step_that_waited_on_the_owner_reads_the_clients_cancel():
+    h = make_harness(on_schedule=[STARTED, WAITING])
+    await h.send(client=CI, client_label=None)
+    _ack(h, APPLIED)
+
+    await _cancel(h)
+    # The engine canceled the step's question, then its Run settled.
+    h.engine.on_schedule = [
+        REJECTED_FRAME,
+        settled("canceled", cancellation_code="user_requested"),
+    ]
+    h.engine.schedule_orchestration(h.engine.executed[0], None)
+    await h.engine.flush()
+
+    step = await _step(h)
+    status = await h.check(client=CI)
+    [owner_step] = (await h.facade.steps_for_owner("sess-1", owner=OWNER)).steps
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+    assert (status.state, status.reason) == ("failed", CLIENT_CANCELED)
+    assert (owner_step.state, owner_step.reason) == ("failed", CLIENT_CANCELED)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mark_after_the_cancel_is_an_execution_error(caplog):
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+
+    async def broken(*args: Any, **kwargs: Any):
+        raise RuntimeError("database down with secret detail")
+
+    h.store.mark_step_canceled = broken  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.WARNING), pytest.raises(AppError) as exc_info:
+        await _cancel(h)
+
+    assert exc_info.value.code == "execution_error"
+    assert "secret" not in exc_info.value.message
+    assert len(h.engine.canceled) == 1
+    assert "session_step_cancel_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_canceling_one_step_leaves_the_other_steps_running():
+    h = make_harness()
+    await _working(h)
+    h.engine.run_id = "run-2"
+    h.engine.on_schedule = [STARTED]
+    await h.send(
+        client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
+    )
+    _ack(h, APPLIED)
+
+    await _cancel(h, "cr-1")
+
+    assert h.engine.canceled == [("conv-1", "msg-1", OWNER.user_id)]
+    assert (await _stored(h, "cr-2")).client_canceled_at is None
+    assert (await _step(h, "cr-2")).state == "working"
+    status = await h.check(client=CI)
+    assert status.state == "working"
+    assert [(e.step_id, e.state) for e in status.history] == [
+        ("cr-1", "failed"),
+        ("cr-2", "working"),
+    ]
+    owner_steps = (await h.facade.steps_for_owner("sess-1", owner=OWNER)).steps
+    assert [(s.step_id, s.state) for s in owner_steps] == [
+        ("cr-1", "failed"),
+        ("cr-2", "working"),
+    ]

@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 
 from client.protocols import NO_TOKEN_CLIENT_ID, ClientIdentity
 from common.dto import (
+    CancellationAck,
     CreateRoomRequest,
     ExecutionAck,
     ExecutionRequest,
@@ -30,7 +31,7 @@ from common.dto import (
     RoomMessageInfo,
     RunInfo,
 )
-from common.errors import AppError
+from common.errors import AppError, NotFoundError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
     normalize_client_request_id,
@@ -56,6 +57,7 @@ from models.session import (
     SessionMessageRequest,
     SessionMessageResponse,
     SessionOwnerRecord,
+    SessionQuestion,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionReceiptStatus,
@@ -63,6 +65,7 @@ from models.session import (
     SessionStatus,
     SessionStep,
     SessionSteps,
+    SessionStepStatus,
     SessionSummary,
 )
 from session.models import (
@@ -71,7 +74,7 @@ from session.models import (
     SessionStepRecord,
     new_session_id,
 )
-from session.projection import final_message_id, resolve_state
+from session.projection import CLIENT_CANCELED, final_message_id, resolve_state
 from session.protocols import (
     AnswerGrants,
     ClientDirectory,
@@ -263,18 +266,6 @@ class SessionFacade:
             return status
         try:
             steps = await self._store.steps(record.session_id)
-            visible = await self._questions.visible(record, _message_ids(steps))
-            if visible is None:
-                return status
-            question, message_id = visible
-            owner_step = next(
-                (step for step in steps if step.user_message_id == message_id), None
-            )
-            runs = await self._engine.get_runs_for_room(record.conversation_id or "")
-            agent_id = await self._step_agent_id(owner_step, runs)
-        except AppError:
-            # visible() logged the failed read.
-            return status
         except Exception as exc:
             logger.emit(
                 E.SESSION_QUESTIONS_READ_FAILED,
@@ -283,13 +274,93 @@ class SessionFacade:
             )
             return status
         names = {agent.agent_id: agent.name for agent in status.agents}
-        question = question.model_copy(
-            update={
-                "agent_id": agent_id,
-                "agent_name": names.get(agent_id) if agent_id else None,
-            }
-        )
+        question = await self._question(record, steps, names)
+        if question is None:
+            return status
         return status.model_copy(update={"question": question})
+
+    async def step_status(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionStepStatus:
+        record = await self._reachable(session_id, owner, client)
+        step = await self._session_step(record, step_id)
+        status, _outcome = await self._step_status(record, step, client)
+        return status
+
+    async def cancel_step(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionStepStatus:
+        """Cancel one step of the client's session.
+
+        The engine cancels by message alone, so the message comes only from
+        the stored step. It is called only while the step reads working or
+        waiting on the owner and no question of its Run was canceled: a step
+        that ended, or whose question the owner canceled, keeps what it reads.
+        The step is marked canceled by its client only when the engine applied
+        the cancel.
+        """
+        record = await self._reachable(session_id, owner, client)
+        step = await self._session_step(record, step_id)
+        status, outcome = await self._step_status(record, step, client)
+        if (
+            record.status == "closed"
+            or step.client_canceled_at is not None
+            or status.state not in ("working", "waiting_on_owner")
+            or outcome.settlement is not None
+            or outcome.question_canceled
+        ):
+            return status
+        assert record.conversation_id is not None
+        try:
+            ack = await self._engine.cancel(
+                record.conversation_id,
+                step.user_message_id,
+                requested_by_user_id=owner.user_id,
+                cause="user_requested",
+            )
+        except NotFoundError:
+            # Nothing runs for the step any more.
+            return status
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_STEP_CANCEL_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+                step_id=log_id(step.step_id),
+            )
+            raise _error("execution_error", "The step could not be canceled") from exc
+        if _cancel_applied(ack):
+            try:
+                step = (
+                    await self._store.mark_step_canceled(
+                        record.session_id, step.step_id, self._now()
+                    )
+                    or step
+                )
+            except Exception as exc:
+                # The cancel stands; only its label is lost: the step reads
+                # its Run's cause instead of its client's.
+                logger.emit(
+                    E.SESSION_STEP_CANCEL_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                    step_id=log_id(step.step_id),
+                )
+                raise _error(
+                    "execution_error", "The step was canceled but not marked"
+                ) from exc
+        status, _outcome = await self._step_status(record, step, client)
+        return status
 
     async def answer(
         self,
@@ -416,10 +487,9 @@ class SessionFacade:
             outcome = outcomes.get(request.step_id)
             user = messages.get(request.user_message_id)
             reply = messages.get(final_message_id(outcome) or "")
-            state, reason = self._resolve(
+            state, reason = self._step_state(
+                request,
                 outcome or CorrelatedOutcome(),
-                sent_at=request.sent_at,
-                message_id=request.user_message_id,
                 closed=closed and _ended_by_close(outcome),
             )
             agent_id = _target_agent(user)
@@ -672,9 +742,7 @@ class SessionFacade:
         outcome = await self._waiter.scan(
             record.conversation_id, earlier.step_id, after=earlier.event_seq
         )
-        state, _reason = self._resolve(
-            outcome, sent_at=earlier.sent_at, message_id=earlier.user_message_id
-        )
+        state, _reason = self._step_state(earlier, outcome, closed=False)
         return self._receipt(
             record,
             earlier.step_id,
@@ -727,6 +795,29 @@ class SessionFacade:
         ):
             return "working", None
         return resolve_state(outcome, closed=closed)
+
+    def _step_state(
+        self,
+        step: SessionStepRecord,
+        outcome: CorrelatedOutcome | None,
+        *,
+        closed: bool,
+    ) -> tuple[SessionState, str | None]:
+        """A step's state: its client's cancel first, then the close, then
+        the log.
+
+        The client's cancel is read before the log because canceling the step
+        also cancels its question, which the log reads as a rejection, and a
+        cancel before the Run leaves nothing in the log.
+        """
+        if step.client_canceled_at is not None:
+            return "failed", CLIENT_CANCELED
+        return self._resolve(
+            outcome,
+            sent_at=step.sent_at,
+            message_id=step.user_message_id,
+            closed=closed,
+        )
 
     def _receipt(
         self,
@@ -803,12 +894,7 @@ class SessionFacade:
         resolved: list[_ResolvedStep] = []
         for step in steps:
             outcome = outcomes[step.step_id]
-            state, reason = self._resolve(
-                outcome,
-                sent_at=step.sent_at,
-                message_id=step.user_message_id,
-                closed=closed,
-            )
+            state, reason = self._step_state(step, outcome, closed=closed)
             resolved.append(_ResolvedStep(step, outcome, state, reason))
         return resolved
 
@@ -896,16 +982,16 @@ class SessionFacade:
             user = messages.get(request.user_message_id)
             reply = messages.get(final_message_id(outcome) or "")
             # Each step the close ended reads closed, as in the steps view.
-            state, reason = self._resolve(
+            state, reason = self._step_state(
+                request,
                 outcome or CorrelatedOutcome(),
-                sent_at=request.sent_at,
-                message_id=request.user_message_id,
                 closed=closed and _ended_by_close(outcome),
             )
             agent_id = _target_agent(user)
             entries.append(
                 SessionHistoryEntry(
                     client_request_id=request.step_id,
+                    step_id=request.step_id,
                     text=_message_text(user),
                     sent_at=(
                         user.created_at
@@ -922,6 +1008,98 @@ class SessionFacade:
                 )
             )
         return entries
+
+    async def _session_step(
+        self, record: SessionRecord, step_id: str
+    ) -> SessionStepRecord:
+        """The step of this session; "not found" for a step of any other."""
+        step = (
+            await self._store.step(
+                record.session_id, normalize_client_request_id(step_id)
+            )
+            if record.conversation_id
+            else None
+        )
+        if step is None:
+            raise _error("step_not_found", "Step not found")
+        return step
+
+    async def _step_status(
+        self, record: SessionRecord, step: SessionStepRecord, client: ClientIdentity
+    ) -> tuple[SessionStepStatus, CorrelatedOutcome]:
+        """One step as its client sees it, read from the step's log position."""
+        assert record.conversation_id is not None
+        outcome = await self._waiter.scan(
+            record.conversation_id, step.step_id, after=step.event_seq
+        )
+        state, reason = self._step_state(
+            step,
+            outcome,
+            closed=record.status == "closed" and _ended_by_close(outcome),
+        )
+        messages = await self._request_messages([step], {step.step_id: outcome})
+        user = messages.get(step.user_message_id)
+        reply = messages.get(final_message_id(outcome) or "")
+        agents = await self._agents(record)
+        names = {agent.agent_id: agent.name for agent in agents}
+        agent_id = _target_agent(user) or step.agent_id
+        question = None
+        if state == "waiting_on_owner" and await self._questions.shown_to(client):
+            question = await self._question(record, [step], names)
+        status = SessionStepStatus(
+            step_id=step.step_id,
+            text=_message_text(user),
+            agent_id=agent_id,
+            agent_name=(names.get(agent_id) if agent_id else None)
+            or _agent_name(outcome),
+            state=state,
+            reason=reason,
+            reply=_message_text(reply) or None,
+            sent_at=(
+                user.created_at
+                if user is not None and user.created_at
+                else step.sent_at
+            ),
+            replied_at=reply.created_at if reply is not None else None,
+            question=question,
+        )
+        return status, outcome
+
+    async def _question(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        names: dict[str, str | None],
+    ) -> SessionQuestion | None:
+        """The one open permission question of these steps, labeled by the
+        agent of the step that asked it; None when there is none or a read
+        failed. The caller checked the grant."""
+        try:
+            visible = await self._questions.visible(record, _message_ids(steps))
+            if visible is None:
+                return None
+            question, message_id = visible
+            owner_step = next(
+                (step for step in steps if step.user_message_id == message_id), None
+            )
+            runs = await self._engine.get_runs_for_room(record.conversation_id or "")
+            agent_id = await self._step_agent_id(owner_step, runs)
+        except AppError:
+            # visible() logged the failed read.
+            return None
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            return None
+        return question.model_copy(
+            update={
+                "agent_id": agent_id,
+                "agent_name": names.get(agent_id) if agent_id else None,
+            }
+        )
 
     async def _agents(self, record: SessionRecord) -> list[SessionAgent]:
         if not record.conversation_id:
@@ -1050,6 +1228,13 @@ def _with_latest(
     return [*steps[:newer], latest, *steps[newer:]]
 
 
+def _cancel_applied(ack: bool | CancellationAck) -> bool:
+    """Whether the engine applied a cancel; its ack says so, or True."""
+    if isinstance(ack, CancellationAck):
+        return ack.cancellation_applied
+    return ack is True
+
+
 def _message_ids(steps: list[SessionStepRecord]) -> frozenset[str]:
     return frozenset(step.user_message_id for step in steps)
 
@@ -1071,8 +1256,10 @@ def _session_state(
     Closed, then any step waiting on the owner, then any working step, then
     the latest step. Without a step the Session reads as before steps.
     """
+    if record.status == "closed":
+        return "closed", None, None
     if not resolved:
-        state, reason = resolve_state(None, closed=record.status == "closed")
+        state, reason = resolve_state(None, closed=False)
         return state, reason, None
     for wanted in ("waiting_on_owner", "working"):
         found = next((r for r in resolved if r.state == wanted), None)

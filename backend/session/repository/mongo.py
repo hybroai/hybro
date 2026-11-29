@@ -236,6 +236,17 @@ class MongoSessionRepository:
         )
         return SessionStepRecord.model_validate(docs[0]) if docs else None
 
+    async def mark_step_canceled(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None:
+        """Record the client's cancel of a step once; a later one keeps the
+        first time. None when the step is not stored."""
+        await self._steps.update_one(
+            {"session_id": session_id, "step_id": step_id, "client_canceled_at": None},
+            {"$set": {"client_canceled_at": at}},
+        )
+        return await self.step(session_id, step_id)
+
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
         return await self._update(
             {"session_id": session_id},

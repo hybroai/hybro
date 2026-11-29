@@ -116,6 +116,11 @@ class CorrelatedOutcome:
     def waiting_input(self) -> bool:
         return self.settlement is None and self.paused
 
+    @property
+    def question_canceled(self) -> bool:
+        """Whether a question of this request's run was canceled."""
+        return self.run_id is not None and self.run_id in self._canceled_hitl_runs
+
     def absorb(self, record: dict[str, Any], correlation_id: str) -> None:
         self.last_seq = max(self.last_seq, int(record.get("room_seq") or 0))
         payload = record.get("payload_public")

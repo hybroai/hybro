@@ -1058,10 +1058,12 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the eight Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the ten Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions/messages`,
-`GET /sessions/{session_id}`, `POST /sessions/{session_id}/close` and
+`GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
+`POST /sessions/{session_id}/steps/{step_id}/cancel`,
+`POST /sessions/{session_id}/close` and
 `POST /sessions/{session_id}/questions/{question_id}/answer`.
 
 - An `Authorization` header that is not `Bearer` and a current client token is
@@ -4089,7 +4091,7 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first four
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first six
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
 owner and an owner-bound `AgentNetworkService` resolver. The last four are the
@@ -4101,6 +4103,8 @@ sees the sessions that clients opened; another signed-in user is 403.
 |---|---|---|
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
+| POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
@@ -4111,10 +4115,40 @@ sees the sessions that clients opened; another signed-in user is 403.
 `POST /sessions/messages` is limited to 64 KiB bodies and four concurrent
 requests; it returns the receipt without waiting for the run. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
-`session_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
+`session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable` 409,
 `request_rejected` 400 (also for an engine 409 that is not the fingerprint
-conflict).
+conflict), `execution_error` 500. The step routes' errors carry `session_id`
+and `step_id`.
+
+One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
+for the calling client (`session_not_found` otherwise), then the Step by
+`(session_id, step_id)` from `session_steps` (`step_not_found` for a Step of
+any other session, also one whose id matches a chat room's request). The read
+resolves the Step from its own `event_seq`, as `history` does, and adds the
+Step's permission question by the rules of the session's `question`, over
+that Step's message only. The cancel passes `ExecutionEngine.cancel` the
+stored Step's `user_message_id` only, never anything from the request, with
+the cause `user_requested`. It calls the engine only while the Step reads
+`working` or `waiting_on_owner`, its Run has not settled, no question of its
+Run was canceled (the owner's rejection, which must keep reading `rejected`),
+the session is open, and the Step is not marked yet; otherwise it returns the
+Step as it reads, so the cancel is idempotent. When the engine's
+`CancellationAck` says `cancellation_applied`, including a cancel before the
+Run exists and one whose agent-call cancel is still pending, the Step's
+`client_canceled_at` is set once (`SessionStore.mark_step_canceled`, a write
+conditional on the field being unset). An ack not applied leaves the Step
+unmarked; a `NotFoundError` (nothing left to cancel) returns the Step as it
+reads; any other failure, and a failed mark after an applied cancel, is 500
+`execution_error` with fixed text and logs `session_step_cancel_failed`
+(`session_id`, `step_id` through `log_id`). A `step_id` may hold `/`: both
+routes take it as a path parameter. A failed mark, or a crash between the
+engine call and the mark, leaves the Step labeled by the log: a working Step
+reads the Run's `canceled:user_requested` (a retry before the Run settles
+marks it, since the engine applies the same cancel again), a waiting Step reads `rejected` (its question
+was canceled, so a retry does not reach the engine), and a Step canceled
+before its Run reads `failed`, `run_not_started` after its grace. The owner rejecting and the client canceling
+the same Step at once can read `canceled:client_canceled`.
 
 Permission questions (`session/questions.py`). A permission question is a
 check rule's ask (stored source `system`, prompt type `approval`) or an Agent's
@@ -4250,7 +4284,10 @@ same run), `denied` (a canceled settlement with `cancellation_code: policy`; the
 reason is one fixed sentence naming the settlement's `rule_id`, never text the
 owner wrote), or `failed` (the public `error_summary`) once `run_settled` arrives;
 `waiting_on_owner` while `run_waiting_input` is not yet followed by `run_resumed`
-or settlement; otherwise `working`. A request with no correlated run event
+or settlement; otherwise `working`. A Step with `client_canceled_at` reads
+`failed`, `canceled:client_canceled` before anything else, also in a closed
+session and before its Run exists (a cancel before the Run leaves nothing in
+the log); then the close; then the log. A request with no correlated run event
 `session_run_start_grace_seconds` after its send reports `failed` with
 `run_not_started`, unless `ExecutionEngine.is_orchestration_pending` says this
 process still runs the message's orchestration task, which creates the run; a
@@ -4274,8 +4311,8 @@ one read of the Steps its `history` lists, so its state and its history agree. T
 smallest `event_seq` among them (`SessionWaiter.outcomes`), each the same as
 from its own scan, so a Step and a session of one Step read the same. The
 Run's own state never sets the session's.
-The client `history` lists the session's Steps in send order, each resolved
-from one pass over the log from 0
+The client `history` lists the session's Steps in send order, each with its
+`step_id` and resolved from one pass over the log from 0
 grouped by `correlation_id`: the client message text from its
 `user_message_id`, the target agent from the message's
 `extend_info.candidate_agent_ids` (named from the container), and the text of the
@@ -4294,8 +4331,9 @@ same rule; it is answered for any Step.
 Step records (`session_steps`, written only by `session`). One document per
 Step: `session_id`, `step_id` (the client's `client_request_id`),
 `user_message_id`, `agent_id` (null on a Step copied from before Steps had
-one), `client_id`, `sent_at` and `event_seq` (where reading the Step's events
-starts). A Step's state is never stored; it is read from the room event log.
+one), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
+starts) and `client_canceled_at` (null, or when the client's cancel was
+applied). A Step's state is never stored; it is read from the room event log.
 Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
 `session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and
 Steps with the same `sent_at` in insert order, in pages of 200 to the end.

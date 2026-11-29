@@ -134,6 +134,7 @@ class SessionHistoryEntry(BaseModel):
     """
 
     client_request_id: str
+    step_id: str = Field(description="The Step: its client_request_id.")
     text: str
     sent_at: datetime | None = None
     agent_id: str | None = None
@@ -190,6 +191,33 @@ class SessionStatus(BaseModel):
     )
 
     _utc_times = field_validator("created_at", "updated_at")(_utc)
+
+
+class SessionStepStatus(BaseModel):
+    """The client's view of one Step of its session.
+
+    ``reason`` is ``canceled:client_canceled`` for a Step its client canceled.
+    It never carries the owner's decisions.
+    """
+
+    step_id: str = Field(description="The Step: its client_request_id.")
+    text: str
+    agent_id: str | None = None
+    agent_name: str | None = None
+    state: SessionState
+    reason: str | None = None
+    reply: str | None = None
+    sent_at: datetime
+    replied_at: datetime | None = None
+    question: SessionQuestion | None = Field(
+        default=None,
+        description="The Step's permission question waiting for an answer. "
+        "Present only for a client the owner allowed to answer permission "
+        "questions; absent otherwise.",
+        exclude_if=lambda value: value is None,
+    )
+
+    _utc_times = field_validator("sent_at", "replied_at")(_utc)
 
 
 class SessionQuestionAnswer(BaseModel):
@@ -345,6 +373,7 @@ class SessionErrorDetail(BaseModel):
     message: str
     session_id: str | None = None
     client_request_id: str | None = None
+    step_id: str | None = None
     question_id: str | None = None
 
 
@@ -386,6 +415,7 @@ __all__ = [
     "SessionStep",
     "SessionStepItem",
     "SessionStepQuestion",
+    "SessionStepStatus",
     "SessionSteps",
     "SessionClient",
     "SessionState",

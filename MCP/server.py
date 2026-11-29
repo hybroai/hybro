@@ -134,6 +134,10 @@ NEXT_ACTIONS = {
     "rejected": f"The owner rejected the request. {NEW_SESSION}",
     "closed": f"The session is closed. {NEW_SESSION}",
 }
+STEP_CANCELED_NEXT_ACTION = (
+    "The step was canceled. Tell the user; the session's other steps keep "
+    "running."
+)
 QUESTION_NEXT_ACTION = (
     "The agent waits on a permission question that you may answer: question "
     "holds its text. Decide with the user, then call answer_question with this "
@@ -229,6 +233,23 @@ ANSWER_NEXT_ACTIONS = {
     "session_closed": (
         "The session is closed, so its question can no longer be answered. "
         "Tell the user."
+    ),
+}
+
+# cancel_step reads these before HTTP_NEXT_ACTIONS: an unknown step is no
+# reason to send the user's message again.
+CANCEL_NEXT_ACTIONS = {
+    "session_not_found": (
+        "The session was not found. Check the session_id with the user; "
+        "there is nothing to cancel."
+    ),
+    "step_not_found": (
+        "The step was not found in this session. Use the step_id from "
+        "send_message or check_session's history."
+    ),
+    "execution_error": (
+        "Hybro could not cancel the step. Call check_session with this "
+        "session_id before trying again."
     ),
 }
 
@@ -367,6 +388,7 @@ class SessionHistoryEntry(BaseModel):
     """One client message and the agent's final reply, if any."""
 
     client_request_id: str
+    step_id: str
     text: str
     sent_at: str | None = None
     agent_id: str | None = None
@@ -411,6 +433,23 @@ class QuestionAnswered(BaseModel):
 class SessionClosed(BaseModel):
     session_id: str
     status: Literal["open", "closed"]
+
+
+class StepStatus(BaseModel):
+    """One step of a session; reason canceled:client_canceled when you
+    canceled it."""
+
+    step_id: str
+    text: str
+    agent_id: str | None = None
+    agent_name: str | None = None
+    state: SessionState
+    reason: str | None = None
+    reply: str | None = None
+    sent_at: str
+    replied_at: str | None = None
+    question: SessionQuestion | None = None
+    next_action: str
 
 
 def connection_config(*, container: bool) -> ConnectionConfig:
@@ -458,6 +497,8 @@ def with_subnets(item: dict[str, JsonValue]) -> dict[str, JsonValue]:
 
 
 def next_action(state: str, reason: str | None) -> str:
+    if state == "failed" and reason == "canceled:client_canceled":
+        return STEP_CANCELED_NEXT_ACTION
     if state == "denied":
         detail = f" {reason}" if reason else ""
         return (
@@ -618,7 +659,8 @@ def create_server(
             "waiting_on_owner (the agent needs the Hybro owner's decision) is not "
             "finished, so check again later; rejected, denied (a check rule stopped "
             "it), failed and closed end the "
-            "request. close_session ends a session. "
+            "request. cancel_step stops one step and leaves the others "
+            "running; close_session ends a session and all its steps. "
             "5) When the owner allowed this client, check_session shows a "
             "permission question (question) while the state is "
             "waiting_on_owner; decide with the user, then call answer_question "
@@ -1043,6 +1085,43 @@ def create_server(
         if isinstance(body, CallToolResult):
             return body
         return tool_result(body)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=True,
+            open_world_hint=True,
+        ),
+    )
+    @logged_tool
+    async def cancel_step(
+        ctx: Context,
+        session_id: Annotated[
+            str, Field(description="The session_id returned by send_message.")
+        ],
+        step_id: Annotated[
+            str, Field(description="The step_id returned by send_message.")
+        ],
+    ) -> Annotated[CallToolResult, StepStatus]:
+        """Cancel one step of a session; its other steps keep running.
+
+        A working or waiting step is canceled and reads failed with reason
+        canceled:client_canceled. A step that has ended is returned as it is.
+        The agent may have done part of the work before the cancel.
+        """
+        body = await request(
+            "POST",
+            f"sessions/{quote(session_id, safe='')}/steps/"
+            f"{quote(step_id, safe='')}/cancel",
+            hints=CANCEL_NEXT_ACTIONS,
+        )
+        if isinstance(body, CallToolResult):
+            return body
+        reason = body.get("reason") if isinstance(body.get("reason"), str) else None
+        return tool_result(
+            {**body, "next_action": next_action(str(body.get("state")), reason)}
+        )
 
     @server.tool(
         annotations=ToolAnnotations(

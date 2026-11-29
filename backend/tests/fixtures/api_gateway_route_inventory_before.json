@@ -1526,6 +1526,42 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}",
+    "methods": [
+      "GET"
+    ],
+    "name": "check_session_step",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}/cancel",
+    "methods": [
+      "POST"
+    ],
+    "name": "cancel_session_step",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/settings",
     "methods": [
       "GET"

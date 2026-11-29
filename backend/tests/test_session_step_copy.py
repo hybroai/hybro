@@ -97,6 +97,7 @@ async def test_the_copy_moves_every_request_to_a_step_and_unsets_the_array():
             "client_id": "client_ci",
             "sent_at": NOW,
             "event_seq": 0,
+            "client_canceled_at": None,
         },
         {
             "session_id": "s1",
@@ -106,6 +107,7 @@ async def test_the_copy_moves_every_request_to_a_step_and_unsets_the_array():
             "client_id": "client_ci",
             "sent_at": NOW + timedelta(seconds=1),
             "event_seq": 42,
+            "client_canceled_at": None,
         },
         {
             "session_id": "s2",
@@ -115,6 +117,7 @@ async def test_the_copy_moves_every_request_to_a_step_and_unsets_the_array():
             "client_id": "client_ci",
             "sent_at": NOW,
             "event_seq": 42,
+            "client_canceled_at": None,
         },
     ]
     for row in mongo.collection("sessions").rows:

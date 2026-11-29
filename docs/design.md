@@ -210,7 +210,7 @@ bundled orchestrator has no private path.
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
 | Follow events | Reads what happened to the session's steps, live. | `GET /sessions/{session_id}`, by polling |
 | Answer a question | Answers an information question that an agent asked. | None for information questions, which go to the owner in the app. `POST /sessions/{session_id}/questions/{question_id}/answer` answers a permission question, by a client with the owner's grant only. |
-| Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/close` |
+| Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
 
 What a step carries:
 

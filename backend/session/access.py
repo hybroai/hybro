@@ -19,6 +19,7 @@ from models.session import (
     SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
+    SessionStepStatus,
 )
 from session.protocols import SessionOwner, SessionService
 
@@ -47,6 +48,16 @@ class BoundSessionAccess:
     async def check(self, session_id: str) -> SessionStatus:
         return await self._service.check(
             session_id, owner=self._owner, client=self._client
+        )
+
+    async def step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        return await self._service.step_status(
+            session_id, step_id, owner=self._owner, client=self._client
+        )
+
+    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        return await self._service.cancel_step(
+            session_id, step_id, owner=self._owner, client=self._client
         )
 
     async def close(self, session_id: str) -> SessionClosed:

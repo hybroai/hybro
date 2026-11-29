@@ -11,6 +11,8 @@ from models.session import SessionState
 from session.waiter import CorrelatedOutcome
 
 RUN_NOT_STARTED = "run_not_started"
+# The reason of a step its client canceled (``client_canceled_at``).
+CLIENT_CANCELED = "canceled:client_canceled"
 
 
 def resolve_state(
@@ -60,6 +62,7 @@ def final_message_id(outcome: CorrelatedOutcome | None) -> str | None:
 
 
 __all__ = [
+    "CLIENT_CANCELED",
     "RUN_NOT_STARTED",
     "denied_reason",
     "final_message_id",

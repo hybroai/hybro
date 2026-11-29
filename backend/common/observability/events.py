@@ -985,6 +985,10 @@ SESSION_CLOSE_INTERACTION_CANCEL_FAILED = define(
     WARNING,
     required={"conversation_id", "interaction_id"},
 )
+# The engine failed to cancel a step its client canceled.
+SESSION_STEP_CANCEL_FAILED = define(
+    "session_step_cancel_failed", WARNING, required={"session_id", "step_id"}
+)
 SESSION_CLOSE_RUN_CANCEL_FAILED = define(
     "session_close_run_cancel_failed",
     WARNING,

@@ -1100,7 +1100,10 @@ segment.
   owner's check rules denying the agent call, with the backend's sentence
   naming the rule, and a `rejected` Step (the owner, or a client with the
   grant, rejected a check rule's question, or the owner rejected an agent's
-  question) reads as rejected by whoever gave the last answer. In a closed
+  question) reads as rejected by whoever gave the last answer. A Step its
+  client canceled (`failed`, `canceled:client_canceled`) reads as the client
+  canceling the request; another canceled Step reads as the agent stopping
+  because the request was canceled. In a closed
   session, a Step the close ended reads as the agent stopped because the
   session was closed; it has no reply. A Step that settled before the close
   keeps its reply or outcome. A pending question appears at the end of the

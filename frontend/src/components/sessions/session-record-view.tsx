@@ -298,6 +298,7 @@ function StepEntries({ step, client, waitingBelow }: {
   const lastAnswer = step.questions.filter(question => question.outcome === 'answered').at(-1)
   const rejecter = lastAnswer ? answerer(lastAnswer, step, client) : { actor: 'owner' as const, name: 'You', recorded: true }
   const after = step.duration_ms != null ? ` after ${formatSessionDuration(step.duration_ms)}` : ''
+  const clientCanceled = step.state === 'failed' && step.reason === 'canceled:client_canceled'
   const canceled = step.state === 'failed' && (step.reason === 'canceled' || step.reason?.startsWith('canceled:'))
   return (
     <>
@@ -326,6 +327,8 @@ function StepEntries({ step, client, waitingBelow }: {
         </Entry>
       ) : step.state === 'rejected' && !rejectedByQuestion ? (
         <Entry actor={rejecter.actor} name={rejecter.name} action="rejected the request" at={step.finished_at} />
+      ) : clientCanceled ? (
+        <Entry actor="client" name={client} action="canceled the request" at={step.finished_at} />
       ) : canceled ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`stopped${after}; the request was canceled`} at={step.finished_at} />
       ) : step.state === 'failed' && step.reason === 'run_not_started' ? (

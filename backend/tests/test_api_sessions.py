@@ -33,6 +33,7 @@ from models.session import (
     SessionStepItem,
     SessionStepQuestion,
     SessionSteps,
+    SessionStepStatus,
     SessionSummary,
 )
 from session.access import BoundOwnerSessionAccess, BoundSessionAccess
@@ -74,6 +75,7 @@ class AccessStub:
     def __init__(self) -> None:
         self.sent: list[SessionMessageRequest] = []
         self.answered: list[tuple[str, str, str]] = []
+        self.canceled: list[tuple[str, str]] = []
         self.error: AppError | None = None
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
@@ -110,6 +112,7 @@ class AccessStub:
             history=[
                 SessionHistoryEntry(
                     client_request_id="cr-0",
+                    step_id="cr-0",
                     text="Plan a trip",
                     sent_at=NOW,
                     agent_id="agent-1",
@@ -120,6 +123,7 @@ class AccessStub:
                 ),
                 SessionHistoryEntry(
                     client_request_id="cr-1",
+                    step_id="cr-1",
                     text="Make it longer",
                     sent_at=NOW,
                     agent_id="agent-1",
@@ -136,6 +140,27 @@ class AccessStub:
     async def close(self, session_id: str) -> SessionClosed:
         self._raise()
         return SessionClosed(session_id=session_id, status="closed")
+
+    def _step(self, step_id: str, **values) -> SessionStepStatus:
+        data = {
+            "step_id": step_id,
+            "text": "Plan a trip",
+            "agent_id": "agent-1",
+            "agent_name": "Travel",
+            "state": "working",
+            "sent_at": NOW,
+        }
+        data.update(values)
+        return SessionStepStatus(**data)
+
+    async def step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        self._raise()
+        return self._step(step_id)
+
+    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        self._raise()
+        self.canceled.append((session_id, step_id))
+        return self._step(step_id, state="failed", reason="canceled:client_canceled")
 
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
@@ -319,6 +344,7 @@ async def test_check_close_list_and_record():
     }
     assert set(client_view["history"][0]) == {
         "client_request_id",
+        "step_id",
         "text",
         "sent_at",
         "agent_id",
@@ -361,6 +387,73 @@ async def test_unknown_session_is_404_on_read_routes():
     assert check.status_code == close.status_code == record.status_code == 404
     assert owner_close.status_code == 404
     assert check.json()["detail"]["session_id"] == "missing"
+
+
+async def test_a_client_reads_one_step():
+    app, _access = make_app()
+    async with client_for(app) as client:
+        response = await client.get("/api/v1/sessions/sess-1/steps/cr-1")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "step_id": "cr-1",
+        "text": "Plan a trip",
+        "agent_id": "agent-1",
+        "agent_name": "Travel",
+        "state": "working",
+        "reason": None,
+        "reply": None,
+        "sent_at": "2026-10-14T00:00:00Z",
+        "replied_at": None,
+    }
+
+
+async def test_a_client_cancels_one_step():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post("/api/v1/sessions/sess-1/steps/cr-1/cancel")
+
+    assert response.status_code == 200
+    assert response.json()["state"] == "failed"
+    assert response.json()["reason"] == "canceled:client_canceled"
+    assert access.canceled == [("sess-1", "cr-1")]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("session_not_found", 404),
+        ("step_not_found", 404),
+        ("execution_error", 500),
+    ],
+)
+async def test_step_routes_map_session_errors(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        read = await client.get("/api/v1/sessions/sess-1/steps/cr-9")
+        cancel = await client.post("/api/v1/sessions/sess-1/steps/cr-9/cancel")
+
+    for response in (read, cancel):
+        assert response.status_code == status
+        assert response.json()["detail"] == {
+            "code": code,
+            "message": "refused",
+            "session_id": "sess-1",
+            "step_id": "cr-9",
+        }
+
+
+async def test_a_step_whose_id_holds_a_slash_is_read_and_canceled():
+    app, access = make_app()
+    async with client_for(app) as client:
+        read = await client.get("/api/v1/sessions/sess-1/steps/cr%2F1")
+        cancel = await client.post("/api/v1/sessions/sess-1/steps/cr%2F1/cancel")
+
+    assert read.status_code == 200
+    assert read.json()["step_id"] == "cr/1"
+    assert cancel.status_code == 200
+    assert access.canceled == [("sess-1", "cr/1")]
 
 
 async def test_owner_reads_the_session_steps():
