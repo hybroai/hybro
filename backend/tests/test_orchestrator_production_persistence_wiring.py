@@ -87,7 +87,10 @@ async def test_ensure_orchestrator_indexes_removes_obsolete_active_room_index():
             collection.drop_index = AsyncMock()
             collection.index_information = AsyncMock(
                 return_value=(
-                    {"orchestrator_active_room_unique": {}}
+                    {
+                        "orchestrator_active_room_unique": {},
+                        "orchestrator_active_room_unique_canceling": {},
+                    }
                     if name == "orchestrator_runs"
                     else {}
                 )
@@ -101,12 +104,17 @@ async def test_ensure_orchestrator_indexes_removes_obsolete_active_room_index():
     await _ensure_orchestrator_indexes(mongo)
 
     runs = collections["orchestrator_runs"]
-    runs.drop_index.assert_awaited_once_with("orchestrator_active_room_unique")
+    assert [call.args for call in runs.drop_index.await_args_list] == [
+        ("orchestrator_active_room_unique",),
+        ("orchestrator_active_room_unique_canceling",),
+    ]
+    # One active Run per Room for the model loop; passthrough Runs (Session
+    # steps) are left out, so several run at once.
     assert _has_create_index(
         runs,
         [("room_id", 1)],
         unique=True,
-        name="orchestrator_active_room_unique_canceling",
+        name="orchestrator_active_room_model_loop_unique",
         partialFilterExpression={
             "status": {
                 "$in": [
@@ -117,7 +125,8 @@ async def test_ensure_orchestrator_indexes_removes_obsolete_active_room_index():
                     "canceling",
                     "finalizing",
                 ]
-            }
+            },
+            "profile.profile_id": {"$in": ["fast", "ultimate"]},
         },
     )
 

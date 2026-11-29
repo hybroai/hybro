@@ -2769,7 +2769,12 @@ from the root.
      joins the claim and is deduplicated by persistence. The claim is dropped
      when the send does not start orchestration, and otherwise when its
      orchestration task ends; a claim whose orchestration was never scheduled
-     is dropped by the next send after 30 seconds;
+     is dropped by the next send after 30 seconds. A `passthrough` send (a
+     Session step; only `/sessions` sends that mode) skips the pending-HITL
+     and active-Run refusals and claims only its `(conversation_id,
+     client_request_id)`, so several steps of one Session run at once and a
+     same-request send still joins its claim; an abandoned step claim is
+     dropped by the next step sent to that room after 30 seconds;
    - persists through `RoomCenterPort.persist_message_to_room`, emits preflight
      `processing` only when this request won the insert, runs
      `run_message_preflight_to_room`, and emits a terminal preflight status when
@@ -3011,8 +3016,13 @@ is persisted as a schema-6 Run with `lifecycle_family="canonical"`.
 `OrchestratorRunState` accepts only such Runs. A Run persists an explicit
 `runtime_generation` (`"orchestrator"`) fixed at creation. Every lifecycle event
 awaits its listeners before the Kernel continues. A room has at most one
-non-terminal Run (`orchestrator_active_room_unique_canceling`, which includes
-`canceling`), which serializes processing per room.
+non-terminal `fast` or `ultimate` Run (`orchestrator_active_room_model_loop_unique`,
+whose filter includes `canceling` and takes its profile list from
+`MODEL_LOOP_PROFILE_IDS`), which serializes chat processing per room.
+`passthrough` Runs, one per Session step, are not in that index, so a Session
+container may hold several. Startup drops the earlier
+`orchestrator_active_room_unique` and `orchestrator_active_room_unique_canceling`
+indexes before it creates this one.
 
 `OrchestratorProfileResolver` resolves three profiles:
 
@@ -4718,7 +4728,8 @@ stopped and a verified `room_memories` backup), and timeline keys with
 
 - Request idempotency (`(conversation_id, client_request_id)` plus fingerprint) prevents
   duplicate orchestration of a send.
-- The active-room unique index allows one non-terminal Run per room.
+- The active-room unique index allows one non-terminal `fast` or `ultimate` Run
+  per room; `passthrough` Runs (Session steps) are not limited by it.
 - The canonical `orchestrator_runs` aggregate, its recovery leases, and the
   mandatory recovery and projection workers provide lifecycle tracking and
   recovery.
