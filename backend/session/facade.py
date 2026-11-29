@@ -325,16 +325,17 @@ class SessionFacade:
         waiting on the owner and no question of its Run was canceled: a step
         that ended, or whose question the owner canceled, keeps what it reads.
         The step is marked canceled by its client only when the engine applied
-        the cancel.
+        the cancel. A step already marked whose Run has not settled is asked
+        for again (the engine's cancel is idempotent), so a retry recovers a
+        cancel that failed after the mark.
         """
         record = await self._reachable(session_id, owner, client)
         step = await self._session_step(record, step_id)
         status, outcome = await self._step_status(record, step, client)
-        if (
-            record.status == "closed"
-            or step.client_canceled_at is not None
-            or status.state not in ("working", "waiting_on_owner")
-            or outcome.settlement is not None
+        if record.status == "closed" or outcome.settlement is not None:
+            return status
+        if step.client_canceled_at is None and (
+            status.state not in ("working", "waiting_on_owner")
             or outcome.question_canceled
         ):
             return status
@@ -348,7 +349,9 @@ class SessionFacade:
             # Mark first, then ask again: a send that schedules in between
             # is found by the second cancel, or reads the mark after
             # scheduling and cancels its own step (``_stop_if_canceled``).
-            step = await self._mark_canceled(record, step)
+            step = await self._mark_canceled(
+                record, step, failure="The step could not be canceled"
+            )
             try:
                 await self._cancel_step_run(record, step, owner)
             except NotFoundError:
@@ -383,7 +386,11 @@ class SessionFacade:
             raise _error("execution_error", "The step could not be canceled") from exc
 
     async def _mark_canceled(
-        self, record: SessionRecord, step: SessionStepRecord
+        self,
+        record: SessionRecord,
+        step: SessionStepRecord,
+        *,
+        failure: str = "The step was canceled but not marked",
     ) -> SessionStepRecord:
         try:
             return (
@@ -401,9 +408,7 @@ class SessionFacade:
                 session_id=log_id(record.session_id),
                 step_id=log_id(step.step_id),
             )
-            raise _error(
-                "execution_error", "The step was canceled but not marked"
-            ) from exc
+            raise _error("execution_error", failure) from exc
 
     async def _stop_if_canceled(
         self, record: SessionRecord, step_id: str, message_id: str
@@ -574,10 +579,13 @@ class SessionFacade:
             user_message_ids=sorted(triggers | pending),
             sent_since=_grace_start(self._now(), self._waiter.start_grace_seconds),
         )
+        # A step its client canceled is skipped unless its Run or its start
+        # is still there: a cancel that failed after the mark left it going.
         message_ids = [
             step.user_message_id
             for step in steps
-            if step.user_message_id in triggers or step.client_canceled_at is None
+            if step.user_message_id in triggers | pending
+            or step.client_canceled_at is None
         ]
         # A Run, or a start of this Room, with no step record (its send's step
         # write failed) is canceled too.
@@ -634,7 +642,13 @@ class SessionFacade:
         in a closed session. A cancel that fails marks the close pending
         again for the sweep.
         """
-        current = await self._store.get(record.session_id)
+        try:
+            current = await self._store.get(record.session_id)
+        except Exception:
+            # Unknown whether a close came first: leave the sweep a marker
+            # (a no-op while the session is open), then fail the send.
+            await self._mark_close_pending(record.session_id)
+            raise
         if current is None or current.status != "closed":
             return
         if await self._cancel_for_close(current, message_id) in ("failed", "pending"):

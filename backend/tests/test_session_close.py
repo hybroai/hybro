@@ -610,3 +610,47 @@ async def test_a_close_cancels_a_pending_start_whose_step_write_failed():
 
     assert [call[1] for call in h.engine.canceled] == ["msg-2"]
     assert h.engine.causes == ["room_closed"]
+
+
+@pytest.mark.asyncio
+async def test_a_close_cancels_a_pending_start_of_a_step_its_client_marked():
+    h = make_harness()
+    await h.send(client=CI, client_label=None)
+    await h.store.mark_step_canceled("sess-1", "cr-1", NOW)
+    # The client's cancel marked it, but its start is still pending.
+    h.engine.pending_messages.add("msg-1")
+
+    await _close(h)
+
+    assert [call[1] for call in h.engine.canceled] == ["msg-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_session_read_after_scheduling_marks_the_close_pending():
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+    original_record = h.store.record_step
+    original_get = h.store.get
+    closed = False
+
+    async def record_then_close(step):
+        nonlocal closed
+        written = await original_record(step)
+        await h.facade.close("sess-1", owner=OWNER, client=CI)
+        closed = True
+        return written
+
+    async def get(session_id):
+        if closed:
+            raise RuntimeError("down")
+        return await original_get(session_id)
+
+    h.store.record_step = record_then_close  # type: ignore[method-assign]
+    h.store.get = get  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        await h.send(
+            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
+        )
+
+    assert h.store.records["sess-1"].close_pending_at is not None

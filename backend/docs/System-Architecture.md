@@ -4133,8 +4133,10 @@ stored Step's `user_message_id` only, never anything from the request, with
 the cause `user_requested`. It calls the engine only while the Step reads
 `working` or `waiting_on_owner`, its Run has not settled, no question of its
 Run was canceled (the owner's rejection, which must keep reading `rejected`),
-the session is open, and the Step is not marked yet; otherwise it returns the
-Step as it reads, so the cancel is idempotent. When the engine's
+and the session is open; otherwise it returns the Step as it reads. A Step
+already marked is asked for again while its Run has not settled (the engine's
+cancel is idempotent and the mark is written once), so a retry recovers a
+cancel that failed after the mark. When the engine's
 `CancellationAck` says `cancellation_applied`, including a cancel before the
 Run exists and one whose agent-call cancel is still pending, the Step's
 `client_canceled_at` is set once (`SessionStore.mark_step_canceled`, a write
@@ -4145,7 +4147,10 @@ and no start yet: its send may not have scheduled it) the Step is marked
 first and the engine asked once more; a send reads its Step after scheduling
 it and, when it is marked, cancels its message with `user_requested` and
 returns the Step's state. The cancel marks then asks, the send schedules
-then reads, so one of them sees the other. Any other failure, and a failed mark after an applied cancel, is 500
+then reads, so one of them sees the other. A failed mark before any engine cancel is 500 `execution_error` "The step
+could not be canceled". A failed read of the session after a send scheduled
+its Step leaves the sweep a marker (a no-op while the session is open) and
+fails the send. Any other failure, and a failed mark after an applied cancel, is 500
 `execution_error` with fixed text and logs `session_step_cancel_failed`
 (`session_id`, `step_id` through `log_id`). A `step_id` may hold `/`: both
 routes take it as a path parameter. A failed mark, or a crash between the
@@ -4273,8 +4278,8 @@ supervisor's question stay with the owner.
   another, each Step without a terminal outcome through
   `ExecutionEngine.cancel(..., cause="room_closed")`: the Steps whose message
   triggers an active Run, the Steps whose orchestration task is still
-  pending or that are within their start grace, without `client_canceled_at`,
-  and the Room's Runs and pending starts that have no Step record (a send
+  pending or that are within their start grace, without `client_canceled_at`
+  unless the Step's Run or start is still there, and the Room's Runs and pending starts that have no Step record (a send
   whose Step write failed; Execution's
   `pending_orchestration_message_ids(conversation_id)` gives one Room's
   starts).

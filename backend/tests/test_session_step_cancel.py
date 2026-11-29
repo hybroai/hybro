@@ -299,7 +299,7 @@ async def test_a_cancel_on_a_closed_session_returns_the_step_as_it_reads():
 
 
 @pytest.mark.asyncio
-async def test_a_second_cancel_does_not_reach_the_engine():
+async def test_a_second_cancel_before_the_run_settles_asks_again_and_keeps_the_mark():
     h = make_harness()
     await _working(h)
     _ack(h, APPLIED)
@@ -308,9 +308,84 @@ async def test_a_second_cancel_does_not_reach_the_engine():
 
     step = await _cancel(h)
 
-    assert len(h.engine.canceled) == 1
+    # The engine's cancel is idempotent; asking again recovers a first cancel
+    # that failed after the mark.
+    assert len(h.engine.canceled) == 2
     assert (await _stored(h)).client_canceled_at == first
     assert step.reason == CLIENT_CANCELED
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_after_the_run_settled_does_not_reach_the_engine():
+    h = make_harness()
+    await _working(h)
+    _ack(h, APPLIED)
+    await _cancel(h)
+    h.engine.on_schedule = [
+        settled("canceled", cancellation_code="user_requested"),
+    ]
+    h.engine.schedule_orchestration(h.engine.executed[0], None)
+    await h.engine.flush()
+
+    step = await _cancel(h)
+
+    assert len(h.engine.canceled) == 1
+    assert step.reason == CLIENT_CANCELED
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_failed_cancel_of_a_marked_step_reaches_the_engine():
+    h = make_harness()
+    await h.send(client=CI, client_label=None)
+    calls = _not_found_until_scheduled(h)
+    h.engine.scheduled.clear()
+    original = h.engine.cancel
+    attempts = 0
+
+    async def flaky(conversation_id, message_id, **kwargs: Any):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            # The send scheduled the step after the first cancel; the cancel
+            # after the mark fails.
+            raise RuntimeError("down")
+        return await original(conversation_id, message_id, **kwargs)
+
+    h.engine.cancel = flaky  # type: ignore[method-assign]
+    with pytest.raises(AppError):
+        await _cancel(h)
+    assert (await _stored(h)).client_canceled_at is not None
+    assert len(calls) == 1
+    h.engine.scheduled.append(
+        (
+            None,
+            ExecutionAck(conversation_id="conv-1", message_id="msg-1", success=True),
+        )
+    )
+
+    step = await _cancel(h)
+
+    # The retry reaches the engine, which finds the scheduled step now.
+    assert calls[1:] == [("msg-1", "user_requested")]
+    assert (step.state, step.reason) == ("failed", CLIENT_CANCELED)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mark_before_any_cancel_says_the_step_was_not_canceled():
+    h = make_harness()
+    await h.send(client=CI, client_label=None)
+    _not_found_until_scheduled(h)
+    h.engine.scheduled.clear()
+
+    async def broken(*args: Any, **kwargs: Any):
+        raise RuntimeError("down")
+
+    h.store.mark_step_canceled = broken  # type: ignore[method-assign]
+
+    with pytest.raises(AppError) as exc_info:
+        await _cancel(h)
+
+    assert exc_info.value.message == "The step could not be canceled"
 
 
 @pytest.mark.asyncio
