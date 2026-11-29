@@ -16,11 +16,14 @@ from .client_facade import fetch_agent_card_with_fallback, send_message, stream_
 from .translators import a2a_card_to_snapshot
 
 _STATUS_OK = 200
+_STATUS_INPUT_REJECTED = 422
 _STATUS_PROBE_FAILED = 500
 DEFAULT_PROBE_TEXT = "Hello, how are you?"
-# JSON-RPC errors that mean the A2A endpoint is reachable and speaking the
-# protocol, but rejected the synthetic test message's shape or media type.
-_INPUT_REJECTION_RPC_CODES = frozenset({-32602, -32005})
+# JSON-RPC InvalidParams (-32602): the endpoint spoke JSON-RPC, but rejected
+# the synthetic probe's payload or message shape. Kept as a distinct non-passing
+# warning status (422) rather than 200. Content-type rejections (-32005) stay
+# 500 because Hybro sends text messages in real calls.
+_INPUT_REJECTION_RPC_CODES = frozenset({-32602})
 # The owner waits on the page for these, so they stay well below the frontend's
 # inspection timeout. The probe allows for an agent that calls a model.
 _CARD_FETCH_TIMEOUT_SECONDS = 10.0
@@ -104,7 +107,7 @@ async def inspect_a2a_connection(
         return {
             "agent_card": internal_card,
             "result": [rejection_note],
-            "status_code": _STATUS_OK,
+            "status_code": _STATUS_INPUT_REJECTED,
         }
 
     errors, is_transport_error = validate_response_data(response)
@@ -185,7 +188,7 @@ def _to_internal_card(card_data: Any, agent_url: str) -> AgentCard:
 
 
 def _input_rejection_note(result: dict[str, Any]) -> str | None:
-    """Explain a reachable JSON-RPC input rejection without failing the connection."""
+    """Explain a JSON-RPC InvalidParams reply as a distinct non-passing outcome."""
     if result.get("kind") != "error":
         return None
     error = result.get("error")

@@ -368,9 +368,11 @@ has an overall deadline, not only per-read timeouts (inspection: 10 seconds for
 the card, 120 seconds for the dry-send probe). Card validation returns
 `status_code: 422` when card schema errors are found. Inspection results carry
 fixed failure messages (too large, timed out, not found, unreachable) rather
-than exception text; a JSON-RPC error the agent itself returns is still shown,
-and JSON-RPC `-32602` / `-32005` input rejections settle the connection probe
-as reachable (`status_code: 200`) with an explanatory note. Card fetches, like
+than exception text; a JSON-RPC error the agent itself returns is still shown.
+JSON-RPC `-32602` (`InvalidParams`) replies return `status_code: 422` with an
+explanatory note (reachable endpoint, rejected test message) rather than `200`;
+`-32005` (`ContentTypeNotSupported`) and other JSON-RPC errors stay
+`status_code: 500`. Card fetches, like
 A2A calls, ignore proxy and TLS settings from the environment.
 
 ### `chat`

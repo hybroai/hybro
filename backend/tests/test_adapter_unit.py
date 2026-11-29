@@ -170,7 +170,7 @@ def _probe_card(**overrides):
             ],
             500,
         ),
-        # Reachable A2A endpoints rejecting a synthetic test message pass with a note.
+        # JSON-RPC InvalidParams (-32602) is reported as a distinct non-passing warning.
         (
             {
                 "kind": "error",
@@ -184,8 +184,9 @@ def _probe_card(**overrides):
                 "Agent responded over A2A, but rejected the test message "
                 "(JSON-RPC -32602): Expected JSON payload"
             ],
-            200,
+            422,
         ),
+        # Content-type rejections (-32005) stay failures because real room/session messages send text.
         (
             {
                 "kind": "error",
@@ -195,11 +196,8 @@ def _probe_card(**overrides):
                     "data": None,
                 },
             },
-            [
-                "Agent responded over A2A, but rejected the test message "
-                "(JSON-RPC -32005): text/plain not supported"
-            ],
-            200,
+            ["Agent returned JSON-RPC error -32005: text/plain not supported"],
+            500,
         ),
         # Server internal errors still fail the connection probe with readable text.
         (

@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { routes } from '@/lib/routes'
 import { useRouter } from "next/navigation"
-import { Bot, CheckCircle, Loader2, CloudDownload, Lightbulb, Shield, ShieldCheck, ShieldX, FileSearch, XCircle, ChevronDown } from "lucide-react"
+import { AlertTriangle, Bot, CheckCircle, Loader2, CloudDownload, Lightbulb, Shield, ShieldAlert, ShieldCheck, ShieldX, FileSearch, XCircle, ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -113,9 +113,14 @@ export default function RegisterAgentPage() {
   const cardInspectionFailed =
     cardInspectionData !== null && !cardInspectionPassed
   const connectionPassed = inspectionData?.status_code === 200
-  const connectionFailed = inspectionData !== null && !connectionPassed
+  const connectionWarning = inspectionData?.status_code === 422
+  const connectionFailed =
+    inspectionData !== null && !connectionPassed && !connectionWarning
   const allInspectionsPassed = cardInspectionPassed && connectionPassed
   const canRegister = Boolean(agentData?.card && cardInspectionPassed)
+  const hasInspectionHeaderBadge =
+    allInspectionsPassed ||
+    (cardInspectionPassed && (connectionWarning || !inspectionData))
 
   // Auto-collapse inspection results only after both checks pass cleanly with no notes
   useEffect(() => {
@@ -221,6 +226,10 @@ export default function RegisterAgentPage() {
 
       if (response.status_code === 200) {
         toast.success("Connection test completed successfully!")
+      } else if (response.status_code === 422) {
+        toast.warning("Agent rejected the test message", {
+          description: "The endpoint responded over A2A. You can adjust the test message and retry, or register the agent if its Agent Card is valid."
+        })
       } else {
         toast.warning("Connection test reported issues", {
           description: "You can adjust the test message and retry, or register the agent if its Agent Card is valid."
@@ -493,6 +502,8 @@ export default function RegisterAgentPage() {
                       <Loader2 className="h-5 w-5 motion-safe:animate-spin text-muted-foreground" />
                     ) : (cardInspectionFailed || connectionFailed) ? (
                       <ShieldX className="h-5 w-5 text-status-error" />
+                    ) : connectionWarning ? (
+                      <ShieldAlert className="h-5 w-5 text-status-warning" />
                     ) : cardInspectionPassed ? (
                       <ShieldCheck className="h-5 w-5 text-status-online" />
                     ) : (
@@ -503,25 +514,31 @@ export default function RegisterAgentPage() {
                       <Badge variant="badgeMuted" className="ml-auto text-status-online">
                         All passed
                       </Badge>
+                    ) : cardInspectionPassed && connectionWarning ? (
+                      <Badge variant="badgeMuted" className="ml-auto text-status-warning">
+                        Warning
+                      </Badge>
                     ) : cardInspectionPassed && !inspectionData ? (
                       <Badge variant="badgeMuted" className="ml-auto text-status-online">
                         Card valid
                       </Badge>
                     ) : null}
-                    <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${inspectionOpen ? "rotate-180" : ""} ${(allInspectionsPassed || (cardInspectionPassed && !inspectionData)) ? "" : "ml-auto"}`} />
+                    <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${inspectionOpen ? "rotate-180" : ""} ${hasInspectionHeaderBadge ? "" : "ml-auto"}`} />
                   </CardTitle>
                   <CardDescription>
                     {allInspectionsPassed
                       ? "Agent card validated and connection test passed"
                       : (inspectingCard || inspecting)
                         ? "Running inspections…"
-                        : cardInspectionPassed && connectionFailed
-                          ? "Agent card is valid. The optional connection test reported issues."
-                          : cardInspectionPassed
-                            ? "Agent card validated — ready to register. Live connection test is optional."
-                            : cardInspectionFailed
-                              ? "Agent card validation found issues"
-                              : "Validate agent card structure and optionally test the A2A connection"
+                        : cardInspectionPassed && connectionWarning
+                          ? "Agent card is valid. The endpoint responded over A2A, but rejected the test message."
+                          : cardInspectionPassed && connectionFailed
+                            ? "Agent card is valid. The optional connection test reported issues."
+                            : cardInspectionPassed
+                              ? "Agent card validated — ready to register. Live connection test is optional."
+                              : cardInspectionFailed
+                                ? "Agent card validation found issues"
+                                : "Validate agent card structure and optionally test the A2A connection"
                     }
                   </CardDescription>
                 </CardHeader>
@@ -585,8 +602,17 @@ export default function RegisterAgentPage() {
                         <Shield className="h-4 w-4" />
                         A2A Connection
                         {inspectionData ? (
-                          <Badge variant="badgeMuted" className={connectionPassed ? "text-status-online" : "text-status-error"}>
-                            {connectionPassed ? "Passed" : "Failed"}
+                          <Badge
+                            variant="badgeMuted"
+                            className={
+                              connectionPassed
+                                ? "text-status-online"
+                                : connectionWarning
+                                  ? "text-status-warning"
+                                  : "text-status-error"
+                            }
+                          >
+                            {connectionPassed ? "Passed" : connectionWarning ? "Warning" : "Failed"}
                           </Badge>
                         ) : (
                           <Badge variant="badgeMuted">Optional</Badge>
@@ -635,6 +661,8 @@ export default function RegisterAgentPage() {
                           <div key={index} className="flex items-start gap-2">
                             {connectionPassed ? (
                               <CheckCircle className="mt-0.5 h-3.5 w-3.5 text-status-online shrink-0" />
+                            ) : connectionWarning ? (
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 text-status-warning shrink-0" />
                             ) : (
                               <XCircle className="mt-0.5 h-3.5 w-3.5 text-status-error shrink-0" />
                             )}

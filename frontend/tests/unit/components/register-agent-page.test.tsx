@@ -166,6 +166,41 @@ describe('RegisterAgentPage', () => {
     expect(screen.getByRole('button', { name: 'Register agent' })).toBeInTheDocument()
   })
 
+  it('renders a 422 input rejection as a warning rather than Passed or All passed, while still allowing registration', async () => {
+    const user = userEvent.setup()
+    mockGetAgentCardFromUrl.mockResolvedValue({ success: true, card: makeCard() })
+    mockInspectAgentCard.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7201',
+      result: [],
+      status_code: 200,
+    })
+    mockInspectA2AConnection.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7201',
+      is_valid: false,
+      result: [
+        'Agent responded over A2A, but rejected the test message (JSON-RPC -32602): Expected JSON payload',
+      ],
+      status_code: 422,
+    })
+
+    render(<RegisterAgentPage />)
+
+    await user.type(screen.getByLabelText('Agent URL'), 'http://127.0.0.1:7201')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+    await screen.findByRole('button', { name: 'Register agent' })
+
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+    expect(
+      await screen.findByText(
+        'Agent responded over A2A, but rejected the test message (JSON-RPC -32602): Expected JSON payload'
+      )
+    ).toBeInTheDocument()
+    expect(screen.getAllByText('Warning')).toHaveLength(2)
+    expect(screen.queryByText('All passed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Register agent' })).toBeInTheDocument()
+  })
+
   it('keeps registration hidden when agent card validation finds errors', async () => {
     const user = userEvent.setup()
     mockGetAgentCardFromUrl.mockResolvedValue({ success: true, card: makeCard() })
