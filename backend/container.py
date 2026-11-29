@@ -1561,7 +1561,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # Finishes the closes a crash or a failed cancel left pending.
         _session_close_sweep = SessionCloseSweep(session_facade.finish_closes)
         _session_close_sweep.set_leader_election(_leader)
-        await _session_close_sweep.start()
 
         bind_api_gateway_deps(
             app,
@@ -2175,6 +2174,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             await orchestrator_recovery_job.start()
             await orchestrator_projection_job.start()
             await orchestrator_canary_job.start()
+
+        # Started once Execution's router and active-Run reader are bound,
+        # which the sweep's cancels use.
+        await _session_close_sweep.start()
 
         app.state.diagnostics_access = create_diagnostics_access(
             settings=runtime.settings,
