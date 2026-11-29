@@ -23,6 +23,10 @@ class _Leader:
         self.released.append(name)
 
 
+async def _no_deletes() -> int:
+    return 0
+
+
 @pytest.fixture(autouse=True)
 def _reset_job_runs():
     job_runs.reset()
@@ -42,7 +46,9 @@ async def test_the_leader_finishes_closes_and_releases_the_lock():
         calls.append("finish")
         return 2
 
-    sweep = SessionCloseSweep(finish_closes, interval_seconds=60)
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=_no_deletes, interval_seconds=60
+    )
     leader = _Leader(acquired=True)
     sweep.set_leader_election(leader)
 
@@ -61,7 +67,9 @@ async def test_a_follower_does_not_finish_closes():
         calls.append("finish")
         return 0
 
-    sweep = SessionCloseSweep(finish_closes, interval_seconds=60)
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=_no_deletes, interval_seconds=60
+    )
     sweep.set_leader_election(_Leader(acquired=False))
 
     await sweep._run_one_iteration()
@@ -74,7 +82,9 @@ async def test_the_lock_is_released_when_finishing_fails():
     async def finish_closes() -> int:
         raise RuntimeError("down")
 
-    sweep = SessionCloseSweep(finish_closes, interval_seconds=60)
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=_no_deletes, interval_seconds=60
+    )
     leader = _Leader(acquired=True)
     sweep.set_leader_election(leader)
 
@@ -82,3 +92,48 @@ async def test_the_lock_is_released_when_finishing_fails():
         await sweep._run_one_iteration()
 
     assert leader.released == [SESSION_CLOSE_SWEEP]
+
+
+@pytest.mark.asyncio
+async def test_the_leader_finishes_closes_then_deletes():
+    calls: list[str] = []
+
+    async def finish_closes() -> int:
+        calls.append("closes")
+        return 0
+
+    async def finish_deletes() -> int:
+        calls.append("deletes")
+        return 1
+
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+    )
+    leader = _Leader(acquired=True)
+    sweep.set_leader_election(leader)
+
+    await sweep._run_one_iteration()
+
+    assert calls == ["closes", "deletes"]
+    assert leader.released == [SESSION_CLOSE_SWEEP]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_close_pass_still_runs_the_deletes():
+    calls: list[str] = []
+
+    async def finish_closes() -> int:
+        raise RuntimeError("down")
+
+    async def finish_deletes() -> int:
+        calls.append("deletes")
+        return 0
+
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+    )
+
+    with pytest.raises(RuntimeError):
+        await sweep._run_one_iteration()
+
+    assert calls == ["deletes"]

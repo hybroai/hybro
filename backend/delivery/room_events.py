@@ -100,6 +100,15 @@ class MongoRoomEventStore:
             partialFilterExpression=_ACCEPTED_SEND,
         )
 
+    async def delete_room(self, conversation_id: str) -> int:
+        """Delete a deleted room's events, then its sequence counter.
+
+        Returns how many events were deleted. A retry deletes what is left.
+        """
+        deleted = await self._events.delete_many({"room_id": conversation_id})
+        await self._seq.delete_one({"_id": conversation_id})
+        return int(deleted)
+
     async def append(
         self,
         *,

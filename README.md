@@ -353,10 +353,14 @@ reads one step, and `POST /api/v1/sessions/<session_id>/steps/<step_id>/cancel`
 cancels it while the session's other steps keep running.
 `POST /api/v1/sessions` with a `client_request_id` and an optional `title`
 opens a session before its first step; it reads `open` until then.
+`DELETE /api/v1/sessions/<session_id>` closes a session and permanently
+deletes it and all its data; while a step is still stopping it returns 503
+`session_delete_incomplete`, and Hybro finishes the delete.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
-`send_message`, and `check_session`; `cancel_step` cancels one step, and a
-client with the grant answers with `answer_question`.
+`send_message`, and `check_session`; `cancel_step` cancels one step,
+`delete_session` deletes a session, and a client with the grant answers with
+`answer_question`.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when

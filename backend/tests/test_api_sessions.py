@@ -21,6 +21,7 @@ from models.session import (
     SessionAgent,
     SessionClient,
     SessionClosed,
+    SessionDeleted,
     SessionHistoryEntry,
     SessionListResponse,
     SessionMessageRequest,
@@ -80,6 +81,7 @@ class AccessStub:
         self.answered: list[tuple[str, str, str]] = []
         self.canceled: list[tuple[str, str]] = []
         self.opened: list[SessionOpenRequest] = []
+        self.deleted: list[str] = []
         self.error: AppError | None = None
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
@@ -157,6 +159,11 @@ class AccessStub:
     async def close(self, session_id: str) -> SessionClosed:
         self._raise()
         return SessionClosed(session_id=session_id, status="closed")
+
+    async def delete(self, session_id: str) -> SessionDeleted:
+        self._raise()
+        self.deleted.append(session_id)
+        return SessionDeleted(session_id=session_id, status="deleted")
 
     def _step(self, step_id: str, **values) -> SessionStepStatus:
         data = {
@@ -698,3 +705,40 @@ async def test_session_send_concurrency_is_bounded():
             access.release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
         assert [task.result().status_code for task in tasks] == [200] * 4
+
+
+async def test_a_client_deletes_its_session():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.delete("/api/v1/sessions/sess-1")
+
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "sess-1", "status": "deleted"}
+    assert access.deleted == ["sess-1"]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("session_not_found", 404), ("session_delete_incomplete", 503)],
+)
+async def test_delete_errors_map_to_their_status(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.delete("/api/v1/sessions/sess-1")
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "session_id": "sess-1",
+    }
+
+
+async def test_deleting_the_messages_path_is_a_delete_of_that_id():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.delete("/api/v1/sessions/messages")
+
+    assert response.status_code == 200
+    assert access.deleted == ["messages"]

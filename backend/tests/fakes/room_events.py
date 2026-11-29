@@ -68,6 +68,10 @@ class InMemoryRoomEventStore:
             room[room_seq] = doc
             return RoomEventAppend(room_seq=room_seq, room_event_id=str(_id))
 
+    async def delete_room(self, conversation_id: str) -> int:
+        self._counters.pop(conversation_id, None)
+        return len(self._rooms.pop(conversation_id, {}))
+
     async def latest_seq(self, conversation_id: str) -> int:
         return self._counters.get(conversation_id, 0)
 

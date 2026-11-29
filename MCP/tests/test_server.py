@@ -401,6 +401,49 @@ async def test_close_session_posts_close():
     assert result.structured_content == {"session_id": "sess-1", "status": "closed"}
 
 
+async def test_delete_session_sends_delete():
+    calls = []
+
+    def backend(request):
+        calls.append(request)
+        return httpx.Response(200, json={"session_id": "s/1", "status": "deleted"})
+
+    result = await call_with_transport(backend, "delete_session", {"session_id": "s/1"})
+
+    assert not result.is_error
+    assert calls[0].method == "DELETE"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
+    assert result.structured_content == {"session_id": "s/1", "status": "deleted"}
+
+
+async def test_an_unfinished_delete_says_to_retry_later():
+    def backend(request):
+        return httpx.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "session_delete_incomplete",
+                    "message": "not yet",
+                    "session_id": "sess-1",
+                }
+            },
+        )
+
+    result = await call_with_transport(
+        backend, "delete_session", {"session_id": "sess-1"}
+    )
+
+    assert result.is_error
+    assert "delete_session again later" in result.structured_content["next_action"]
+
+
+async def test_instructions_name_delete_session():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        instructions = create_server(http).instructions
+    assert "delete_session" in instructions
+    assert "permanently" in instructions
+
+
 def step_status(**values):
     data = {
         "step_id": "cr/1",
@@ -620,6 +663,7 @@ async def test_tools_publish_output_schemas():
         "send_message",
         "check_session",
         "close_session",
+        "delete_session",
         "cancel_step",
         "answer_question",
     }
@@ -629,6 +673,10 @@ async def test_tools_publish_output_schemas():
     assert tools["find_agents"].annotations.read_only_hint is True
     assert tools["check_session"].annotations.read_only_hint is True
     assert tools["close_session"].annotations.destructive_hint is True
+    delete = tools["delete_session"].annotations
+    assert delete.read_only_hint is False
+    assert delete.destructive_hint is True
+    assert delete.idempotent_hint is True
     cancel = tools["cancel_step"].annotations
     assert cancel.read_only_hint is False
     assert cancel.destructive_hint is True
@@ -1334,6 +1382,11 @@ TOOL_CALLS = [
         "close_session",
         {"session_id": "sess-1"},
         {"session_id": "sess-1", "status": "closed"},
+    ),
+    (
+        "delete_session",
+        {"session_id": "sess-1"},
+        {"session_id": "sess-1", "status": "deleted"},
     ),
     (
         "cancel_step",

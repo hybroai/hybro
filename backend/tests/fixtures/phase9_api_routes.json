@@ -2383,6 +2383,33 @@
     "streaming_response": null
   },
   {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "DELETE"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "delete_session",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}",
+    "response_class": null,
+    "response_model": "SessionDeleted",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
     "auth_dependencies": [
       "get_current_user"
     ],

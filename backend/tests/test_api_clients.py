@@ -24,6 +24,7 @@ from common.auth import ClerkUser
 from main import create_app
 from models.session import (
     SessionClosed,
+    SessionDeleted,
     SessionListResponse,
     SessionMessageResponse,
     SessionOpened,
@@ -49,6 +50,7 @@ SOURCE_ROUTES = (
     ("POST", f"{API}/sessions", {"client_request_id": "open-1", "client_label": "B"}),
     ("GET", f"{API}/sessions/sess-1", None),
     ("POST", f"{API}/sessions/sess-1/close", None),
+    ("DELETE", f"{API}/sessions/sess-1", None),
     ("POST", f"{API}/sessions/sess-1/questions/int-1/answer", {"answer": "approve"}),
     ("GET", f"{API}/sessions/sess-1/steps/cr-1", None),
     ("POST", f"{API}/sessions/sess-1/steps/cr-1/cancel", None),
@@ -99,6 +101,10 @@ class RecordingFacade:
     async def close(self, session_id, *, owner, client):
         self.calls.append(("close", owner, client))
         return SessionClosed(session_id=session_id, status="closed")
+
+    async def delete(self, session_id, *, owner, client):
+        self.calls.append(("delete", owner, client))
+        return SessionDeleted(session_id=session_id, status="deleted")
 
     async def answer(self, session_id, question_id, request, *, owner, client):
         self.calls.append(("answer", owner, client))

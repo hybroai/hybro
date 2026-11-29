@@ -734,6 +734,7 @@ def test_route_owner_protocols_match_handler_calls():
             "cancel_step",
             "check",
             "close",
+            "delete",
             "open",
             "send",
             "step",

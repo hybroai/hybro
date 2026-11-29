@@ -34,16 +34,21 @@ def require_room_epoch_store() -> MongoRoomEpochStore:
     return _room_epoch_store
 
 
+# Run ids read per lease delete.
+_LEASE_BATCH = 500
+
+
 class EpochScopedOrchestratorCleanup:
-    """Delete all seven orchestrator collections at exact (conversation_id, epoch) scope.
+    """Delete every orchestrator collection of one room at exact (conversation_id, epoch) scope.
 
     Room-state cleanup intentionally skips every orchestrator collection
     (``excluded_from_room_state_delete``) so a deletion can only remove the
-    exact incarnation's data: bindings, calls, observations, and conflicts use
-    their ``delete_by_epoch`` stores; Runs are deleted by
-    ``request.room_epoch``; Run events use the event store's epoch delete. The
-    epoch row itself is the tombstone/high-water mark and is never deleted
-    here.
+    exact incarnation's data: bindings, calls, observations, conflicts and
+    HITL interactions use their ``delete_by_epoch`` stores; Run events use the
+    event store's epoch delete; the recovery leases of the epoch's Runs go
+    before the Runs, which are deleted by ``request.room_epoch``, so a retry
+    still finds the Runs of leases left behind. The epoch row itself is the
+    tombstone/high-water mark and is never deleted here.
     """
 
     def __init__(
@@ -55,6 +60,8 @@ class EpochScopedOrchestratorCleanup:
         conflicts: Any,
         runs: Any,
         run_events: Any,
+        hitl_interactions: Any,
+        recovery_leases: Any,
     ) -> None:
         self._bindings = bindings
         self._calls = calls
@@ -62,6 +69,8 @@ class EpochScopedOrchestratorCleanup:
         self._conflicts = conflicts
         self._runs = runs
         self._run_events = run_events
+        self._hitl_interactions = hitl_interactions
+        self._recovery_leases = recovery_leases
 
     async def delete_by_epoch(self, conversation_id: str, room_epoch: int) -> int:
         deleted = 0
@@ -71,10 +80,33 @@ class EpochScopedOrchestratorCleanup:
             self._observations,
             self._conflicts,
             self._run_events,
+            self._hitl_interactions,
         ):
             deleted += await store.delete_by_epoch(conversation_id, room_epoch)
-        result = await self._runs.delete_many(
-            {"room_id": conversation_id, "request.room_epoch": room_epoch}
-        )
+        query = {"room_id": conversation_id, "request.room_epoch": room_epoch}
+        deleted += await self._delete_leases(query)
+        result = await self._runs.delete_many(query)
         deleted += int(getattr(result, "deleted_count", 0) or 0)
         return deleted
+
+    async def _delete_leases(self, runs_query: dict[str, Any]) -> int:
+        """Delete the recovery leases of the Runs ``runs_query`` matches, in
+        bounded batches of Run ids."""
+        deleted = 0
+        batch: list[str] = []
+        async for doc in self._runs.find(
+            runs_query, projection={"_id": 0, "run_id": 1}
+        ):
+            run_id = doc.get("run_id")
+            if isinstance(run_id, str):
+                batch.append(run_id)
+            if len(batch) == _LEASE_BATCH:
+                deleted += await self._delete_lease_batch(batch)
+                batch = []
+        if batch:
+            deleted += await self._delete_lease_batch(batch)
+        return deleted
+
+    async def _delete_lease_batch(self, run_ids: list[str]) -> int:
+        result = await self._recovery_leases.delete_many({"run_id": {"$in": run_ids}})
+        return int(getattr(result, "deleted_count", 0) or 0)

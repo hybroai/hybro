@@ -53,6 +53,7 @@ from models.session import (
     SessionAgent,
     SessionClient,
     SessionClosed,
+    SessionDeleted,
     SessionHistoryEntry,
     SessionListResponse,
     SessionMessageRequest,
@@ -84,6 +85,7 @@ from session.protocols import (
     RoomManagement,
     RoomMessageStore,
     RoomRegistry,
+    SessionContainerDeletion,
     SessionOwner,
     SessionStore,
 )
@@ -120,6 +122,12 @@ _CLOSE_CAUSE = "room_closed"
 CLOSE_FINISH_AFTER_SECONDS = 60
 # Sessions the sweep finishes per cycle.
 CLOSE_FINISH_PAGE = 50
+# A delete still pending this long after it began is finished by the sweep.
+DELETE_FINISH_AFTER_SECONDS = 60
+DELETE_FINISH_PAGE = 50
+_DELETE_INCOMPLETE = (
+    "The session is not deleted yet; retry the delete, or Hybro finishes it"
+)
 
 
 def _error(code: str, message: str) -> AppError:
@@ -144,6 +152,7 @@ class SessionFacade:
         waiter: SessionWaiter,
         clients: ClientDirectory,
         grants: AnswerGrants,
+        containers: SessionContainerDeletion,
         now: Callable[[], datetime] = utcnow,
         id_factory: Callable[[], str] = new_session_id,
     ) -> None:
@@ -156,6 +165,7 @@ class SessionFacade:
         self._approvals = approvals
         self._waiter = waiter
         self._clients = clients
+        self._containers = containers
         self._questions = PermissionQuestions(
             approvals=approvals, grants=grants, waiter=waiter
         )
@@ -195,7 +205,7 @@ class SessionFacade:
         )
         # The reserved record may be an earlier one; it must be this client's,
         # and opened by an open, not by a first send of the same request id.
-        if not _reaches(record, owner, client):
+        if not _reaches(record, owner, client) or record.deleting_at is not None:
             raise _error("session_not_found", "Session not found")
         if not record.opened_without_step:
             raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
@@ -261,6 +271,9 @@ class SessionFacade:
             # The engine replays a recorded step; no run starts unless the
             # engine stored the message only now.
             if ack.should_start_orchestration:
+                # The session was read before the engine call; a delete that
+                # began meanwhile gets no Run.
+                await self._refuse_if_deleted(record.session_id)
                 self._engine.schedule_orchestration(execution_request, ack)
                 recorded = (
                     await self._stop_then_accept(
@@ -287,7 +300,16 @@ class SessionFacade:
                 event_seq=after,
             ),
         )
-        record = written.session or record
+        # No session read back: read it again; gone means deleted meanwhile.
+        current = written.session or await self._store.get(record.session_id)
+        if current is None:
+            # Only this send's step is left of it; it goes, and no Run starts.
+            await self._store.delete(record.session_id)
+            raise _error("session_not_found", "Session not found")
+        if current.deleting_at is not None:
+            # The delete removes the step with the session's others.
+            raise _error("session_not_found", "Session not found")
+        record = current
         # Only the engine call that created the message may start its run, and
         # it can still lose the step to a faster replay of the same request.
         stopped: SessionStepRecord | None = None
@@ -319,6 +341,11 @@ class SessionFacade:
             status=_receipt_status(record, client_request_id),
             state=state,
         )
+
+    async def _refuse_if_deleted(self, session_id: str) -> None:
+        current = await self._store.get(session_id)
+        if current is None or current.deleting_at is not None:
+            raise _error("session_not_found", "Session not found")
 
     async def _name_by_first_step(
         self, record: SessionRecord, text: str
@@ -497,7 +524,8 @@ class SessionFacade:
             await self._refuse_if_closed(record, message_id)
             return await self._stop_if_canceled(record, step_id, message_id)
         except AppError as exc:
-            closed = exc.code == "session_closed"
+            # A closed or deleted session gets no new member.
+            closed = exc.code in ("session_closed", "session_not_found")
             raise
         finally:
             if not closed:
@@ -768,11 +796,94 @@ class SessionFacade:
             # (a no-op while the session is open), then fail the send.
             await self._mark_close_pending(record.session_id)
             raise
-        if current is None or current.status != "closed":
+        if current is None:
+            # Deleted: a delete closes first, so the close came first.
+            await self._cancel_for_close(record, message_id)
+            raise _error("session_not_found", "Session not found")
+        if current.status != "closed":
             return
         if await self._cancel_for_close(current, message_id) in ("failed", "pending"):
             await self._mark_close_pending(current.session_id)
         raise _error("session_closed", "The session is closed")
+
+    # -- Delete ----------------------------------------------------------------
+
+    async def delete(
+        self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
+    ) -> SessionDeleted:
+        """Close the session, mark it deleting, then delete all its data.
+
+        From the mark on, the session reads as gone everywhere but here. A
+        delete that cannot finish yet (a Run still active, or the container's
+        deletion refused) keeps the mark; a retry, or the sweep, finishes it.
+        """
+        record = await self._reachable(session_id, owner, client, deleting=True)
+        if record.deleting_at is None:
+            await self._close(record)
+        marked = await self._store.mark_deleting(session_id, self._now())
+        if marked is None:
+            # Another delete finished it meanwhile.
+            raise _error("session_not_found", "Session not found")
+        if not await self._finish_delete(marked):
+            raise _error("session_delete_incomplete", _DELETE_INCOMPLETE)
+        return SessionDeleted(session_id=session_id)
+
+    async def finish_deletes(self, *, limit: int = DELETE_FINISH_PAGE) -> int:
+        """Finish deletes a crash or a refusal left pending.
+
+        Reads one bounded page of sessions deleting for
+        ``DELETE_FINISH_AFTER_SECONDS``, oldest first. Returns how many
+        finished; one that fails again moves behind the others.
+        """
+        before = self._now() - timedelta(seconds=DELETE_FINISH_AFTER_SECONDS)
+        finished = 0
+        for record in await self._store.deletes_pending(before=before, limit=limit):
+            try:
+                if await self._finish_delete(record):
+                    finished += 1
+                    continue
+                logger.emit(
+                    E.SESSION_DELETE_FINISH_FAILED,
+                    session_id=log_id(record.session_id),
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_DELETE_FINISH_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+            try:
+                await self._store.mark_delete_pending(record.session_id, self._now())
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_DELETE_FINISH_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+        return finished
+
+    async def _finish_delete(self, record: SessionRecord) -> bool:
+        """Stop every step, then delete the container, the steps and the record.
+
+        The container goes only when no step has an active Run or a start:
+        its deletion cancels nothing, so a Run still going would write into
+        a room being deleted. Returns whether the session is deleted.
+        """
+        assert record.deleting_at is not None
+        conversation_id = record.conversation_id
+        if conversation_id:
+            if not await self._stop_steps(record):
+                return False
+            if self._engine.pending_orchestration_message_ids(
+                conversation_id
+            ) or await self._engine.get_runs_for_room(conversation_id):
+                return False
+            if not await self._containers.delete_container(
+                conversation_id, deletion_id=f"session:{record.session_id}"
+            ):
+                return False
+        await self._store.delete(record.session_id)
+        return True
 
     async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse:
         open_rooms = await self._store.list_open_conversations(owner.user_id)
@@ -934,7 +1045,7 @@ class SessionFacade:
             record = await self._open(owner, client, label, client_request_id, text)
             # The reserved record may be an earlier one; it must be this
             # client's too, and opened by a send, not by an open.
-            if not _reaches(record, owner, client):
+            if not _reaches(record, owner, client) or record.deleting_at is not None:
                 raise _error("session_not_found", "Session not found")
             if record.opened_without_step:
                 raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
@@ -968,16 +1079,32 @@ class SessionFacade:
 
     async def _owned(self, session_id: str, owner: SessionOwner) -> SessionRecord:
         record = await self._store.get(session_id)
-        if record is None or record.owner_user_id != owner.user_id:
+        if (
+            record is None
+            or record.deleting_at is not None
+            or record.owner_user_id != owner.user_id
+        ):
             raise _error("session_not_found", "Session not found")
         return record
 
     async def _reachable(
-        self, session_id: str, owner: SessionOwner, client: ClientIdentity
+        self,
+        session_id: str,
+        owner: SessionOwner,
+        client: ClientIdentity,
+        *,
+        deleting: bool = False,
     ) -> SessionRecord:
-        """The session, if this client opened it; "not found" for any other."""
+        """The session, if this client opened it; "not found" for any other.
+
+        A deleting session reads as gone, except to the delete (``deleting``).
+        """
         record = await self._store.get(session_id)
-        if record is None or not _reaches(record, owner, client):
+        if (
+            record is None
+            or not _reaches(record, owner, client)
+            or (record.deleting_at is not None and not deleting)
+        ):
             raise _error("session_not_found", "Session not found")
         return record
 
@@ -1022,10 +1149,13 @@ class SessionFacade:
         current = await self._store.set_conversation_if_unset(
             record.session_id, room.conversation_id
         )
-        if current is None:
-            raise _error("session_not_found", "Session not found")
-        if current.conversation_id != room.conversation_id:
-            # A concurrent request created the container first.
+        if (
+            current is None
+            or current.deleting_at is not None
+            or current.conversation_id != room.conversation_id
+        ):
+            # A concurrent request created the container first, or the
+            # session was deleted meanwhile.
             try:
                 await self._rooms.delete_room(room.conversation_id, owner.user_id)
             except Exception as exc:
@@ -1035,6 +1165,8 @@ class SessionFacade:
                     session_id=record.session_id,
                     conversation_id=room.conversation_id,
                 )
+        if current is None or current.deleting_at is not None:
+            raise _error("session_not_found", "Session not found")
         return current
 
     async def _accept_agent(self, record: SessionRecord, agent_id: str) -> None:
@@ -1069,7 +1201,15 @@ class SessionFacade:
         # this send read it, or failed before it did: writing the stored step
         # again moves the session to the step's time and reports it.
         written = await self._store.record_step(recorded)
-        return written.session or record, written.step
+        current = written.session or await self._store.get(record.session_id)
+        if current is None:
+            # Deleted meanwhile: the write stored the step again; it goes.
+            await self._store.delete(record.session_id)
+            raise _error("session_not_found", "Session not found")
+        if current.deleting_at is not None:
+            # The delete removes the step with the session's others.
+            raise _error("session_not_found", "Session not found")
+        return current, written.step
 
     async def _record_step_or_start(
         self,
@@ -1103,7 +1243,7 @@ class SessionFacade:
         try:
             await self._refuse_if_closed(record, ack.message_id)
         except AppError as exc:
-            if exc.code == "session_closed":
+            if exc.code in ("session_closed", "session_not_found"):
                 # The step is canceled, or the close is pending again.
                 return
             self._log_unrecorded_stop_failed(record, ack.message_id, exc)

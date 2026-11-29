@@ -1843,3 +1843,25 @@ async def test_mongo_correlation_loads_validate_with_the_dedicated_claim():
 
     assert by_message is not None and by_message.recovery_claim == row
     assert duplicate is not None and duplicate.recovery_claim == row
+
+
+@pytest.mark.asyncio
+async def test_hitl_interactions_are_deleted_at_the_exact_room_and_epoch():
+    collection = FakeCollection()
+    later_epoch = _published_interaction_doc("room-1", "i-2", published=True)
+    later_epoch["route"]["room_epoch"] = 2
+    collection.values.extend(
+        [
+            _published_interaction_doc("room-1", "i-1", published=True),
+            later_epoch,
+            _published_interaction_doc("room-2", "i-3", published=True),
+        ]
+    )
+    store = MongoHITLApplicationStore(collection)
+
+    assert await store.delete_by_epoch("room-1", 1) == 1
+
+    assert sorted(doc["interaction_id"] for doc in collection.values) == [
+        "i-2",
+        "i-3",
+    ]

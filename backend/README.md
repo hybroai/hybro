@@ -359,6 +359,10 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   messages and agents' replies, from `GET /sessions/{session_id}`; each
   history entry carries its `step_id`.
 - `close_session(session_id)`: `POST /sessions/{session_id}/close`.
+- `delete_session(session_id)`: closes the session, then permanently deletes it
+  and all its data, through `DELETE /sessions/{session_id}`. While a step is
+  still stopping it returns 503 `session_delete_incomplete`; call it again
+  later, or Hybro finishes the delete.
 - `cancel_step(session_id, step_id)`: cancels one step and returns it, through
   `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
   steps keep running. A canceled step reads `failed` with reason

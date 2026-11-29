@@ -140,6 +140,11 @@ class FakeCollection:
 
     # -- writes ----------------------------------------------------------------
 
+    async def delete_many(self, query: dict) -> int:
+        before = len(self.rows)
+        self.rows = [row for row in self.rows if not matches(row, query)]
+        return before - len(self.rows)
+
     async def insert_one(self, document: dict) -> str:
         row = {"_id": next(self._ids), **deepcopy(document)}
         self._check_unique(row, None)

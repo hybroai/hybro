@@ -284,6 +284,11 @@ class SessionClosed(BaseModel):
     status: Literal["open", "closed"]
 
 
+class SessionDeleted(BaseModel):
+    session_id: str
+    status: Literal["deleted"] = "deleted"
+
+
 class SessionSummary(BaseModel):
     """One row of the owner's session list."""
 
@@ -439,6 +444,7 @@ __all__ = [
     "RECEIPT_TIP",
     "SessionAgent",
     "SessionClosed",
+    "SessionDeleted",
     "SessionErrorDetail",
     "SessionErrorResponse",
     "SessionInvalidRequest",

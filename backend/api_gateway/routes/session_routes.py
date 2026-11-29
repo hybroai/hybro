@@ -1,7 +1,7 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (open, send, check, close, read and cancel one step,
-and the answer to a permission question) take a client token; the owner's views (the
+The Client API routes (open, send, check, close, delete, read and cancel one
+step, and the answer to a permission question) take a client token; the owner's views (the
 list, the record, the steps, and the owner's close) take the owner.
 """
 
@@ -21,6 +21,7 @@ from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     SessionClosed,
+    SessionDeleted,
     SessionErrorDetail,
     SessionErrorResponse,
     SessionIdentifier,
@@ -59,6 +60,7 @@ _ERROR_STATUS = {
     "clients_unavailable": 503,
     "questions_unavailable": 503,
     "answer_unconfirmed": 503,
+    "session_delete_incomplete": 503,
 }
 _ERRORS = {
     status: {"model": SessionErrorResponse} for status in (400, 403, 404, 409, 422)
@@ -200,6 +202,38 @@ async def close_session(
     """Close the session, then cancel every step that has not ended."""
     try:
         return await sessions.close(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        503: {
+            "model": SessionErrorResponse,
+            "description": (
+                "Clients or the owner are unavailable, or the delete is not "
+                "finished yet (session_delete_incomplete)"
+            ),
+        },
+    },
+)
+async def delete_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionDeleted:
+    """Delete the session and all its data, permanently.
+
+    The session is closed first: every step that has not ended is canceled.
+    Then its messages, steps, replies, questions and answers, files and
+    events are deleted. From the start of the delete the session reads as
+    not found. While a step's run is still stopping the delete returns 503
+    `session_delete_incomplete`; retry later, or leave it: Hybro finishes it.
+    A delete of a session that is already gone is `session_not_found`.
+    """
+    try:
+        return await sessions.delete(session_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
 

@@ -416,6 +416,7 @@ jobs:
                       "send_message",
                       "check_session",
                       "close_session",
+                      "delete_session",
                       "cancel_step",
                       "answer_question",
                   }

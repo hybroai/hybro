@@ -90,7 +90,7 @@ class FakeSessionStore:
             record = record.model_copy(
                 update={"conversation_id": self.race_conversation_id}
             )
-        if record.conversation_id is None:
+        if record.conversation_id is None and record.deleting_at is None:
             record = record.model_copy(update={"conversation_id": conversation_id})
         self.records[session_id] = record
         return record
@@ -113,7 +113,9 @@ class FakeSessionStore:
         if stored is None:
             steps.append(step)
             stored = step
-        current = self.records[step.session_id]
+        current = self.records.get(step.session_id)
+        if current is None:
+            return RecordedStep(session=None, step=stored, created=created)
         record = current.model_copy(
             update={"last_activity_at": max(current.last_activity_at, stored.sent_at)}
         )
@@ -206,8 +208,42 @@ class FakeSessionStore:
     async def list_for_owner(
         self, owner_user_id: str, limit: int = 100
     ) -> list[SessionRecord]:
-        records = [r for r in self.records.values() if r.owner_user_id == owner_user_id]
+        records = [
+            r
+            for r in self.records.values()
+            if r.owner_user_id == owner_user_id and r.deleting_at is None
+        ]
         return sorted(records, key=lambda r: r.last_activity_at, reverse=True)[:limit]
+
+    async def mark_deleting(
+        self, session_id: str, at: datetime
+    ) -> SessionRecord | None:
+        current = self.records.get(session_id)
+        if current is None:
+            return None
+        if current.deleting_at is None:
+            current = current.model_copy(update={"deleting_at": at})
+            self.records[session_id] = current
+        return current
+
+    async def mark_delete_pending(self, session_id: str, at: datetime) -> None:
+        current = self.records.get(session_id)
+        if current is not None and current.deleting_at is not None:
+            self.records[session_id] = current.model_copy(update={"deleting_at": at})
+
+    async def deletes_pending(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionRecord]:
+        pending = [
+            r
+            for r in self.records.values()
+            if r.deleting_at is not None and r.deleting_at <= before
+        ]
+        return sorted(pending, key=lambda r: r.deleting_at)[:limit]
+
+    async def delete(self, session_id: str) -> None:
+        self.steps_by_session.pop(session_id, None)
+        self.records.pop(session_id, None)
 
     async def list_open_conversations(self, owner_user_id: str) -> dict[str, str]:
         return {
@@ -283,6 +319,22 @@ class FakeRooms:
     async def get_room_owner(self, conversation_id: str) -> str | None:
         room = self.rooms.get(conversation_id)
         return room.owner_id if room else None
+
+
+class FakeContainers:
+    """The room deletion port: records each container it deletes."""
+
+    def __init__(self) -> None:
+        self.deleted: list[tuple[str, str]] = []
+        self.result = True
+        self.error: Exception | None = None
+
+    async def delete_container(self, conversation_id: str, *, deletion_id: str) -> bool:
+        if self.error is not None:
+            raise self.error
+        if self.result:
+            self.deleted.append((conversation_id, deletion_id))
+        return self.result
 
 
 class FakeMessages:
@@ -539,6 +591,7 @@ class Harness:
     events: InMemoryRoomEventStore
     clock: VirtualClock
     resolver: FakeResolver
+    containers: FakeContainers
 
     async def send(self, client: ClientIdentity = CLIENT, **values: Any):
         data = {
@@ -576,6 +629,7 @@ def make_harness(
     rooms = FakeRooms()
     messages = FakeMessages()
     approvals = FakeApprovals()
+    containers = FakeContainers()
     waiter = SessionWaiter(events, start_grace_seconds=start_grace_seconds)
     facade = SessionFacade(
         store=store,
@@ -588,6 +642,7 @@ def make_harness(
         waiter=waiter,
         clients=FakeClients(),
         grants=grants if grants is not None else NoGrants(),
+        containers=containers,
         now=lambda: NOW + timedelta(seconds=clock.now),
         id_factory=iter(f"sess-{n}" for n in range(1, 100)).__next__,
     )
@@ -601,6 +656,7 @@ def make_harness(
         events=events,
         clock=clock,
         resolver=resolver or FakeResolver(),
+        containers=containers,
     )
 
 

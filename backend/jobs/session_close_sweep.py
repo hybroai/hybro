@@ -2,9 +2,12 @@
 Session Close Sweep Job
 
 A close marks its Session closed with ``close_pending_at`` and then cancels
-every step; a crash or a failed cancel leaves ``close_pending_at`` set. This
-leader-held job finishes those closes each cycle through the session module's
-``finish_closes``, so the client does not have to close again.
+every step; a crash or a failed cancel leaves ``close_pending_at`` set. A
+delete marks its Session ``deleting_at`` and keeps it while a Run is active
+or the container's deletion is refused. This leader-held job finishes those
+closes, then those deletes, each cycle through the session module's
+``finish_closes`` and ``finish_deletes``, so the client does not have to
+retry.
 """
 
 from __future__ import annotations
@@ -25,16 +28,18 @@ DEFAULT_INTERVAL_SECONDS = 60
 
 
 class SessionCloseSweep:
-    """Background job that finishes closes left pending."""
+    """Background job that finishes closes and deletes left pending."""
 
     def __init__(
         self,
         finish_closes: Callable[[], Awaitable[int]],
         *,
+        finish_deletes: Callable[[], Awaitable[int]],
         interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     ) -> None:
         self.interval_seconds = interval_seconds
         self._finish_closes = finish_closes
+        self._finish_deletes = finish_deletes
         self._running = False
         self._task: asyncio.Task | None = None
         self._leader: LeaderGate | None = None
@@ -78,6 +83,13 @@ class SessionCloseSweep:
                 logger.emit(E.JOB_ITERATION_FAILED, exc=exc, job=SESSION_CLOSE_SWEEP)
                 await asyncio.sleep(60)
 
+    async def _finish(self) -> None:
+        # A failed close pass still lets the deletes run; its error is raised.
+        try:
+            await self._finish_closes()
+        finally:
+            await self._finish_deletes()
+
     async def _run_one_iteration(self) -> None:
         if self._leader:
             ttl = int(self.interval_seconds * 2)
@@ -90,12 +102,12 @@ class SessionCloseSweep:
                 return
             started = time.perf_counter()
             try:
-                await self._finish_closes()
+                await self._finish()
             finally:
                 await self._leader.release(SESSION_CLOSE_SWEEP)
         else:
             started = time.perf_counter()
-            await self._finish_closes()
+            await self._finish()
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         logger.emit(
             E.JOB_RUN_COMPLETED,

@@ -85,8 +85,13 @@ class SessionRecord(BaseModel):
     # only while it holds the count the close read, so a later mark, even at
     # the same time, stays.
     close_epoch: int = 0
+    # Set by a delete after its close; the record reads as gone from then on,
+    # and the sweep finishes a delete that a crash or a refusal left here.
+    deleting_at: datetime | None = None
 
-    @field_validator("opened_at", "last_activity_at", "closed_at", "close_pending_at")
+    @field_validator(
+        "opened_at", "last_activity_at", "closed_at", "close_pending_at", "deleting_at"
+    )
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         # Mongo returns naive datetimes; they are stored as UTC.

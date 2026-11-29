@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -509,3 +510,52 @@ async def test_room_sequence_index_is_unique_and_migration_safe():
         [("room_id", 1), ("room_seq", 1)],
         {"name": "room_id_seq_unique", "unique": True},
     ) in events.created_indexes
+
+
+class _DeletingCollection:
+    def __init__(self, deleted: int) -> None:
+        self.raw_collection = self
+        self.deletes: list[tuple[str, dict]] = []
+        self._deleted = deleted
+
+    async def delete_many(self, query):
+        self.deletes.append(("many", query))
+        return self._deleted
+
+    async def delete_one(self, query):
+        self.deletes.append(("one", query))
+        return True
+
+
+@pytest.mark.asyncio
+async def test_mongo_store_deletes_a_rooms_events_and_its_sequence():
+    from delivery.room_events import MongoRoomEventStore
+
+    events = _DeletingCollection(4)
+    seq = _DeletingCollection(1)
+    mongo = SimpleNamespace(
+        collection=lambda name: events if name == "room_events" else seq
+    )
+    store = MongoRoomEventStore(mongo=mongo)
+
+    assert await store.delete_room("room-1") == 4
+
+    assert events.deletes == [("many", {"room_id": "room-1"})]
+    assert seq.deletes == [("one", {"_id": "room-1"})]
+
+
+@pytest.mark.asyncio
+async def test_in_memory_store_deletes_only_that_rooms_events():
+    from tests.fakes.room_events import InMemoryRoomEventStore
+
+    store = InMemoryRoomEventStore()
+    for room in ("room-1", "room-1", "room-2"):
+        await store.append(
+            conversation_id=room, kind="run_event", payload_public=_payload(room)
+        )
+
+    assert await store.delete_room("room-1") == 2
+
+    assert await store.read_range("room-1") == []
+    assert await store.latest_seq("room-1") == 0
+    assert len(await store.read_range("room-2")) == 1
