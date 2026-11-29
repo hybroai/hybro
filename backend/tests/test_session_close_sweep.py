@@ -1,0 +1,84 @@
+"""The session close sweep finishes interrupted closes as a leader-held job."""
+
+from __future__ import annotations
+
+import pytest
+
+from common.observability.job_runs import job_runs
+from jobs.constants import ALL_JOB_NAMES, SESSION_CLOSE_SWEEP
+from jobs.session_close_sweep import SessionCloseSweep
+
+
+class _Leader:
+    def __init__(self, *, acquired: bool) -> None:
+        self.acquired = acquired
+        self.acquires: list[tuple[str, int]] = []
+        self.released: list[str] = []
+
+    async def try_acquire(self, name: str, ttl_seconds: int) -> bool:
+        self.acquires.append((name, ttl_seconds))
+        return self.acquired
+
+    async def release(self, name: str) -> None:
+        self.released.append(name)
+
+
+@pytest.fixture(autouse=True)
+def _reset_job_runs():
+    job_runs.reset()
+    yield
+    job_runs.reset()
+
+
+def test_the_sweep_lock_is_released_with_the_other_jobs():
+    assert SESSION_CLOSE_SWEEP in ALL_JOB_NAMES
+
+
+@pytest.mark.asyncio
+async def test_the_leader_finishes_closes_and_releases_the_lock():
+    calls: list[str] = []
+
+    async def finish_closes() -> int:
+        calls.append("finish")
+        return 2
+
+    sweep = SessionCloseSweep(finish_closes, interval_seconds=60)
+    leader = _Leader(acquired=True)
+    sweep.set_leader_election(leader)
+
+    await sweep._run_one_iteration()
+
+    assert calls == ["finish"]
+    assert leader.acquires == [(SESSION_CLOSE_SWEEP, 120)]
+    assert leader.released == [SESSION_CLOSE_SWEEP]
+
+
+@pytest.mark.asyncio
+async def test_a_follower_does_not_finish_closes():
+    calls: list[str] = []
+
+    async def finish_closes() -> int:
+        calls.append("finish")
+        return 0
+
+    sweep = SessionCloseSweep(finish_closes, interval_seconds=60)
+    sweep.set_leader_election(_Leader(acquired=False))
+
+    await sweep._run_one_iteration()
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_lock_is_released_when_finishing_fails():
+    async def finish_closes() -> int:
+        raise RuntimeError("down")
+
+    sweep = SessionCloseSweep(finish_closes, interval_seconds=60)
+    leader = _Leader(acquired=True)
+    sweep.set_leader_election(leader)
+
+    with pytest.raises(RuntimeError):
+        await sweep._run_one_iteration()
+
+    assert leader.released == [SESSION_CLOSE_SWEEP]

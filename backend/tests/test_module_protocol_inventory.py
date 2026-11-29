@@ -213,10 +213,13 @@ EXPECTED_METHODS = {
         },
         "SessionStore": {
             "active_steps",
+            "clear_close_pending",
+            "closes_pending",
             "get",
             "list_for_owner",
             "list_open_conversations",
             "latest_step",
+            "mark_close_pending",
             "mark_closed",
             "mark_step_canceled",
             "record_step",

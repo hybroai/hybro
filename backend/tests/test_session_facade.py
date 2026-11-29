@@ -151,11 +151,45 @@ class FakeSessionStore:
         return None
 
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
-        record = self.records[session_id].model_copy(
-            update={"status": "closed", "closed_at": at, "last_activity_at": at}
+        current = self.records.get(session_id)
+        if current is None or current.status == "closed":
+            return None
+        record = current.model_copy(
+            update={
+                "status": "closed",
+                "closed_at": at,
+                "last_activity_at": at,
+                "close_pending_at": at,
+            }
         )
         self.records[session_id] = record
         return record
+
+    async def mark_close_pending(self, session_id: str, at: datetime) -> None:
+        current = self.records.get(session_id)
+        if current is not None and current.status == "closed":
+            self.records[session_id] = current.model_copy(
+                update={"close_pending_at": at}
+            )
+
+    async def clear_close_pending(self, session_id: str, *, expected: datetime) -> None:
+        current = self.records.get(session_id)
+        if current is not None and current.close_pending_at == expected:
+            self.records[session_id] = current.model_copy(
+                update={"close_pending_at": None}
+            )
+
+    async def closes_pending(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionRecord]:
+        pending = [
+            r
+            for r in self.records.values()
+            if r.status == "closed"
+            and r.close_pending_at is not None
+            and r.close_pending_at <= before
+        ]
+        return sorted(pending, key=lambda r: r.close_pending_at)[:limit]
 
     async def list_for_owner(
         self, owner_user_id: str, limit: int = 100
@@ -1436,7 +1470,7 @@ def _pending(version: int = 3) -> HITLRequest:
 
 
 @pytest.mark.asyncio
-async def test_close_with_pending_approval_cancels_the_interaction():
+async def test_close_with_pending_approval_cancels_the_waiting_run_by_its_message():
     h = make_harness(on_schedule=[STARTED, WAITING])
     first = await h.send()
     h.approvals.pending = [_pending(version=3)]
@@ -1445,9 +1479,10 @@ async def test_close_with_pending_approval_cancels_the_interaction():
     closed = await h.facade.close(first.session_id, owner=OWNER, client=CLIENT)
 
     assert closed.status == "closed"
-    assert h.approvals.canceled == [("conv-1", "int-1", 3)]
-    assert h.approvals.causes == ["room_closed"]
-    assert h.engine.canceled == []
+    # The cancel by message also cancels the run's question with the cause.
+    assert h.engine.canceled == [("conv-1", "msg-1", OWNER.user_id)]
+    assert h.engine.causes == ["room_closed"]
+    assert h.approvals.canceled == []
     assert h.store.records["sess-1"].status == "closed"
 
 
@@ -1478,21 +1513,6 @@ async def test_close_tolerates_cancellation_errors():
 
 
 @pytest.mark.asyncio
-async def test_close_cancels_the_run_when_no_interaction_cancel_succeeds():
-    h = make_harness(on_schedule=[STARTED, WAITING])
-    first = await h.send()
-    h.approvals.pending = [_pending()]
-    h.approvals.cancel_error = RuntimeError("version conflict")
-    h.engine.runs = [_run(RunState.AWAITING_INPUT, trigger="msg-1")]
-
-    closed = await h.facade.close(first.session_id, owner=OWNER, client=CLIENT)
-
-    assert closed.status == "closed"
-    # The interaction could not be canceled, so the run itself is stopped.
-    assert h.engine.canceled == [("conv-1", "msg-1", OWNER.user_id)]
-
-
-@pytest.mark.asyncio
 async def test_owner_list_keeps_a_waiting_session_beyond_the_page():
     h = make_harness(on_schedule=[STARTED, WAITING])
     await h.send()
@@ -1515,18 +1535,6 @@ async def test_owner_list_keeps_a_waiting_session_beyond_the_page():
 
     listed = {session.session_id: session.state for session in sessions}
     assert listed["sess-1"] == "waiting_on_owner"
-
-
-@pytest.mark.asyncio
-async def test_close_tolerates_approval_version_conflict():
-    h = make_harness(on_schedule=[STARTED, WAITING])
-    first = await h.send()
-    h.approvals.pending = [_pending()]
-    h.approvals.cancel_error = RuntimeError("version conflict")
-
-    closed = await h.facade.close(first.session_id, owner=OWNER, client=CLIENT)
-
-    assert closed.status == "closed"
 
 
 @pytest.mark.asyncio

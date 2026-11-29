@@ -977,22 +977,19 @@ SESSION_ORPHAN_CONTAINER_DELETE_FAILED = define(
 SESSION_MEMBER_ADD_FAILED = define(
     "session_member_add_failed", WARNING, required={"session_id", "agent_id"}
 )
-SESSION_CLOSE_PENDING_LOOKUP_FAILED = define(
-    "session_close_pending_lookup_failed", WARNING, required={"conversation_id"}
-)
-SESSION_CLOSE_INTERACTION_CANCEL_FAILED = define(
-    "session_close_interaction_cancel_failed",
+# The close could not cancel one of its steps; the close stays pending.
+SESSION_CLOSE_STEP_CANCEL_FAILED = define(
+    "session_close_step_cancel_failed",
     WARNING,
-    required={"conversation_id", "interaction_id"},
+    required={"session_id", "user_message_id"},
+)
+# The close sweep could not finish one session's close; it retries next cycle.
+SESSION_CLOSE_FINISH_FAILED = define(
+    "session_close_finish_failed", WARNING, required={"session_id"}
 )
 # The engine failed to cancel a step its client canceled.
 SESSION_STEP_CANCEL_FAILED = define(
     "session_step_cancel_failed", WARNING, required={"session_id", "step_id"}
-)
-SESSION_CLOSE_RUN_CANCEL_FAILED = define(
-    "session_close_run_cancel_failed",
-    WARNING,
-    required={"conversation_id", "run_id"},
 )
 # A client with the owner's grant answered a permission question as the owner.
 SESSION_QUESTION_ANSWERED = define(

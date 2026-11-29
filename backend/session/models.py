@@ -74,8 +74,11 @@ class SessionRecord(BaseModel):
     opened_at: datetime
     last_activity_at: datetime
     closed_at: datetime | None = None
+    # Set by the close and cleared once every step it cancels is canceled; a
+    # crash or a failed cancel leaves it set for the close sweep to finish.
+    close_pending_at: datetime | None = None
 
-    @field_validator("opened_at", "last_activity_at", "closed_at")
+    @field_validator("opened_at", "last_activity_at", "closed_at", "close_pending_at")
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         # Mongo returns naive datetimes; they are stored as UTC.

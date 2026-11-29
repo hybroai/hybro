@@ -166,7 +166,7 @@ async def check_session(
 async def close_session(
     session_id: SessionIdentifier, sessions: SessionAccessDependency
 ) -> SessionClosed:
-    """Close the session, canceling a pending approval or an active run first."""
+    """Close the session, then cancel every step that has not ended."""
     try:
         return await sessions.close(session_id)
     except AppError as exc:
@@ -362,8 +362,8 @@ async def get_session_steps(
 async def close_session_record(
     session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
 ) -> SessionClosed:
-    """Close any client's session as the owner, canceling a pending approval
-    or an active run first."""
+    """Close any client's session as the owner, then cancel every step that
+    has not ended."""
     try:
         return await sessions.close(session_id)
     except AppError as exc:

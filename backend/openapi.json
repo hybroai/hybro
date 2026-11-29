@@ -1408,7 +1408,7 @@
           "session"
         ],
         "summary": "Close Session",
-        "description": "Close the session, canceling a pending approval or an active run first.",
+        "description": "Close the session, then cancel every step that has not ended.",
         "operationId": "close_session_api_v1_sessions__session_id__close_post",
         "parameters": [
           {
@@ -4281,7 +4281,7 @@
           "session"
         ],
         "summary": "Close Session Record",
-        "description": "Close any client's session as the owner, canceling a pending approval\nor an active run first.",
+        "description": "Close any client's session as the owner, then cancel every step that\nhas not ended.",
         "operationId": "close_session_record_api_v1_sessions__session_id__record_close_post",
         "parameters": [
           {

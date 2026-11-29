@@ -187,9 +187,11 @@ working), `POST /clients/{client_id}/revoke` and
 answer permission questions in its own sessions). Hybro stores only a SHA-256
 hash of a token and its last four characters.
 
-The Client API is the eight routes a client calls: `GET /agents/discovery`,
+The Client API is the ten routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
 `POST /sessions/messages`, `GET /sessions/{session_id}`,
+`GET /sessions/{session_id}/steps/{step_id}`,
+`POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close` and
 `POST /sessions/{session_id}/questions/{question_id}/answer`. Each takes an optional
 `Authorization: Bearer <client token>` header:

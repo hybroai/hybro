@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import datetime
 from itertools import count
 from typing import Any
 
@@ -35,7 +36,11 @@ _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
     "$gte": lambda value, operand: _present(value) and value >= operand,
-    "$type": lambda value, operand: operand == "string" and isinstance(value, str),
+    "$lte": lambda value, operand: _present(value) and value <= operand,
+    "$type": lambda value, operand: (
+        (operand == "string" and isinstance(value, str))
+        or (operand == "date" and isinstance(value, datetime))
+    ),
 }
 
 

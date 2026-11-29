@@ -25,6 +25,7 @@ from jobs.constants import (
     ORCHESTRATOR_PROJECTION,
     ORCHESTRATOR_RECOVERY,
     ORPHANED_UPLOAD_CLEANER,
+    SESSION_CLOSE_SWEEP,
     STALE_TASK_CHECKER,
 )
 from jobs.orchestrator_workers import (
@@ -35,6 +36,7 @@ from jobs.orchestrator_workers import (
     OrchestratorRecoveryDeps,
     OrchestratorRecoveryJob,
 )
+from jobs.session_close_sweep import SessionCloseSweep
 from jobs.stale_task_checker import StaleHITLDeps, StaleTaskChecker
 
 
@@ -96,6 +98,10 @@ def _compaction(*, fast: bool) -> CompactionSweep:
     return job
 
 
+def _close_sweep(*, fast: bool) -> SessionCloseSweep:
+    return SessionCloseSweep(_raise, interval_seconds=0 if fast else 60)
+
+
 def _cleaner(*, fast: bool) -> OrphanedUploadCleaner:
     del fast  # The cleaner runs its first iteration before sleeping.
     job = OrphanedUploadCleaner(interval_hours=24)
@@ -111,6 +117,7 @@ JOBS: list[tuple[Callable[..., Any], str, int]] = [
     (_stale, STALE_TASK_CHECKER, 300),
     (_compaction, COMPACTION_SWEEP, 1800),
     (_cleaner, ORPHANED_UPLOAD_CLEANER, 86400),
+    (_close_sweep, SESSION_CLOSE_SWEEP, 60),
 ]
 JOB_IDS = [name for _, name, _ in JOBS]
 

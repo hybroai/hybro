@@ -20,6 +20,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from client.protocols import NO_TOKEN_CLIENT_ID, ClientIdentity
 from common.dto import (
@@ -112,6 +113,11 @@ _LIST_LIMIT = 100
 # The cancellation cause closing a session gives its question or run, so a
 # Step it ended is told apart from one the owner stopped or rejected earlier.
 _CLOSE_CAUSE = "room_closed"
+# A close still pending this long after it began is finished by the sweep; a
+# close in progress has finished its cancels by then.
+CLOSE_FINISH_AFTER_SECONDS = 60
+# Sessions the sweep finishes per cycle.
+CLOSE_FINISH_PAGE = 50
 
 
 def _error(code: str, message: str) -> AppError:
@@ -206,6 +212,7 @@ class SessionFacade:
             if ack.should_start_orchestration:
                 self._engine.schedule_orchestration(execution_request, ack)
                 await self._accept_agent(record, request.agent_id)
+                await self._refuse_if_closed(record, ack.message_id)
             return await self._earlier_receipt(record, recorded, request.agent_id)
         # A replay of a request this session never recorded (its first session
         # write failed) may already have run; its own first send read a log
@@ -231,6 +238,7 @@ class SessionFacade:
         if ack.should_start_orchestration:
             self._engine.schedule_orchestration(execution_request, ack)
             await self._accept_agent(record, request.agent_id)
+            await self._refuse_if_closed(record, ack.message_id)
         if not written.created:
             # Report the recorded step, not this send's view of the log.
             return await self._earlier_receipt(record, written.step, request.agent_id)
@@ -396,27 +404,172 @@ class SessionFacade:
     async def close(
         self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
     ) -> SessionClosed:
-        return await self._close(
-            await self._reachable(session_id, owner, client), owner
-        )
+        return await self._close(await self._reachable(session_id, owner, client))
 
     # -- Owner ---------------------------------------------------------------
 
     async def close_for_owner(
         self, session_id: str, *, owner: SessionOwner
     ) -> SessionClosed:
-        return await self._close(await self._owned(session_id, owner), owner)
+        return await self._close(await self._owned(session_id, owner))
 
-    async def _close(self, record: SessionRecord, owner: SessionOwner) -> SessionClosed:
-        if record.status == "closed":
-            return SessionClosed(session_id=record.session_id, status="closed")
-        if record.conversation_id:
-            await self._stop_activity(record.conversation_id, owner)
-        closed = await self._store.mark_closed(record.session_id, self._now())
-        return SessionClosed(
-            session_id=record.session_id,
-            status=closed.status if closed is not None else "closed",
+    # -- Close -----------------------------------------------------------------
+
+    async def finish_closes(self, *, limit: int = CLOSE_FINISH_PAGE) -> int:
+        """Finish closes a crash or a failed cancel left pending.
+
+        Reads one bounded page of closed sessions whose close has been pending
+        for ``CLOSE_FINISH_AFTER_SECONDS``, oldest first, and cancels their
+        steps again. Returns how many closes finished; a session whose close
+        fails again stays pending for the next cycle.
+        """
+        before = self._now() - timedelta(seconds=CLOSE_FINISH_AFTER_SECONDS)
+        finished = 0
+        for record in await self._store.closes_pending(before=before, limit=limit):
+            try:
+                if await self._finish_close(record):
+                    finished += 1
+                    continue
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_CLOSE_FINISH_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+            # Retry it after the others, so failing closes do not fill every
+            # page.
+            await self._mark_close_pending(record.session_id)
+        return finished
+
+    async def _mark_close_pending(self, session_id: str) -> None:
+        """Mark a closed session's close pending from now; best effort."""
+        try:
+            await self._store.mark_close_pending(session_id, self._now())
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_CLOSE_FINISH_FAILED, exc=exc, session_id=log_id(session_id)
+            )
+
+    async def _close(self, record: SessionRecord) -> SessionClosed:
+        """Mark the session closed, then cancel every step.
+
+        Marking first refuses every later send; a send that recorded its step
+        before the mark and after this close read the steps cancels its own
+        step (``_refuse_if_closed``). A close of a closed session cancels the
+        steps again while its close is pending.
+        """
+        if record.status != "closed":
+            closed = await self._store.mark_closed(record.session_id, self._now())
+            # None: another close marked it first; read the marker it set.
+            record = closed or await self._store.get(record.session_id) or record
+        if record.close_pending_at is not None:
+            try:
+                await self._finish_close(record)
+            except Exception as exc:
+                # The session is closed; the sweep finishes the cancels.
+                logger.emit(
+                    E.SESSION_CLOSE_FINISH_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+        return SessionClosed(session_id=record.session_id, status="closed")
+
+    async def _finish_close(self, record: SessionRecord) -> bool:
+        """Cancel the session's steps; clear the marker when all succeeded."""
+        assert record.close_pending_at is not None
+        if not await self._stop_steps(record):
+            return False
+        await self._store.clear_close_pending(
+            record.session_id, expected=record.close_pending_at
         )
+        return True
+
+    async def _stop_steps(self, record: SessionRecord) -> bool:
+        """Cancel every step without a terminal outcome with the close cause.
+
+        The steps are those whose message triggers an active Run, and those
+        whose orchestration task runs or that are within their start grace and
+        that their client did not cancel. A Run that is gone is skipped. A
+        step with no Run that the engine does not find may still be starting
+        in another process, so it keeps the close pending for the sweep, which
+        reads it again after its grace. Returns whether the close is finished.
+        """
+        conversation_id = record.conversation_id
+        if not conversation_id:
+            return True
+        # Pending is read before the Runs: a task that ends between the two
+        # reads has created its Run by then.
+        pending = self._engine.pending_orchestration_message_ids()
+        runs = await self._engine.get_runs_for_room(conversation_id)
+        triggers = {run.trigger_message_id for run in runs if run.trigger_message_id}
+        steps = await self._store.active_steps(
+            record.session_id,
+            user_message_ids=sorted(triggers | pending),
+            sent_since=_grace_start(self._now(), self._waiter.start_grace_seconds),
+        )
+        message_ids = [
+            step.user_message_id
+            for step in steps
+            if step.user_message_id in triggers or step.client_canceled_at is None
+        ]
+        message_ids.extend(sorted(triggers - set(message_ids)))
+        finished = True
+        for message_id in message_ids:
+            result = await self._cancel_for_close(record, message_id)
+            if result in ("failed", "pending") or (
+                result == "gone" and message_id not in triggers
+            ):
+                finished = False
+        return finished
+
+    async def _cancel_for_close(
+        self, record: SessionRecord, message_id: str
+    ) -> Literal["canceled", "pending", "gone", "failed"]:
+        """Cancel one step's Run, or its start, with the close cause.
+
+        The cancel by message also cancels the Run's questions with the cause,
+        so the step reads ``closed``. ``pending``: the Run is claimed but its
+        calls, questions or settlement are not finished yet; ``gone``: the
+        engine has no Run and no start for the message; ``failed``: the
+        cancel raised and was logged.
+        """
+        assert record.conversation_id is not None
+        try:
+            ack = await self._engine.cancel(
+                record.conversation_id,
+                message_id,
+                requested_by_user_id=record.owner_user_id,
+                cause=_CLOSE_CAUSE,
+            )
+        except (KeyError, NotFoundError):
+            return "gone"
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_CLOSE_STEP_CANCEL_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+                user_message_id=log_id(message_id),
+            )
+            return "failed"
+        if isinstance(ack, CancellationAck) and not ack.reconciled:
+            return "pending"
+        return "canceled"
+
+    async def _refuse_if_closed(self, record: SessionRecord, message_id: str) -> None:
+        """Cancel the step this send started if the session closed meanwhile.
+
+        The close marks the session, then reads the pending starts; this send
+        schedules its step (its start is pending from then on), then reads
+        the session. One of the two sees the other, so the step never runs on
+        in a closed session. A cancel that fails marks the close pending
+        again for the sweep.
+        """
+        current = await self._store.get(record.session_id)
+        if current is None or current.status != "closed":
+            return
+        if await self._cancel_for_close(current, message_id) in ("failed", "pending"):
+            await self._mark_close_pending(current.session_id)
+        raise _error("session_closed", "The session is closed")
 
     async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse:
         open_rooms = await self._store.list_open_conversations(owner.user_id)
@@ -732,6 +885,10 @@ class SessionFacade:
             # The message is stored; without a run it would stay processing.
             if ack.should_start_orchestration:
                 self._engine.schedule_orchestration(execution_request, ack)
+                # A close that read the steps before it may not see this
+                # step, which has no record; marking a closed session's close
+                # pending lets the sweep find its Run. A no-op while open.
+                await self._mark_close_pending(record.session_id)
             raise
 
     async def _earlier_receipt(
@@ -1131,63 +1288,6 @@ class SessionFacade:
             if agent_id is not None:
                 return agent_id
         return step.agent_id
-
-    async def _stop_activity(self, conversation_id: str, owner: SessionOwner) -> None:
-        """Best-effort stop: cancel a pending approval, else the active run.
-
-        If no pending approval could be canceled, the run is canceled instead,
-        so a closed session never leaves its run going.
-        """
-        try:
-            pending = await self._approvals.get_pending_hitl(conversation_id)
-        except Exception as exc:
-            logger.emit(
-                E.SESSION_CLOSE_PENDING_LOOKUP_FAILED,
-                exc=exc,
-                conversation_id=conversation_id,
-            )
-            pending = []
-        interactions = {
-            request.interaction_id: request.interaction_version
-            for request in pending
-            if request.interaction_id and request.interaction_version is not None
-        }
-        canceled_any = False
-        if interactions:
-            for interaction_id, version in interactions.items():
-                try:
-                    await self._approvals.cancel_hitl_interaction(
-                        conversation_id, interaction_id, version, cause=_CLOSE_CAUSE
-                    )
-                    canceled_any = True
-                except Exception as exc:
-                    logger.emit(
-                        E.SESSION_CLOSE_INTERACTION_CANCEL_FAILED,
-                        exc=exc,
-                        conversation_id=conversation_id,
-                        interaction_id=interaction_id,
-                    )
-            if canceled_any:
-                return
-        for run in await self._engine.get_runs_for_room(conversation_id):
-            if not run.trigger_message_id:
-                continue
-            try:
-                await self._engine.cancel(
-                    conversation_id,
-                    run.trigger_message_id,
-                    requested_by_user_id=owner.user_id,
-                    cause=_CLOSE_CAUSE,
-                )
-            except Exception as exc:
-                # Pending local agent-call cancellation and reconciliation are
-                # tolerated; the session is closed regardless.
-                logger.emit(
-                    E.SESSION_CLOSE_RUN_CANCEL_FAILED,
-                    exc=exc,
-                    conversation_id=conversation_id,
-                    run_id=run.run_id,
-                )
 
 
 def _client_id(record: SessionRecord) -> str:

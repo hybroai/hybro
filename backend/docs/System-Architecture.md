@@ -903,7 +903,8 @@ The owner of the Settings API behind `api_gateway/routes/settings_routes.py`
 Leader-gated background workers, started after infrastructure and multi-worker
 safety checks pass (see [Background jobs](#background-jobs)). Jobs write only
 through the ports they are given. Each declares its own `LeaderGate`
-(implemented by `dal.redis.lock.LeaderElectorImpl`); `compaction_sweep`
+(implemented by `dal.redis.lock.LeaderElectorImpl`), except
+`session_close_sweep`, which uses `compaction_sweep`'s; `compaction_sweep`
 declares `CompactionPort` (implemented by `ContextMemoryFacade`).
 
 ### `llm_gateway`
@@ -4261,18 +4262,46 @@ supervisor's question stay with the owner.
   is 404 `session_not_found`. The owner's routes reach every session.
 - Each invocation is a fresh A2A context on the agent's side; the agent does not
   receive the session history.
-- `close` cancels a pending approval through `cancel_hitl_interaction`, or else
-  the active run through `ExecutionEngine.cancel`; when no pending approval could
-  be canceled it cancels the run instead. Both cancels carry the cause
-  `room_closed`, also on the approval-service path a check rule's question
-  takes (`HITLService.cancel_interaction_by_user` and the container's
-  `request_canonical_hitl_cancellation`, which claims
-  `cancel:{run_id}:{cause}`), so the Run settles canceled with that code and
-  the Steps view
-  can tell the close's cancel from an earlier Stop or rejection by the owner
-  (`user_requested`). Failures are logged and tolerated, and
-  the session is marked closed. Closed sessions refuse sends with
-  `session_closed` and keep their record.
+- `close` stops every Step. It first marks the session closed and sets
+  `close_pending_at` in one update, conditional on `status: open`, so later
+  sends are refused with `session_closed`. It then cancels, one after
+  another, each Step without a terminal outcome through
+  `ExecutionEngine.cancel(..., cause="room_closed")`: the Steps whose message
+  triggers an active Run, and the Steps whose orchestration task is still
+  pending or that are within their start grace, without `client_canceled_at`.
+  The cancel by message claims `cancel:{run_id}:room_closed` and cancels the
+  Run's questions with the same cause, also a check rule's question, so the
+  Run settles canceled with that code and the Steps view can tell the close's
+  cancel from an earlier Stop or rejection by the owner (`user_requested`). A
+  Step canceled before its Run exists reads `closed` at once. A Run that is
+  gone (`KeyError`, `NotFoundError`) is skipped; a Step with no Run that the
+  engine does not find (it may still be starting in another process) keeps
+  `close_pending_at` set, so the sweep reads it again after its grace. Another
+  failure logs `session_close_step_cancel_failed` (`session_id`,
+  `user_message_id`) and leaves `close_pending_at` set, as does a cancel
+  Execution reports as `cancellation_pending` (`reconciled: false`). When
+  every cancel succeeded the close clears `close_pending_at`, only if it
+  still holds the value this close read, so a marker a send or another pass
+  set meanwhile stays. A close of a closed session
+  cancels the Steps again while `close_pending_at` is set and returns
+  `closed` either way. A send that started its Step reads the session again
+  after scheduling it; if the session is closed it cancels that Step with
+  `room_closed` (a cancel that fails or is still pending sets
+  `close_pending_at` again) and raises `session_closed`. A send whose Step
+  write fails after it scheduled the Step sets `close_pending_at` again if
+  the session is closed, so the sweep finds the Run of a Step with no record. The close marks then reads the pending starts, the send
+  schedules then reads the session, so one of them sees the other. Closed
+  sessions keep their record.
+- The close sweep (`jobs.session_close_sweep.SessionCloseSweep`, leader-held,
+  every 60 s) calls `SessionFacade.finish_closes`: it reads a page of 50
+  closed sessions whose `close_pending_at` is at least
+  `CLOSE_FINISH_AFTER_SECONDS` (60) old, oldest first, and cancels their
+  Steps again as above. A session whose close is still not finished, or
+  whose finish raises (logged as `session_close_finish_failed`), gets
+  `close_pending_at` moved to now, behind the others, and is retried in a
+  later cycle; the
+  close route logs the same event when its own finish raises and still
+  returns `closed`.
 
 State resolution (`session/waiter.py`, `session/projection.py`) reads only the
 durable room event log (`app.state.room_event_store`), matching run events by
@@ -4334,6 +4363,9 @@ Step: `session_id`, `step_id` (the client's `client_request_id`),
 one), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
 starts) and `client_canceled_at` (null, or when the client's cancel was
 applied). A Step's state is never stored; it is read from the room event log.
+The session record carries `close_pending_at` (null, or when a close began
+that has not yet canceled every Step), indexed by `session_close_pending`
+(partial, on records where it is a date).
 Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
 `session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and
 Steps with the same `sent_at` in insert order, in pages of 200 to the end.
@@ -4585,6 +4617,8 @@ leader election prevents duplicate execution across workers.
 - `stale_task_checker`: the HITL lifecycle reconciliation passes, then the
   unstarted-send sweep; each pass runs even when the other fails.
 - `compaction_sweep`: context memory compaction for eligible rooms.
+- `session_close_sweep`: finishes Session closes left pending
+  (`SessionFacade.finish_closes`, see [Sessions](#sessions)).
 - `orphaned_upload_cleaner`: `RoomFiles.recover`.
 - `AgentHealthService`: periodic agent health and liveness.
 

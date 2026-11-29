@@ -41,6 +41,12 @@ SESSION_INDEXES: tuple[dict[str, Any], ...] = (
         "keys": [("owner_user_id", 1), ("status", 1), ("last_activity_at", -1)],
         "name": "session_owner_status_activity",
     },
+    {
+        # The close sweep reads the closes still pending, oldest first.
+        "keys": [("close_pending_at", 1)],
+        "name": "session_close_pending",
+        "partialFilterExpression": {"close_pending_at": {"$type": "date"}},
+    },
 )
 
 SESSION_STEP_INDEXES: tuple[dict[str, Any], ...] = (
@@ -248,10 +254,54 @@ class MongoSessionRepository:
         return await self.step(session_id, step_id)
 
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
+        """Close an open session and mark its close pending; None if it was
+        not open, so only the first close sets the times."""
         return await self._update(
-            {"session_id": session_id},
-            {"status": "closed", "closed_at": at, "last_activity_at": at},
+            {"session_id": session_id, "status": "open"},
+            {
+                "status": "closed",
+                "closed_at": at,
+                "last_activity_at": at,
+                "close_pending_at": at,
+            },
         )
+
+    async def clear_close_pending(self, session_id: str, *, expected: datetime) -> None:
+        """Mark the close finished: every step it cancels is canceled.
+
+        Only the marker this close read is cleared; one a send or another
+        pass set since then stays for the sweep.
+        """
+        await self._sessions.update_one(
+            {"session_id": session_id, "close_pending_at": expected},
+            {"$set": {"close_pending_at": None}},
+        )
+
+    async def mark_close_pending(self, session_id: str, at: datetime) -> None:
+        """Mark a closed session's close pending again from ``at``, for the
+        sweep: a cancel after the close failed, or a finish to retry later."""
+        await self._sessions.update_one(
+            {"session_id": session_id, "status": "closed"},
+            {"$set": {"close_pending_at": at}},
+        )
+
+    async def closes_pending(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionRecord]:
+        """Closed sessions whose close is pending since ``before`` or earlier,
+        oldest first; one bounded page per sweep cycle."""
+        docs = await self._sessions.find(
+            # The $type repeats the partial index's filter, so the planner
+            # uses that index.
+            {
+                "status": "closed",
+                "close_pending_at": {"$type": "date", "$lte": before},
+            },
+            projection=_PROJECTION,
+            sort=[("close_pending_at", 1)],
+            limit=limit,
+        )
+        return [SessionRecord.model_validate(doc) for doc in docs]
 
     async def list_for_owner(
         self, owner_user_id: str, limit: int = 100
