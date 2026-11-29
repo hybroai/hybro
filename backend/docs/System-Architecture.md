@@ -4116,9 +4116,10 @@ supervisor's question stay with the owner.
   `question_id` (the interaction id), `kind` (`permission`), `text` (the
   questions of the interaction, separated by a blank line), `agent_id` and
   `agent_name` (the paused agent), and `answers` (`approve`, `refuse`). It is
-  shown only when the session's latest request (its `last_user_message_id`)
-  waits on exactly one interaction, every member of it is listed, pending and
-  a permission question, and nothing of it is answered. An interaction that
+  shown only when the session's Steps together wait on exactly one
+  interaction (the pending interactions whose rows carry the
+  `user_message_id` of one of the session's Steps), every member of it is
+  listed, pending and a permission question, and nothing of it is answered. An interaction that
   mixes a permission question with another kind stays with the owner. Without the grant the
   field is absent and nothing more is read. A failed read (the grant, the pending questions, or the paused
   agent) shows no `question` and logs `session_answer_grant_read_failed` or
@@ -4126,8 +4127,8 @@ supervisor's question stay with the owner.
 - The answer route reads the grant first (403 `answer_not_granted`; a failed
   read is 503 `clients_unavailable`), then the session (404
   `session_not_found` for another client's session or an unknown one, 409
-  `session_closed`). The question must be an interaction the latest request
-  waits on (one of them when several wait at once): an id this
+  `session_closed`). The question must be an interaction one of the
+  session's Steps waits on (one of them when several wait at once): an id this
   conversation never showed (no `hitl_request` record in its event log) is the
   same 404 `session_not_found`; an id it showed earlier, or one no longer
   pending, is 409 `question_not_pending`; one with a member that is not a
