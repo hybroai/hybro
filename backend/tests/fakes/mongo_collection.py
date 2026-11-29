@@ -3,7 +3,7 @@
 It implements the subset the session store uses: equality, ``$ne``, ``$in``,
 ``$exists``, ``$gt``, ``$gte`` and ``$type: "string"`` filters, ``$or``,
 ``$and``, the
-update operators ``$set``, ``$setOnInsert``, ``$max`` and ``$unset``,
+update operators ``$set``, ``$setOnInsert``, ``$max``, ``$inc`` and ``$unset``,
 upserts, sorting, limits, and unique indexes (a duplicate raises
 ``DuplicateKeyError`` as the server does).
 """
@@ -160,6 +160,9 @@ class FakeCollection:
             if current is None or value > current:
                 row[key] = deepcopy(value)
                 changed = True
+        for key, value in update.get("$inc", {}).items():
+            row[key] = row.get(key, 0) + value
+            changed = True
         for key in update.get("$unset", {}):
             if key in row:
                 del row[key]

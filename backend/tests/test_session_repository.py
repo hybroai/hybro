@@ -239,7 +239,8 @@ async def test_mark_closed_updates_fields():
             "closed_at": NOW,
             "last_activity_at": NOW,
             "close_pending_at": NOW,
-        }
+        },
+        "$inc": {"close_epoch": 1},
     }
 
 
@@ -259,13 +260,17 @@ async def test_mark_closed_of_a_closed_session_is_none_and_keeps_its_time():
 @pytest.mark.asyncio
 async def test_clear_close_pending_clears_the_marker_only():
     repository, _mongo = await _fake_repository()
-    await repository.mark_closed("sess-1", NOW)
-    # A marker other than the one read stays.
-    await repository.clear_close_pending("sess-1", expected=NOW - timedelta(1))
+    closed = await repository.mark_closed("sess-1", NOW)
+    assert closed is not None and closed.close_epoch == 1
+    # A mark written since, even at the same time, has a new epoch and stays.
+    await repository.mark_close_pending("sess-1", NOW)
+    await repository.clear_close_pending("sess-1", expected=1)
     kept = await repository.get("sess-1")
-    assert kept is not None and kept.close_pending_at == NOW
+    assert kept is not None
+    assert kept.close_pending_at == NOW
+    assert kept.close_epoch == 2
 
-    await repository.clear_close_pending("sess-1", expected=NOW)
+    await repository.clear_close_pending("sess-1", expected=2)
 
     stored = await repository.get("sess-1")
     assert stored is not None
@@ -298,7 +303,7 @@ async def test_mark_close_pending_sets_the_marker_of_a_closed_session_only():
     assert stored is not None and stored.close_pending_at is None
 
     await repository.mark_closed("sess-1", NOW)
-    await repository.clear_close_pending("sess-1", expected=NOW)
+    await repository.clear_close_pending("sess-1", expected=1)
     await repository.mark_close_pending("sess-1", later)
     stored = await repository.get("sess-1")
     assert stored is not None and stored.close_pending_at == later
@@ -317,7 +322,7 @@ async def test_closes_pending_reads_old_pending_closes_oldest_first_and_bounded(
     await repository.reserve(_record(session_id="sess-open", creation_request_id="o"))
     await repository.reserve(_record(session_id="sess-done", creation_request_id="d"))
     await repository.mark_closed("sess-done", NOW)
-    await repository.clear_close_pending("sess-done", expected=NOW)
+    await repository.clear_close_pending("sess-done", expected=1)
 
     pending = await repository.closes_pending(
         before=NOW + timedelta(minutes=5), limit=2

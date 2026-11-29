@@ -77,6 +77,10 @@ class SessionRecord(BaseModel):
     # Set by the close and cleared once every step it cancels is canceled; a
     # crash or a failed cancel leaves it set for the close sweep to finish.
     close_pending_at: datetime | None = None
+    # Counts the writes of ``close_pending_at``; a close clears the marker
+    # only while it holds the count the close read, so a later mark, even at
+    # the same time, stays.
+    close_epoch: int = 0
 
     @field_validator("opened_at", "last_activity_at", "closed_at", "close_pending_at")
     @classmethod

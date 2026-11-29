@@ -160,6 +160,7 @@ class FakeSessionStore:
                 "closed_at": at,
                 "last_activity_at": at,
                 "close_pending_at": at,
+                "close_epoch": current.close_epoch + 1,
             }
         )
         self.records[session_id] = record
@@ -169,12 +170,12 @@ class FakeSessionStore:
         current = self.records.get(session_id)
         if current is not None and current.status == "closed":
             self.records[session_id] = current.model_copy(
-                update={"close_pending_at": at}
+                update={"close_pending_at": at, "close_epoch": current.close_epoch + 1}
             )
 
-    async def clear_close_pending(self, session_id: str, *, expected: datetime) -> None:
+    async def clear_close_pending(self, session_id: str, *, expected: int) -> None:
         current = self.records.get(session_id)
-        if current is not None and current.close_pending_at == expected:
+        if current is not None and current.close_epoch == expected:
             self.records[session_id] = current.model_copy(
                 update={"close_pending_at": None}
             )

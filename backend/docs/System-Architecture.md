@@ -4280,9 +4280,10 @@ supervisor's question stay with the owner.
   failure logs `session_close_step_cancel_failed` (`session_id`,
   `user_message_id`) and leaves `close_pending_at` set, as does a cancel
   Execution reports as `cancellation_pending` (`reconciled: false`). When
-  every cancel succeeded the close clears `close_pending_at`, only if it
-  still holds the value this close read, so a marker a send or another pass
-  set meanwhile stays. A close of a closed session
+  every cancel succeeded the close clears `close_pending_at`, only while the
+  session's `close_epoch` (incremented by every write of the marker) holds
+  the value this close read, so a marker a send or another pass set
+  meanwhile stays, even at the same time. A close of a closed session
   cancels the Steps again while `close_pending_at` is set and returns
   `closed` either way. A send that started its Step reads the session again
   after scheduling it; if the session is closed it cancels that Step with
@@ -4364,7 +4365,8 @@ one), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
 starts) and `client_canceled_at` (null, or when the client's cancel was
 applied). A Step's state is never stored; it is read from the room event log.
 The session record carries `close_pending_at` (null, or when a close began
-that has not yet canceled every Step), indexed by `session_close_pending`
+that has not yet canceled every Step) and `close_epoch` (the count of its
+writes; 0 on a record never closed), indexed by `session_close_pending`
 (partial, on records where it is a date).
 Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
 `session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and

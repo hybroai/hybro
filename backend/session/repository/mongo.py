@@ -256,24 +256,30 @@ class MongoSessionRepository:
     async def mark_closed(self, session_id: str, at: datetime) -> SessionRecord | None:
         """Close an open session and mark its close pending; None if it was
         not open, so only the first close sets the times."""
-        return await self._update(
+        doc = await self._sessions.find_one_and_update(
             {"session_id": session_id, "status": "open"},
             {
-                "status": "closed",
-                "closed_at": at,
-                "last_activity_at": at,
-                "close_pending_at": at,
+                "$set": {
+                    "status": "closed",
+                    "closed_at": at,
+                    "last_activity_at": at,
+                    "close_pending_at": at,
+                },
+                "$inc": {"close_epoch": 1},
             },
+            projection=_PROJECTION,
+            return_document=ReturnDocument.AFTER,
         )
+        return SessionRecord.model_validate(doc) if doc is not None else None
 
-    async def clear_close_pending(self, session_id: str, *, expected: datetime) -> None:
+    async def clear_close_pending(self, session_id: str, *, expected: int) -> None:
         """Mark the close finished: every step it cancels is canceled.
 
-        Only the marker this close read is cleared; one a send or another
-        pass set since then stays for the sweep.
+        Only the marker this close read (its ``close_epoch``) is cleared; one
+        a send or another pass set since then stays for the sweep.
         """
         await self._sessions.update_one(
-            {"session_id": session_id, "close_pending_at": expected},
+            {"session_id": session_id, "close_epoch": expected},
             {"$set": {"close_pending_at": None}},
         )
 
@@ -282,7 +288,7 @@ class MongoSessionRepository:
         sweep: a cancel after the close failed, or a finish to retry later."""
         await self._sessions.update_one(
             {"session_id": session_id, "status": "closed"},
-            {"$set": {"close_pending_at": at}},
+            {"$set": {"close_pending_at": at}, "$inc": {"close_epoch": 1}},
         )
 
     async def closes_pending(

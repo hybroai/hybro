@@ -485,19 +485,19 @@ async def test_a_marker_set_during_the_close_survives_its_clear():
     h = make_harness()
     await _two_steps(h)
     original = h.engine.cancel
-    later = NOW + timedelta(seconds=5)
 
     async def cancel(conversation_id, message_id, **kwargs: Any):
         if message_id == "msg-1":
-            # A send whose own cancel failed marks the close pending again.
-            await h.store.mark_close_pending("sess-1", later)
+            # A send whose own cancel failed marks the close pending again,
+            # at the same time as the close's own mark.
+            await h.store.mark_close_pending("sess-1", NOW)
         return await original(conversation_id, message_id, **kwargs)
 
     h.engine.cancel = cancel  # type: ignore[method-assign]
 
     await _close(h)
 
-    assert h.store.records["sess-1"].close_pending_at == later
+    assert h.store.records["sess-1"].close_pending_at == NOW
 
 
 @pytest.mark.asyncio

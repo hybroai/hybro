@@ -480,7 +480,7 @@ class SessionFacade:
         if not await self._stop_steps(record):
             return False
         await self._store.clear_close_pending(
-            record.session_id, expected=record.close_pending_at
+            record.session_id, expected=record.close_epoch
         )
         return True
 
