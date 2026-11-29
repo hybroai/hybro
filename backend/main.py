@@ -163,6 +163,13 @@ def create_app(
         method="POST",
         max_bytes=SESSION_MESSAGE_MAX_BYTES,
     )
+    # The open holds no request open, so it needs no concurrency limit.
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        method="POST",
+        max_bytes=SESSION_MESSAGE_MAX_BYTES,
+    )
     # Added last so admission also bounds requests still receiving their body.
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,

@@ -680,3 +680,26 @@ async def test_a_canceled_step_reads_back_utc_aware():
 
     assert stored is not None and stored.client_canceled_at is not None
     assert stored.client_canceled_at.tzinfo is UTC
+
+
+@pytest.mark.asyncio
+async def test_set_title_names_only_a_session_without_one():
+    repository, _mongo = await _fake_repository()
+
+    named = await repository.set_title_if_unset("sess-1", "Trip")
+    kept = await repository.set_title_if_unset("sess-1", "Other")
+
+    assert named is not None and named.title == "Trip"
+    assert kept is not None and kept.title == "Trip"
+    assert await repository.set_title_if_unset("sess-gone", "Trip") is None
+
+
+@pytest.mark.asyncio
+async def test_a_record_from_before_the_open_was_opened_by_a_send():
+    repository, mongo = await _fake_repository()
+    [row] = mongo.collection("sessions").rows
+    row.pop("opened_without_step")
+
+    record = await repository.get("sess-1")
+
+    assert record is not None and record.opened_without_step is False

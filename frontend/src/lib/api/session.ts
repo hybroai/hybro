@@ -3,6 +3,7 @@ import { getApiUrl } from '../utils'
 import { apiGet, apiPost } from '../api-client'
 
 export type SessionState =
+  | 'open'
   | 'completed'
   | 'working'
   | 'waiting_on_owner'

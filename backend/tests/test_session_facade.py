@@ -95,6 +95,17 @@ class FakeSessionStore:
         self.records[session_id] = record
         return record
 
+    async def set_title_if_unset(
+        self, session_id: str, title: str
+    ) -> SessionRecord | None:
+        record = self.records.get(session_id)
+        if record is None:
+            return None
+        if record.title is None:
+            record = record.model_copy(update={"title": title})
+            self.records[session_id] = record
+        return record
+
     async def record_step(self, step: SessionStepRecord) -> RecordedStep:
         steps = self.steps_by_session.setdefault(step.session_id, [])
         stored = next((s for s in steps if s.step_id == step.step_id), None)

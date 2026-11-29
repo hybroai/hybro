@@ -32,6 +32,8 @@ from models.session import (
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -86,6 +88,7 @@ class SessionOwner:
 
 @runtime_checkable
 class SessionAccess(Protocol):
+    async def open(self, request: SessionOpenRequest) -> SessionOpened: ...
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse: ...
     async def check(self, session_id: str) -> SessionStatus: ...
     async def step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
@@ -116,6 +119,13 @@ class AnswerGrants(Protocol):
 
 @runtime_checkable
 class SessionService(Protocol):
+    async def open(
+        self,
+        request: SessionOpenRequest,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionOpened: ...
     async def send(
         self,
         request: SessionMessageRequest,
@@ -173,6 +183,9 @@ class SessionStore(Protocol):
     async def get(self, session_id: str) -> SessionRecord | None: ...
     async def set_conversation_if_unset(
         self, session_id: str, conversation_id: str
+    ) -> SessionRecord | None: ...
+    async def set_title_if_unset(
+        self, session_id: str, title: str
     ) -> SessionRecord | None: ...
     async def record_step(self, step: SessionStepRecord) -> RecordedStep: ...
     async def step(self, session_id: str, step_id: str) -> SessionStepRecord | None: ...

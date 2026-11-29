@@ -14,6 +14,8 @@ from models.session import (
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -39,6 +41,9 @@ class BoundSessionAccess:
         self._owner = owner
         self._client = client
         self._resolver = resolver
+
+    async def open(self, request: SessionOpenRequest) -> SessionOpened:
+        return await self._service.open(request, owner=self._owner, client=self._client)
 
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse:
         return await self._service.send(

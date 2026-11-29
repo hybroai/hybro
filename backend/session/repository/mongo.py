@@ -146,6 +146,17 @@ class MongoSessionRepository:
             return doc
         return await self.get(session_id)
 
+    async def set_title_if_unset(
+        self, session_id: str, title: str
+    ) -> SessionRecord | None:
+        """Name a session that has no title yet; None if it is gone."""
+        doc = await self._update(
+            {"session_id": session_id, "title": None}, {"title": title}
+        )
+        if doc is not None:
+            return doc
+        return await self.get(session_id)
+
     async def record_step(self, step: SessionStepRecord) -> RecordedStep:
         """Record a step once; a later write of the same step changes nothing.
 

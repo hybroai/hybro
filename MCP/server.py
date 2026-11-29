@@ -99,6 +99,7 @@ def transport_security_for(
 
 
 SESSION_STATES = (
+    "open",
     "completed",
     "working",
     "waiting_on_owner",
@@ -108,6 +109,7 @@ SESSION_STATES = (
     "closed",
 )
 SessionState = Literal[
+    "open",
     "completed",
     "working",
     "waiting_on_owner",
@@ -123,6 +125,10 @@ RECEIPT_NEXT_ACTION = (
     "agents' responses; do not resend."
 )
 NEXT_ACTIONS = {
+    "open": (
+        "The session is open and has no message yet. Call send_message with "
+        "this session_id to send its first message."
+    ),
     "completed": (
         "Done. The latest reply is the last entry in history. Send again with "
         "the same session_id to continue, possibly with another agent."

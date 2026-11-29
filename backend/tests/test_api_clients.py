@@ -26,6 +26,7 @@ from models.session import (
     SessionClosed,
     SessionListResponse,
     SessionMessageResponse,
+    SessionOpened,
     SessionQuestionAnswered,
     SessionStatus,
     SessionStepStatus,
@@ -45,6 +46,7 @@ BODY = {
 }
 SOURCE_ROUTES = (
     ("POST", SEND, BODY),
+    ("POST", f"{API}/sessions", {"client_request_id": "open-1", "client_label": "B"}),
     ("GET", f"{API}/sessions/sess-1", None),
     ("POST", f"{API}/sessions/sess-1/close", None),
     ("POST", f"{API}/sessions/sess-1/questions/int-1/answer", {"answer": "approve"}),
@@ -73,6 +75,17 @@ class RecordingFacade:
             status="created",
             state="working",
             message="Created.",
+            created_at=NOW,
+            updated_at=NOW,
+        )
+
+    async def open(self, request, *, owner, client):
+        self.calls.append(("open", owner, client))
+        return SessionOpened(
+            session_id="sess-1",
+            client_request_id=request.client_request_id,
+            status="created",
+            state="open",
             created_at=NOW,
             updated_at=NOW,
         )

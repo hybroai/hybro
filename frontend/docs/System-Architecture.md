@@ -1056,10 +1056,11 @@ segment.
 - The header logo links to the Overview at `/`. The public product page is not
   part of this app; `/core` has no route and returns 404.
 - `/chat` and `/room/[id]`: chat creation and real-time room workspace.
-- `/sessions` and `/sessions/[id]`: client sessions opened through MCP or
-  `POST /sessions/messages`, shown as a work-ticket system on two pages. The
+- `/sessions` and `/sessions/[id]`: client sessions opened through MCP,
+  `POST /sessions` or `POST /sessions/messages`, shown as a work-ticket system on two pages. The
   list (`SessionsTablePage`) is a table of Name (the session title, or
-  "Untitled session" for sessions opened before titles existed), Status,
+  "Untitled session" for sessions opened before titles existed or opened
+  without a title and not yet sent a message), Status,
   Client, Created, and Updated. A top search covers names, clients,
   agents, and session IDs; each column header sorts and has a filter menu
   (name contains, status and client checkboxes, time presets for Created
@@ -1096,7 +1097,8 @@ segment.
   the agent replied after its duration (long replies fold behind Show full
   reply), or couldn't finish (a known failure code as a sentence, the run's
   own summary as it is, and "The request failed." for an unknown code), or
-  never started; a `denied` Step reads as the
+  never started. A session opened without a Step reads Open (`open`) and
+  shows "No requests yet."; a `denied` Step reads as the
   owner's check rules denying the agent call, with the backend's sentence
   naming the rule, and a `rejected` Step (the owner, or a client with the
   grant, rejected a check rule's question, or the owner rejected an agent's

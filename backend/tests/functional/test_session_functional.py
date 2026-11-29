@@ -244,3 +244,36 @@ async def test_session_send_retry_returns_the_same_outcome(
     assert check.status_code == 200, check.text
     assert len(check.json()["history"]) == 2
     await client.post(f"/sessions/{first['session_id']}/close")
+
+
+@pytest.mark.asyncio
+async def test_a_session_opened_without_a_step_reads_open_then_runs_its_step(
+    functional_client: httpx.AsyncClient,
+    travel_planner_agent_id: str,
+):
+    client = functional_client
+    body = {
+        "client_request_id": str(uuid.uuid4()),
+        "client_label": "Functional client",
+        "title": "Functional open",
+    }
+    response = await client.post("/sessions", json=body)
+    assert response.status_code == 200, response.text
+    opened = response.json()
+    assert opened["status"] == "created"
+    assert opened["state"] == "open"
+    retried = await client.post("/sessions", json=body)
+    assert retried.status_code == 200, retried.text
+    assert retried.json() == opened
+    session_id = opened["session_id"]
+
+    status = await client.get(f"/sessions/{session_id}")
+    assert status.status_code == 200, status.text
+    assert status.json()["state"] == "open"
+    assert status.json()["history"] == []
+
+    receipt = await _send(client, travel_planner_agent_id, session_id=session_id)
+    assert receipt["status"] == "accepted"
+    record = await client.get(f"/sessions/{session_id}/record")
+    assert record.json()["title"] == "Functional open"
+    await client.post(f"/sessions/{session_id}/close")

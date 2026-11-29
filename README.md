@@ -351,6 +351,8 @@ To continue a session, send again with its `session_id` and a new
 and the steps of one session run at once. `GET /api/v1/sessions/<session_id>/steps/<step_id>`
 reads one step, and `POST /api/v1/sessions/<session_id>/steps/<step_id>/cancel`
 cancels it while the session's other steps keep running.
+`POST /api/v1/sessions` with a `client_request_id` and an optional `title`
+opens a session before its first step; it reads `open` until then.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
 `send_message`, and `check_session`; `cancel_step` cancels one step, and a

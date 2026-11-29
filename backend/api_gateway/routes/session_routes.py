@@ -1,7 +1,7 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (send, check, close, read and cancel one step, and the
-answer to a permission question) take a client token; the owner's views (the
+The Client API routes (open, send, check, close, read and cancel one step,
+and the answer to a permission question) take a client token; the owner's views (the
 list, the record, the steps, and the owner's close) take the owner.
 """
 
@@ -28,6 +28,8 @@ from models.session import (
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -133,6 +135,35 @@ async def send_session_message(
             session_id=request.session_id,
             client_request_id=request.client_request_id,
         ) from exc
+
+
+@router.post(
+    "/sessions",
+    responses={
+        413: {"description": "Request body exceeds 64 KiB"},
+        **_ERRORS,
+        **_CLIENT_AUTH,
+    },
+)
+async def open_session(
+    request: SessionOpenRequest, sessions: SessionAccessDependency
+) -> SessionOpened:
+    """Open a session before its first message.
+
+    The session reads `open` until its first message; send messages to it
+    with `POST /sessions/messages` and its `session_id`. `title` names the
+    session for the owner; without it the first message does. Retrying with
+    the same `client_request_id` returns the same session, with the title and
+    label of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a
+    session through `POST /sessions/messages` is `request_conflict`.
+
+    Send the client token as `Authorization: Bearer <token>`. `client_label`
+    is required without a token, and deprecated with one.
+    """
+    try:
+        return await sessions.open(request)
+    except AppError as exc:
+        raise _http_error(exc, client_request_id=request.client_request_id) from exc
 
 
 @router.get(

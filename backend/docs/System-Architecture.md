@@ -59,7 +59,7 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | A client's conversation with the owner's agents, opened through `POST /sessions/messages` or MCP. |
+| Product | `session` | A client's conversation with the owner's agents, opened through `POST /sessions`, `POST /sessions/messages` or MCP. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | The engine: the orchestrator kernel, the model loop, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
 | Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
@@ -1066,9 +1066,9 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the ten Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the eleven Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
-`/agents/{agent_id}/profile`, `POST /sessions/messages`,
+`/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
 `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close` and
@@ -4099,7 +4099,7 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first six
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first seven
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
 owner and an owner-bound `AgentNetworkService` resolver. The last four are the
@@ -4109,6 +4109,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 
 | Method | Path | Returns |
 |---|---|---|
+| POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
@@ -4121,7 +4122,9 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and four concurrent
-requests; it returns the receipt without waiting for the run. Errors use
+requests; it returns the receipt without waiting for the run. `POST /sessions`
+is limited to 64 KiB bodies; it holds no request open, so it has no
+concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable` 409,
@@ -4236,9 +4239,26 @@ supervisor's question stay with the owner.
   required and at most 10,000 characters; `data` and files are not accepted.
   `client_label` is required to open a session without a client token, and
   optional with one; a session without a label shows the client's name, as its
-  room name and the sender name of its messages. The first message, on one line
-  and shortened to 120 characters, becomes the session `title`; sessions without
-  one show none.
+  room name and the sender name of its messages. The open's `title`, else the
+  first message, on one line and shortened to 120 characters, becomes the
+  session `title` (`SessionStore.set_title_if_unset`) after its run is
+  scheduled; a failed write is logged as `session_title_set_failed` and the
+  step still runs. Sessions without one show none.
+- `POST /sessions` (`SessionFacade.open`) reserves the record under the same
+  creation index as a first send, with `opened_without_step` set, then
+  creates the container, named after the title, else the label. A retry with
+  the same `client_request_id` returns the same session with the title and
+  label of the first open and its current state, and completes a crashed
+  open. One request id
+  opens one session through one route: an open with the request id of a
+  session a first send opened, or a send without `session_id` with an open's
+  request id, is `request_conflict`. The receipt of a send is `created` only
+  for the send whose first message opened the session (its request id is the
+  `creation_request_id` and `opened_without_step` is false), so a Step sent
+  with `session_id` that reuses an open's request id is `accepted`. A send
+  without `session_id` and with another request id opens another session.
+  The first recorded Step names a session opened without a title; a session
+  from before titles keeps none.
 - The agent is resolved (visible, active, in the optional subnet) before any
   write. A send without `session_id` reserves the record under the unique
   `(owner_user_id, client_id, creation_request_id)` key, partial on a string
@@ -4369,8 +4389,9 @@ only the worker that accepted the send knows the task. `closed` takes precedence
 Each Step resolves on its own: the grace runs from its `sent_at`. The
 session's state is `closed` when it is closed; otherwise `waiting_on_owner`
 when any resolved Step waits on the owner, `working` when any is working, else
-the latest Step's state and reason. A session without a Step reads `failed`,
-`run_not_started`. The Steps resolved are the latest, those whose
+the latest Step's state and reason. A session the open route opened reads
+`open` until its first Step; any other session without a Step (its first send
+failed) reads `failed`, `run_not_started`. The Steps resolved are the latest, those whose
 `user_message_id` triggers an active Run (one `get_runs_for_room`, or one
 `get_runs_for_rooms` for the owner's whole list) or still has its
 orchestration task running in this process

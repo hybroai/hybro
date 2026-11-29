@@ -25,6 +25,8 @@ from models.session import (
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -43,6 +45,7 @@ from tests.fakes.account import sign_out
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 NO_TOKEN_CLIENT = SessionClient(client_id="no_token", name="No token", has_token=False)
 SEND = "/api/v1/sessions/messages"
+OPEN = "/api/v1/sessions"
 STEP = SessionStep(
     step_id="cr-1",
     client_id="no_token",
@@ -76,6 +79,7 @@ class AccessStub:
         self.sent: list[SessionMessageRequest] = []
         self.answered: list[tuple[str, str, str]] = []
         self.canceled: list[tuple[str, str]] = []
+        self.opened: list[SessionOpenRequest] = []
         self.error: AppError | None = None
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
@@ -98,6 +102,19 @@ class AccessStub:
             status="created",
             state="working",
             message="Created. Use session_id to query this session.",
+            created_at=NOW,
+            updated_at=NOW,
+        )
+
+    async def open(self, request: SessionOpenRequest) -> SessionOpened:
+        self.started.put_nowait(request.client_request_id)
+        self._raise()
+        self.opened.append(request)
+        return SessionOpened(
+            session_id="sess-1",
+            client_request_id=request.client_request_id,
+            status="created",
+            state="open",
             created_at=NOW,
             updated_at=NOW,
         )
@@ -531,6 +548,88 @@ def test_get_owner_session_access_binds_the_signed_in_owner():
     assert access._owner == owner
 
 
+# -- Open ---------------------------------------------------------------------
+
+
+async def test_open_returns_the_opened_session():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            OPEN,
+            json={
+                "client_request_id": "open-1",
+                "client_label": "Buyer agent",
+                "title": "Trip",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "session_id": "sess-1",
+        "client_request_id": "open-1",
+        "status": "created",
+        "state": "open",
+        "created_at": "2026-10-14T00:00:00Z",
+        "updated_at": "2026-10-14T00:00:00Z",
+    }
+    assert access.opened == [
+        SessionOpenRequest(
+            client_request_id="open-1", client_label="Buyer agent", title="Trip"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"client_request_id": ""},
+        {"client_request_id": "x" * 129},
+        {"client_request_id": "open-1", "agent_id": "agent-1"},
+        {"client_request_id": "open-1", "title": "x" * 10_001},
+        {"client_request_id": "open-1", "client_label": "x" * 121},
+    ],
+)
+async def test_open_rejects_invalid_requests_with_422(payload):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(OPEN, json=payload)
+
+    assert response.status_code == 422
+    assert access.opened == []
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("invalid_request", 422),
+        ("session_not_found", 404),
+        ("clients_unavailable", 503),
+    ],
+)
+async def test_open_maps_session_errors(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.post(OPEN, json={"client_request_id": "open-1"})
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "client_request_id": "open-1",
+    }
+
+
+async def test_the_owner_list_stays_a_get_on_the_same_path():
+    app, _access = make_app()
+    async with client_for(app) as client:
+        listed = await client.get(OPEN)
+
+    assert listed.status_code == 200
+    assert listed.json()["sessions"][0]["session_id"] == "sess-1"
+
+
 # -- Request limits -----------------------------------------------------------
 
 
@@ -555,6 +654,25 @@ async def test_session_body_limit_is_64_kib():
         )
 
     assert response.status_code == streamed.status_code == 413
+    assert access.started.empty()
+
+
+async def test_open_body_limit_is_64_kib():
+    app, access = make_app()
+    empty = json.dumps({"client_request_id": "open-1", "title": ""}).encode()
+    size = SESSION_MESSAGE_MAX_BYTES + 1
+    oversized = json.dumps(
+        {"client_request_id": "open-1", "title": "x" * (size - len(empty))}
+    ).encode()
+    async with client_for(app) as client:
+        declared = await client.post(
+            OPEN, content=b"", headers={"Content-Length": str(size)}
+        )
+        streamed = await client.post(
+            OPEN, content=oversized, headers={"Content-Type": "application/json"}
+        )
+
+    assert declared.status_code == streamed.status_code == 413
     assert access.started.empty()
 
 

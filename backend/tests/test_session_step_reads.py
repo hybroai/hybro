@@ -392,7 +392,7 @@ async def test_a_session_without_a_step_reads_as_before():
 
     status = await h.check()
 
-    # The value open waits for a Session opened without a step.
+    # Only a Session the open route opened reads open without a step.
     assert (status.state, status.reason) == ("failed", "run_not_started")
 
 

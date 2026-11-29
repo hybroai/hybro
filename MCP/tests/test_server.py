@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from typing import get_args
 
 import httpx
 import pytest
@@ -363,6 +364,7 @@ async def test_check_session_reads_state_and_history():
         ("rejected", "new session"),
         ("denied", "check rule"),
         ("closed", "new session"),
+        ("open", "send_message with this session_id"),
     ],
 )
 async def test_check_session_states_carry_next_action(state, hint):
@@ -1727,3 +1729,10 @@ async def test_the_ci_image_check_lists_exactly_the_servers_tools():
         async with Client(create_server(http)) as client:
             tools = {tool.name for tool in (await client.list_tools()).tools}
     assert listed == tools
+
+
+def test_the_session_states_match_the_backend_list():
+    from models.session import SessionState as BackendSessionState
+
+    assert server.SESSION_STATES == get_args(server.SessionState)
+    assert server.SESSION_STATES == get_args(BackendSessionState)

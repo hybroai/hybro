@@ -1309,6 +1309,95 @@
             "description": "Only the owner"
           }
         }
+      },
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Open Session",
+        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a\nsession through `POST /sessions/messages` is `request_conflict`.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
+        "operationId": "open_session_api_v1_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionOpenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOpened"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 64 KiB"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable"
+          }
+        }
       }
     },
     "/api/v1/sessions/{session_id}": {
@@ -7960,6 +8049,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -8030,6 +8120,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -8157,6 +8248,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -8287,6 +8379,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -8578,6 +8671,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -9114,6 +9208,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -12161,6 +12256,7 @@
           "state": {
             "type": "string",
             "enum": [
+              "open",
               "completed",
               "working",
               "waiting_on_owner",
@@ -12231,6 +12327,102 @@
         ],
         "title": "SessionStepStatus",
         "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nIt never carries the owner's decisions."
+      },
+      "SessionOpenRequest": {
+        "properties": {
+          "client_request_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Request Id"
+          },
+          "client_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Label",
+            "description": "The name the client gives itself. Required without a client token; deprecated with a token, where the client's name is used."
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "The name the owner sees, cut to one short line. Without it the first message names the session."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "client_request_id"
+        ],
+        "title": "SessionOpenRequest",
+        "description": "Open a session before its first message.\n\nA retry with the same ``client_request_id`` returns the same session."
+      },
+      "SessionOpened": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "created",
+            "title": "Status",
+            "default": "created"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "working",
+              "waiting_on_owner",
+              "rejected",
+              "denied",
+              "failed",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SessionOpened",
+        "description": "The session an open created; a retry returns the same session.\n\n``state`` is ``open`` until the session's first message."
       }
     },
     "securitySchemes": {

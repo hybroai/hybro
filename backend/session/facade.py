@@ -57,6 +57,8 @@ from models.session import (
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestion,
     SessionQuestionAnswer,
@@ -162,6 +164,56 @@ class SessionFacade:
 
     # -- Client --------------------------------------------------------------
 
+    async def open(
+        self,
+        request: SessionOpenRequest,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionOpened:
+        """Open a session before its first step; a retry returns the same one.
+
+        The record is reserved under the creation index first and the
+        container created second, so a retry completes a crashed open. The
+        container is named after the title, else the client's label.
+        """
+        client_request_id = _validated_request_id(request.client_request_id)
+        label = _opening_label(request.client_label, client)
+        now = self._now()
+        record = await self._store.reserve(
+            SessionRecord(
+                session_id=self._id_factory(),
+                owner_user_id=owner.user_id,
+                client_id=client.client_id,
+                client_label=label,
+                title=_title(request.title or ""),
+                creation_request_id=client_request_id,
+                opened_without_step=True,
+                opened_at=now,
+                last_activity_at=now,
+            )
+        )
+        # The reserved record may be an earlier one; it must be this client's,
+        # and opened by an open, not by a first send of the same request id.
+        if not _reaches(record, owner, client):
+            raise _error("session_not_found", "Session not found")
+        if not record.opened_without_step:
+            raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
+        if record.status != "closed":
+            record = await self._ensure_container(
+                record, owner, client, record.title or ""
+            )
+        latest = await self._store.latest_step(record.session_id)
+        resolved = await self._resolved_steps(record, latest, None)
+        state, _reason, _waiting = _session_state(record, resolved)
+        return SessionOpened(
+            session_id=record.session_id,
+            client_request_id=client_request_id,
+            state=state,
+            created_at=record.opened_at,
+            updated_at=self._updated_at(record, [r.outcome for r in resolved]),
+        )
+
     async def send(
         self,
         request: SessionMessageRequest,
@@ -179,7 +231,6 @@ class SessionFacade:
         record = await self._ensure_container(record, owner, client, text)
         conversation_id = record.conversation_id
         assert conversation_id is not None
-
         # A retry of a recorded step replays it; it is not a new send. Steps
         # of one session run at once, so nothing waits for another step.
         record, recorded = await self._recorded_step(record, client_request_id)
@@ -245,6 +296,9 @@ class SessionFacade:
             stopped = await self._stop_then_accept(
                 record, request.agent_id, client_request_id, ack.message_id
             )
+        if written.created:
+            # After the run starts: a failed name must not stop the step.
+            record = await self._name_by_first_step(record, text)
         if not written.created:
             # Report the recorded step, not this send's view of the log.
             return await self._earlier_receipt(
@@ -262,13 +316,30 @@ class SessionFacade:
             record,
             client_request_id,
             request.agent_id,
-            status=(
-                "created"
-                if record.creation_request_id == client_request_id
-                else "accepted"
-            ),
+            status=_receipt_status(record, client_request_id),
             state=state,
         )
+
+    async def _name_by_first_step(
+        self, record: SessionRecord, text: str
+    ) -> SessionRecord:
+        """Name a session the open route opened without a title by its first
+        recorded step; a session from before titles keeps none."""
+        if not record.opened_without_step or record.title is not None:
+            return record
+        title = _title(text)
+        if title is None:
+            return record
+        try:
+            named = await self._store.set_title_if_unset(record.session_id, title)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_TITLE_SET_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            return record
+        return named or record
 
     async def check(
         self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
@@ -859,17 +930,14 @@ class SessionFacade:
         text: str,
     ) -> SessionRecord:
         if request.session_id is None:
-            label = (request.client_label or "").strip() or None
-            if label is None and not client.has_token:
-                raise _error(
-                    "invalid_request",
-                    "client_label is required to open a session without a client token",
-                )
+            label = _opening_label(request.client_label, client)
             record = await self._open(owner, client, label, client_request_id, text)
             # The reserved record may be an earlier one; it must be this
-            # client's too.
+            # client's too, and opened by a send, not by an open.
             if not _reaches(record, owner, client):
                 raise _error("session_not_found", "Session not found")
+            if record.opened_without_step:
+                raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
         else:
             record = await self._reachable(request.session_id, owner, client)
         if record.status == "closed":
@@ -1067,11 +1135,7 @@ class SessionFacade:
             record,
             earlier.step_id,
             agent_id,
-            status=(
-                "created"
-                if record.creation_request_id == earlier.step_id
-                else "accepted"
-            ),
+            status=_receipt_status(record, earlier.step_id),
             state=state,
         )
 
@@ -1468,6 +1532,24 @@ def _reaches(
     )
 
 
+def _opening_label(label: str | None, client: ClientIdentity) -> str | None:
+    """The label a new session keeps; required without a client token."""
+    label = (label or "").strip() or None
+    if label is None and not client.has_token:
+        raise _error(
+            "invalid_request",
+            "client_label is required to open a session without a client token",
+        )
+    return label
+
+
+def _receipt_status(record: SessionRecord, step_id: str) -> SessionReceiptStatus:
+    """``created`` for the step whose send opened the session."""
+    if record.creation_request_id == step_id and not record.opened_without_step:
+        return "created"
+    return "accepted"
+
+
 def _grace_start(now: datetime, grace_seconds: float) -> datetime:
     """The earliest send time still within the start grace; a grace longer
     than a date can hold reaches back to the earliest date."""
@@ -1533,11 +1615,14 @@ def _session_state(
     step waiting on the owner.
 
     Closed, then any step waiting on the owner, then any working step, then
-    the latest step. Without a step the Session reads as before steps.
+    the latest step. Without a step, a Session the open route opened reads
+    ``open``; one whose first send failed reads as before steps.
     """
     if record.status == "closed":
         return "closed", None, None
     if not resolved:
+        if record.opened_without_step:
+            return "open", None, None
         state, reason = resolve_state(None, closed=False)
         return state, reason, None
     for wanted in ("waiting_on_owner", "working"):

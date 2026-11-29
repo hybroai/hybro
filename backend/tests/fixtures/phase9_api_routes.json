@@ -2355,6 +2355,34 @@
     "streaming_response": null
   },
   {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "open_session",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "413",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions",
+    "response_class": null,
+    "response_model": "SessionOpened",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
     "auth_dependencies": [
       "get_current_user"
     ],

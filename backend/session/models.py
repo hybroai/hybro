@@ -58,7 +58,8 @@ class SessionRecord(BaseModel):
     never back. ``client_id`` is the client that opened the session, which
     alone may reach it; a session from before clients has none and counts as
     "No token". ``client_label`` is the name the client gave, which a request
-    with a token may leave out.
+    with a token may leave out. ``title`` is the open's title, else the first
+    step's prompt.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -70,6 +71,9 @@ class SessionRecord(BaseModel):
     title: str | None = None
     conversation_id: str | None = None
     creation_request_id: str | None = None
+    # Opened by the open route, before any step: no step's request id makes
+    # this session ``created``.
+    opened_without_step: bool = False
     status: Literal["open", "closed"] = "open"
     opened_at: datetime
     last_activity_at: datetime
