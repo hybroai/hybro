@@ -977,7 +977,8 @@ owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess
 `PermissionQuestions` (`session/questions.py`) and `MongoSessionRepository`
 live here.
 
-- Writes: `sessions`; containers are created through Conversation.
+- Writes: `sessions` and `session_steps`; containers are created through
+  Conversation.
 - Exposes: `SessionAccess` (the client's send, check, close and answer),
   `OwnerSessionAccess` (the owner's list, record, Steps and close) and
   `SessionService` to `api_gateway`; declares `RoomRegistry`,
@@ -1452,14 +1453,14 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `rooms` | `conversation.repository` (lease and deletion fields through `room_files.ports.RoomLifecycleStore`) |
 | `room_user_messages`, `room_agent_messages` | `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.messages.ConversationMessageStore` |
 | `room_quotes` | `conversation.repository.quote_mongo.RoomQuoteMongoRepository` |
-| `migration_markers` | `conversation.repository.indexes` (timeline marker) |
+| `migration_markers` | `conversation.repository.indexes` (timeline marker), `session.repository.mongo.MongoSessionRepository` (session step copy marker) |
 | `room_memories` | `context_memory.repository.MemoryMongoRepository` |
 | `conversation_content` | `context_memory.repository.ContentStorageMongoRepository` |
 | `room_files` | `room_files.service.RoomFiles` |
 | `hitl_requests` | `approval.repository.HITLRequestStore` |
 | `hitl_interactions`, `hitl_resume_commands` | `approval.repository.HITLLifecycleStore` |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
-| `sessions` | `session.repository.mongo.MongoSessionRepository` |
+| `sessions`, `session_steps` | `session.repository.mongo.MongoSessionRepository` |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
@@ -1478,7 +1479,7 @@ Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every boun
 deleted per room epoch by the orchestrator epoch cleanup;
 `orchestrator_room_epochs` keeps the deactivated epoch record; and
 `orchestrator_hitl_interactions`, `orchestrator_recovery_leases`, `room_events`,
-`room_event_seq`, `sessions`, `clients`, `client_settings`,
+`room_event_seq`, `sessions`, `session_steps`, `clients`, `client_settings`,
 `migration_markers`, and
 `agent_capability_issues` are retained, with no deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
@@ -2788,11 +2789,46 @@ from the root.
    artifacts from the current Room epoch), and Agent tool catalog, loads up to
    ten recent canonical history turns from `room_memories` (4,000 characters
    each), creates the canonical Run, and prompts the room's `RoomSessionHost`.
+   A `passthrough` Run (a Session step) loads neither the history nor the
+   earlier files, since it makes no model turn and sends only its text; its
+   manifest holds the message's own attachments. Its hosted session is keyed
+   by its Run id, not the Room: the router neither reads nor replaces the
+   Room's session, and the host drops the Run's session when the last pass on
+   it ends, settled, suspended or raised; an answer pass that starts while the
+   first pass still emits its end keeps it registered until that pass ends (a
+   suspended `passthrough` Run then resumes through the run-addressed
+   observation sink, as every Run does after a restart). A pass the sink
+   delivers, such as the pass after the owner answers a held call, differs
+   from a hosted pass in four ways:
+   - Its cancellation signal is new and nothing sets it;
+     `signal_run_cancellation` finds no session for it. A Stop still ends
+     the Run at once: `cancel_run` closes the call and the Stop route settles
+     the Run `canceled` with the Stop's cause. The Agent call ends only when
+     the dispatch heartbeat finds its claim gone, within one
+     `claim_renew_interval_seconds`, and cancels the stream. The pass's late
+     outcome is discarded (see the ended-Run rule under Cancellation).
+   - It takes no `session:` execution lease, so a crash during the pass is
+     recovered as a resume, not settled as `interrupted`.
+   - `RoomSessionHost.shutdown` does not settle it; the Run stays
+     non-terminal until recovery picks it up.
+   - `deliver` returns no result, so the resume port's `cancellation_pending`
+     check never refuses an answer for such a Run. The answer is still
+     refused for a Run that is canceling or ended when the port reads it
+     (before delivery), that is canceling when the kernel loads it or ends
+     before the answer's checkpoint (`KernelConflict`), or that turns
+     canceling before that checkpoint (`KernelCancellationPending`).
+   `signal_run_cancellation`, `interrupt_run` and the run-level answer
+   delivery look a hosted session up by Run id, then by Room, so an answer
+   during a live pass is still refused as currently executing. Model-loop
+   Runs keep one session per Room. The lease owner stays
+   `room:{conversation_id}:epoch:{epoch}`; leases are filtered per Run.
    Right before the Run is created it asks the facade's `before_run_start`
    gate, which refuses when the message was canceled first; the router then
-   drops the prepared session and creates no Run. If the task raises before a
-   Run exists (for example `SessionConflict`, an unsupported envelope, catalog
-   preparation, or a store outage), the facade emits a terminal `failed`
+   drops the prepared session and creates no Run. A raise in that gate or
+   while building the prompt also drops the session, since no pass started.
+   If the task raises before a Run exists (for example `SessionConflict`, an
+   unsupported envelope, catalog preparation, or a store outage), the facade
+   emits a terminal `failed`
    `processing_status` for the message with the request's `client_request_id`
    and the safe detail "Message processing could not start."; once a Run
    exists, the Run's own lifecycle reports its end. If the process stops
@@ -4053,7 +4089,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
-| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session whose latest run awaits the owner |
+| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps` |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
@@ -4080,9 +4116,10 @@ supervisor's question stay with the owner.
   `question_id` (the interaction id), `kind` (`permission`), `text` (the
   questions of the interaction, separated by a blank line), `agent_id` and
   `agent_name` (the paused agent), and `answers` (`approve`, `refuse`). It is
-  shown only when the session's latest request (its `last_user_message_id`)
-  waits on exactly one interaction, every member of it is listed, pending and
-  a permission question, and nothing of it is answered. An interaction that
+  shown only when the session's Steps together wait on exactly one
+  interaction (the pending interactions whose rows carry the
+  `user_message_id` of one of the session's Steps), every member of it is
+  listed, pending and a permission question, and nothing of it is answered. An interaction that
   mixes a permission question with another kind stays with the owner. Without the grant the
   field is absent and nothing more is read. A failed read (the grant, the pending questions, or the paused
   agent) shows no `question` and logs `session_answer_grant_read_failed` or
@@ -4090,8 +4127,8 @@ supervisor's question stay with the owner.
 - The answer route reads the grant first (403 `answer_not_granted`; a failed
   read is 503 `clients_unavailable`), then the session (404
   `session_not_found` for another client's session or an unknown one, 409
-  `session_closed`). The question must be an interaction the latest request
-  waits on (one of them when several wait at once): an id this
+  `session_closed`). The question must be an interaction one of the
+  session's Steps waits on (one of them when several wait at once): an id this
   conversation never showed (no `hitl_request` record in its event log) is the
   same 404 `session_not_found`; an id it showed earlier, or one no longer
   pending, is 409 `question_not_pending`; one with a member that is not a
@@ -4152,22 +4189,22 @@ supervisor's question stay with the owner.
   `agent_scope={"source": "mention", "agent_ids": [agent_id]}`; the facade never
   accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
   `request_conflict`; any other 409 re-reads the active runs and reports busy. An
-  accepted new send records `last_client_request_id`, `last_user_message_id`, the
-  room event sequence read before execute, and appends `{client_request_id,
-  user_message_id, sent_at}` to `requests` in one guarded update; if a concurrent
-  send of the same id already recorded it, nothing is written. A send that the
-  engine replays but the session never recorded (its first write failed) records
-  the previous send's sequence instead, so state resolution does not skip the
-  events of a run that already started. The send whose engine call created the
-  message always schedules its run, after this session write, or before raising
-  if the write fails, so a failed write cannot leave the stored message without a
-  run. A send that finds the record already moved past its own send returns the recorded request's receipt;
-  a duplicate that meets the other send's active run at the busy check re-reads
-  the session and replays instead of reporting busy. The facade calls
-  `schedule_orchestration` (never `start_orchestration`), then adds the agent to
-  the container membership and records `last_accepted_agent_id`.
-- Each session stores the `client_id` that opened it, and each entry of
-  `requests` the `client_id` that sent it. A client reaches only its own
+  accepted new send records one Step in `session_steps` (below) with an upsert
+  that writes only when the Step is new, and moves the session's
+  `last_activity_at` forward with `$max`; if a concurrent send of the same id
+  already recorded it, nothing is written and the send returns the recorded
+  Step's receipt. The Step's `event_seq` is the room event sequence read before
+  execute; a send that the engine replays but the session never recorded (its
+  first write failed) records 0, so state resolution reads the events of a run
+  that already started from the start of the log. The send whose engine call
+  created the message always schedules its run, after this session write, or
+  before raising if the write fails, so a failed write cannot leave the stored
+  message without a run. A duplicate that meets the other send's active run at
+  the busy check re-reads the Step and replays instead of reporting busy. The
+  facade calls `schedule_orchestration` (never `start_orchestration`), then adds
+  the agent to the container membership.
+- Each session stores the `client_id` that opened it, and each Step the
+  `client_id` that sent it. A client reaches only its own
   sessions: a send, check or close of another client's session, or of one
   stored without a `client_id` (from before clients, or under the earlier
   field name `source_id`, which is not read; it counts as `no_token`),
@@ -4203,16 +4240,67 @@ or settlement; otherwise `working`. A request with no correlated run event
 process still runs the message's orchestration task, which creates the run; a
 loaded backend can take longer than the grace to emit the first event, and
 reporting `failed` then would flip to `completed` later. With several workers,
-only the worker that accepted the send knows the task. `closed` takes precedence. The client `history` lists the
-record's `requests` in send order, each resolved from one pass over the log
+only the worker that accepted the send knows the task. `closed` takes precedence.
+Each Step resolves on its own: the grace runs from its `sent_at`. The
+session's state is `closed` when it is closed; otherwise `waiting_on_owner`
+when any resolved Step waits on the owner, `working` when any is working, else
+the latest Step's state and reason. A session without a Step reads `failed`,
+`run_not_started`. The Steps resolved are the latest, those whose
+`user_message_id` triggers an active Run (one `get_runs_for_room`, or one
+`get_runs_for_rooms` for the owner's whole list) or still has its
+orchestration task running in this process
+(`ExecutionEngine.pending_orchestration_message_ids`, read before the Runs,
+so a task that ends between the two reads has created its Run), and those
+sent within the grace (`SessionStore.active_steps`, on `session_step_order`);
+a closed session resolves only its latest. They resolve in send order; a Step
+recorded after the latest was read, and sent later, comes after it. The client check picks them from the
+one read of the Steps its `history` lists, so its state and its history agree. They resolve from one pass of the log from the
+smallest `event_seq` among them (`SessionWaiter.outcomes`), each the same as
+from its own scan, so a Step and a session of one Step read the same. The
+Run's own state never sets the session's.
+The client `history` lists the session's Steps in send order, each resolved
+from one pass over the log from 0
 grouped by `correlation_id`: the client message text from its
 `user_message_id`, the target agent from the message's
 `extend_info.candidate_agent_ids` (named from the container), and the text of the
 settled run's `final_message_id`. Agent-call rows and HITL frames are never read
 into it. `updated_at` and the owner's `last_activity_at` are the latest of the
-last send and the request's newest event or reply. The owner record's
-`paused_agent_id` comes from the awaiting run's trigger message
-`extend_info.candidate_agent_ids`, falling back to `last_accepted_agent_id`.
+last send and the resolved Steps' newest event or reply. The owner record's
+`paused_agent_id` is the agent of the oldest Step waiting on the owner: its
+message's `extend_info.candidate_agent_ids` while its Run awaits the owner,
+else the Step's `agent_id`, else (a copied Step with no agent) its message's.
+The client's permission question may belong to any of the session's Steps,
+and is labeled with the agent of the Step whose message it waits on, by the
+same rule; it is answered for any Step.
+
+Step records (`session_steps`, written only by `session`). One document per
+Step: `session_id`, `step_id` (the client's `client_request_id`),
+`user_message_id`, `agent_id` (null on a Step copied from before Steps had
+one), `client_id`, `sent_at` and `event_seq` (where reading the Step's events
+starts). A Step's state is never stored; it is read from the room event log.
+Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
+`session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and
+Steps with the same `sent_at` in insert order, in pages of 200 to the end.
+Every write of a Step, including a repeat of a stored one, moves the session's
+`last_activity_at` to the stored Step's `sent_at` with `$max`, so a send that
+stored its Step but failed before moving the session is repaired by its retry.
+
+The startup copy. Releases before Steps kept them on the session record, in
+`requests[]` with the latest request in `last_client_request_id`,
+`last_user_message_id`, `last_accepted_agent_id` and `last_send_event_seq`.
+In lifespan startup, after its indexes and before any route serves,
+`MongoSessionRepository.copy_requests_to_steps` reads the sessions that still
+have `requests` in `_id` pages of 100, upserts one Step per request (the latest
+keeps the record's sequence and accepted agent, the others get `event_seq` 0
+and no agent, as the history always read them from the start of the log), and
+then removes those five fields from that session. When no session has
+`requests` left it writes the `session_steps_copy` marker (`version` 1,
+`status` `complete`) in `migration_markers` and logs `session_steps_copied`
+with the sessions read and the Steps this pass wrote; a later start reads only the marker, and a fresh install
+writes it at once. A crash or a second process continues the copy: Steps are
+upserted under the unique index and a session's fields are removed only after
+its Steps are written. If sessions still hold `requests` after a pass, startup
+fails. There is no downgrade: an older release does not read Steps.
 
 Steps (`session/steps.py`, `SessionFacade.steps_for_owner`). A Step is one
 recorded request: `step_id` (its `client_request_id`), `client_id`, `prompt`

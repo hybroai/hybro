@@ -675,6 +675,10 @@ class ExecutionFacade:
         """
         return message_id in self._orchestrating
 
+    def pending_orchestration_message_ids(self) -> frozenset[str]:
+        """The messages whose orchestration task this process still runs."""
+        return frozenset(self._orchestrating)
+
     def _spawn_orchestration(
         self,
         request: ExecutionRequest,
@@ -795,6 +799,10 @@ class ExecutionFacade:
         return await self._require_active_run_reader().get_latest_runs_for_rooms(
             room_ids
         )
+
+    async def get_runs_for_rooms(self, room_ids: list[str]) -> dict[str, list[RunInfo]]:
+        """Every active Run of each room; a room without one is left out."""
+        return await self._require_active_run_reader().get_runs_for_rooms(room_ids)
 
     async def cancel_inflight_tasks(self) -> int:
         """Interrupt local execution without terminalizing durable runs.

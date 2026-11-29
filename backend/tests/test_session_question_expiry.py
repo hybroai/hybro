@@ -163,7 +163,9 @@ async def test_the_step_shows_a_rule_answer_and_who_gave_it():
             status="responded", user_input="Reject", answered_by_client_id="client-1"
         ),
     )
-    outcomes = await SessionWaiter(store, start_grace_seconds=0).history("room-1")
+    outcomes = await SessionWaiter(store, start_grace_seconds=0).outcomes(
+        "room-1", ["cr-1"], after=0
+    )
 
     [shown] = step_questions(outcomes["cr-1"], ended=True)
     assert shown.outcome == "answered"
@@ -185,7 +187,9 @@ async def test_the_step_shows_the_expired_rule_question():
         event_type=HITLEventType.INPUT_EXPIRED,
         request=question,
     )
-    outcomes = await SessionWaiter(store, start_grace_seconds=0).history("room-1")
+    outcomes = await SessionWaiter(store, start_grace_seconds=0).outcomes(
+        "room-1", ["cr-1"], after=0
+    )
 
     [shown] = step_questions(outcomes["cr-1"], ended=True)
     assert (shown.asked_by, shown.outcome) == ("system", "expired")

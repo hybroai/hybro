@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from client.protocols import NO_TOKEN_CLIENT_ID, ClientIdentity
 from common.dto import (
@@ -65,7 +66,12 @@ from models.session import (
     SessionSteps,
     SessionSummary,
 )
-from session.models import SessionRecord, SessionRequest, new_session_id
+from session.models import (
+    RecordedStep,
+    SessionRecord,
+    SessionStepRecord,
+    new_session_id,
+)
 from session.projection import (
     busy_state,
     final_message_id,
@@ -174,22 +180,14 @@ class SessionFacade:
         conversation_id = record.conversation_id
         assert conversation_id is not None
 
-        is_retry = record.last_client_request_id == client_request_id
-        # A retry of an earlier request replays it; it is not a new send.
-        earlier = None if is_retry else record.request(client_request_id)
-        if not is_retry and earlier is None:
-            runs = await self._engine.get_runs_for_room(conversation_id)
-            if runs:
-                # A concurrent send of this request may have recorded it and
-                # started its run since this send read the session.
-                current = await self._store.get(record.session_id) or record
-                if current.request(client_request_id) is None:
-                    return await self._busy(
-                        record, runs, client_request_id, request.agent_id
-                    )
-                record = current
-                is_retry = record.last_client_request_id == client_request_id
-                earlier = None if is_retry else record.request(client_request_id)
+        # A retry of a recorded step replays it; it is not a new send.
+        record, recorded, busy_runs = await self._recorded_step(
+            record, client_request_id
+        )
+        if busy_runs:
+            return await self._busy(
+                record, busy_runs, client_request_id, request.agent_id
+            )
 
         seq_before = await self._waiter.latest_seq(conversation_id)
         execution_request = ExecutionRequest(
@@ -213,39 +211,47 @@ class SessionFacade:
         if not ack.message_id:
             raise _error("execution_error", "The message was not recorded")
 
-        if earlier is not None:
-            # The engine replays a recorded request; no run starts.
-            return await self._earlier_receipt(record, earlier, request.agent_id)
-        lost_to: SessionRequest | None = None
-        if is_retry:
-            after = record.last_send_event_seq
-        else:
-            # A replay of a request this session never recorded (its first
-            # session write failed) may already have run, so read from the
-            # last recorded send instead of skipping the run's events.
-            after = (
-                seq_before
-                if ack.should_start_orchestration
-                else record.last_send_event_seq
-            )
-            record, lost_to = await self._record_send_or_start(
-                record, execution_request, ack, client_request_id, client, after
-            )
+        if recorded is not None:
+            # The engine replays a recorded step; no run starts unless the
+            # engine stored the message only now.
+            if ack.should_start_orchestration:
+                self._engine.schedule_orchestration(execution_request, ack)
+                await self._accept_agent(record, request.agent_id)
+            return await self._earlier_receipt(record, recorded, request.agent_id)
+        # A replay of a request this session never recorded (its first session
+        # write failed) may already have run; its own first send read a log
+        # position no record kept, so read from the start of the log.
+        after = seq_before if ack.should_start_orchestration else 0
+        written = await self._record_step_or_start(
+            record,
+            execution_request,
+            ack,
+            SessionStepRecord(
+                session_id=record.session_id,
+                step_id=client_request_id,
+                user_message_id=ack.message_id,
+                agent_id=request.agent_id,
+                client_id=client.client_id,
+                sent_at=self._now(),
+                event_seq=after,
+            ),
+        )
+        record = written.session or record
         # Only the engine call that created the message may start its run, and
-        # it can still lose the record to a faster replay of the same request.
+        # it can still lose the step to a faster replay of the same request.
         if ack.should_start_orchestration:
             self._engine.schedule_orchestration(execution_request, ack)
-            record = await self._accept_agent(record, request.agent_id)
-        if lost_to is not None:
-            # Report the recorded request, not this send's view of the log.
-            return await self._earlier_receipt(record, lost_to, request.agent_id)
+            await self._accept_agent(record, request.agent_id)
+        if not written.created:
+            # Report the recorded step, not this send's view of the log.
+            return await self._earlier_receipt(record, written.step, request.agent_id)
 
         # The receipt returns at once; the client queries for the responses.
         outcome = await self._waiter.scan(
             conversation_id, client_request_id, after=after
         )
         state, _reason = self._resolve(
-            outcome, sent_at=record.last_activity_at, message_id=ack.message_id
+            outcome, sent_at=written.step.sent_at, message_id=ack.message_id
         )
         return self._receipt(
             record,
@@ -270,10 +276,16 @@ class SessionFacade:
         if not await self._questions.shown_to(client):
             return status
         try:
-            question = await self._questions.visible(record)
-            if question is None:
+            steps = await self._store.steps(record.session_id)
+            visible = await self._questions.visible(record, _message_ids(steps))
+            if visible is None:
                 return status
-            agent_id = await self._paused_agent_id(record)
+            question, message_id = visible
+            owner_step = next(
+                (step for step in steps if step.user_message_id == message_id), None
+            )
+            runs = await self._engine.get_runs_for_room(record.conversation_id or "")
+            agent_id = await self._step_agent_id(owner_step, runs)
         except AppError:
             # visible() logged the failed read.
             return status
@@ -314,8 +326,14 @@ class SessionFacade:
             raise _error("session_closed", "The session is closed")
         if not record.conversation_id:
             raise _error("session_not_found", "Session not found")
+        steps = await self._store.steps(record.session_id)
         return await self._questions.answer(
-            record, question_id, request.answer, owner=owner, client=client
+            record,
+            question_id,
+            request.answer,
+            message_ids=_message_ids(steps),
+            owner=owner,
+            client=client,
         )
 
     async def close(
@@ -344,12 +362,28 @@ class SessionFacade:
         )
 
     async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse:
+        open_rooms = await self._store.list_open_conversations(owner.user_id)
+        # Read before the Runs: a task that ends between the reads has
+        # created its Run by then.
+        pending = self._engine.pending_orchestration_message_ids()
+        runs = (
+            await self._engine.get_runs_for_rooms(list(open_rooms))
+            if open_rooms
+            else {}
+        )
         records = await self._with_waiting(
-            await self._store.list_for_owner(owner.user_id, _LIST_LIMIT), owner
+            await self._store.list_for_owner(owner.user_id, _LIST_LIMIT),
+            open_rooms,
+            runs,
         )
         clients = await self._client_names(records)
         statuses = await asyncio.gather(
-            *(self._owner_record(r, clients) for r in records)
+            *(
+                self._owner_record(
+                    r, clients, runs.get(r.conversation_id or "", []), pending
+                )
+                for r in records
+            )
         )
         return SessionListResponse(
             sessions=[
@@ -383,14 +417,17 @@ class SessionFacade:
         record = await self._owned(session_id, owner)
         if not record.conversation_id:
             return SessionSteps(session_id=record.session_id)
-        outcomes = await self._waiter.history(record.conversation_id)
+        recorded = await self._store.steps(record.session_id)
+        outcomes = await self._waiter.outcomes(
+            record.conversation_id, [step.step_id for step in recorded], after=0
+        )
         agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
-        messages = await self._request_messages(record, outcomes)
+        messages = await self._request_messages(recorded, outcomes)
         closed = record.status == "closed"
         steps: list[SessionStep] = []
-        for request in record.requests:
-            outcome = outcomes.get(request.client_request_id)
+        for request in recorded:
+            outcome = outcomes.get(request.step_id)
             user = messages.get(request.user_message_id)
             reply = messages.get(final_message_id(outcome) or "")
             state, reason = self._resolve(
@@ -404,7 +441,7 @@ class SessionFacade:
             label = outcome.agent_label if outcome is not None else None
             steps.append(
                 SessionStep(
-                    step_id=request.client_request_id,
+                    step_id=request.step_id,
                     client_id=request.client_id,
                     prompt=_message_text(user),
                     agent_id=agent_id,
@@ -430,45 +467,44 @@ class SessionFacade:
     # -- Internals -------------------------------------------------------------
 
     async def _request_messages(
-        self, record: SessionRecord, outcomes: dict[str, CorrelatedOutcome]
+        self,
+        steps: list[SessionStepRecord],
+        outcomes: dict[str, CorrelatedOutcome],
     ) -> dict[str, RoomMessageInfo]:
         """The session's client messages and final replies, by message id."""
         reply_ids = [
             reply_id
-            for request in record.requests
-            if (reply_id := final_message_id(outcomes.get(request.client_request_id)))
-            is not None
+            for step in steps
+            if (reply_id := final_message_id(outcomes.get(step.step_id))) is not None
         ]
         return {
             message.message_id: message
             for message in await self._history.get_messages_by_ids(
                 list(
-                    dict.fromkeys(
-                        [request.user_message_id for request in record.requests]
-                        + reply_ids
-                    )
+                    dict.fromkeys([step.user_message_id for step in steps] + reply_ids)
                 )
             )
         }
 
     async def _with_waiting(
-        self, records: list[SessionRecord], owner: SessionOwner
+        self,
+        records: list[SessionRecord],
+        open_rooms: dict[str, str],
+        runs: dict[str, list[RunInfo]],
     ) -> list[SessionRecord]:
         """Add open sessions waiting on the owner that fell outside the page.
 
         The page is the most recently active sessions, and a run parking on
-        the owner does not touch the session record.
+        the owner does not touch the session record. Every active Run of the
+        open rooms counts, not only each room's latest.
         """
-        open_rooms = await self._store.list_open_conversations(owner.user_id)
-        if not open_rooms:
-            return records
-        runs = await self._engine.get_latest_runs_for_rooms(list(open_rooms))
         listed = {record.session_id for record in records}
         missing = [
             open_rooms[conversation_id]
-            for conversation_id, run in runs.items()
-            if _state_value(run) == "awaiting_input"
-            and open_rooms.get(conversation_id) not in listed
+            for conversation_id, room_runs in runs.items()
+            if any(_state_value(run) == "awaiting_input" for run in room_runs)
+            and conversation_id in open_rooms
+            and open_rooms[conversation_id] not in listed
         ]
         found = await asyncio.gather(*(self._store.get(sid) for sid in missing))
         return [record for record in found if record is not None] + records
@@ -592,9 +628,7 @@ class SessionFacade:
                 )
         return current
 
-    async def _accept_agent(
-        self, record: SessionRecord, agent_id: str
-    ) -> SessionRecord:
+    async def _accept_agent(self, record: SessionRecord, agent_id: str) -> None:
         conversation_id = record.conversation_id
         assert conversation_id is not None
         try:
@@ -612,78 +646,66 @@ class SessionFacade:
                 session_id=record.session_id,
                 agent_id=agent_id,
             )
-        return (
-            await self._store.record_accepted_agent(record.session_id, agent_id)
-            or record
-        )
 
-    async def _record_send_or_start(
+    async def _recorded_step(
+        self, record: SessionRecord, client_request_id: str
+    ) -> tuple[SessionRecord, SessionStepRecord | None, list[RunInfo]]:
+        """The recorded step of this request, or the runs that make it busy.
+
+        Returns the session as of the step read, the step if recorded, and
+        the active runs when there is no step and the session is busy.
+        """
+        assert record.conversation_id is not None
+        recorded = await self._store.step(record.session_id, client_request_id)
+        if recorded is None:
+            runs = await self._engine.get_runs_for_room(record.conversation_id)
+            if not runs:
+                return record, None, []
+            # A concurrent send of this request may have recorded it and
+            # started its run since this send read the session.
+            recorded = await self._store.step(record.session_id, client_request_id)
+            if recorded is None:
+                return record, None, runs
+        # The send that recorded the step may have moved the session since
+        # this send read it, or failed before it did: writing the stored step
+        # again moves the session to the step's time and reports it.
+        written = await self._store.record_step(recorded)
+        return written.session or record, written.step, []
+
+    async def _record_step_or_start(
         self,
         record: SessionRecord,
         execution_request: ExecutionRequest,
         ack: ExecutionAck,
-        client_request_id: str,
-        client: ClientIdentity,
-        event_seq: int,
-    ) -> tuple[SessionRecord, SessionRequest | None]:
-        """Record the send; if the write fails, still start the stored message."""
-        assert ack.message_id
+        step: SessionStepRecord,
+    ) -> RecordedStep:
+        """Record the step; if the write fails, still start the stored message."""
         try:
-            return await self._record_send(
-                record, client_request_id, ack.message_id, client, event_seq
-            )
+            return await self._store.record_step(step)
         except Exception:
             # The message is stored; without a run it would stay processing.
             if ack.should_start_orchestration:
                 self._engine.schedule_orchestration(execution_request, ack)
             raise
 
-    async def _record_send(
-        self,
-        record: SessionRecord,
-        client_request_id: str,
-        user_message_id: str,
-        client: ClientIdentity,
-        seq_before: int,
-    ) -> tuple[SessionRecord, SessionRequest | None]:
-        """Record a new send; also return the request if another send won."""
-        stored = (
-            await self._store.record_send(
-                record.session_id,
-                client_request_id=client_request_id,
-                user_message_id=user_message_id,
-                client_id=client.client_id,
-                event_seq=seq_before,
-                at=self._now(),
-            )
-            or record
-        )
-        recorded = stored.request(client_request_id)
-        if recorded is not None and (
-            stored.last_client_request_id != client_request_id
-            or stored.last_send_event_seq != seq_before
-        ):
-            # A concurrent send of this request recorded it first.
-            return stored, recorded
-        return stored, None
-
     async def _earlier_receipt(
-        self, record: SessionRecord, earlier: SessionRequest, agent_id: str
+        self, record: SessionRecord, earlier: SessionStepRecord, agent_id: str
     ) -> SessionMessageResponse:
+        """The receipt of a recorded step, read from its own log position."""
         assert record.conversation_id is not None
-        outcomes = await self._waiter.history(record.conversation_id)
+        outcome = await self._waiter.scan(
+            record.conversation_id, earlier.step_id, after=earlier.event_seq
+        )
         state, _reason = self._resolve(
-            outcomes.get(earlier.client_request_id) or CorrelatedOutcome(),
-            sent_at=earlier.sent_at,
-            message_id=earlier.user_message_id,
+            outcome, sent_at=earlier.sent_at, message_id=earlier.user_message_id
         )
         return self._receipt(
             record,
-            earlier.client_request_id,
+            earlier.step_id,
             agent_id,
             status=(
                 "created"
-                if record.creation_request_id == earlier.client_request_id
+                if record.creation_request_id == earlier.step_id
                 else "accepted"
             ),
             state=state,
@@ -774,14 +796,67 @@ class SessionFacade:
             updated_at=record.last_activity_at,
         )
 
-    async def _outcome(self, record: SessionRecord) -> CorrelatedOutcome | None:
-        if not record.conversation_id or not record.last_client_request_id:
-            return None
-        return await self._waiter.scan(
+    async def _resolved_steps(
+        self,
+        record: SessionRecord,
+        latest: SessionStepRecord | None,
+        runs: list[RunInfo] | None,
+        read: list[SessionStepRecord] | None = None,
+        pending: frozenset[str] | None = None,
+    ) -> list[_ResolvedStep]:
+        """The steps that make the Session's state, resolved, oldest first.
+
+        A closed Session reads its latest step only. Otherwise the steps read
+        are those whose message triggers an active Run or still has its
+        orchestration task running, those within their start grace, and the
+        latest; their outcomes come from one pass of the log from the smallest
+        ``event_seq`` among them. With ``read``, the steps already read, they
+        are picked from it, so the state matches what else that read shows.
+        ``pending``, the messages whose task runs, is read before ``runs``: a
+        task that ends between the two reads has created its Run by then.
+        """
+        if not record.conversation_id or latest is None:
+            return []
+        closed = record.status == "closed"
+        steps = [latest]
+        if not closed:
+            if pending is None:
+                pending = self._engine.pending_orchestration_message_ids()
+            if runs is None:
+                runs = await self._engine.get_runs_for_room(record.conversation_id)
+            triggers = {
+                run.trigger_message_id for run in runs if run.trigger_message_id
+            } | pending
+            since = _grace_start(self._now(), self._waiter.start_grace_seconds)
+            if read is None:
+                active = await self._store.active_steps(
+                    record.session_id,
+                    user_message_ids=sorted(triggers),
+                    sent_since=since,
+                )
+            else:
+                active = [
+                    step
+                    for step in read
+                    if step.user_message_id in triggers or step.sent_at >= since
+                ]
+            steps = _with_latest(active, latest)
+        outcomes = await self._waiter.outcomes(
             record.conversation_id,
-            record.last_client_request_id,
-            after=record.last_send_event_seq,
+            [step.step_id for step in steps],
+            after=min(step.event_seq for step in steps),
         )
+        resolved: list[_ResolvedStep] = []
+        for step in steps:
+            outcome = outcomes[step.step_id]
+            state, reason = self._resolve(
+                outcome,
+                sent_at=step.sent_at,
+                message_id=step.user_message_id,
+                closed=closed,
+            )
+            resolved.append(_ResolvedStep(step, outcome, state, reason))
+        return resolved
 
     def _updated_at(
         self, record: SessionRecord, outcomes: list[CorrelatedOutcome | None]
@@ -791,16 +866,18 @@ class SessionFacade:
         return max(times)
 
     async def _owner_record(
-        self, record: SessionRecord, clients: dict[str, SessionClient]
+        self,
+        record: SessionRecord,
+        clients: dict[str, SessionClient],
+        runs: list[RunInfo] | None = None,
+        pending: frozenset[str] | None = None,
     ) -> SessionOwnerRecord:
-        outcome = await self._outcome(record)
-        closed = record.status == "closed"
-        state, reason = self._resolve(
-            outcome,
-            sent_at=record.last_activity_at,
-            message_id=record.last_user_message_id,
-            closed=closed,
-        )
+        latest = await self._store.latest_step(record.session_id)
+        if runs is None and record.conversation_id and record.status != "closed":
+            pending = self._engine.pending_orchestration_message_ids()
+            runs = await self._engine.get_runs_for_room(record.conversation_id)
+        resolved = await self._resolved_steps(record, latest, runs, pending=pending)
+        state, reason, waiting = _session_state(record, resolved)
         return SessionOwnerRecord(
             session_id=record.session_id,
             client=clients[_client_id(record)],
@@ -809,29 +886,25 @@ class SessionFacade:
             state=state,
             reason=reason,
             paused_agent_id=(
-                await self._paused_agent_id(record)
-                if state == "waiting_on_owner"
+                await self._step_agent_id(waiting, runs or [])
+                if waiting is not None
                 else None
             ),
             agents=await self._agents(record),
             status=record.status,
             conversation_id=record.conversation_id,
             opened_at=record.opened_at,
-            last_activity_at=self._updated_at(record, [outcome]),
+            last_activity_at=self._updated_at(record, [r.outcome for r in resolved]),
             closed_at=record.closed_at,
         )
 
     async def _client_status(self, record: SessionRecord) -> SessionStatus:
-        outcome = await self._outcome(record)
-        closed = record.status == "closed"
-        state, reason = self._resolve(
-            outcome,
-            sent_at=record.last_activity_at,
-            message_id=record.last_user_message_id,
-            closed=closed,
-        )
+        steps = await self._store.steps(record.session_id)
+        latest = steps[-1] if steps else None
+        resolved = await self._resolved_steps(record, latest, None, steps)
+        state, reason, _waiting = _session_state(record, resolved)
         agents = await self._agents(record)
-        history = await self._client_history(record, agents)
+        history = await self._client_history(record, steps, agents)
         return SessionStatus(
             session_id=record.session_id,
             state=state,
@@ -839,14 +912,17 @@ class SessionFacade:
             agents=agents,
             created_at=record.opened_at,
             updated_at=max(
-                [self._updated_at(record, [outcome])]
+                [self._updated_at(record, [r.outcome for r in resolved])]
                 + [entry.replied_at for entry in history if entry.replied_at]
             ),
             history=history,
         )
 
     async def _client_history(
-        self, record: SessionRecord, agents: list[SessionAgent]
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        agents: list[SessionAgent],
     ) -> list[SessionHistoryEntry]:
         """The client's messages and the agents' final replies, oldest first.
 
@@ -854,17 +930,19 @@ class SessionFacade:
         """
         if not record.conversation_id:
             return []
-        outcomes = await self._waiter.history(record.conversation_id)
+        outcomes = await self._waiter.outcomes(
+            record.conversation_id, [step.step_id for step in steps], after=0
+        )
         names = {agent.agent_id: agent.name for agent in agents}
-        messages = await self._request_messages(record, outcomes)
+        messages = await self._request_messages(steps, outcomes)
         closed = record.status == "closed"
         entries: list[SessionHistoryEntry] = []
-        for request in record.requests:
-            outcome = outcomes.get(request.client_request_id)
+        for request in steps:
+            outcome = outcomes.get(request.step_id)
             user = messages.get(request.user_message_id)
             reply = messages.get(final_message_id(outcome) or "")
             # Only the latest request can be closed.
-            latest = request.client_request_id == record.last_client_request_id
+            latest = request is steps[-1]
             state, reason = self._resolve(
                 outcome or CorrelatedOutcome(),
                 sent_at=request.sent_at,
@@ -874,7 +952,7 @@ class SessionFacade:
             agent_id = _target_agent(user)
             entries.append(
                 SessionHistoryEntry(
-                    client_request_id=request.client_request_id,
+                    client_request_id=request.step_id,
                     text=_message_text(user),
                     sent_at=(
                         user.created_at
@@ -903,27 +981,25 @@ class SessionFacade:
             for agent_id in room.agent_ids
         ]
 
-    async def _paused_agent_id(
-        self, record: SessionRecord, runs: list[RunInfo] | None = None
+    async def _step_agent_id(
+        self, step: SessionStepRecord | None, runs: list[RunInfo]
     ) -> str | None:
-        """The agent of the run awaiting the owner, from its trigger message."""
-        if runs is None and record.conversation_id:
-            runs = await self._engine.get_runs_for_room(record.conversation_id)
-        awaiting = next(
-            (run for run in runs or [] if _state_value(run) == "awaiting_input"),
-            None,
+        """The agent of a step: from its message while its Run awaits the
+        owner, else the step's own, else its message's for a step copied from
+        before steps kept one."""
+        if step is None:
+            return None
+        awaiting = any(
+            _state_value(run) == "awaiting_input"
+            and run.trigger_message_id == step.user_message_id
+            for run in runs
         )
-        if awaiting is not None and awaiting.trigger_message_id:
-            message = await self._messages.get_message(awaiting.trigger_message_id)
-            extend_info = message.metadata.get("extend_info") if message else None
-            candidates = (
-                extend_info.get("candidate_agent_ids")
-                if isinstance(extend_info, dict)
-                else None
-            )
-            if isinstance(candidates, list) and candidates:
-                return str(candidates[0])
-        return record.last_accepted_agent_id
+        if awaiting or not step.agent_id:
+            message = await self._messages.get_message(step.user_message_id)
+            agent_id = _target_agent(message)
+            if agent_id is not None:
+                return agent_id
+        return step.agent_id
 
     async def _stop_activity(self, conversation_id: str, owner: SessionOwner) -> None:
         """Best-effort stop: cancel a pending approval, else the active run.
@@ -994,6 +1070,63 @@ def _reaches(
     return (
         record.owner_user_id == owner.user_id and _client_id(record) == client.client_id
     )
+
+
+def _grace_start(now: datetime, grace_seconds: float) -> datetime:
+    """The earliest send time still within the start grace; a grace longer
+    than a date can hold reaches back to the earliest date."""
+    try:
+        return now - timedelta(seconds=grace_seconds)
+    except OverflowError:
+        return datetime.min.replace(tzinfo=UTC)
+
+
+def _with_latest(
+    steps: list[SessionStepRecord], latest: SessionStepRecord
+) -> list[SessionStepRecord]:
+    """The steps, oldest first, with the latest step read in its place.
+
+    A step recorded after the latest was read comes after it.
+    """
+    if any(step.step_id == latest.step_id for step in steps):
+        return steps
+    newer = next(
+        (index for index, step in enumerate(steps) if step.sent_at > latest.sent_at),
+        len(steps),
+    )
+    return [*steps[:newer], latest, *steps[newer:]]
+
+
+def _message_ids(steps: list[SessionStepRecord]) -> frozenset[str]:
+    return frozenset(step.user_message_id for step in steps)
+
+
+@dataclass(frozen=True)
+class _ResolvedStep:
+    step: SessionStepRecord
+    outcome: CorrelatedOutcome
+    state: SessionState
+    reason: str | None
+
+
+def _session_state(
+    record: SessionRecord, resolved: list[_ResolvedStep]
+) -> tuple[SessionState, str | None, SessionStepRecord | None]:
+    """The Session's state and reason over its resolved steps, and the oldest
+    step waiting on the owner.
+
+    Closed, then any step waiting on the owner, then any working step, then
+    the latest step. Without a step the Session reads as before steps.
+    """
+    if not resolved:
+        state, reason = resolve_state(None, closed=record.status == "closed")
+        return state, reason, None
+    for wanted in ("waiting_on_owner", "working"):
+        found = next((r for r in resolved if r.state == wanted), None)
+        if found is not None:
+            waiting = found.step if wanted == "waiting_on_owner" else None
+            return found.state, found.reason, waiting
+    return resolved[-1].state, resolved[-1].reason, None
 
 
 def _validated_request_id(value: str | None) -> str:

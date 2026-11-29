@@ -530,11 +530,13 @@ async def test_scheduled_orchestration_is_pending_until_its_task_ends(caplog):
     )
 
     assert facade.is_orchestration_pending("msg-1") is False
+    assert facade.pending_orchestration_message_ids() == frozenset()
     facade.schedule_orchestration(request, ack)
     await asyncio.sleep(0)
 
     assert facade.is_orchestration_pending("msg-1") is True
     assert facade.is_orchestration_pending("msg-2") is False
+    assert facade.pending_orchestration_message_ids() == {"msg-1"}
 
     # A failed task is no longer pending, so the session can report it.
     with caplog.at_level(logging.ERROR, logger="execution.facade"):
@@ -543,6 +545,7 @@ async def test_scheduled_orchestration_is_pending_until_its_task_ends(caplog):
         await asyncio.sleep(0)
 
     assert facade.is_orchestration_pending("msg-1") is False
+    assert facade.pending_orchestration_message_ids() == frozenset()
     [record] = [
         r for r in caplog.records if r.getMessage() == "orchestration_task_failed"
     ]
@@ -578,6 +581,7 @@ async def test_bound_canonical_active_run_reader_owns_public_room_queries():
     canonical_reader = SimpleNamespace(
         get_runs_for_room=AsyncMock(return_value=[canonical_run]),
         get_latest_runs_for_rooms=AsyncMock(return_value={"room-1": canonical_run}),
+        get_runs_for_rooms=AsyncMock(return_value={"room-1": [canonical_run]}),
     )
     facade.bind_active_run_reader(canonical_reader)
 
@@ -585,6 +589,11 @@ async def test_bound_canonical_active_run_reader_owns_public_room_queries():
     assert await facade.get_latest_runs_for_rooms(["room-1"]) == {
         "room-1": canonical_run
     }
+    # Every active Run of each room, not only the latest.
+    assert await facade.get_runs_for_rooms(["room-1", "room-2"]) == {
+        "room-1": [canonical_run]
+    }
+    canonical_reader.get_runs_for_rooms.assert_awaited_once_with(["room-1", "room-2"])
     canonical_reader.get_runs_for_room.assert_awaited_once_with("room-1")
     canonical_reader.get_latest_runs_for_rooms.assert_awaited_once_with(["room-1"])
     deps["run_reader"].get_runs_for_room.assert_not_awaited()

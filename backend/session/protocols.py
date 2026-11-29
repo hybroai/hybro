@@ -4,9 +4,9 @@
 per request; ``OwnerSessionAccess`` is the owner's surface in the Panel. Every
 parameter and return of both is a public DTO from ``models.session``.
 ``SessionService`` is the facade surface the gateway holds, ``SessionStore``
-the durable record, ``ClientDirectory`` the names of the clients on the
-owner's payloads, ``AnswerGrants`` the owner's grant to answer permission
-questions, and ``ConversationEventsPort`` the durable room event log the
+the durable record and its steps, ``ClientDirectory`` the names of the clients
+on the owner's payloads, ``AnswerGrants`` the owner's grant to answer
+permission questions, and ``ConversationEventsPort`` the durable room event log the
 bounded wait reads.
 """
 
@@ -38,7 +38,7 @@ from models.session import (
     SessionStatus,
     SessionSteps,
 )
-from session.models import SessionRecord
+from session.models import RecordedStep, SessionRecord, SessionStepRecord
 
 
 @runtime_checkable
@@ -154,19 +154,17 @@ class SessionStore(Protocol):
     async def set_conversation_if_unset(
         self, session_id: str, conversation_id: str
     ) -> SessionRecord | None: ...
-    async def record_send(
+    async def record_step(self, step: SessionStepRecord) -> RecordedStep: ...
+    async def step(self, session_id: str, step_id: str) -> SessionStepRecord | None: ...
+    async def steps(self, session_id: str) -> list[SessionStepRecord]: ...
+    async def latest_step(self, session_id: str) -> SessionStepRecord | None: ...
+    async def active_steps(
         self,
         session_id: str,
         *,
-        client_request_id: str,
-        user_message_id: str,
-        client_id: str,
-        event_seq: int,
-        at: datetime,
-    ) -> SessionRecord | None: ...
-    async def record_accepted_agent(
-        self, session_id: str, agent_id: str
-    ) -> SessionRecord | None: ...
+        user_message_ids: list[str],
+        sent_since: datetime,
+    ) -> list[SessionStepRecord]: ...
     async def mark_closed(
         self, session_id: str, at: datetime
     ) -> SessionRecord | None: ...

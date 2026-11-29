@@ -1538,6 +1538,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # approvals), and the durable room event log for the bounded wait.
         session_repository = MongoSessionRepository(mongo_dal)
         await session_repository.ensure_indexes()
+        # Before any route serves: existing sessions' steps move to their own
+        # collection, once; a failure stops startup.
+        await session_repository.copy_requests_to_steps()
         session_facade = SessionFacade(
             store=session_repository,
             rooms=_room_deps.room_management,
@@ -2097,6 +2100,17 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 async def get_runs_for_room(self, conversation_id: str):
                     documents = await self._read([conversation_id])
                     return [self._to_run_info(document) for document in documents]
+
+                async def get_runs_for_rooms(self, room_ids: list[str]):
+                    documents = await self._read(room_ids)
+                    grouped: dict[str, list[Any]] = {}
+                    for document in documents:
+                        conversation_id = str(document.get("room_id") or "")
+                        if conversation_id:
+                            grouped.setdefault(conversation_id, []).append(
+                                self._to_run_info(document)
+                            )
+                    return grouped
 
                 async def get_latest_runs_for_rooms(self, room_ids: list[str]):
                     documents = await self._read(room_ids)
@@ -2742,10 +2756,14 @@ def create_policy_rules(*, mongo: MongoDAL) -> PolicyService:
 
 
 async def _deliver_run_level_answer(runtime: Any, run: Any, observation: Any):
-    """Deliver through the Run's live session, or the run-addressed sink."""
-    session = runtime.session_host.get_session(run.conversation_id)
-    if session is not None and session.owns_run(run.run_id):
-        return await runtime.session_host.observe_tool(run.conversation_id, observation)
+    """Deliver through the Run's live session, or the run-addressed sink.
+
+    A ``passthrough`` Run's session is keyed by the Run, any other by its Room.
+    """
+    for key in (run.run_id, run.conversation_id):
+        session = runtime.session_host.get_session(key)
+        if session is not None and session.owns_run(run.run_id):
+            return await runtime.session_host.observe_tool(key, observation)
     # Suspended Runs may outlive their process-local session (restart or
     # recovery). The run-addressed sink re-enters the same kernel observation
     # path with a fresh lifecycle emitter.

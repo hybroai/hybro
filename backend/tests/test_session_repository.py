@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,12 +10,14 @@ import pytest
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from session.models import SessionRecord
+from session.models import SessionRecord, SessionStepRecord
 from session.repository.mongo import (
     _OBSOLETE_INDEXES,
     SESSION_INDEXES,
+    SESSION_STEP_INDEXES,
     MongoSessionRepository,
 )
+from tests.fakes.mongo_collection import FakeMongo
 
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 
@@ -34,7 +36,7 @@ def _record(**overrides) -> SessionRecord:
     return SessionRecord(**values)
 
 
-def _repository() -> tuple[MongoSessionRepository, MagicMock]:
+def _mock_collection() -> MagicMock:
     collection = MagicMock()
     collection.insert_one = AsyncMock(return_value="id")
     collection.find_one = AsyncMock(return_value=None)
@@ -43,7 +45,16 @@ def _repository() -> tuple[MongoSessionRepository, MagicMock]:
     collection.create_index = AsyncMock(return_value="idx")
     collection.index_information = AsyncMock(return_value={"_id_": {}})
     collection.drop_index = AsyncMock(return_value=None)
-    mongo = SimpleNamespace(collection=lambda name: collection)
+    return collection
+
+
+def _repository() -> tuple[MongoSessionRepository, MagicMock]:
+    """The repository with the sessions collection mocked; steps apart."""
+    collection = _mock_collection()
+    steps = _mock_collection()
+    mongo = SimpleNamespace(
+        collection=lambda name: collection if name == "sessions" else steps
+    )
     return MongoSessionRepository(mongo), collection
 
 
@@ -130,19 +141,10 @@ def test_a_session_stored_before_the_rename_reads_without_a_client():
     doc = _record().model_dump()
     del doc["client_id"]
     doc["source_id"] = "client_ci"
-    doc["requests"] = [
-        {
-            "client_request_id": "cr-1",
-            "user_message_id": "msg-1",
-            "source_id": "client_ci",
-            "sent_at": NOW,
-        }
-    ]
 
     record = SessionRecord.model_validate(doc)
 
     assert record.client_id is None
-    assert record.requests[0].client_id is None
 
 
 @pytest.mark.asyncio
@@ -218,71 +220,185 @@ async def test_set_conversation_loser_reads_the_winner():
 
 
 @pytest.mark.asyncio
-async def test_record_send_and_close_update_fields():
+async def test_mark_closed_updates_fields():
     repository, collection = _repository()
     collection.find_one_and_update.return_value = _record().model_dump()
 
-    await repository.record_send(
-        "sess-1",
-        client_request_id="cr-2",
-        user_message_id="msg-2",
-        client_id="client_ci",
-        event_seq=7,
-        at=NOW,
-    )
-    query, update = collection.find_one_and_update.await_args.args
-    # The request is appended only if it is not recorded yet.
-    assert query == {
-        "session_id": "sess-1",
-        "requests.client_request_id": {"$ne": "cr-2"},
-    }
-    assert update == {
-        "$set": {
-            "last_client_request_id": "cr-2",
-            "last_user_message_id": "msg-2",
-            "last_send_event_seq": 7,
-            "last_activity_at": NOW,
-        },
-        # Every sent request is kept for retries and the client's history.
-        "$push": {
-            "requests": {
-                "client_request_id": "cr-2",
-                "user_message_id": "msg-2",
-                "client_id": "client_ci",
-                "sent_at": NOW,
-            }
-        },
-    }
-
     await repository.mark_closed("sess-1", NOW)
+
     _query, update = collection.find_one_and_update.await_args.args
     assert update == {
         "$set": {"status": "closed", "closed_at": NOW, "last_activity_at": NOW}
     }
 
 
-@pytest.mark.asyncio
-async def test_record_send_of_a_recorded_request_does_not_append_it_again():
-    repository, collection = _repository()
-    collection.find_one_and_update.return_value = None
-    collection.find_one.return_value = _record(
-        last_client_request_id="cr-3"
-    ).model_dump()
+# -- Steps --------------------------------------------------------------------
 
-    stored = await repository.record_send(
-        "sess-1",
-        client_request_id="cr-2",
-        user_message_id="msg-2",
-        client_id="client_ci",
-        event_seq=7,
-        at=NOW,
+
+def _step(**overrides) -> SessionStepRecord:
+    values = {
+        "session_id": "sess-1",
+        "step_id": "cr-1",
+        "user_message_id": "msg-1",
+        "agent_id": "agent-1",
+        "client_id": "client_ci",
+        "sent_at": NOW,
+        "event_seq": 7,
+    }
+    values.update(overrides)
+    return SessionStepRecord(**values)
+
+
+async def _fake_repository() -> tuple[MongoSessionRepository, FakeMongo]:
+    mongo = FakeMongo()
+    repository = MongoSessionRepository(mongo)
+    await repository.ensure_indexes()
+    await repository.reserve(_record())
+    return repository, mongo
+
+
+@pytest.mark.asyncio
+async def test_ensure_indexes_creates_the_step_indexes():
+    mongo = FakeMongo()
+
+    await MongoSessionRepository(mongo).ensure_indexes()
+
+    indexes = mongo.collection("session_steps").indexes
+    assert indexes["session_step_unique"]["key"] == [("session_id", 1), ("step_id", 1)]
+    assert indexes["session_step_unique"]["unique"] is True
+    assert indexes["session_step_order"]["key"] == [
+        ("session_id", 1),
+        ("sent_at", 1),
+        ("_id", 1),
+    ]
+    assert "unique" not in indexes["session_step_order"]
+    assert [index["name"] for index in SESSION_STEP_INDEXES] == [
+        "session_step_unique",
+        "session_step_order",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_record_step_inserts_the_step_and_moves_the_activity_forward():
+    repository, mongo = await _fake_repository()
+    later = NOW + timedelta(seconds=5)
+
+    written = await repository.record_step(_step(sent_at=later))
+
+    assert written.created is True
+    assert written.step == _step(sent_at=later)
+    assert written.session is not None
+    assert written.session.last_activity_at == later
+    [row] = mongo.collection("session_steps").rows
+    assert {key: value for key, value in row.items() if key != "_id"} == (
+        _step(sent_at=later).model_dump()
     )
 
-    # A concurrent send already recorded it; a later request must not be undone.
-    assert stored is not None
-    assert stored.last_client_request_id == "cr-3"
-    assert collection.find_one_and_update.await_count == 1
-    assert collection.find_one.await_args.args[0] == {"session_id": "sess-1"}
+
+@pytest.mark.asyncio
+async def test_record_step_never_moves_the_activity_back():
+    repository, _mongo = await _fake_repository()
+    await repository.mark_closed("sess-1", NOW + timedelta(minutes=1))
+
+    written = await repository.record_step(_step(sent_at=NOW))
+
+    assert written.session is not None
+    assert written.session.last_activity_at == NOW + timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+async def test_record_step_of_a_recorded_step_keeps_the_first_write():
+    repository, mongo = await _fake_repository()
+    await repository.record_step(_step())
+
+    written = await repository.record_step(
+        _step(user_message_id="msg-other", event_seq=0, sent_at=NOW + timedelta(1))
+    )
+
+    # A concurrent send of the same request recorded it first.
+    assert written.created is False
+    assert written.step == _step()
+    assert written.session is not None
+    assert written.session.last_activity_at == NOW
+    assert len(mongo.collection("session_steps").rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_record_step_that_loses_the_unique_index_reads_the_winner():
+    repository, mongo = await _fake_repository()
+    steps = mongo.collection("session_steps")
+    real_update = steps.update_one
+
+    async def racing_update(query, update, **kwargs):
+        # A concurrent upsert of the same step lands first.
+        await real_update(query, update, **kwargs)
+        raise DuplicateKeyError("dup")
+
+    steps.update_one = racing_update  # type: ignore[method-assign]
+
+    written = await repository.record_step(_step())
+
+    assert written.created is False
+    assert written.step == _step()
+
+
+@pytest.mark.asyncio
+async def test_steps_read_oldest_first_and_one_by_id():
+    repository, _mongo = await _fake_repository()
+    await repository.record_step(_step(step_id="cr-2", sent_at=NOW + timedelta(1)))
+    await repository.record_step(_step(step_id="cr-1", sent_at=NOW))
+    await repository.record_step(
+        _step(session_id="sess-other", step_id="cr-3", sent_at=NOW)
+    )
+
+    steps = await repository.steps("sess-1")
+    latest = await repository.latest_step("sess-1")
+
+    assert [step.step_id for step in steps] == ["cr-1", "cr-2"]
+    assert latest is not None and latest.step_id == "cr-2"
+    assert (await repository.step("sess-1", "cr-2")) == steps[1]
+    assert await repository.step("sess-1", "cr-3") is None
+    assert await repository.latest_step("sess-none") is None
+
+
+@pytest.mark.asyncio
+async def test_steps_with_the_same_send_time_read_in_insert_order():
+    repository, _mongo = await _fake_repository()
+    await repository.record_step(_step(step_id="cr-b"))
+    await repository.record_step(_step(step_id="cr-a"))
+
+    steps = await repository.steps("sess-1")
+    latest = await repository.latest_step("sess-1")
+
+    assert [step.step_id for step in steps] == ["cr-b", "cr-a"]
+    assert latest is not None and latest.step_id == "cr-a"
+
+
+@pytest.mark.asyncio
+async def test_steps_read_back_from_mongo_are_utc_aware():
+    repository, mongo = await _fake_repository()
+    await repository.record_step(_step())
+    mongo.collection("session_steps").rows[0]["sent_at"] = datetime(2026, 10, 14)
+
+    [step] = await repository.steps("sess-1")
+
+    assert step.sent_at.tzinfo is UTC
+
+
+@pytest.mark.asyncio
+async def test_a_new_record_stores_no_request_list():
+    repository, mongo = await _fake_repository()
+
+    [row] = mongo.collection("sessions").rows
+
+    for field in (
+        "requests",
+        "last_client_request_id",
+        "last_user_message_id",
+        "last_accepted_agent_id",
+        "last_send_event_seq",
+    ):
+        assert field not in row
 
 
 @pytest.mark.asyncio
@@ -339,3 +455,85 @@ async def test_records_read_back_from_mongo_are_utc_aware():
     assert record.last_activity_at.tzinfo is UTC
     assert record.closed_at is not None and record.closed_at.tzinfo is UTC
     assert record.model_dump(mode="json")["opened_at"] == "2026-10-15T05:03:19Z"
+
+
+@pytest.mark.asyncio
+async def test_a_second_write_of_a_step_repairs_an_activity_the_first_missed():
+    repository, mongo = await _fake_repository()
+    sessions = mongo.collection("sessions")
+    real = sessions.find_one_and_update
+    later = NOW + timedelta(seconds=5)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("connection lost")
+
+    sessions.find_one_and_update = fail  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await repository.record_step(_step(sent_at=later))
+    sessions.find_one_and_update = real  # type: ignore[method-assign]
+
+    retry = await repository.record_step(_step(sent_at=NOW + timedelta(seconds=9)))
+
+    assert retry.created is False
+    assert retry.step.sent_at == later
+    assert retry.session is not None
+    assert retry.session.last_activity_at == later
+
+
+@pytest.mark.asyncio
+async def test_steps_read_every_step_in_bounded_pages(monkeypatch):
+    repository, mongo = await _fake_repository()
+    monkeypatch.setattr("session.repository.mongo._STEP_PAGE", 2)
+    for index, offset in enumerate([0, 0, 0, 1, 2]):
+        await repository.record_step(
+            _step(step_id=f"cr-{index}", sent_at=NOW + timedelta(seconds=offset))
+        )
+    collection = mongo.collection("session_steps")
+    real_find = collection.find
+    limits: list[int | None] = []
+
+    async def find(query, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return await real_find(query, **kwargs)
+
+    collection.find = find  # type: ignore[method-assign]
+
+    steps = await repository.steps("sess-1")
+
+    assert [step.step_id for step in steps] == [f"cr-{n}" for n in range(5)]
+    assert limits == [2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_active_steps_read_run_triggers_and_steps_within_the_grace(monkeypatch):
+    repository, mongo = await _fake_repository()
+    monkeypatch.setattr("session.repository.mongo._STEP_PAGE", 2)
+    for index, offset in enumerate([0, 10, 20, 30, 40]):
+        await repository.record_step(
+            _step(
+                step_id=f"cr-{index}",
+                user_message_id=f"msg-{index}",
+                sent_at=NOW + timedelta(seconds=offset),
+            )
+        )
+    await repository.record_step(
+        _step(session_id="sess-other", step_id="cr-x", user_message_id="msg-0")
+    )
+    collection = mongo.collection("session_steps")
+    real_find = collection.find
+    limits: list[int | None] = []
+
+    async def find(query, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return await real_find(query, **kwargs)
+
+    collection.find = find  # type: ignore[method-assign]
+
+    active = await repository.active_steps(
+        "sess-1",
+        user_message_ids=["msg-0", "msg-2"],
+        sent_since=NOW + timedelta(seconds=30),
+    )
+
+    assert [step.step_id for step in active] == ["cr-0", "cr-2", "cr-3", "cr-4"]
+    assert limits == [2, 2, 2]

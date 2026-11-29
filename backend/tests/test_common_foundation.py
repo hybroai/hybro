@@ -614,9 +614,11 @@ def test_protocol_methods_match_design_doc():
             "start_orchestration",
             "schedule_orchestration",
             "is_orchestration_pending",
+            "pending_orchestration_message_ids",
             "cancel",
             "get_runs_for_room",
             "get_latest_runs_for_rooms",
+            "get_runs_for_rooms",
             "cancel_inflight_tasks",
         },
         protocols.HITLManager: {
