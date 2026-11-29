@@ -16,7 +16,14 @@ from .client_facade import fetch_agent_card_with_fallback, send_message, stream_
 from .translators import a2a_card_to_snapshot
 
 _STATUS_OK = 200
+_STATUS_INPUT_REJECTED = 422
 _STATUS_PROBE_FAILED = 500
+DEFAULT_PROBE_TEXT = "Hello, how are you?"
+# JSON-RPC InvalidParams (-32602): the endpoint spoke JSON-RPC, but rejected
+# the synthetic probe's payload or message shape. Kept as a distinct non-passing
+# warning status (422) rather than 200. Content-type rejections (-32005) stay
+# 500 because Hybro sends text messages in real calls.
+_INPUT_REJECTION_RPC_CODES = frozenset({-32602})
 # The owner waits on the page for these, so they stay well below the frontend's
 # inspection timeout. The probe allows for an agent that calls a model.
 _CARD_FETCH_TIMEOUT_SECONDS = 10.0
@@ -35,7 +42,7 @@ async def fetch_agent_card_for_inspection(
 
 async def inspect_a2a_connection(
     agent_url: str,
-    probe_text: str = "Hello, how are you?",
+    probe_text: str | None = None,
     *,
     timeout: float = _PROBE_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
@@ -47,11 +54,12 @@ async def inspect_a2a_connection(
         agent_url, timeout=min(timeout, _CARD_FETCH_TIMEOUT_SECONDS), policy=policy
     )
     internal_card = _to_internal_card(card_data, agent_url)
+    effective_probe_text = DEFAULT_PROBE_TEXT if probe_text is None else str(probe_text)
     message = {
         "role": "user",
         "message_id": uuid4().hex,
         "context_id": uuid4().hex,
-        "parts": [{"kind": "text", "text": str(probe_text)}],
+        "parts": [{"kind": "text", "text": effective_probe_text}],
     }
 
     try:
@@ -92,6 +100,14 @@ async def inspect_a2a_connection(
             "agent_card": internal_card,
             "result": ["Unrecognized A2A response from agent."],
             "status_code": _STATUS_PROBE_FAILED,
+        }
+
+    rejection_note = _input_rejection_note(response)
+    if rejection_note is not None:
+        return {
+            "agent_card": internal_card,
+            "result": [rejection_note],
+            "status_code": _STATUS_INPUT_REJECTED,
         }
 
     errors, is_transport_error = validate_response_data(response)
@@ -171,6 +187,38 @@ def _to_internal_card(card_data: Any, agent_url: str) -> AgentCard:
     return AgentCard.model_validate(a2a_card_to_snapshot(card_data, agent_url).raw_card)
 
 
+def _input_rejection_note(result: dict[str, Any]) -> str | None:
+    """Explain a JSON-RPC InvalidParams reply as a distinct non-passing outcome."""
+    if result.get("kind") != "error":
+        return None
+    error = result.get("error")
+    if not isinstance(error, dict):
+        return None
+    code = error.get("code")
+    if code not in _INPUT_REJECTION_RPC_CODES:
+        return None
+    message = str(error.get("message") or "").strip()
+    if message:
+        return (
+            f"Agent responded over A2A, but rejected the test message "
+            f"(JSON-RPC {code}): {message}"
+        )
+    return f"Agent responded over A2A, but rejected the test message (JSON-RPC {code})."
+
+
+def _format_error_detail(error: Any) -> str:
+    if isinstance(error, dict):
+        code = error.get("code")
+        message = str(error.get("message") or "").strip()
+        if code is not None and message:
+            return f"Agent returned JSON-RPC error {code}: {message}"
+        if code is not None:
+            return f"Agent returned JSON-RPC error {code}."
+        if message:
+            return message
+    return str(error)
+
+
 def validate_response_data(result: dict[str, Any]) -> tuple[list[str], bool]:
     """Validate an SDK-free adapter response payload.
 
@@ -178,7 +226,7 @@ def validate_response_data(result: dict[str, Any]) -> tuple[list[str], bool]:
     transport error from an invalid response payload.
     """
     if result.get("kind") == "error":
-        return [str(result.get("error"))], True
+        return [_format_error_detail(result.get("error"))], True
     response_data = result.get("result") or {}
     return validate_message_data(response_data), False
 

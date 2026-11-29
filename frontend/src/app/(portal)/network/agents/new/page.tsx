@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { routes } from '@/lib/routes'
 import { useRouter } from "next/navigation"
-import { Bot, CheckCircle, Loader2, CloudDownload, Lightbulb, Shield, ShieldCheck, ShieldX, FileSearch, XCircle, ChevronDown } from "lucide-react"
+import { AlertTriangle, Bot, CheckCircle, Loader2, CloudDownload, Lightbulb, Shield, ShieldAlert, ShieldCheck, ShieldX, FileSearch, XCircle, ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -24,6 +24,15 @@ import type {
 } from "@/lib/types"
 import { useUser } from "@/lib/auth"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+
+const DEFAULT_PROBE_TEXT = "Hello, how are you?"
+
+function defaultProbeTextForCard(card?: AgentRouteResponse["card"]): string {
+  const example = card?.skills
+    ?.flatMap((skill) => skill.examples ?? [])
+    .find((item) => item.trim().length > 0)
+  return example?.trim() || DEFAULT_PROBE_TEXT
+}
 
 const FRAMEWORK_LINKS = [
   { label: "OpenClaw", href: "https://www.openclaw.ai/" },
@@ -47,6 +56,7 @@ export default function RegisterAgentPage() {
   const [cardInspectionData, setCardInspectionData] = useState<InspectionCenterResponse | null>(null)
   const [inspectionData, setInspectionData] = useState<InsepectionCenterConnectionValidationResponse | null>(null)
   const [urlError, setUrlError] = useState("")
+  const [probeText, setProbeText] = useState(DEFAULT_PROBE_TEXT)
   const [inspectionOpen, setInspectionOpen] = useState(true)
   const validateUrl = (inputUrl: string): boolean => {
     try {
@@ -76,12 +86,13 @@ export default function RegisterAgentPage() {
   const agentCardRef = useRef<HTMLDivElement>(null)
   const registerSectionRef = useRef<HTMLDivElement>(null)
 
-  // Auto-trigger inspection when agentData is set and auto-inspect is requested
+  // Auto-validate the Agent Card (read-only) once loaded. Never auto-send a live
+  // A2A message on load so structured or side-effecting agents are only probed
+  // when the owner explicitly runs the optional connection test.
   useEffect(() => {
     if (agentData?.card && shouldAutoInspect.current) {
       shouldAutoInspect.current = false
       inspectCard()
-      inspectConnection()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentData])
@@ -95,25 +106,37 @@ export default function RegisterAgentPage() {
     }
   }, [agentData])
 
-  // Derived: both inspections completed and passed
-  const allInspectionsPassed =
-    cardInspectionData?.status_code === 200 && inspectionData?.status_code === 200
+  // Derived inspection states
+  const cardInspectionPassed =
+    cardInspectionData?.status_code === 200 &&
+    (cardInspectionData.result?.length ?? 0) === 0
+  const cardInspectionFailed =
+    cardInspectionData !== null && !cardInspectionPassed
+  const connectionPassed = inspectionData?.status_code === 200
+  const connectionWarning = inspectionData?.status_code === 422
+  const connectionFailed =
+    inspectionData !== null && !connectionPassed && !connectionWarning
+  const allInspectionsPassed = cardInspectionPassed && connectionPassed
+  const canRegister = Boolean(agentData?.card && cardInspectionPassed)
+  const hasInspectionHeaderBadge =
+    allInspectionsPassed ||
+    (cardInspectionPassed && (connectionWarning || !inspectionData))
 
-  // Auto-collapse inspection results when both pass
+  // Auto-collapse inspection results only after both checks pass cleanly with no notes
   useEffect(() => {
-    if (allInspectionsPassed) {
+    if (allInspectionsPassed && (inspectionData?.result?.length ?? 0) === 0) {
       setInspectionOpen(false)
     }
-  }, [allInspectionsPassed])
+  }, [allInspectionsPassed, inspectionData])
 
-  // Scroll to register section when inspections complete
+  // Scroll to register section when the agent card is valid
   useEffect(() => {
-    if (allInspectionsPassed) {
+    if (canRegister) {
       setTimeout(() => {
         registerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }, 200)
     }
-  }, [allInspectionsPassed])
+  }, [canRegister])
 
   // Load Agent information
   const loadAgent = async () => {
@@ -133,6 +156,7 @@ export default function RegisterAgentPage() {
 
       if (response.card) {
         shouldAutoInspect.current = true
+        setProbeText(defaultProbeTextForCard(response.card))
         setAgentData(response)
       } else {
         toast.error("Failed to load agent", {
@@ -162,7 +186,8 @@ export default function RegisterAgentPage() {
       const response = await inspectAgentCard({ agent_url: url })
       setCardInspectionData(response)
 
-      if (response.status_code === 200) {
+      const passed = response.status_code === 200 && (response.result?.length ?? 0) === 0
+      if (passed) {
         toast.success("Agent card inspection completed successfully!")
       } else {
         toast.warning("Agent card inspection found issues")
@@ -176,10 +201,16 @@ export default function RegisterAgentPage() {
     }
   }
 
-  // Inspect A2A Connection
+  // Optional live A2A connection test
   const inspectConnection = async () => {
     if (!url || !validateUrl(url)) {
       toast.error("Please enter a valid URL")
+      return
+    }
+
+    const trimmedProbe = probeText.trim()
+    if (!trimmedProbe) {
+      toast.error("Please enter a test message")
       return
     }
 
@@ -187,17 +218,25 @@ export default function RegisterAgentPage() {
     setInspectionData(null)
 
     try {
-      const response = await inspectA2AConnection({ agent_url: url })
+      const response = await inspectA2AConnection({
+        agent_url: url,
+        probe_text: trimmedProbe,
+      })
       setInspectionData(response)
 
       if (response.status_code === 200) {
-        toast.success("Connection inspection completed successfully!")
+        toast.success("Connection test completed successfully!")
+      } else if (response.status_code === 422) {
+        toast.warning("Agent rejected the test message", {
+          description: "The endpoint responded over A2A. You can adjust the test message and retry, or register the agent if its Agent Card is valid."
+        })
       } else {
-        // Remove the warning banner - just show success that inspection completed
-        toast.success("Connection inspection completed!")
+        toast.warning("Connection test reported issues", {
+          description: "You can adjust the test message and retry, or register the agent if its Agent Card is valid."
+        })
       }
     } catch (error) {
-      toast.error("Failed to inspect connection", {
+      toast.error("Failed to test connection", {
         description: error instanceof Error ? error.message : "Network error occurred"
       })
     } finally {
@@ -212,8 +251,8 @@ export default function RegisterAgentPage() {
       return
     }
 
-    if (!inspectionData || inspectionData.status_code !== 200) {
-      toast.error("Please complete connection inspection first")
+    if (!cardInspectionPassed) {
+      toast.error("Please resolve agent card validation issues first")
       return
     }
 
@@ -461,27 +500,45 @@ export default function RegisterAgentPage() {
                   <CardTitle className="flex items-center gap-2">
                     {(inspectingCard || inspecting) ? (
                       <Loader2 className="h-5 w-5 motion-safe:animate-spin text-muted-foreground" />
-                    ) : allInspectionsPassed ? (
-                      <ShieldCheck className="h-5 w-5 text-status-online" />
-                    ) : (cardInspectionData && cardInspectionData.status_code !== 200) || (inspectionData && inspectionData.status_code !== 200) ? (
+                    ) : (cardInspectionFailed || connectionFailed) ? (
                       <ShieldX className="h-5 w-5 text-status-error" />
+                    ) : connectionWarning ? (
+                      <ShieldAlert className="h-5 w-5 text-status-warning" />
+                    ) : cardInspectionPassed ? (
+                      <ShieldCheck className="h-5 w-5 text-status-online" />
                     ) : (
                       <Shield className="h-5 w-5" />
                     )}
                     Inspection
-                    {allInspectionsPassed && (
+                    {allInspectionsPassed ? (
                       <Badge variant="badgeMuted" className="ml-auto text-status-online">
                         All passed
                       </Badge>
-                    )}
-                    <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${inspectionOpen ? "rotate-180" : ""} ${allInspectionsPassed ? "" : "ml-auto"}`} />
+                    ) : cardInspectionPassed && connectionWarning ? (
+                      <Badge variant="badgeMuted" className="ml-auto text-status-warning">
+                        Warning
+                      </Badge>
+                    ) : cardInspectionPassed && !inspectionData ? (
+                      <Badge variant="badgeMuted" className="ml-auto text-status-online">
+                        Card valid
+                      </Badge>
+                    ) : null}
+                    <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${inspectionOpen ? "rotate-180" : ""} ${hasInspectionHeaderBadge ? "" : "ml-auto"}`} />
                   </CardTitle>
                   <CardDescription>
                     {allInspectionsPassed
-                      ? "Agent card and A2A connection validated successfully"
+                      ? "Agent card validated and connection test passed"
                       : (inspectingCard || inspecting)
                         ? "Running inspections…"
-                        : "Validate agent card structure and A2A connection"
+                        : cardInspectionPassed && connectionWarning
+                          ? "Agent card is valid. The endpoint responded over A2A, but rejected the test message."
+                          : cardInspectionPassed && connectionFailed
+                            ? "Agent card is valid. The optional connection test reported issues."
+                            : cardInspectionPassed
+                              ? "Agent card validated — ready to register. Live connection test is optional."
+                              : cardInspectionFailed
+                                ? "Agent card validation found issues"
+                                : "Validate agent card structure and optionally test the A2A connection"
                     }
                   </CardDescription>
                 </CardHeader>
@@ -495,8 +552,8 @@ export default function RegisterAgentPage() {
                         <FileSearch className="h-4 w-4" />
                         Agent Card Validation
                         {cardInspectionData && (
-                          <Badge variant="badgeMuted" className={cardInspectionData.status_code === 200 ? "text-status-online" : "text-status-error"}>
-                            {cardInspectionData.status_code === 200 ? "Passed" : "Failed"}
+                          <Badge variant="badgeMuted" className={cardInspectionPassed ? "text-status-online" : "text-status-error"}>
+                            {cardInspectionPassed ? "Passed" : "Failed"}
                           </Badge>
                         )}
                       </h4>
@@ -523,13 +580,13 @@ export default function RegisterAgentPage() {
                     {cardInspectionData && cardInspectionData.result && cardInspectionData.result.length > 0 && (
                       <div className="space-y-1.5 pl-6">
                         {cardInspectionData.result.map((result, index) => (
-                          <div key={index} className="flex items-center gap-2">
-                            {cardInspectionData.status_code === 200 ? (
-                              <CheckCircle className="h-3.5 w-3.5 text-status-online shrink-0" />
+                          <div key={index} className="flex items-start gap-2">
+                            {cardInspectionPassed ? (
+                              <CheckCircle className="mt-0.5 h-3.5 w-3.5 text-status-online shrink-0" />
                             ) : (
-                              <XCircle className="h-3.5 w-3.5 text-status-error shrink-0" />
+                              <XCircle className="mt-0.5 h-3.5 w-3.5 text-status-error shrink-0" />
                             )}
-                            <span className="text-sm text-muted-foreground">{result}</span>
+                            <span className="text-sm text-muted-foreground break-words">{result}</span>
                           </div>
                         ))}
                       </div>
@@ -538,48 +595,78 @@ export default function RegisterAgentPage() {
 
                   <Separator />
 
-                  {/* A2A Connection Inspection */}
+                  {/* Optional A2A Connection Test */}
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h4 className="text-sm font-semibold flex items-center gap-2">
                         <Shield className="h-4 w-4" />
                         A2A Connection
-                        {inspectionData && (
-                          <Badge variant="badgeMuted" className={inspectionData.status_code === 200 ? "text-status-online" : "text-status-error"}>
-                            {inspectionData.status_code === 200 ? "Passed" : "Failed"}
+                        {inspectionData ? (
+                          <Badge
+                            variant="badgeMuted"
+                            className={
+                              connectionPassed
+                                ? "text-status-online"
+                                : connectionWarning
+                                  ? "text-status-warning"
+                                  : "text-status-error"
+                            }
+                          >
+                            {connectionPassed ? "Passed" : connectionWarning ? "Warning" : "Failed"}
                           </Badge>
+                        ) : (
+                          <Badge variant="badgeMuted">Optional</Badge>
                         )}
                       </h4>
                       <Button
                         onClick={(e) => { e.stopPropagation(); inspectConnection(); }}
-                        disabled={inspecting}
+                        disabled={inspecting || !probeText.trim()}
                         variant="secondary"
                         size="sm"
                       >
                         {inspecting ? (
                           <>
                             <Loader2 className="h-3 w-3 mr-1 motion-safe:animate-spin" />
-                            Inspecting…
+                            Testing…
                           </>
                         ) : (
                           <>
                             <Shield className="h-3 w-3 mr-1" />
-                            {inspectionData ? "Re-inspect" : "Inspect"}
+                            {inspectionData ? "Re-test" : "Test connection"}
                           </>
                         )}
                       </Button>
                     </div>
 
+                    <p className="pl-6 text-xs text-muted-foreground">
+                      Optional. Sends a live A2A message to verify the endpoint responds. Skip this for agents with side effects or strict input schemas.
+                    </p>
+
+                    <div className="space-y-1.5 pl-6">
+                      <Label htmlFor="probe-text" className="text-xs font-medium text-muted-foreground">
+                        Test message
+                      </Label>
+                      <Input
+                        id="probe-text"
+                        value={probeText}
+                        onChange={(e) => setProbeText(e.target.value)}
+                        placeholder={DEFAULT_PROBE_TEXT}
+                        disabled={inspecting}
+                      />
+                    </div>
+
                     {inspectionData && inspectionData.result && inspectionData.result.length > 0 && (
                       <div className="space-y-1.5 pl-6">
                         {inspectionData.result.map((result, index) => (
-                          <div key={index} className="flex items-center gap-2">
-                            {inspectionData.status_code === 200 ? (
-                              <CheckCircle className="h-3.5 w-3.5 text-status-online shrink-0" />
+                          <div key={index} className="flex items-start gap-2">
+                            {connectionPassed ? (
+                              <CheckCircle className="mt-0.5 h-3.5 w-3.5 text-status-online shrink-0" />
+                            ) : connectionWarning ? (
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 text-status-warning shrink-0" />
                             ) : (
-                              <XCircle className="h-3.5 w-3.5 text-status-error shrink-0" />
+                              <XCircle className="mt-0.5 h-3.5 w-3.5 text-status-error shrink-0" />
                             )}
-                            <span className="text-sm text-muted-foreground">{result}</span>
+                            <span className="text-sm text-muted-foreground break-words">{result}</span>
                           </div>
                         ))}
                       </div>
@@ -592,8 +679,8 @@ export default function RegisterAgentPage() {
         </>
       )}
 
-      {/* Register button - only show after successful inspection */}
-      {agentData?.card && inspectionData?.status_code === 200 && (
+      {/* Register button - available once the Agent Card is valid */}
+      {canRegister && (
         <div ref={registerSectionRef} className="flex justify-end">
           <Button
             onClick={registerAgentHandler}

@@ -1119,7 +1119,13 @@ segment.
 - `/network`: the Network workspace (see below).
 - `/network/agents/[id]`: AgentCard detail with Chat, Documentation, Share, and
   Remote-only Unregister actions, plus a Subnets section with **Add to subnet**.
-- `/network/agents/new`: Remote agent registration. A 409 conflict toast shows the backend `detail.message` (`registrationConflictMessage`).
+- `/network/agents/new`: Remote agent registration. Loading an agent URL
+  automatically runs only read-only Agent Card validation (`inspectAgentCard`)
+  and unlocks **Register agent** once card validation passes. The live A2A
+  connection test (`inspectA2AConnection`) is explicit and optional, with an
+  editable test message prefilled from the card's first skill example (falling
+  back to `"Hello, how are you?"`). A 409 conflict toast shows the backend
+  `detail.message` (`registrationConflictMessage`).
 - `/connect/mcp`, `/connect/api`: Access pages (MCP and API tabs, no scope control).
 - `/about`, `/pricing`: public pages.
 

@@ -21,6 +21,27 @@ def test_body_rejects_missing_agent_url(body):
         InspectionCenterRequest.model_validate(body)
 
 
+@pytest.mark.parametrize(
+    "probe_text",
+    ["", "   ", "x" * 10_001],
+)
+def test_body_rejects_invalid_probe_text(probe_text):
+    with pytest.raises(ValidationError):
+        InspectionCenterRequest.model_validate(
+            {"agent_url": "https://agent.example.com", "probe_text": probe_text}
+        )
+
+
+def test_body_accepts_and_strips_probe_text():
+    req = InspectionCenterRequest.model_validate(
+        {
+            "agent_url": "https://agent.example.com",
+            "probe_text": '  {"bundle_id": "bnd_1"}  ',
+        }
+    )
+    assert req.probe_text == '{"bundle_id": "bnd_1"}'
+
+
 class TestInspectAgent:
     @pytest.mark.asyncio
     async def test_delegates_to_inspection_center(self):

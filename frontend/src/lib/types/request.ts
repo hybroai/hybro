@@ -11,6 +11,7 @@ export interface AgentDeleteRequest {
 export interface InspectionCenterRequest {
   agent_id?: string | null;
   agent_url: string;
+  probe_text?: string | null;
 }
 export interface CreateRoomRequest {
   room_name: string;

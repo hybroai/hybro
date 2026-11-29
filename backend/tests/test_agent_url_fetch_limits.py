@@ -64,7 +64,15 @@ async def test_anonymous_agent_url_fetch_is_refused(
 @pytest.mark.parametrize("path", _URL_ROUTES)
 @pytest.mark.parametrize(
     "body",
-    [{}, {"agent_url": ""}, {"agent_url": 7}, {"agent_url": "h" * 5000}],
+    [
+        {},
+        {"agent_url": ""},
+        {"agent_url": 7},
+        {"agent_url": "h" * 5000},
+        {"agent_url": "http://127.0.0.1:9", "probe_text": ""},
+        {"agent_url": "http://127.0.0.1:9", "probe_text": "   "},
+        {"agent_url": "http://127.0.0.1:9", "probe_text": "x" * 10_001},
+    ],
 )
 async def test_agent_url_fetch_rejects_invalid_body(url_route_api, path, body):
     async with url_route_api.client as client:

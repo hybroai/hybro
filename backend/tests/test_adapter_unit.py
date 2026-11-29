@@ -170,6 +170,48 @@ def _probe_card(**overrides):
             ],
             500,
         ),
+        # JSON-RPC InvalidParams (-32602) is reported as a distinct non-passing warning.
+        (
+            {
+                "kind": "error",
+                "error": {
+                    "code": -32602,
+                    "message": "Expected JSON payload",
+                    "data": None,
+                },
+            },
+            [
+                "Agent responded over A2A, but rejected the test message "
+                "(JSON-RPC -32602): Expected JSON payload"
+            ],
+            422,
+        ),
+        # Content-type rejections (-32005) stay failures because real room/session messages send text.
+        (
+            {
+                "kind": "error",
+                "error": {
+                    "code": -32005,
+                    "message": "text/plain not supported",
+                    "data": None,
+                },
+            },
+            ["Agent returned JSON-RPC error -32005: text/plain not supported"],
+            500,
+        ),
+        # Server internal errors still fail the connection probe with readable text.
+        (
+            {
+                "kind": "error",
+                "error": {
+                    "code": -32603,
+                    "message": "Unhandled agent error",
+                    "data": None,
+                },
+            },
+            ["Agent returned JSON-RPC error -32603: Unhandled agent error"],
+            500,
+        ),
     ],
 )
 async def test_inspection_probe_projects_response_outcome(
@@ -192,6 +234,39 @@ async def test_inspection_probe_projects_response_outcome(
 
     assert result["result"] == expected_result
     assert result["status_code"] == expected_status
+
+
+@pytest.mark.asyncio
+async def test_inspection_probe_sends_custom_probe_text(monkeypatch):
+    from google.protobuf.json_format import MessageToDict
+
+    from a2a_adapter import inspection
+
+    send = AsyncMock(
+        return_value={
+            "kind": "task",
+            "result": {
+                "kind": "task",
+                "id": "task-1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+            },
+        }
+    )
+    monkeypatch.setattr(
+        inspection,
+        "fetch_agent_card_with_fallback",
+        AsyncMock(return_value=MessageToDict(_probe_card())),
+    )
+    monkeypatch.setattr(inspection, "send_message", send)
+
+    result = await inspection.inspect_a2a_connection(
+        "https://agent.example",
+        probe_text='{"bundle_id": "bnd_1"}',
+    )
+
+    assert result["status_code"] == 200
+    sent_message = send.await_args.args[1]
+    assert sent_message["parts"] == [{"kind": "text", "text": '{"bundle_id": "bnd_1"}'}]
 
 
 @pytest.mark.asyncio

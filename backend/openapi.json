@@ -10983,6 +10983,19 @@
             "maxLength": 2048,
             "minLength": 1,
             "title": "Agent Url"
+          },
+          "probe_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Text"
           }
         },
         "type": "object",
