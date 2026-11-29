@@ -4246,9 +4246,14 @@ when any resolved Step waits on the owner, `working` when any is working, else
 the latest Step's state and reason. A session without a Step reads `failed`,
 `run_not_started`. The Steps resolved are the latest, those whose
 `user_message_id` triggers an active Run (one `get_runs_for_room`, or one
-`get_runs_for_rooms` for the owner's whole list), and those sent within the
-grace (`SessionStore.active_steps`, on `session_step_order`); a closed session
-resolves only its latest. They resolve from one pass of the log from the
+`get_runs_for_rooms` for the owner's whole list) or still has its
+orchestration task running in this process
+(`ExecutionEngine.pending_orchestration_message_ids`, read before the Runs,
+so a task that ends between the two reads has created its Run), and those
+sent within the grace (`SessionStore.active_steps`, on `session_step_order`);
+a closed session resolves only its latest. They resolve in send order; a Step
+recorded after the latest was read, and sent later, comes after it. The client check picks them from the
+one read of the Steps its `history` lists, so its state and its history agree. They resolve from one pass of the log from the
 smallest `event_seq` among them (`SessionWaiter.outcomes`), each the same as
 from its own scan, so a Step and a session of one Step read the same. The
 Run's own state never sets the session's.

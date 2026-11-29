@@ -219,6 +219,113 @@ async def test_a_receipt_is_read_with_the_steps_own_grace():
 
 
 @pytest.mark.asyncio
+async def test_an_earlier_step_still_starting_past_its_grace_keeps_the_session_working():
+    h = make_harness(start_grace_seconds=10.0)
+    await _step(h, "cr-a", [])
+    h.engine.pending_messages.add("msg-1")
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")], at=8.0)
+    h.clock.now = 30.0
+
+    # The first step's orchestration task has not created its Run yet: it is
+    # still working, in the Session's state as in its history.
+    assert await _states(h) == ("working",) * 3
+    history = (await h.check()).history
+    assert [(e.client_request_id, e.state) for e in history] == [
+        ("cr-a", "working"),
+        ("cr-b", "completed"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_step_whose_run_starts_between_the_reads_keeps_the_session_working():
+    h = make_harness(start_grace_seconds=10.0)
+    await _step(h, "cr-a", [started("msg-1")])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")], at=8.0)
+    h.clock.now = 30.0
+    run_reads = {
+        "get_runs_for_room": h.engine.get_runs_for_room,
+        "get_runs_for_rooms": h.engine.get_runs_for_rooms,
+    }
+
+    def run_created_after_the_read(name):
+        async def read(*args):
+            # The Runs are read before the first step's task creates its Run;
+            # the task then ends, so the step is no longer pending.
+            runs = await run_reads[name](*args)
+            h.engine.pending_messages.clear()
+            h.engine.runs = [_run("run-1", RunState.PROCESSING, "msg-1")]
+            return runs
+
+        return read
+
+    for name in run_reads:
+        setattr(h.engine, name, run_created_after_the_read(name))
+
+    for read in (
+        lambda: h.facade.record_for_owner("sess-1", owner=OWNER),
+        h.check,
+        lambda: _only_listed(h),
+    ):
+        h.engine.runs = []
+        h.engine.pending_messages.add("msg-1")
+        assert (await read()).state == "working"
+
+
+async def _only_listed(h: Harness):
+    [summary] = (await h.facade.list_for_owner(owner=OWNER)).sessions
+    return summary
+
+
+# -- A step recorded while the Session is read -----------------------------------
+
+
+async def _failed_then_completed(h: Harness) -> None:
+    """A failed step, then a completed one still within its grace."""
+    await _step(h, "cr-a", [started("msg-1"), settled("failed", error_summary="down")])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")], at=30.0)
+    h.clock.now = 31.0
+
+
+@pytest.mark.asyncio
+async def test_a_step_recorded_after_the_latest_was_read_keeps_its_order():
+    h = make_harness(start_grace_seconds=10.0)
+    await _failed_then_completed(h)
+    first = h.store.steps_by_session["sess-1"][0]
+
+    async def latest_read_before_the_second_step(session_id):
+        return first
+
+    h.store.latest_step = latest_read_before_the_second_step  # type: ignore[method-assign]
+
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    # The newer step is read after the latest; the Session reads the newest.
+    assert (record.state, record.reason) == ("completed", None)
+
+
+@pytest.mark.asyncio
+async def test_the_client_check_reads_its_state_from_the_steps_its_history_shows():
+    h = make_harness(start_grace_seconds=10.0)
+    await _step(h, "cr-a", [started("msg-1"), settled("failed", error_summary="down")])
+    await _step(h, "cr-b", [started("msg-2")], at=30.0)
+    h.engine.runs = [_run("run-2", RunState.PROCESSING, "msg-2")]
+    first = h.store.steps_by_session["sess-1"][0]
+
+    async def steps_read_before_the_second_step(session_id):
+        return [first]
+
+    h.store.steps = steps_read_before_the_second_step  # type: ignore[method-assign]
+
+    status = await h.check()
+
+    # The state and the history come from one read of the steps.
+    assert [(e.client_request_id, e.state) for e in status.history] == [
+        ("cr-a", "failed")
+    ]
+    assert (status.state, status.reason) == ("failed", "down")
+
+
+@pytest.mark.asyncio
 async def test_a_grace_longer_than_a_date_can_hold_still_reads():
     h = make_harness(start_grace_seconds=1e11)
     await _step(h, "cr-a", [])

@@ -675,6 +675,10 @@ class ExecutionFacade:
         """
         return message_id in self._orchestrating
 
+    def pending_orchestration_message_ids(self) -> frozenset[str]:
+        """The messages whose orchestration task this process still runs."""
+        return frozenset(self._orchestrating)
+
     def _spawn_orchestration(
         self,
         request: ExecutionRequest,

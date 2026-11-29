@@ -530,11 +530,13 @@ async def test_scheduled_orchestration_is_pending_until_its_task_ends(caplog):
     )
 
     assert facade.is_orchestration_pending("msg-1") is False
+    assert facade.pending_orchestration_message_ids() == frozenset()
     facade.schedule_orchestration(request, ack)
     await asyncio.sleep(0)
 
     assert facade.is_orchestration_pending("msg-1") is True
     assert facade.is_orchestration_pending("msg-2") is False
+    assert facade.pending_orchestration_message_ids() == {"msg-1"}
 
     # A failed task is no longer pending, so the session can report it.
     with caplog.at_level(logging.ERROR, logger="execution.facade"):
@@ -543,6 +545,7 @@ async def test_scheduled_orchestration_is_pending_until_its_task_ends(caplog):
         await asyncio.sleep(0)
 
     assert facade.is_orchestration_pending("msg-1") is False
+    assert facade.pending_orchestration_message_ids() == frozenset()
     [record] = [
         r for r in caplog.records if r.getMessage() == "orchestration_task_failed"
     ]

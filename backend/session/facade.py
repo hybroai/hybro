@@ -363,6 +363,9 @@ class SessionFacade:
 
     async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse:
         open_rooms = await self._store.list_open_conversations(owner.user_id)
+        # Read before the Runs: a task that ends between the reads has
+        # created its Run by then.
+        pending = self._engine.pending_orchestration_message_ids()
         runs = (
             await self._engine.get_runs_for_rooms(list(open_rooms))
             if open_rooms
@@ -376,7 +379,9 @@ class SessionFacade:
         clients = await self._client_names(records)
         statuses = await asyncio.gather(
             *(
-                self._owner_record(r, clients, runs.get(r.conversation_id or "", []))
+                self._owner_record(
+                    r, clients, runs.get(r.conversation_id or "", []), pending
+                )
                 for r in records
             )
         )
@@ -796,30 +801,46 @@ class SessionFacade:
         record: SessionRecord,
         latest: SessionStepRecord | None,
         runs: list[RunInfo] | None,
+        read: list[SessionStepRecord] | None = None,
+        pending: frozenset[str] | None = None,
     ) -> list[_ResolvedStep]:
         """The steps that make the Session's state, resolved, oldest first.
 
         A closed Session reads its latest step only. Otherwise the steps read
-        are those whose message triggers an active Run, those within their
-        start grace, and the latest; their outcomes come from one pass of the
-        log from the smallest ``event_seq`` among them.
+        are those whose message triggers an active Run or still has its
+        orchestration task running, those within their start grace, and the
+        latest; their outcomes come from one pass of the log from the smallest
+        ``event_seq`` among them. With ``read``, the steps already read, they
+        are picked from it, so the state matches what else that read shows.
+        ``pending``, the messages whose task runs, is read before ``runs``: a
+        task that ends between the two reads has created its Run by then.
         """
         if not record.conversation_id or latest is None:
             return []
         closed = record.status == "closed"
         steps = [latest]
         if not closed:
+            if pending is None:
+                pending = self._engine.pending_orchestration_message_ids()
             if runs is None:
                 runs = await self._engine.get_runs_for_room(record.conversation_id)
-            triggers = [
+            triggers = {
                 run.trigger_message_id for run in runs if run.trigger_message_id
-            ]
+            } | pending
             since = _grace_start(self._now(), self._waiter.start_grace_seconds)
-            active = await self._store.active_steps(
-                record.session_id, user_message_ids=triggers, sent_since=since
-            )
-            steps = [step for step in active if step.step_id != latest.step_id]
-            steps.append(latest)
+            if read is None:
+                active = await self._store.active_steps(
+                    record.session_id,
+                    user_message_ids=sorted(triggers),
+                    sent_since=since,
+                )
+            else:
+                active = [
+                    step
+                    for step in read
+                    if step.user_message_id in triggers or step.sent_at >= since
+                ]
+            steps = _with_latest(active, latest)
         outcomes = await self._waiter.outcomes(
             record.conversation_id,
             [step.step_id for step in steps],
@@ -849,11 +870,13 @@ class SessionFacade:
         record: SessionRecord,
         clients: dict[str, SessionClient],
         runs: list[RunInfo] | None = None,
+        pending: frozenset[str] | None = None,
     ) -> SessionOwnerRecord:
         latest = await self._store.latest_step(record.session_id)
         if runs is None and record.conversation_id and record.status != "closed":
+            pending = self._engine.pending_orchestration_message_ids()
             runs = await self._engine.get_runs_for_room(record.conversation_id)
-        resolved = await self._resolved_steps(record, latest, runs)
+        resolved = await self._resolved_steps(record, latest, runs, pending=pending)
         state, reason, waiting = _session_state(record, resolved)
         return SessionOwnerRecord(
             session_id=record.session_id,
@@ -878,7 +901,7 @@ class SessionFacade:
     async def _client_status(self, record: SessionRecord) -> SessionStatus:
         steps = await self._store.steps(record.session_id)
         latest = steps[-1] if steps else None
-        resolved = await self._resolved_steps(record, latest, None)
+        resolved = await self._resolved_steps(record, latest, None, steps)
         state, reason, _waiting = _session_state(record, resolved)
         agents = await self._agents(record)
         history = await self._client_history(record, steps, agents)
@@ -1056,6 +1079,22 @@ def _grace_start(now: datetime, grace_seconds: float) -> datetime:
         return now - timedelta(seconds=grace_seconds)
     except OverflowError:
         return datetime.min.replace(tzinfo=UTC)
+
+
+def _with_latest(
+    steps: list[SessionStepRecord], latest: SessionStepRecord
+) -> list[SessionStepRecord]:
+    """The steps, oldest first, with the latest step read in its place.
+
+    A step recorded after the latest was read comes after it.
+    """
+    if any(step.step_id == latest.step_id for step in steps):
+        return steps
+    newer = next(
+        (index for index, step in enumerate(steps) if step.sent_at > latest.sent_at),
+        len(steps),
+    )
+    return [*steps[:newer], latest, *steps[newer:]]
 
 
 def _message_ids(steps: list[SessionStepRecord]) -> frozenset[str]:

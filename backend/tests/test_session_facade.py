@@ -297,6 +297,9 @@ class FakeEngine:
     def is_orchestration_pending(self, message_id: str) -> bool:
         return message_id in self.pending_messages
 
+    def pending_orchestration_message_ids(self) -> frozenset[str]:
+        return frozenset(self.pending_messages)
+
     async def flush(self) -> None:
         for conversation_id, correlation, kind, payload in getattr(
             self, "pending_events", []
