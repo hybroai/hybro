@@ -548,12 +548,13 @@ async def test_a_send_cancel_still_pending_after_the_close_marks_the_close_pendi
 
 
 @pytest.mark.asyncio
-async def test_a_failed_step_write_after_the_close_marks_the_close_pending():
+async def test_a_failed_step_write_and_cancel_after_the_close_marks_it_pending():
     h = make_harness(on_schedule=[STARTED])
     await h.send(client=CI, client_label=None)
 
     async def close_then_fail(step):
         await h.facade.close("sess-1", owner=OWNER, client=CI)
+        h.engine.cancel_error = RuntimeError("down")
         raise RuntimeError("write failed")
 
     h.store.record_step = close_then_fail  # type: ignore[method-assign]
@@ -563,7 +564,7 @@ async def test_a_failed_step_write_after_the_close_marks_the_close_pending():
             client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
         )
 
-    # The started step has no record; the sweep finds its Run later.
+    # The send's own cancel failed: the sweep finds the step's Run later.
     assert h.store.records["sess-1"].close_pending_at is not None
 
 
@@ -654,3 +655,54 @@ async def test_a_failed_session_read_after_scheduling_marks_the_close_pending():
         )
 
     assert h.store.records["sess-1"].close_pending_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_write_during_a_close_cancels_the_started_step_at_once():
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+
+    async def close_then_fail(step):
+        await h.facade.close("sess-1", owner=OWNER, client=CI)
+        h.engine.canceled.clear()
+        h.engine.causes.clear()
+        raise RuntimeError("write failed")
+
+    h.store.record_step = close_then_fail  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        await h.send(
+            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
+        )
+
+    # The send reads the session after scheduling, as on the normal path, and
+    # cancels the step it started instead of leaving it to the sweep.
+    assert h.engine.canceled == [("conv-1", "msg-2", OWNER.user_id)]
+    assert h.engine.causes == ["room_closed"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_write_keeps_its_error_when_the_recheck_fails():
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+
+    original_get = h.store.get
+    written = False
+
+    async def fail(step):
+        nonlocal written
+        written = True
+        raise RuntimeError("write failed")
+
+    async def get(session_id):
+        if written:
+            raise RuntimeError("read failed")
+        return await original_get(session_id)
+
+    h.store.record_step = fail  # type: ignore[method-assign]
+    h.store.get = get  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        await h.send(
+            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
+        )

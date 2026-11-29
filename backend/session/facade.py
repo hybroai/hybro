@@ -983,11 +983,29 @@ class SessionFacade:
             # The message is stored; without a run it would stay processing.
             if ack.should_start_orchestration:
                 self._engine.schedule_orchestration(execution_request, ack)
-                # A close that read the steps before it may not see this
-                # step, which has no record; marking a closed session's close
-                # pending lets the sweep find its Run. A no-op while open.
-                await self._mark_close_pending(record.session_id)
+                await self._stop_unrecorded_if_closed(record, ack)
             raise
+
+    async def _stop_unrecorded_if_closed(
+        self, record: SessionRecord, ack: ExecutionAck
+    ) -> None:
+        """After a failed step write, cancel the started step if the session
+        closed meanwhile, as ``_refuse_if_closed`` does on the normal path.
+
+        A close that read the pending starts before this send scheduled may
+        not see the step, which has no record. The read and the cancel are
+        best effort: the caller raises the write's own error, and a read that
+        fails leaves the sweep a marker (a no-op while the session is open).
+        """
+        assert ack.message_id is not None
+        try:
+            await self._refuse_if_closed(record, ack.message_id)
+        except AppError:
+            # session_closed: the step is canceled or the close is pending.
+            pass
+        except Exception:
+            # The read failed; _refuse_if_closed marked the close pending.
+            pass
 
     async def _earlier_receipt(
         self, record: SessionRecord, earlier: SessionStepRecord, agent_id: str
