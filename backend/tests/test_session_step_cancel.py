@@ -585,3 +585,32 @@ async def test_a_cancel_between_the_step_write_and_its_scheduling_stops_the_step
         "failed",
         CLIENT_CANCELED,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_read_after_scheduling_cancels_the_send_and_fails_it():
+    h = make_harness(on_schedule=[STARTED])
+    original_step = h.store.step
+    scheduled = False
+    original_schedule = h.engine.schedule_orchestration
+
+    def schedule(request, ack):
+        nonlocal scheduled
+        scheduled = True
+        original_schedule(request, ack)
+
+    async def step(session_id, step_id):
+        if scheduled:
+            raise RuntimeError("down")
+        return await original_step(session_id, step_id)
+
+    h.engine.schedule_orchestration = schedule  # type: ignore[method-assign]
+    h.store.step = step  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        await h.send(client=CI, client_label=None)
+
+    # Unknown whether the client canceled it: the send fails, so its step
+    # does not run on.
+    assert h.engine.canceled == [("conv-1", "msg-1", OWNER.user_id)]
+    assert h.engine.causes == ["user_requested"]

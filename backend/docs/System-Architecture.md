@@ -4150,7 +4150,9 @@ returns the Step's state. The cancel marks then asks, the send schedules
 then reads, so one of them sees the other. A failed mark before any engine cancel is 500 `execution_error` "The step
 could not be canceled". A failed read of the session after a send scheduled
 its Step leaves the sweep a marker (a no-op while the session is open) and
-fails the send. Any other failure, and a failed mark after an applied cancel, is 500
+fails the send; a failed read of its Step there cancels the Step's message
+with `user_requested` and fails the send, so a Step whose send failed does
+not run on. Any other failure, and a failed mark after an applied cancel, is 500
 `execution_error` with fixed text and logs `session_step_cancel_failed`
 (`session_id`, `step_id` through `log_id`). A `step_id` may hold `/`: both
 routes take it as a path parameter. A failed mark, or a crash between the

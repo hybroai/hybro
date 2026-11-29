@@ -419,9 +419,22 @@ class SessionFacade:
         schedules the step, then reads it. One of the two sees the other.
         Returns the stored step when it is marked.
         """
-        stored = await self._store.step(record.session_id, step_id)
+        try:
+            stored = await self._store.step(record.session_id, step_id)
+        except Exception:
+            # Unknown whether the client canceled it: the send fails, so its
+            # step does not run on either.
+            await self._cancel_own_step(record, step_id, message_id)
+            raise
         if stored is None or stored.client_canceled_at is None:
             return None
+        await self._cancel_own_step(record, step_id, message_id)
+        return stored
+
+    async def _cancel_own_step(
+        self, record: SessionRecord, step_id: str, message_id: str
+    ) -> None:
+        """Cancel the step this send started for its client; best effort."""
         assert record.conversation_id is not None
         try:
             await self._engine.cancel(
@@ -439,7 +452,6 @@ class SessionFacade:
                 session_id=log_id(record.session_id),
                 step_id=log_id(step_id),
             )
-        return stored
 
     async def answer(
         self,
