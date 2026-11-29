@@ -286,10 +286,11 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   return <>{entries}</>
 }
 
-function StepEntries({ step, client, waitingBelow }: {
+function StepEntries({ step, client, answeredBelow }: {
   step: SessionStep
   client: string
-  waitingBelow: boolean
+  // The question the bar below answers, if any; several steps can wait at once.
+  answeredBelow: string | null
 }) {
   const agent = step.agent_name ?? 'The agent'
   const agentId = step.agent_id ?? undefined
@@ -314,7 +315,7 @@ function StepEntries({ step, client, waitingBelow }: {
           agent={agent}
           agentId={agentId}
           client={client}
-          open={waitingBelow && question.outcome === 'pending'}
+          open={question.outcome === 'pending' && question.question_id === answeredBelow}
         />
       ))}
       {step.state === 'completed' ? (
@@ -565,7 +566,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
                     <StepEntries
                       step={step}
                       client={sessionClientName(data)}
-                      waitingBelow={deciding && step.state === 'waiting_on_owner'}
+                      answeredBelow={deciding ? prompts[0]?.interactionId ?? null : null}
                     />
                   </ol>
                 </li>
