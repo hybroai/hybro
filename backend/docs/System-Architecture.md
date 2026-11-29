@@ -4272,8 +4272,12 @@ supervisor's question stay with the owner.
   sends are refused with `session_closed`. It then cancels, one after
   another, each Step without a terminal outcome through
   `ExecutionEngine.cancel(..., cause="room_closed")`: the Steps whose message
-  triggers an active Run, and the Steps whose orchestration task is still
-  pending or that are within their start grace, without `client_canceled_at`.
+  triggers an active Run, the Steps whose orchestration task is still
+  pending or that are within their start grace, without `client_canceled_at`,
+  and the Room's Runs and pending starts that have no Step record (a send
+  whose Step write failed; Execution's
+  `pending_orchestration_message_ids(conversation_id)` gives one Room's
+  starts).
   The cancel by message claims `cancel:{run_id}:room_closed` and cancels the
   Run's questions with the same cause, also a check rule's question, so the
   Run settles canceled with that code and the Steps view can tell the close's

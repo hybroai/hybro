@@ -219,6 +219,9 @@ async def test_two_passthrough_sends_run_while_the_other_is_driven():
     facade.schedule_orchestration(_request("cr-b"), ack_b)
     await asyncio.sleep(0)
     assert facade.pending_orchestration_message_ids() == {"msg-a", "msg-b"}
+    # Read for one Room, the starts of that Room only.
+    assert facade.pending_orchestration_message_ids("room-1") == {"msg-a", "msg-b"}
+    assert facade.pending_orchestration_message_ids("room-2") == frozenset()
 
     # Each claim is released when its own orchestration ends.
     releases["msg-a"].set()

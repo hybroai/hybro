@@ -721,9 +721,17 @@ class ExecutionFacade:
         """
         return message_id in self._orchestrating
 
-    def pending_orchestration_message_ids(self) -> frozenset[str]:
-        """The messages whose orchestration task this process still runs."""
-        return frozenset(self._orchestrating)
+    def pending_orchestration_message_ids(
+        self, conversation_id: str | None = None
+    ) -> frozenset[str]:
+        """The messages whose orchestration task this process still runs, of
+        one Room when ``conversation_id`` is given."""
+        return frozenset(
+            message_id
+            for message_id, pending in self._orchestrating.items()
+            if conversation_id is None
+            or pending.request.conversation_id == conversation_id
+        )
 
     def _spawn_orchestration(
         self,

@@ -348,7 +348,10 @@ class FakeEngine:
     def is_orchestration_pending(self, message_id: str) -> bool:
         return message_id in self.pending_messages
 
-    def pending_orchestration_message_ids(self) -> frozenset[str]:
+    def pending_orchestration_message_ids(
+        self, conversation_id: str | None = None
+    ) -> frozenset[str]:
+        # The harness's pending messages are all of its one Room.
         return frozenset(self.pending_messages)
 
     async def flush(self) -> None:

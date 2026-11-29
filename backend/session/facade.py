@@ -555,7 +555,8 @@ class SessionFacade:
 
         The steps are those whose message triggers an active Run, and those
         whose orchestration task runs or that are within their start grace and
-        that their client did not cancel. A Run that is gone is skipped. A
+        that their client did not cancel, and the Room's Runs and starts that
+        have no step record. A Run that is gone is skipped. A
         step with no Run that the engine does not find may still be starting
         in another process, so it keeps the close pending for the sweep, which
         reads it again after its grace. Returns whether the close is finished.
@@ -565,7 +566,7 @@ class SessionFacade:
             return True
         # Pending is read before the Runs: a task that ends between the two
         # reads has created its Run by then.
-        pending = self._engine.pending_orchestration_message_ids()
+        pending = self._engine.pending_orchestration_message_ids(conversation_id)
         runs = await self._engine.get_runs_for_room(conversation_id)
         triggers = {run.trigger_message_id for run in runs if run.trigger_message_id}
         steps = await self._store.active_steps(
@@ -578,7 +579,10 @@ class SessionFacade:
             for step in steps
             if step.user_message_id in triggers or step.client_canceled_at is None
         ]
-        message_ids.extend(sorted(triggers - set(message_ids)))
+        # A Run, or a start of this Room, with no step record (its send's step
+        # write failed) is canceled too.
+        recorded = {step.user_message_id for step in steps}
+        message_ids.extend(sorted((triggers | pending) - recorded))
         finished = True
         for message_id in message_ids:
             result = await self._cancel_for_close(record, message_id)

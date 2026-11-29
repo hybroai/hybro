@@ -585,3 +585,28 @@ async def test_the_sweep_moves_a_close_that_raises_behind_the_others():
 
     later = h.store.records["sess-r"].close_pending_at
     assert later is not None and later > NOW
+
+
+@pytest.mark.asyncio
+async def test_a_close_cancels_a_pending_start_whose_step_write_failed():
+    h = make_harness(on_schedule=[STARTED])
+    await h.send(client=CI, client_label=None)
+    original = h.store.record_step
+
+    async def fail(step):
+        raise RuntimeError("write failed")
+
+    h.store.record_step = fail  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await h.send(
+            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
+        )
+    h.store.record_step = original  # type: ignore[method-assign]
+    # The send started msg-2; it has no step record and no Run yet.
+    h.engine.pending_messages.add("msg-2")
+    h.clock.now = 3600
+
+    await _close(h)
+
+    assert [call[1] for call in h.engine.canceled] == ["msg-2"]
+    assert h.engine.causes == ["room_closed"]
