@@ -129,6 +129,7 @@ from jobs.orchestrator_workers import (
     orchestrator_projection_job,
     orchestrator_recovery_job,
 )
+from jobs.session_close_sweep import SessionCloseSweep
 from jobs.stale_task_checker import stale_task_checker
 from models.room import UserAttachment
 from orchestrator_composition import (
@@ -637,6 +638,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     _diagnostics_sink = None
     _collect_canary = None
     _bg_started = False
+    _session_close_sweep: SessionCloseSweep | None = None
     agent_health_service = None
     redis_kv_ready = False
     redis_streams_ready = False
@@ -1556,6 +1558,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             clients=app.state.client_registry,
             grants=app.state.client_registry,
         )
+        # Finishes the closes a crash or a failed cancel left pending.
+        _session_close_sweep = SessionCloseSweep(session_facade.finish_closes)
+        _session_close_sweep.set_leader_election(_leader)
 
         bind_api_gateway_deps(
             app,
@@ -2170,6 +2175,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             await orchestrator_projection_job.start()
             await orchestrator_canary_job.start()
 
+        # Started once Execution's router and active-Run reader are bound,
+        # which the sweep's cancels use.
+        await _session_close_sweep.start()
+
         app.state.diagnostics_access = create_diagnostics_access(
             settings=runtime.settings,
             sources=build_snapshot_sources(
@@ -2194,6 +2203,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # stage is attempted even if an earlier close fails.
         startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
         # Roll back in dependency-reverse order.
+        if _session_close_sweep is not None:
+            startup_steps.append(("session-close-sweep", _session_close_sweep.stop))
         if _bg_started:
             startup_steps.extend(
                 [
@@ -2284,6 +2295,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
 
         shutdown_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
+        if _session_close_sweep is not None:
+            shutdown_steps.append(("session-close-sweep", _session_close_sweep.stop))
         shutdown_steps.extend(
             [
                 ("orchestrator-canary", orchestrator_canary_job.stop),

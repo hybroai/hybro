@@ -3,7 +3,7 @@
 It implements the subset the session store uses: equality, ``$ne``, ``$in``,
 ``$exists``, ``$gt``, ``$gte`` and ``$type: "string"`` filters, ``$or``,
 ``$and``, the
-update operators ``$set``, ``$setOnInsert``, ``$max`` and ``$unset``,
+update operators ``$set``, ``$setOnInsert``, ``$max``, ``$inc`` and ``$unset``,
 upserts, sorting, limits, and unique indexes (a duplicate raises
 ``DuplicateKeyError`` as the server does).
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import datetime
 from itertools import count
 from typing import Any
 
@@ -35,7 +36,11 @@ _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
     "$gte": lambda value, operand: _present(value) and value >= operand,
-    "$type": lambda value, operand: operand == "string" and isinstance(value, str),
+    "$lte": lambda value, operand: _present(value) and value <= operand,
+    "$type": lambda value, operand: (
+        (operand == "string" and isinstance(value, str))
+        or (operand == "date" and isinstance(value, datetime))
+    ),
 }
 
 
@@ -155,6 +160,9 @@ class FakeCollection:
             if current is None or value > current:
                 row[key] = deepcopy(value)
                 changed = True
+        for key, value in update.get("$inc", {}).items():
+            row[key] = row.get(key, 0) + value
+            changed = True
         for key in update.get("$unset", {}):
             if key in row:
                 del row[key]

@@ -11,6 +11,7 @@ AGENT_HEALTH_CHECKER = "agent_health_checker"
 ORCHESTRATOR_RECOVERY = "orchestrator_recovery"
 ORCHESTRATOR_PROJECTION = "orchestrator_projection"
 ORCHESTRATOR_CANARY = "orchestrator_canary"
+SESSION_CLOSE_SWEEP = "session_close_sweep"
 
 ALL_JOB_NAMES: list[str] = [
     STALE_TASK_CHECKER,
@@ -20,4 +21,5 @@ ALL_JOB_NAMES: list[str] = [
     ORCHESTRATOR_RECOVERY,
     ORCHESTRATOR_PROJECTION,
     ORCHESTRATOR_CANARY,
+    SESSION_CLOSE_SWEEP,
 ]

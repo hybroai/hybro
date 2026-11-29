@@ -1,8 +1,8 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The four Client API routes (send, check, close, and the answer to a
-permission question) take a client token; the owner's views (the list, the
-record, and the owner's close) take the owner.
+The Client API routes (send, check, close, read and cancel one step, and the
+answer to a permission question) take a client token; the owner's views (the
+list, the record, the steps, and the owner's close) take the owner.
 """
 
 from collections.abc import Callable, Coroutine
@@ -33,6 +33,7 @@ from models.session import (
     SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
+    SessionStepStatus,
 )
 
 router = APIRouter()
@@ -43,6 +44,7 @@ _ERROR_STATUS = {
     "answer_not_granted": 403,
     "question_owner_only": 403,
     "session_not_found": 404,
+    "step_not_found": 404,
     "agent_not_found": 404,
     "subnet_not_found": 404,
     "not_found": 404,
@@ -78,6 +80,7 @@ def _http_error(
     *,
     session_id: str | None = None,
     client_request_id: str | None = None,
+    step_id: str | None = None,
     question_id: str | None = None,
 ) -> HTTPException:
     detail = SessionErrorDetail(
@@ -85,6 +88,7 @@ def _http_error(
         message=error.message,
         session_id=session_id,
         client_request_id=client_request_id,
+        step_id=step_id,
         question_id=question_id,
     )
     return HTTPException(
@@ -109,11 +113,13 @@ async def send_session_message(
     """Send one text message to one agent, opening a session without `session_id`.
 
     Returns a receipt as soon as Hybro has the message: `status` is `created`
-    when this message opened the session, `accepted` for a later message, or
-    `busy` when it was not recorded because an earlier message is still
-    active. The receipt carries the session's `created_at` and `updated_at`.
-    The agents' responses come from `GET /sessions/{session_id}`. Retrying
-    with the same `client_request_id` returns the same receipt.
+    when this message opened the session and `accepted` for a later message.
+    Each message is a Step, named by `step_id` (its `client_request_id`); the
+    steps of one session run at once, so a client that needs them in order
+    waits for each step's state. The receipt carries the session's
+    `created_at` and `updated_at`. The agents' responses come from
+    `GET /sessions/{session_id}`. Retrying with the same `client_request_id`
+    returns the same receipt.
 
     Send the client token as `Authorization: Bearer <token>`. The session
     belongs to the client that opened it. `client_label` is required to open
@@ -160,11 +166,60 @@ async def check_session(
 async def close_session(
     session_id: SessionIdentifier, sessions: SessionAccessDependency
 ) -> SessionClosed:
-    """Close the session, canceling a pending approval or an active run first."""
+    """Close the session, then cancel every step that has not ended."""
     try:
         return await sessions.close(session_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.get(
+    # A path parameter: a client_request_id may hold "/".
+    "/sessions/{session_id}/steps/{step_id:path}",
+    responses={**_ERRORS, **_CLIENT_AUTH},
+)
+async def check_session_step(
+    session_id: SessionIdentifier,
+    step_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+) -> SessionStepStatus:
+    """Return one Step of the session: its message, agent, state and reply.
+
+    `step_id` is the message's `client_request_id`. A Step its client
+    canceled reads `failed` with reason `canceled:client_canceled`. For a
+    client the owner allowed to answer permission questions, a waiting Step
+    also carries its `question`."""
+    try:
+        return await sessions.step(session_id, step_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/steps/{step_id:path}/cancel",
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        500: {"model": SessionErrorResponse, "description": "Not canceled"},
+    },
+)
+async def cancel_session_step(
+    session_id: SessionIdentifier,
+    step_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+) -> SessionStepStatus:
+    """Cancel one Step of the session and return it.
+
+    A working or waiting Step is canceled and reads `failed` with reason
+    `canceled:client_canceled`. A Step that has ended, or whose question the
+    owner already answered with a rejection, is returned as it reads; cancel
+    is idempotent. While the agent call's cancel is still going, the Step may
+    read `working` for a moment. The other Steps of the session keep running.
+    """
+    try:
+        return await sessions.cancel_step(session_id, step_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
 
 
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
@@ -307,8 +362,8 @@ async def get_session_steps(
 async def close_session_record(
     session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
 ) -> SessionClosed:
-    """Close any client's session as the owner, canceling a pending approval
-    or an active run first."""
+    """Close any client's session as the owner, then cancel every step that
+    has not ended."""
     try:
         return await sessions.close(session_id)
     except AppError as exc:

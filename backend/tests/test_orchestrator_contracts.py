@@ -864,7 +864,7 @@ def test_unbound_collection_metadata_contains_required_indexes():
     run_names = {item.name for item in collections["orchestrator_runs"].indexes}
     assert {
         "orchestrator_run_id_unique",
-        "orchestrator_active_room_unique_canceling",
+        "orchestrator_active_room_model_loop_unique",
         "orchestrator_canceling_recovery",
         "orchestrator_client_request",
         "orchestrator_tool_call_id",

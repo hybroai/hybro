@@ -614,7 +614,11 @@ timeline and its public projection, attachments, user-message commit and
 preflight, quotes, deletion, and candidate scope.
 
 - `ConversationFacade`: canonical room and message reads and writes, history,
-  threads, ownership and lineage checks.
+  threads, ownership and lineage checks. `update_membership` writes the whole
+  agent set it read; `add_agent` adds one agent in one write
+  (`RoomRepository.add_agent_member`, a `$set` of `room_agent_set.<agent_id>`,
+  refusing an id that is not one plain field), so concurrent adds of different
+  agents all stay. Sessions use `add_agent`.
 - `ConversationRuntime` (one instance per application lifespan, kept on
   `app.state.conversation_runtime`): implements Execution's `RoomCenterPort`
   (persist, preflight, discard, idempotent replay) and the chat message read. It
@@ -906,7 +910,8 @@ The owner of the Settings API behind `api_gateway/routes/settings_routes.py`
 Leader-gated background workers, started after infrastructure and multi-worker
 safety checks pass (see [Background jobs](#background-jobs)). Jobs write only
 through the ports they are given. Each declares its own `LeaderGate`
-(implemented by `dal.redis.lock.LeaderElectorImpl`); `compaction_sweep`
+(implemented by `dal.redis.lock.LeaderElectorImpl`), except
+`session_close_sweep`, which uses `compaction_sweep`'s; `compaction_sweep`
 declares `CompactionPort` (implemented by `ContextMemoryFacade`).
 
 ### `llm_gateway`
@@ -1061,10 +1066,12 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the eight Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the ten Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions/messages`,
-`GET /sessions/{session_id}`, `POST /sessions/{session_id}/close` and
+`GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
+`POST /sessions/{session_id}/steps/{step_id}/cancel`,
+`POST /sessions/{session_id}/close` and
 `POST /sessions/{session_id}/questions/{question_id}/answer`.
 
 - An `Authorization` header that is not `Bearer` and a current client token is
@@ -2776,7 +2783,12 @@ from the root.
      joins the claim and is deduplicated by persistence. The claim is dropped
      when the send does not start orchestration, and otherwise when its
      orchestration task ends; a claim whose orchestration was never scheduled
-     is dropped by the next send after 30 seconds;
+     is dropped by the next send after 30 seconds. A `passthrough` send (a
+     Session step; only `/sessions` sends that mode) skips the pending-HITL
+     and active-Run refusals and claims only its `(conversation_id,
+     client_request_id)`, so several steps of one Session run at once and a
+     same-request send still joins its claim; an abandoned step claim is
+     dropped by the next step sent to that room after 30 seconds;
    - persists through `RoomCenterPort.persist_message_to_room`, emits preflight
      `processing` only when this request won the insert, runs
      `run_message_preflight_to_room`, and emits a terminal preflight status when
@@ -3018,8 +3030,13 @@ is persisted as a schema-6 Run with `lifecycle_family="canonical"`.
 `OrchestratorRunState` accepts only such Runs. A Run persists an explicit
 `runtime_generation` (`"orchestrator"`) fixed at creation. Every lifecycle event
 awaits its listeners before the Kernel continues. A room has at most one
-non-terminal Run (`orchestrator_active_room_unique_canceling`, which includes
-`canceling`), which serializes processing per room.
+non-terminal `fast` or `ultimate` Run (`orchestrator_active_room_model_loop_unique`,
+whose filter includes `canceling` and takes its profile list from
+`MODEL_LOOP_PROFILE_IDS`), which serializes chat processing per room.
+`passthrough` Runs, one per Session step, are not in that index, so a Session
+container may hold several. Startup drops the earlier
+`orchestrator_active_room_unique` and `orchestrator_active_room_unique_canceling`
+indexes before it creates this one.
 
 `OrchestratorProfileResolver` resolves three profiles:
 
@@ -4082,7 +4099,7 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first four
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first six
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
 owner and an owner-bound `AgentNetworkService` resolver. The last four are the
@@ -4092,8 +4109,10 @@ sees the sessions that clients opened; another signed-in user is 403.
 
 | Method | Path | Returns |
 |---|---|---|
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `agent_id`, `status` (`created`, `accepted`, `busy`), `state`, `message`, `created_at`, `updated_at` |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
+| POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
@@ -4104,9 +4123,52 @@ sees the sessions that clients opened; another signed-in user is 403.
 `POST /sessions/messages` is limited to 64 KiB bodies and four concurrent
 requests; it returns the receipt without waiting for the run. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
-`session_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
+`session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable` 409,
-`request_rejected` 400.
+`request_rejected` 400 (also for an engine 409 that is not the fingerprint
+conflict), `execution_error` 500. The step routes' errors carry `session_id`
+and `step_id`.
+
+One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
+for the calling client (`session_not_found` otherwise), then the Step by
+`(session_id, step_id)` from `session_steps` (`step_not_found` for a Step of
+any other session, also one whose id matches a chat room's request). The read
+resolves the Step from its own `event_seq`, as `history` does, and adds the
+Step's permission question by the rules of the session's `question`, over
+that Step's message only. The cancel passes `ExecutionEngine.cancel` the
+stored Step's `user_message_id` only, never anything from the request, with
+the cause `user_requested`. It calls the engine only while the Step reads
+`working` or `waiting_on_owner`, its Run has not settled, no question of its
+Run was canceled (the owner's rejection, which must keep reading `rejected`),
+and the session is open; otherwise it returns the Step as it reads. A Step
+already marked is asked for again while its Run has not settled (the engine's
+cancel is idempotent and the mark is written once), so a retry recovers a
+cancel that failed after the mark. When the engine's
+`CancellationAck` says `cancellation_applied`, including a cancel before the
+Run exists and one whose agent-call cancel is still pending, the Step's
+`client_canceled_at` is set once (`SessionStore.mark_step_canceled`, a write
+conditional on the field being unset). An ack not applied leaves the Step
+unmarked. A `NotFoundError` for a Step the log has seen (nothing left to
+cancel) returns the Step as it reads. For a Step the log has not seen (no Run
+and no start yet: its send may not have scheduled it) the Step is marked
+first and the engine asked once more; a send reads its Step after scheduling
+it and, when it is marked, cancels its message with `user_requested` and
+returns the Step's state. The cancel marks then asks, the send schedules
+then reads, so one of them sees the other. A failed mark before any engine cancel is 500 `execution_error` "The step
+could not be canceled". A failed read of the session after a send scheduled
+its Step leaves the sweep a marker (a no-op while the session is open) and
+fails the send; a failed read of its Step there cancels the Step's message
+with `user_requested` and fails the send, so a Step whose send failed does
+not run on. Any other failure, and a failed mark after an applied cancel, is 500
+`execution_error` with fixed text and logs `session_step_cancel_failed`
+(`session_id`, `step_id` through `log_id`). A `step_id` may hold `/`: both
+routes take it as a path parameter. A failed mark, or a crash between the
+engine call and the mark, leaves the Step labeled by the log: a working Step
+reads the Run's `canceled:user_requested` (a retry before the Run settles
+marks it, since the engine applies the same cancel again), a waiting Step reads `rejected` (its question
+was canceled, so a retry does not reach the engine), and a Step canceled
+before its Run reads `failed`, `run_not_started` after its grace. The owner rejecting and the client canceling
+the same Step at once can read `canceled:client_canceled`.
 
 Permission questions (`session/questions.py`). A permission question is a
 check rule's ask (stored source `system`, prompt type `approval`) or an Agent's
@@ -4186,16 +4248,16 @@ supervisor's question stay with the owner.
   (`owner_product="session"`, empty manual membership) and sets `conversation_id`
   only if it is still null; a concurrent loser deletes its container. A retry
   completes a crashed creation.
-- Busy check before execute: a non-terminal run refuses the send with a
-  `status: busy` receipt carrying the earlier run's state (`waiting_on_owner` for
-  `awaiting_input`, else `working`). A retry of a request id the session already
-  recorded skips the busy check and replays through the engine (which still
-  rejects a changed request with the fingerprint conflict); a retry of an earlier
+- Several Steps of one session run at once: a send is never refused because
+  another Step is active, and there is no limit on active Steps. A client that
+  needs its Steps in order waits for each Step's state. A retry of a request id
+  the session already recorded replays through the engine (which still rejects
+  a changed request with the fingerprint conflict); a retry of an earlier
   request records nothing new and returns that request's receipt.
 - The `ExecutionRequest` uses `mode="passthrough"` and
   `agent_scope={"source": "mention", "agent_ids": [agent_id]}`; the facade never
   accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
-  `request_conflict`; any other 409 re-reads the active runs and reports busy. An
+  `request_conflict`; any other 409 is `request_rejected`. An
   accepted new send records one Step in `session_steps` (below) with an upsert
   that writes only when the Step is new, and moves the session's
   `last_activity_at` forward with `$max`; if a concurrent send of the same id
@@ -4206,10 +4268,11 @@ supervisor's question stay with the owner.
   that already started from the start of the log. The send whose engine call
   created the message always schedules its run, after this session write, or
   before raising if the write fails, so a failed write cannot leave the stored
-  message without a run. A duplicate that meets the other send's active run at
-  the busy check re-reads the Step and replays instead of reporting busy. The
+  message without a run. A duplicate that misses the Step on its first read
+  finds it at its own Step write and returns the recorded Step's receipt. The
   facade calls `schedule_orchestration` (never `start_orchestration`), then adds
-  the agent to the container membership.
+  the agent to the container membership with the atomic `add_agent`, so two
+  Steps to two new agents at once add both.
 - Each session stores the `client_id` that opened it, and each Step the
   `client_id` that sent it. A client reaches only its own
   sessions: a send, check or close of another client's session, or of one
@@ -4218,18 +4281,66 @@ supervisor's question stay with the owner.
   is 404 `session_not_found`. The owner's routes reach every session.
 - Each invocation is a fresh A2A context on the agent's side; the agent does not
   receive the session history.
-- `close` cancels a pending approval through `cancel_hitl_interaction`, or else
-  the active run through `ExecutionEngine.cancel`; when no pending approval could
-  be canceled it cancels the run instead. Both cancels carry the cause
-  `room_closed`, also on the approval-service path a check rule's question
-  takes (`HITLService.cancel_interaction_by_user` and the container's
-  `request_canonical_hitl_cancellation`, which claims
-  `cancel:{run_id}:{cause}`), so the Run settles canceled with that code and
-  the Steps view
-  can tell the close's cancel from an earlier Stop or rejection by the owner
-  (`user_requested`). Failures are logged and tolerated, and
-  the session is marked closed. Closed sessions refuse sends with
-  `session_closed` and keep their record.
+- `close` stops every Step. It first marks the session closed and sets
+  `close_pending_at` in one update, conditional on `status: open`, so later
+  sends are refused with `session_closed`. It then cancels, one after
+  another, each Step without a terminal outcome through
+  `ExecutionEngine.cancel(..., cause="room_closed")`: the Steps whose message
+  triggers an active Run, the Steps whose orchestration task is still
+  pending or that are within their start grace, without `client_canceled_at`
+  unless the Step's Run or start is still there, and the Room's Runs and pending starts that have no Step record (a send
+  whose Step write failed; Execution's
+  `pending_orchestration_message_ids(conversation_id)` gives one Room's
+  starts).
+  The cancel by message claims `cancel:{run_id}:room_closed` and cancels the
+  Run's questions with the same cause, also a check rule's question, so the
+  Run settles canceled with that code and the Steps view can tell the close's
+  cancel from an earlier Stop or rejection by the owner (`user_requested`). A
+  Step canceled before its Run exists reads `closed` at once. A Run that is
+  gone (`KeyError`, `NotFoundError`) is skipped; a Step with no Run that the
+  engine does not find (it may still be starting in another process) keeps
+  `close_pending_at` set, so the sweep reads it again after its grace. Another
+  failure logs `session_close_step_cancel_failed` (`session_id`,
+  `user_message_id`) and leaves `close_pending_at` set, as does a cancel
+  Execution reports as `cancellation_pending` (`reconciled: false`). When
+  every cancel succeeded the close clears `close_pending_at`, only while the
+  session's `close_epoch` (incremented by every write of the marker) holds
+  the value this close read, so a marker a send or another pass set
+  meanwhile stays, even at the same time. A close of a closed session
+  cancels the Steps again while `close_pending_at` is set and returns
+  `closed` either way. A send that started its Step reads the session again
+  after scheduling it; if the session is closed it cancels that Step with
+  `room_closed` (a cancel that fails or is still pending sets
+  `close_pending_at` again) and raises `session_closed`. A send whose Step
+  write fails still schedules the Step and then reads the session the same
+  way: if it is closed, the send cancels the Step with `room_closed` (a
+  cancel that fails, or a read that fails, sets `close_pending_at` again so
+  the sweep finds the Run of a Step with no record, and a read that fails
+  logs `session_close_step_cancel_failed`) and raises the write's own error. The close marks then reads the pending starts, the send
+  schedules then reads the session, so one of them sees the other. Closed
+  sessions keep their record.
+- The close sweep (`jobs.session_close_sweep.SessionCloseSweep`, leader-held,
+  every 60 s) calls `SessionFacade.finish_closes`: it reads a page of 50
+  closed sessions whose `close_pending_at` is at least
+  `CLOSE_FINISH_AFTER_SECONDS` (60) old, oldest first, and cancels their
+  Steps again as above. A session whose close is still not finished, or
+  whose finish raises (logged as `session_close_finish_failed`), gets
+  `close_pending_at` moved to now, behind the others, and is retried in a
+  later cycle; the
+  close route logs the same event when its own finish raises and still
+  returns `closed`.
+- Limit: one backend process. Cancel and close of a Step still starting are
+  exact within one backend process (the image runs one uvicorn worker). With
+  several workers (gunicorn with Redis) they can miss a start pending in
+  another process: Execution holds a pending orchestration start only in the
+  process that scheduled it (`ExecutionFacade._orchestrating`, read by
+  `pending_orchestration_message_ids` and the cancel before the Run), so a
+  cancel or close handled by another process finds no Run and no start
+  (`NotFoundError`). A Step cancel can then read `canceled:client_canceled`
+  while that start goes on to create the Run, and a close, or the sweep
+  after the Step's grace, can clear its marker before the Run exists, leaving
+  the Run going in a closed session. Fixing this needs a durable cancel
+  record that every Run start in Execution checks.
 
 State resolution (`session/waiter.py`, `session/projection.py`) reads only the
 durable room event log (`app.state.room_event_store`), matching run events by
@@ -4241,7 +4352,14 @@ same run), `denied` (a canceled settlement with `cancellation_code: policy`; the
 reason is one fixed sentence naming the settlement's `rule_id`, never text the
 owner wrote), or `failed` (the public `error_summary`) once `run_settled` arrives;
 `waiting_on_owner` while `run_waiting_input` is not yet followed by `run_resumed`
-or settlement; otherwise `working`. A request with no correlated run event
+or settlement; otherwise `working`. A Step with `client_canceled_at` reads
+`failed`, `canceled:client_canceled` before anything else, also in a closed
+session and before its Run exists (a cancel before the Run leaves nothing in
+the log), unless its Run settled another way first: a Run that completed,
+failed, or was refused by a check rule or the owner keeps its own outcome; one
+canceled with `user_requested` or `room_closed` reads the client's cancel. Then
+the close; then the log. A send that finds its Step marked after scheduling it
+and cannot cancel its Run fails with `execution_error`. A request with no correlated run event
 `session_run_start_grace_seconds` after its send reports `failed` with
 `run_not_started`, unless `ExecutionEngine.is_orchestration_pending` says this
 process still runs the message's orchestration task, which creates the run; a
@@ -4265,13 +4383,15 @@ one read of the Steps its `history` lists, so its state and its history agree. T
 smallest `event_seq` among them (`SessionWaiter.outcomes`), each the same as
 from its own scan, so a Step and a session of one Step read the same. The
 Run's own state never sets the session's.
-The client `history` lists the session's Steps in send order, each resolved
-from one pass over the log from 0
+The client `history` lists the session's Steps in send order, each with its
+`step_id` and resolved from one pass over the log from 0
 grouped by `correlation_id`: the client message text from its
 `user_message_id`, the target agent from the message's
 `extend_info.candidate_agent_ids` (named from the container), and the text of the
-settled run's `final_message_id`. Agent-call rows and HITL frames are never read
-into it. `updated_at` and the owner's `last_activity_at` are the latest of the
+settled run's `final_message_id`. In a closed session each Step the close
+ended reads `closed`, by the same rule as the Steps view (below); a Step that
+ended before the close keeps its state, latest or not. Agent-call rows and
+HITL frames are never read into it. `updated_at` and the owner's `last_activity_at` are the latest of the
 last send and the resolved Steps' newest event or reply. The owner record's
 `paused_agent_id` is the agent of the oldest Step waiting on the owner: its
 message's `extend_info.candidate_agent_ids` while its Run awaits the owner,
@@ -4283,8 +4403,13 @@ same rule; it is answered for any Step.
 Step records (`session_steps`, written only by `session`). One document per
 Step: `session_id`, `step_id` (the client's `client_request_id`),
 `user_message_id`, `agent_id` (null on a Step copied from before Steps had
-one), `client_id`, `sent_at` and `event_seq` (where reading the Step's events
-starts). A Step's state is never stored; it is read from the room event log.
+one), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
+starts) and `client_canceled_at` (null, or when the client's cancel was
+applied). A Step's state is never stored; it is read from the room event log.
+The session record carries `close_pending_at` (null, or when a close began
+that has not yet canceled every Step) and `close_epoch` (the count of its
+writes; 0 on a record never closed), indexed by `session_close_pending`
+(partial, on records where it is a date).
 Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
 `session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and
 Steps with the same `sent_at` in insert order, in pages of 200 to the end.
@@ -4315,7 +4440,7 @@ recorded request: `step_id` (its `client_request_id`), `client_id`, `prompt`
 `skill` (the called agent's tool label, `Agent - skill`, after the agent's
 room name and ` - `; none when the label does not start with that name),
 `chosen_by` (`named`), `state` and `reason` (the same resolution as
-`history`, except that in a closed session a Step the close ended is
+`history`; in a closed session a Step the close ended is
 `closed`: every Step that has not settled, and a Step that settled canceled
 with the code `room_closed`. A Step the owner stopped or rejected before the
 close, and every other settled Step, keeps its state), `result` (the final
@@ -4536,6 +4661,8 @@ leader election prevents duplicate execution across workers.
 - `stale_task_checker`: the HITL lifecycle reconciliation passes, then the
   unstarted-send sweep; each pass runs even when the other fails.
 - `compaction_sweep`: context memory compaction for eligible rooms.
+- `session_close_sweep`: finishes Session closes left pending
+  (`SessionFacade.finish_closes`, see [Sessions](#sessions)).
 - `orphaned_upload_cleaner`: `RoomFiles.recover`.
 - `AgentHealthService`: periodic agent health and liveness.
 
@@ -4725,7 +4852,8 @@ stopped and a verified `room_memories` backup), and timeline keys with
 
 - Request idempotency (`(conversation_id, client_request_id)` plus fingerprint) prevents
   duplicate orchestration of a send.
-- The active-room unique index allows one non-terminal Run per room.
+- The active-room unique index allows one non-terminal `fast` or `ultimate` Run
+  per room; `passthrough` Runs (Session steps) are not limited by it.
 - The canonical `orchestrator_runs` aggregate, its recovery leases, and the
   mandatory recovery and projection workers provide lifecycle tracking and
   recovery.

@@ -90,7 +90,11 @@ async def test_ensure_indexes_creates_partial_unique_creation_index():
         ("status", 1),
         ("last_activity_at", -1),
     ]
-    assert len(SESSION_INDEXES) == 3
+    # The sweep reads the closes still pending, oldest first.
+    keys, options = calls["session_close_pending"]
+    assert keys == [("close_pending_at", 1)]
+    assert options["partialFilterExpression"] == {"close_pending_at": {"$type": "date"}}
+    assert len(SESSION_INDEXES) == 4
     collection.drop_index.assert_not_awaited()
 
 
@@ -226,10 +230,109 @@ async def test_mark_closed_updates_fields():
 
     await repository.mark_closed("sess-1", NOW)
 
-    _query, update = collection.find_one_and_update.await_args.args
+    query, update = collection.find_one_and_update.await_args.args
+    # Only an open session is closed, so a second close reads None.
+    assert query == {"session_id": "sess-1", "status": "open"}
     assert update == {
-        "$set": {"status": "closed", "closed_at": NOW, "last_activity_at": NOW}
+        "$set": {
+            "status": "closed",
+            "closed_at": NOW,
+            "last_activity_at": NOW,
+            "close_pending_at": NOW,
+        },
+        "$inc": {"close_epoch": 1},
     }
+
+
+@pytest.mark.asyncio
+async def test_mark_closed_of_a_closed_session_is_none_and_keeps_its_time():
+    repository, _mongo = await _fake_repository()
+    first = await repository.mark_closed("sess-1", NOW)
+
+    second = await repository.mark_closed("sess-1", NOW + timedelta(minutes=1))
+
+    assert first is not None and first.close_pending_at == NOW
+    assert second is None
+    stored = await repository.get("sess-1")
+    assert stored is not None and stored.closed_at == NOW
+
+
+@pytest.mark.asyncio
+async def test_clear_close_pending_clears_the_marker_only():
+    repository, _mongo = await _fake_repository()
+    closed = await repository.mark_closed("sess-1", NOW)
+    assert closed is not None and closed.close_epoch == 1
+    # A mark written since, even at the same time, has a new epoch and stays.
+    await repository.mark_close_pending("sess-1", NOW)
+    await repository.clear_close_pending("sess-1", expected=1)
+    kept = await repository.get("sess-1")
+    assert kept is not None
+    assert kept.close_pending_at == NOW
+    assert kept.close_epoch == 2
+
+    await repository.clear_close_pending("sess-1", expected=2)
+
+    stored = await repository.get("sess-1")
+    assert stored is not None
+    assert stored.close_pending_at is None
+    assert stored.status == "closed"
+    assert stored.closed_at == NOW
+
+
+@pytest.mark.asyncio
+async def test_closes_pending_query_implies_the_partial_index_filter():
+    repository, collection = _repository()
+
+    await repository.closes_pending(before=NOW, limit=5)
+
+    query = collection.find.await_args.args[0]
+    assert query == {
+        "status": "closed",
+        "close_pending_at": {"$type": "date", "$lte": NOW},
+    }
+    assert collection.find.await_args.kwargs["limit"] == 5
+
+
+@pytest.mark.asyncio
+async def test_mark_close_pending_sets_the_marker_of_a_closed_session_only():
+    repository, _mongo = await _fake_repository()
+    later = NOW + timedelta(minutes=2)
+
+    await repository.mark_close_pending("sess-1", later)
+    stored = await repository.get("sess-1")
+    assert stored is not None and stored.close_pending_at is None
+
+    await repository.mark_closed("sess-1", NOW)
+    await repository.clear_close_pending("sess-1", expected=1)
+    await repository.mark_close_pending("sess-1", later)
+    stored = await repository.get("sess-1")
+    assert stored is not None and stored.close_pending_at == later
+
+
+@pytest.mark.asyncio
+async def test_closes_pending_reads_old_pending_closes_oldest_first_and_bounded():
+    mongo = FakeMongo()
+    repository = MongoSessionRepository(mongo)
+    await repository.ensure_indexes()
+    for index, minutes in enumerate([3, 1, 2, 10]):
+        await repository.reserve(
+            _record(session_id=f"sess-{index}", creation_request_id=f"cr-{index}")
+        )
+        await repository.mark_closed(f"sess-{index}", NOW + timedelta(minutes=minutes))
+    await repository.reserve(_record(session_id="sess-open", creation_request_id="o"))
+    await repository.reserve(_record(session_id="sess-done", creation_request_id="d"))
+    await repository.mark_closed("sess-done", NOW)
+    await repository.clear_close_pending("sess-done", expected=1)
+
+    pending = await repository.closes_pending(
+        before=NOW + timedelta(minutes=5), limit=2
+    )
+
+    assert [r.session_id for r in pending] == ["sess-1", "sess-2"]
+    everything = await repository.closes_pending(
+        before=NOW + timedelta(minutes=5), limit=50
+    )
+    assert [r.session_id for r in everything] == ["sess-1", "sess-2", "sess-0"]
 
 
 # -- Steps --------------------------------------------------------------------
@@ -537,3 +640,43 @@ async def test_active_steps_read_run_triggers_and_steps_within_the_grace(monkeyp
 
     assert [step.step_id for step in active] == ["cr-0", "cr-2", "cr-3", "cr-4"]
     assert limits == [2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_mark_step_canceled_sets_the_time_once():
+    repository, _mongo = await _fake_repository()
+    await repository.record_step(_step())
+    later = NOW + timedelta(seconds=9)
+
+    first = await repository.mark_step_canceled("sess-1", "cr-1", NOW)
+    second = await repository.mark_step_canceled("sess-1", "cr-1", later)
+
+    assert first is not None and first.client_canceled_at == NOW
+    assert second is not None and second.client_canceled_at == NOW
+    stored = await repository.step("sess-1", "cr-1")
+    assert stored is not None and stored.client_canceled_at == NOW
+
+
+@pytest.mark.asyncio
+async def test_mark_step_canceled_of_an_unknown_step_is_none():
+    repository, mongo = await _fake_repository()
+    await repository.record_step(_step())
+
+    assert await repository.mark_step_canceled("sess-1", "cr-9", NOW) is None
+    assert await repository.mark_step_canceled("sess-2", "cr-1", NOW) is None
+    assert len(mongo.collection("session_steps").rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_step_reads_back_utc_aware():
+    repository, mongo = await _fake_repository()
+    await repository.record_step(_step())
+    await repository.mark_step_canceled("sess-1", "cr-1", NOW)
+    mongo.collection("session_steps").rows[0]["client_canceled_at"] = datetime(
+        2026, 10, 14
+    )
+
+    stored = await repository.step("sess-1", "cr-1")
+
+    assert stored is not None and stored.client_canceled_at is not None
+    assert stored.client_canceled_at.tzinfo is UTC

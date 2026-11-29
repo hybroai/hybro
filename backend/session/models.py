@@ -25,7 +25,9 @@ class SessionStepRecord(BaseModel):
     replay, whose own first send read a position no record kept. A step's
     state is read from the log, never stored. ``agent_id`` is null on a step
     copied from before steps had one; ``client_id`` is null on a step from
-    before clients.
+    before clients. ``client_canceled_at`` is when the client's cancel of this
+    step was applied, null otherwise; it records that the client asked, which
+    the log cannot say when no Run exists.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -37,11 +39,12 @@ class SessionStepRecord(BaseModel):
     client_id: str | None = None
     sent_at: datetime
     event_seq: int = 0
+    client_canceled_at: datetime | None = None
 
-    @field_validator("sent_at")
+    @field_validator("sent_at", "client_canceled_at")
     @classmethod
-    def _utc(cls, value: datetime) -> datetime:
-        return ensure_utc(value)
+    def _utc(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
 
 
 class SessionRecord(BaseModel):
@@ -71,8 +74,15 @@ class SessionRecord(BaseModel):
     opened_at: datetime
     last_activity_at: datetime
     closed_at: datetime | None = None
+    # Set by the close and cleared once every step it cancels is canceled; a
+    # crash or a failed cancel leaves it set for the close sweep to finish.
+    close_pending_at: datetime | None = None
+    # Counts the writes of ``close_pending_at``; a close clears the marker
+    # only while it holds the count the close read, so a later mark, even at
+    # the same time, stays.
+    close_epoch: int = 0
 
-    @field_validator("opened_at", "last_activity_at", "closed_at")
+    @field_validator("opened_at", "last_activity_at", "closed_at", "close_pending_at")
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         # Mongo returns naive datetimes; they are stored as UTC.

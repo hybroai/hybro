@@ -286,10 +286,11 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   return <>{entries}</>
 }
 
-function StepEntries({ step, client, waitingBelow }: {
+function StepEntries({ step, client, answeredBelow }: {
   step: SessionStep
   client: string
-  waitingBelow: boolean
+  // The question the bar below answers, if any; several steps can wait at once.
+  answeredBelow: string | null
 }) {
   const agent = step.agent_name ?? 'The agent'
   const agentId = step.agent_id ?? undefined
@@ -298,6 +299,7 @@ function StepEntries({ step, client, waitingBelow }: {
   const lastAnswer = step.questions.filter(question => question.outcome === 'answered').at(-1)
   const rejecter = lastAnswer ? answerer(lastAnswer, step, client) : { actor: 'owner' as const, name: 'You', recorded: true }
   const after = step.duration_ms != null ? ` after ${formatSessionDuration(step.duration_ms)}` : ''
+  const clientCanceled = step.state === 'failed' && step.reason === 'canceled:client_canceled'
   const canceled = step.state === 'failed' && (step.reason === 'canceled' || step.reason?.startsWith('canceled:'))
   return (
     <>
@@ -313,7 +315,7 @@ function StepEntries({ step, client, waitingBelow }: {
           agent={agent}
           agentId={agentId}
           client={client}
-          open={waitingBelow && question.outcome === 'pending'}
+          open={question.outcome === 'pending' && question.question_id === answeredBelow}
         />
       ))}
       {step.state === 'completed' ? (
@@ -326,6 +328,8 @@ function StepEntries({ step, client, waitingBelow }: {
         </Entry>
       ) : step.state === 'rejected' && !rejectedByQuestion ? (
         <Entry actor={rejecter.actor} name={rejecter.name} action="rejected the request" at={step.finished_at} />
+      ) : clientCanceled ? (
+        <Entry actor="client" name={client} action="canceled the request" at={step.finished_at} />
       ) : canceled ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`stopped${after}; the request was canceled`} at={step.finished_at} />
       ) : step.state === 'failed' && step.reason === 'run_not_started' ? (
@@ -562,7 +566,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
                     <StepEntries
                       step={step}
                       client={sessionClientName(data)}
-                      waitingBelow={deciding && step.state === 'waiting_on_owner'}
+                      answeredBelow={deciding ? prompts[0]?.interactionId ?? null : null}
                     />
                   </ol>
                 </li>

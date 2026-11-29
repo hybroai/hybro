@@ -37,6 +37,7 @@ from models.session import (
     SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
+    SessionStepStatus,
 )
 from session.models import RecordedStep, SessionRecord, SessionStepRecord
 
@@ -58,6 +59,7 @@ class RoomManagement(Protocol):
     async def update_membership(
         self, conversation_id: str, request: MembershipUpdateRequest
     ) -> RoomInfo: ...
+    async def add_agent(self, conversation_id: str, agent_id: str) -> RoomInfo: ...
 
 
 @runtime_checkable
@@ -86,6 +88,8 @@ class SessionOwner:
 class SessionAccess(Protocol):
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse: ...
     async def check(self, session_id: str) -> SessionStatus: ...
+    async def step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
+    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
     async def close(self, session_id: str) -> SessionClosed: ...
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
@@ -123,6 +127,22 @@ class SessionService(Protocol):
     async def check(
         self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
     ) -> SessionStatus: ...
+    async def step_status(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionStepStatus: ...
+    async def cancel_step(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionStepStatus: ...
     async def close(
         self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
     ) -> SessionClosed: ...
@@ -165,9 +185,17 @@ class SessionStore(Protocol):
         user_message_ids: list[str],
         sent_since: datetime,
     ) -> list[SessionStepRecord]: ...
+    async def mark_step_canceled(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None: ...
     async def mark_closed(
         self, session_id: str, at: datetime
     ) -> SessionRecord | None: ...
+    async def clear_close_pending(self, session_id: str, *, expected: int) -> None: ...
+    async def mark_close_pending(self, session_id: str, at: datetime) -> None: ...
+    async def closes_pending(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionRecord]: ...
     async def list_for_owner(
         self, owner_user_id: str, limit: int = 100
     ) -> list[SessionRecord]: ...

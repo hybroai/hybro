@@ -76,6 +76,11 @@ class _RoomClaim:
     admitted_at: float | None = None
 
 
+# A chat send claims its Room; a ``passthrough`` send (a Session step) claims
+# only its request, since several steps of one Session run at once.
+_ClaimKey = str | tuple[str, str | None]
+
+
 @dataclass
 class _PendingOrchestration:
     """An orchestration task that has not ended.
@@ -166,9 +171,9 @@ class ExecutionFacade:
         self._inflight: set[asyncio.Task] = set()
         # User message ids whose orchestration task has not ended.
         self._orchestrating: dict[str, _PendingOrchestration] = {}
-        # Rooms with an admitted send whose orchestration has not ended. The
+        # Admitted sends whose orchestration has not ended, by claim key. The
         # durable active-Run check cannot see a Run that is not created yet.
-        self._room_claims: dict[str, _RoomClaim] = {}
+        self._room_claims: dict[_ClaimKey, _RoomClaim] = {}
 
     def bind_orchestrator_router(self, router: Any) -> None:
         """Attach the orchestrator ingress adapter after composition."""
@@ -302,23 +307,53 @@ class ExecutionFacade:
             should_start_orchestration=False,
         )
 
-    def _claim_room(self, request: ExecutionRequest) -> _RoomClaim | None:
-        """Claim the Room for this send, or return None when it is busy.
+    @staticmethod
+    def _runs_one_at_a_time(request: ExecutionRequest) -> bool:
+        """Whether this send waits for the Room's other sends and Runs.
 
-        Runs without awaiting, so two sends cannot both find the Room free.
+        A chat send (``direct``, ``supervisor``) does. A ``passthrough`` send
+        is a Session step, and the steps of one Session run at once; only
+        Sessions send ``passthrough``.
         """
-        claim = self._room_claims.get(request.conversation_id)
+        return request.mode != "passthrough"
+
+    @classmethod
+    def _claim_key(cls, request: ExecutionRequest) -> _ClaimKey:
+        if cls._runs_one_at_a_time(request):
+            return request.conversation_id
+        # The same key from execute and from the scheduled task's release,
+        # whichever form of the request id each was handed.
+        request_id = request.client_request_id
+        if isinstance(request_id, str):
+            request_id = normalize_client_request_id(request_id) or None
+        return (request.conversation_id, request_id)
+
+    def _claim_room(self, request: ExecutionRequest) -> _RoomClaim | None:
+        """Claim the Room, or for ``passthrough`` the request, for this send.
+
+        Returns None when it is busy. Runs without awaiting, so two sends
+        cannot both find it free.
+        """
+        key = self._claim_key(request)
+        if isinstance(key, tuple):
+            # No later send reuses a step's request id, so a step's abandoned
+            # claim is dropped by the next step of its Room instead.
+            for other in [
+                k
+                for k, held in self._room_claims.items()
+                if isinstance(k, tuple)
+                and k != key
+                and k[0] == request.conversation_id
+                and self._claim_is_abandoned(held)
+            ]:
+                self._drop_abandoned_claim(other, request.conversation_id)
+        claim = self._room_claims.get(key)
         if claim is not None and self._claim_is_abandoned(claim):
-            # The send was admitted but its orchestration was never scheduled.
-            logger.emit(
-                E.ROOM_CLAIM_DROPPED,
-                conversation_id=request.conversation_id,
-                user_message_id=claim.message_id,
-            )
+            self._drop_abandoned_claim(key, request.conversation_id)
             claim = None
         if claim is None:
             claim = _RoomClaim(client_request_id=request.client_request_id)
-            self._room_claims[request.conversation_id] = claim
+            self._room_claims[key] = claim
             return claim
         if (
             request.client_request_id is not None
@@ -327,6 +362,15 @@ class ExecutionFacade:
             claim.holders += 1
             return claim
         return None
+
+    def _drop_abandoned_claim(self, key: _ClaimKey, conversation_id: str) -> None:
+        """Drop a send's claim whose orchestration was never scheduled."""
+        claim = self._room_claims.pop(key)
+        logger.emit(
+            E.ROOM_CLAIM_DROPPED,
+            conversation_id=conversation_id,
+            user_message_id=claim.message_id,
+        )
 
     def _claim_is_abandoned(self, claim: _RoomClaim) -> bool:
         """An admitted send whose caller never scheduled its orchestration."""
@@ -339,7 +383,7 @@ class ExecutionFacade:
 
     def _settle_room_claim(
         self,
-        conversation_id: str,
+        key: _ClaimKey,
         claim: _RoomClaim,
         ack: ExecutionAck | None,
     ) -> None:
@@ -348,19 +392,19 @@ class ExecutionFacade:
         if ack is not None and self._starts_orchestration(ack):
             claim.message_id = ack.message_id
             claim.admitted_at = asyncio.get_running_loop().time()
-            self._room_claims.setdefault(conversation_id, claim)
+            self._room_claims.setdefault(key, claim)
             return
         if (
             claim.holders == 0
             and claim.message_id is None
-            and self._room_claims.get(conversation_id) is claim
+            and self._room_claims.get(key) is claim
         ):
-            del self._room_claims[conversation_id]
+            del self._room_claims[key]
 
-    def _release_room_claim(self, conversation_id: str, message_id: str) -> None:
-        claim = self._room_claims.get(conversation_id)
+    def _release_room_claim(self, key: _ClaimKey, message_id: str) -> None:
+        claim = self._room_claims.get(key)
         if claim is not None and claim.message_id == message_id:
-            del self._room_claims[conversation_id]
+            del self._room_claims[key]
 
     @staticmethod
     def _starts_orchestration(ack: ExecutionAck) -> bool:
@@ -458,13 +502,14 @@ class ExecutionFacade:
         if replay_ack is not None:
             return replay_ack
 
-        hitl_rejection = await self._reject_if_hitl_pending(request)
-        if hitl_rejection is not None:
-            return await self._replay_or_rejection(
-                request=request,
-                idempotency=idempotency,
-                rejection=hitl_rejection,
-            )
+        if self._runs_one_at_a_time(request):
+            hitl_rejection = await self._reject_if_hitl_pending(request)
+            if hitl_rejection is not None:
+                return await self._replay_or_rejection(
+                    request=request,
+                    idempotency=idempotency,
+                    rejection=hitl_rejection,
+                )
 
         claim = self._claim_room(request)
         if claim is None:
@@ -482,7 +527,7 @@ class ExecutionFacade:
             )
             return ack
         finally:
-            self._settle_room_claim(request.conversation_id, claim, ack)
+            self._settle_room_claim(self._claim_key(request), claim, ack)
 
     async def _admit_claimed_send(
         self,
@@ -491,13 +536,14 @@ class ExecutionFacade:
         room_request: RoomCenterUserMessageRequest,
         idempotency: _RequestIdempotency,
     ) -> ExecutionAck:
-        active_run_rejection = await self._reject_if_room_has_active_run(request)
-        if active_run_rejection is not None:
-            return await self._replay_or_rejection(
-                request=request,
-                idempotency=idempotency,
-                rejection=active_run_rejection,
-            )
+        if self._runs_one_at_a_time(request):
+            active_run_rejection = await self._reject_if_room_has_active_run(request)
+            if active_run_rejection is not None:
+                return await self._replay_or_rejection(
+                    request=request,
+                    idempotency=idempotency,
+                    rejection=active_run_rejection,
+                )
 
         target_group, mentioned_agent_ids = self._scope_routing(request)
         (
@@ -675,9 +721,17 @@ class ExecutionFacade:
         """
         return message_id in self._orchestrating
 
-    def pending_orchestration_message_ids(self) -> frozenset[str]:
-        """The messages whose orchestration task this process still runs."""
-        return frozenset(self._orchestrating)
+    def pending_orchestration_message_ids(
+        self, conversation_id: str | None = None
+    ) -> frozenset[str]:
+        """The messages whose orchestration task this process still runs, of
+        one Room when ``conversation_id`` is given."""
+        return frozenset(
+            message_id
+            for message_id, pending in self._orchestrating.items()
+            if conversation_id is None
+            or pending.request.conversation_id == conversation_id
+        )
 
     def _spawn_orchestration(
         self,
@@ -702,7 +756,7 @@ class ExecutionFacade:
         def _on_done(done: asyncio.Task) -> None:
             self._inflight.discard(done)
             self._orchestrating.pop(message_id, None)
-            self._release_room_claim(request.conversation_id, message_id)
+            self._release_room_claim(self._claim_key(request), message_id)
             if done.cancelled():
                 return
             exc = done.exception()

@@ -1196,3 +1196,71 @@ def _unset_dotted(doc: dict[str, Any], key: str) -> None:
         if not isinstance(current, dict):
             return
     current.pop(parts[-1], None)
+
+
+@pytest.mark.asyncio
+async def test_add_agent_member_sets_one_field_of_the_agent_set():
+    from types import SimpleNamespace
+
+    from tests._in_memory_mongo import collection
+
+    rooms = collection("rooms")
+    await rooms.insert_one(
+        {
+            "room_id": "r1",
+            "room_agent_set": {"a1": "Agent One"},
+            "membership_origin": "manual",
+            "membership_origin_status": "manual",
+        }
+    )
+    repo = RoomMongoRepository(mongo=SimpleNamespace(collection=lambda _: rooms))
+
+    first = await repo.add_agent_member(
+        "r1",
+        agent_id="a2",
+        agent_name="Agent Two",
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
+    second = await repo.add_agent_member(
+        "r1",
+        agent_id="a3",
+        agent_name="Agent Three",
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
+    missing = await repo.add_agent_member(
+        "r2",
+        agent_id="a2",
+        agent_name="Agent Two",
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
+
+    assert first["room_agent_set"] == {"a1": "Agent One", "a2": "Agent Two"}
+    assert second["room_agent_set"] == {
+        "a1": "Agent One",
+        "a2": "Agent Two",
+        "a3": "Agent Three",
+    }
+    assert missing is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id", ["", "a.b", "$a", "a\x00b"])
+async def test_add_agent_member_refuses_an_id_that_is_not_one_field(agent_id):
+    from types import SimpleNamespace
+
+    from tests._in_memory_mongo import collection
+
+    rooms = collection("rooms")
+    repo = RoomMongoRepository(mongo=SimpleNamespace(collection=lambda _: rooms))
+
+    with pytest.raises(ValueError, match="Invalid agent ID"):
+        await repo.add_agent_member(
+            "r1",
+            agent_id=agent_id,
+            agent_name="Agent",
+            membership_origin="manual",
+            membership_origin_status="manual",
+        )

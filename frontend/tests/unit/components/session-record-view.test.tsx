@@ -365,6 +365,35 @@ describe('SessionRecordView', () => {
     expect(within(record).getByText('stopped after 2s; the request was canceled')).toBeInTheDocument()
   })
 
+  it('points only the step whose question the bar answers to the bar below', async () => {
+    api.steps = [
+      step(),
+      step({
+        step_id: 'cr-2',
+        prompt: 'Book a hotel',
+        questions: [question({ question_id: 'int-2', items: [{ label: 'Budget', text: 'What budget?' }] })],
+      }),
+    ]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    // The bar answers int-1; the second step's question shows its own text.
+    expect(within(record).getAllByText('needs your answer below')).toHaveLength(1)
+    expect(within(record).getByText('What budget?')).toBeInTheDocument()
+    expect(within(record).queryByText('Which destination?')).toBeNull()
+  })
+
+  it('credits a Step its client canceled to the client', async () => {
+    api.pending = []
+    api.steps = [settledAt({ state: 'failed', reason: 'canceled:client_canceled', duration_ms: 2000, questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    const canceled = within(record).getByText('canceled the request').closest('li') as HTMLElement
+    expect(within(canceled).getByText('No token')).toBeInTheDocument()
+    expect(within(record).queryByText('stopped after 2s; the request was canceled')).toBeNull()
+  })
+
   it('shows the spinner for a Step still working after an answered question', async () => {
     api.pending = []
     api.steps = [step({

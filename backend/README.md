@@ -187,9 +187,11 @@ working), `POST /clients/{client_id}/revoke` and
 answer permission questions in its own sessions). Hybro stores only a SHA-256
 hash of a token and its last four characters.
 
-The Client API is the eight routes a client calls: `GET /agents/discovery`,
+The Client API is the ten routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
 `POST /sessions/messages`, `GET /sessions/{session_id}`,
+`GET /sessions/{session_id}/steps/{step_id}`,
+`POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close` and
 `POST /sessions/{session_id}/questions/{question_id}/answer`. Each takes an optional
 `Authorization: Bearer <client token>` header:
@@ -230,8 +232,11 @@ curl --request POST http://localhost:8000/api/v1/sessions/messages \
   --data '{"session_id": "<session_id>", "agent_id": "<agent_id>",
            "text": "Now list the hotels.", "client_request_id": "turn-2"}'
 
-# Check and close, as the client that opened the session.
+# Check, read or cancel one step, and close, as the client that opened the
+# session.
 curl http://localhost:8000/api/v1/sessions/<session_id>
+curl http://localhost:8000/api/v1/sessions/<session_id>/steps/turn-2
+curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/steps/turn-2/cancel
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/close
 
 # The owner's list, record and close (signed in as the owner); they include
@@ -242,16 +247,21 @@ curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/cl
 ```
 
 A send returns a receipt as soon as Hybro has the message: `session_id`,
-`client_request_id`, `agent_id`, `status` (`created` when it opened the
-session, `accepted` for a later message, `busy` when it was not recorded
-because an earlier message is still active), `state`, `message` (a short
-confirmation with the tip to query the session), and the session's
-`created_at` and `updated_at` (UTC). The agents' responses come from
+`client_request_id`, `step_id` (the message's step, its `client_request_id`),
+`agent_id`, `status` (`created` when it opened the session, `accepted` for a
+later message), `state`, `message` (a short confirmation with the tip to
+query the session), and the session's `created_at` and `updated_at` (UTC).
+The steps of one session run at once. The agents' responses come from
 `GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with
-its `text`, `sent_at`, `agent_id`, `agent_name`, `state`, `reason`, and the
-agent's final `reply` and `replied_at`. The owner's decisions are never
-included. A waiting request shows `waiting_on_owner`; for a client with the
+its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
+`reason`, and the agent's final `reply` and `replied_at`. The owner's
+decisions are never included. `GET /sessions/{session_id}/steps/{step_id}`
+reads one step the same way, with its own `question`.
+`POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
+waiting step and returns it: it reads `failed` with reason
+`canceled:client_canceled`. A step that has ended is returned unchanged. An
+unknown step is `step_not_found` (404). A waiting request shows `waiting_on_owner`; for a client with the
 owner's grant, a pending permission question (a check rule's ask or an agent's
 own approval question of interaction kind `policy_decision`) is added as
 `question`, with its `question_id`, `kind`
@@ -329,7 +339,7 @@ PYTHONPATH=backend uv run --project backend --frozen --extra mcp --no-env-file p
 ```
 
 The adapter runs from the backend environment with its `mcp` extra (one lock,
-`backend/uv.lock`) and exposes eight tools. Backend
+`backend/uv.lock`) and exposes nine tools. Backend
 saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
 
 - `list_subnets()`: the caller's subnets with active member counts, from
@@ -346,8 +356,13 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   `POST /sessions/messages` and returns the receipt. Without `session_id` it
   opens a session; the receipt carries the `session_id` to pass back.
 - `check_session(session_id)`: the session state and its history of client
-  messages and agents' replies, from `GET /sessions/{session_id}`.
+  messages and agents' replies, from `GET /sessions/{session_id}`; each
+  history entry carries its `step_id`.
 - `close_session(session_id)`: `POST /sessions/{session_id}/close`.
+- `cancel_step(session_id, step_id)`: cancels one step and returns it, through
+  `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
+  steps keep running. A canceled step reads `failed` with reason
+  `canceled:client_canceled`.
 - `answer_question(session_id, question_id, answer)`: approves or refuses the
   permission question that `check_session` shows a client with the owner's
   grant, through `POST /sessions/{session_id}/questions/{question_id}/answer`;
@@ -369,6 +384,7 @@ The result is:
   "session_id": "b-S7K-y3wXKVefny4gvETXhcKJGj80Wo",
   "agent_id": "...",
   "client_request_id": "...",
+  "step_id": "...",
   "status": "created",
   "state": "working",
   "message": "Created. Use session_id to query this session (MCP check_session, or GET /sessions/{session_id}) for the agents' responses.",
@@ -378,9 +394,10 @@ The result is:
 }
 ```
 
-`status: busy` means the message was not recorded because an earlier message
-in the session is still active; send it again once `check_session` shows that
-request finished. `check_session` returns `state` (`completed`, `working`,
+Each message is a step, named by `step_id` (its `client_request_id`). The
+steps of one session run at once: a client that needs one step's result
+before the next waits until `check_session` shows the first step ended.
+`check_session` returns `state` (`completed`, `working`,
 `waiting_on_owner` while the owner decides (or, for a permission question, a
 client with the grant), `rejected`,
 `denied`, `failed`, or `closed`) and `history`; the latest reply is the last
@@ -410,6 +427,9 @@ when the adapter knows it, else the HTTP status:
 - `answer_question` reads its own hints first: its `session_not_found` points
   to `check_session` and its `session_closed` to the user, never to a new
   session.
+- `cancel_step` reads its own hints first: `session_not_found` and
+  `step_not_found` say there is nothing to cancel and where the ids come
+  from, and `execution_error` points to `check_session`.
 - By status: a `401` asks for a current client token, a `409` with no known
   code says the agent is inactive or outside the subnet, and `403`, `404`,
   `413`, `422`, `429`, `502` and `504` each have a hint. Any other status gets

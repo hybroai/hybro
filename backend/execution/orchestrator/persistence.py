@@ -16,7 +16,10 @@ ORCHESTRATOR_RUNS_COLLECTION = "orchestrator_runs"
 ORCHESTRATOR_RUN_EVENTS_COLLECTION = "orchestrator_run_events"
 ORCHESTRATOR_RECOVERY_LEASES_COLLECTION = "orchestrator_recovery_leases"
 
-OBSOLETE_ORCHESTRATOR_RUN_INDEXES = ("orchestrator_active_room_unique",)
+OBSOLETE_ORCHESTRATOR_RUN_INDEXES = (
+    "orchestrator_active_room_unique",
+    "orchestrator_active_room_unique_canceling",
+)
 
 NON_TERMINAL_RUN_STATUSES = (
     "queued",
@@ -26,6 +29,11 @@ NON_TERMINAL_RUN_STATUSES = (
     "canceling",
     "finalizing",
 )
+
+# The profiles a model loop drives (``ModelProfileId``); a test ties the two.
+# A Room has at most one active Run of these; ``passthrough`` Runs, one per
+# Session step, may run several at once.
+MODEL_LOOP_PROFILE_IDS = ("fast", "ultimate")
 
 
 # An ended Run takes writes only to its bookkeeping: projection settlement,
@@ -90,11 +98,14 @@ ORCHESTRATOR_RUN_INDEXES = (
         name="orchestrator_run_id_unique", keys=(("run_id", 1),), unique=True
     ),
     MongoIndexDefinition(
-        name="orchestrator_active_room_unique_canceling",
+        name="orchestrator_active_room_model_loop_unique",
         keys=(("room_id", 1),),
         unique=True,
         partial_filter=MappingProxyType(
-            {"status": {"$in": list(NON_TERMINAL_RUN_STATUSES)}}
+            {
+                "status": {"$in": list(NON_TERMINAL_RUN_STATUSES)},
+                "profile.profile_id": {"$in": list(MODEL_LOOP_PROFILE_IDS)},
+            }
         ),
     ),
     MongoIndexDefinition(

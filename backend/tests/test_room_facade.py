@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -280,6 +281,106 @@ async def test_delete_room_uses_normalized_owner_id_from_repository_doc():
     assert await facade.delete_room("r1", "owner") is True
     assert messages.deleted_rooms == ["r1"]
     assert rooms.deleted_ids == ["r1"]
+
+
+def _membership_rooms() -> list[dict]:
+    return [
+        {
+            "room_id": "manual",
+            "room_name": "Manual",
+            "room_owner_id": "owner",
+            "room_owner_name": "Owner",
+            "room_agent_set": {"a1": "Agent One"},
+            "membership_origin": "manual",
+            "membership_origin_status": "manual",
+        },
+        {
+            "room_id": "seeded",
+            "room_name": "Seeded",
+            "room_owner_id": "owner",
+            "room_owner_name": "Owner",
+            "room_agent_set": {"a1": "Agent One"},
+            "membership_origin": "saved_group",
+            "membership_origin_status": "seeded_never_edited",
+        },
+    ]
+
+
+_MEMBERSHIP_AGENTS = [
+    AgentInfo(agent_id="a1", name="Agent One", status="active"),
+    AgentInfo(agent_id="a2", name="Agent Two", status="active"),
+    AgentInfo(agent_id="a3", name="Agent Three", status="active"),
+    AgentInfo(agent_id="inactive", name="Inactive", status="inactive"),
+]
+
+
+@pytest.mark.asyncio
+async def test_two_concurrent_agent_adds_both_stay():
+    """Two Session steps to two new agents at once add both (no lost update)."""
+    facade, rooms, _, _, _ = _facade(
+        room_docs=_membership_rooms(), agents=_MEMBERSHIP_AGENTS
+    )
+    read = rooms.get_by_id
+
+    async def interleaving_read(conversation_id: str):
+        doc = await read(conversation_id)
+        await asyncio.sleep(0)
+        return doc
+
+    rooms.get_by_id = interleaving_read
+
+    await asyncio.gather(
+        facade.add_agent("manual", "a2"), facade.add_agent("manual", "a3")
+    )
+
+    assert rooms.docs["manual"]["room_agent_set"] == {
+        "a1": "Agent One",
+        "a2": "Agent Two",
+        "a3": "Agent Three",
+    }
+    assert rooms.membership_updates == []
+
+
+@pytest.mark.asyncio
+async def test_add_agent_keeps_the_membership_provenance_rules():
+    facade, rooms, _, _, _ = _facade(
+        room_docs=_membership_rooms(), agents=_MEMBERSHIP_AGENTS
+    )
+
+    seeded = await facade.add_agent("seeded", "a2")
+    manual = await facade.add_agent("manual", "a2")
+
+    assert dict(seeded.agent_set) == {"a1": "Agent One", "a2": "Agent Two"}
+    assert seeded.membership_origin == "saved_group"
+    assert seeded.membership_origin_status == "seeded_edited"
+    assert manual.membership_origin == "manual"
+    assert manual.membership_origin_status == "manual"
+
+
+@pytest.mark.asyncio
+async def test_add_agent_of_a_member_writes_nothing():
+    facade, rooms, _, _, _ = _facade(
+        room_docs=_membership_rooms(), agents=_MEMBERSHIP_AGENTS
+    )
+
+    room = await facade.add_agent("manual", "a1")
+
+    assert dict(room.agent_set) == {"a1": "Agent One"}
+    assert rooms.member_adds == []
+
+
+@pytest.mark.asyncio
+async def test_add_agent_validates_like_update_membership():
+    facade, _, _, _, _ = _facade(
+        room_docs=_membership_rooms(), agents=_MEMBERSHIP_AGENTS
+    )
+
+    with pytest.raises(ValueError, match="Unknown or deleted agent IDs"):
+        await facade.add_agent("manual", "missing")
+    with pytest.raises(ValueError, match="Inactive agent IDs"):
+        await facade.add_agent("manual", "inactive")
+    with pytest.raises(ValueError, match="Room not found"):
+        await facade.add_agent("gone", "a2")
 
 
 @pytest.mark.asyncio
@@ -1089,6 +1190,7 @@ class FakeRoomRepository:
         self.deleted_ids: list[str] = []
         self.membership_updates: list[dict] = []
         self.update_field_calls: list[tuple[str, dict]] = []
+        self.member_adds: list[tuple[str, str]] = []
 
     async def get_by_id(self, conversation_id: str) -> dict | None:
         self.get_by_id_calls.append(conversation_id)
@@ -1139,6 +1241,25 @@ class FakeRoomRepository:
         }
         self.membership_updates.append(deepcopy(updates))
         return await self.update_fields(conversation_id, updates)
+
+    async def add_agent_member(
+        self,
+        conversation_id: str,
+        *,
+        agent_id: str,
+        agent_name: str,
+        membership_origin: str,
+        membership_origin_status: str,
+    ) -> dict | None:
+        """Like the Mongo repository: one field of the set, no read first."""
+        doc = self.docs.get(conversation_id)
+        if doc is None:
+            return None
+        self.member_adds.append((conversation_id, agent_id))
+        doc.setdefault("room_agent_set", {})[agent_id] = agent_name
+        doc["membership_origin"] = membership_origin
+        doc["membership_origin_status"] = membership_origin_status
+        return deepcopy(doc)
 
     async def delete(self, conversation_id: str) -> bool:
         if conversation_id not in self.docs:

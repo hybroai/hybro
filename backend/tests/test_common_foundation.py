@@ -706,6 +706,7 @@ def test_protocol_methods_match_design_doc():
             "update_fields",
             "touch_activity",
             "set_membership",
+            "add_agent_member",
             "delete",
         },
     }

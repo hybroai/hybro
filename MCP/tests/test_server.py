@@ -77,6 +77,7 @@ def session_reply(status="created", state="working", **extra):
     return {
         "session_id": "sess-1",
         "client_request_id": "turn-1",
+        "step_id": "turn-1",
         "agent_id": "story",
         "status": status,
         "state": state,
@@ -194,20 +195,37 @@ async def test_receipts_point_the_client_to_check_session(
     assert "do not resend" in summary["next_action"]
 
 
-async def test_busy_send_says_the_message_was_not_recorded():
-    reply = session_reply("busy", "waiting_on_owner")
-
+async def test_a_receipt_names_its_step():
     result = await call_with_transport(
-        lambda _: httpx.Response(200, json=reply),
+        lambda _: httpx.Response(200, json=session_reply("accepted", "working")),
         "send_message",
         {"agent_id": "story", "text": "Go", "session_id": "sess-1"},
     )
 
     assert not result.is_error
-    summary = result.structured_content
-    assert summary["status"] == "busy"
-    assert "not recorded" in summary["next_action"]
-    assert "check_session" in summary["next_action"]
+    assert result.structured_content["step_id"] == "turn-1"
+
+
+async def test_send_message_has_no_busy_status():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    send = tools["send_message"]
+    schema = json.dumps(send.output_schema)
+
+    assert "busy" not in schema
+    assert "busy" not in (send.description or "")
+    assert "step_id" in send.output_schema["properties"]
+    assert not hasattr(server, "BUSY_NEXT_ACTION")
+
+
+async def test_instructions_say_steps_of_one_session_run_at_once():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        instructions = create_server(http).instructions
+
+    assert "busy" not in instructions
+    assert "run at once" in instructions
+    assert "step_id" in instructions
 
 
 async def test_include_raw_returns_the_backend_response():
@@ -308,6 +326,7 @@ async def test_check_session_reads_state_and_history():
         "history": [
             {
                 "client_request_id": "turn-1",
+                "step_id": "turn-1",
                 "text": "Write a story",
                 "sent_at": "2026-10-14T00:00:00Z",
                 "agent_id": "story",
@@ -331,6 +350,7 @@ async def test_check_session_reads_state_and_history():
     assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
     summary = result.structured_content
     assert summary["history"][0]["reply"] == "Once upon a time"
+    assert summary["history"][0]["step_id"] == "turn-1"
     assert summary["updated_at"] == "2026-10-14T00:01:00Z"
     assert "history" in summary["next_action"]
 
@@ -377,6 +397,75 @@ async def test_close_session_posts_close():
     assert calls[0].method == "POST"
     assert calls[0].url.path == "/api/v1/sessions/sess-1/close"
     assert result.structured_content == {"session_id": "sess-1", "status": "closed"}
+
+
+def step_status(**values):
+    data = {
+        "step_id": "cr/1",
+        "text": "Write a story",
+        "agent_id": "story",
+        "agent_name": "Story",
+        "state": "failed",
+        "reason": "canceled:client_canceled",
+        "reply": None,
+        "sent_at": "2026-10-14T00:00:00Z",
+        "replied_at": None,
+    }
+    data.update(values)
+    return data
+
+
+async def test_cancel_step_posts_the_steps_cancel():
+    calls = []
+
+    def backend(request):
+        calls.append(request)
+        return httpx.Response(200, json=step_status())
+
+    result = await call_with_transport(
+        backend, "cancel_step", {"session_id": "s/1", "step_id": "cr/1"}
+    )
+
+    assert not result.is_error
+    assert calls[0].method == "POST"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/steps/cr%2F1/cancel"
+    summary = result.structured_content
+    assert summary["step_id"] == "cr/1"
+    assert summary["state"] == "failed"
+    assert summary["reason"] == "canceled:client_canceled"
+    assert "canceled" in summary["next_action"]
+
+
+async def test_cancel_step_of_a_working_step_says_to_check_later():
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json=step_status(state="working", reason=None)),
+        "cancel_step",
+        {"session_id": "s1", "step_id": "cr-1"},
+    )
+
+    assert not result.is_error
+    assert "check_session later" in result.structured_content["next_action"]
+
+
+@pytest.mark.parametrize("code", ["session_not_found", "step_not_found"])
+async def test_cancel_step_of_an_unknown_step_is_an_error(code):
+    error = {"detail": {"code": code, "message": "Fixed text."}}
+
+    result = await call_with_transport(
+        lambda _: httpx.Response(404, json=error),
+        "cancel_step",
+        {"session_id": "s1", "step_id": "cr-1"},
+    )
+
+    assert result.is_error
+    assert result.structured_content["detail"]["code"] == code
+
+
+async def test_instructions_name_cancel_step():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        instructions = create_server(http).instructions
+
+    assert "cancel_step" in instructions
 
 
 async def test_list_subnets_uses_subnet_vocabulary():
@@ -529,6 +618,7 @@ async def test_tools_publish_output_schemas():
         "send_message",
         "check_session",
         "close_session",
+        "cancel_step",
         "answer_question",
     }
     for tool in tools.values():
@@ -537,6 +627,11 @@ async def test_tools_publish_output_schemas():
     assert tools["find_agents"].annotations.read_only_hint is True
     assert tools["check_session"].annotations.read_only_hint is True
     assert tools["close_session"].annotations.destructive_hint is True
+    cancel = tools["cancel_step"].annotations
+    assert cancel.read_only_hint is False
+    assert cancel.destructive_hint is True
+    assert cancel.idempotent_hint is True
+    assert cancel.open_world_hint is True
     assert tools["answer_question"].annotations.destructive_hint is True
     assert tools["answer_question"].annotations.idempotent_hint is False
 
@@ -1239,6 +1334,11 @@ TOOL_CALLS = [
         {"session_id": "sess-1", "status": "closed"},
     ),
     (
+        "cancel_step",
+        {"session_id": "sess-1", "step_id": "cr-1"},
+        step_status(step_id="cr-1"),
+    ),
+    (
         "answer_question",
         {"session_id": "sess-1", "question_id": "int-1", "answer": "approve"},
         {
@@ -1612,3 +1712,18 @@ async def test_an_answer_refusal_never_says_to_start_a_new_session(code):
 
     assert "new session" not in result.structured_content["next_action"]
     assert "send_message" not in result.structured_content["next_action"]
+
+
+async def test_the_ci_image_check_lists_exactly_the_servers_tools():
+    # The single-image CI job checks the running MCP's tools against a list of
+    # its own; a tool added here must be added there too.
+    import re
+    from pathlib import Path
+
+    ci = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+    block = ci.split("assert {tool.name for tool in tools.tools} == {", 1)[1]
+    listed = set(re.findall(r'"([a-z_]+)"', block.split("}", 1)[0]))
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name for tool in (await client.list_tools()).tools}
+    assert listed == tools

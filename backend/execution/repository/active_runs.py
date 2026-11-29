@@ -9,7 +9,7 @@ from execution.orchestrator.persistence import (
 
 
 class CanonicalActiveRunRoomReader:
-    """Reads ``orchestrator_runs`` with the active-room partial index predicate.
+    """Reads ``orchestrator_runs`` for non-terminal Runs of every profile.
 
     Lookup errors propagate so callers that gate on this answer fail closed.
     """
