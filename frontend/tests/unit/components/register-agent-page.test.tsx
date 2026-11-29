@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { cleanup, render, screen, waitFor } from '../../utils/test-utils'
+import RegisterAgentPage from '@/app/(portal)/network/agents/new/page'
+import type { AgentCardView } from '@/lib/types/agent'
+
+const push = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+vi.mock('@/lib/auth', () => ({
+  useUser: () => ({ user: { id: 'owner-1' }, isLoaded: true }),
+}))
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
+const mockGetAgentCardFromUrl = vi.fn()
+const mockRegisterAgent = vi.fn()
+const mockInspectAgentCard = vi.fn()
+const mockInspectA2AConnection = vi.fn()
+
+vi.mock('@/lib/api/agent', () => ({
+  getAgentCardFromUrl: (...args: unknown[]) => mockGetAgentCardFromUrl(...args),
+  registerAgent: (...args: unknown[]) => mockRegisterAgent(...args),
+  registrationConflictMessage: () => null,
+}))
+
+vi.mock('@/lib/api/inspection', () => ({
+  inspectAgentCard: (...args: unknown[]) => mockInspectAgentCard(...args),
+  inspectA2AConnection: (...args: unknown[]) => mockInspectA2AConnection(...args),
+}))
+
+function makeCard(overrides: Partial<AgentCardView> = {}): AgentCardView {
+  return {
+    name: 'cdc-gpu-agent',
+    description: 'Deterministic GPU analyzer',
+    version: '0.1.0',
+    provider_organization: null,
+    icon_url: null,
+    documentation_url: null,
+    skills: [
+      {
+        id: 'analyze_gpu',
+        name: 'Analyze GPU',
+        description: 'Inspect GPU telemetry',
+        tags: ['gpu'],
+        examples: ['{"bundle_id": "bnd_example", "domain": "gpu"}'],
+      },
+    ],
+    capabilities: {
+      streaming: false,
+      push_notifications: false,
+      state_transition_history: false,
+      extensions: false,
+    },
+    default_input_modes: ['text'],
+    default_output_modes: ['text'],
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  push.mockReset()
+  mockGetAgentCardFromUrl.mockReset()
+  mockRegisterAgent.mockReset()
+  mockInspectAgentCard.mockReset()
+  mockInspectA2AConnection.mockReset()
+  Element.prototype.scrollIntoView = vi.fn()
+})
+
+afterEach(() => {
+  cleanup()
+})
+
+describe('RegisterAgentPage', () => {
+  it('validates only the agent card on load and lets the owner register without running a live probe', async () => {
+    const user = userEvent.setup()
+    mockGetAgentCardFromUrl.mockResolvedValue({ success: true, card: makeCard() })
+    mockInspectAgentCard.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7201',
+      result: [],
+      status_code: 200,
+    })
+    mockRegisterAgent.mockResolvedValue({ success: true })
+
+    render(<RegisterAgentPage />)
+
+    await user.type(screen.getByLabelText('Agent URL'), 'http://127.0.0.1:7201')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+
+    await waitFor(() => {
+      expect(mockInspectAgentCard).toHaveBeenCalledWith({
+        agent_url: 'http://127.0.0.1:7201',
+      })
+    })
+    expect(mockInspectA2AConnection).not.toHaveBeenCalled()
+
+    const probeInput = screen.getByLabelText('Test message') as HTMLInputElement
+    expect(probeInput.value).toBe('{"bundle_id": "bnd_example", "domain": "gpu"}')
+
+    const registerButton = await screen.findByRole('button', { name: 'Register agent' })
+    await user.click(registerButton)
+
+    await waitFor(() => {
+      expect(mockRegisterAgent).toHaveBeenCalledWith({
+        agent_url: 'http://127.0.0.1:7201',
+      })
+    })
+    expect(mockInspectA2AConnection).not.toHaveBeenCalled()
+  })
+
+  it('sends edited probe_text when the owner runs the optional connection test and still allows registration on probe failure', async () => {
+    const user = userEvent.setup()
+    mockGetAgentCardFromUrl.mockResolvedValue({
+      success: true,
+      card: makeCard({
+        skills: [
+          {
+            id: 'probe',
+            name: 'Probe',
+            description: 'Run probe',
+            tags: [],
+            examples: [],
+          },
+        ],
+      }),
+    })
+    mockInspectAgentCard.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7204',
+      result: [],
+      status_code: 200,
+    })
+    mockInspectA2AConnection.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7204',
+      is_valid: false,
+      result: ['Agent returned JSON-RPC error -32603: Expected ActionRequest JSON'],
+      status_code: 500,
+    })
+
+    render(<RegisterAgentPage />)
+
+    await user.type(screen.getByLabelText('Agent URL'), 'http://127.0.0.1:7204')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+
+    const probeInput = (await screen.findByLabelText('Test message')) as HTMLInputElement
+    expect(probeInput.value).toBe('Hello, how are you?')
+
+    await user.clear(probeInput)
+    await user.type(probeInput, 'custom probe payload')
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+    await waitFor(() => {
+      expect(mockInspectA2AConnection).toHaveBeenCalledWith({
+        agent_url: 'http://127.0.0.1:7204',
+        probe_text: 'custom probe payload',
+      })
+    })
+
+    expect(
+      await screen.findByText('Agent returned JSON-RPC error -32603: Expected ActionRequest JSON')
+    ).toBeInTheDocument()
+    expect(probeInput.value).toBe('custom probe payload')
+    expect(screen.getByRole('button', { name: 'Register agent' })).toBeInTheDocument()
+  })
+
+  it('keeps registration hidden when agent card validation finds errors', async () => {
+    const user = userEvent.setup()
+    mockGetAgentCardFromUrl.mockResolvedValue({ success: true, card: makeCard() })
+    mockInspectAgentCard.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7201',
+      result: ["Field 'skills' array is empty. Agent must have at least one skill if it performs actions."],
+      status_code: 422,
+    })
+
+    render(<RegisterAgentPage />)
+
+    await user.type(screen.getByLabelText('Agent URL'), 'http://127.0.0.1:7201')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+
+    expect(
+      await screen.findByText(
+        "Field 'skills' array is empty. Agent must have at least one skill if it performs actions."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Register agent' })).not.toBeInTheDocument()
+  })
+})

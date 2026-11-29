@@ -4,7 +4,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field, StringConstraints
 
 from common.idempotency import MAX_CLIENT_REQUEST_ID_LENGTH
-from models.room import RoomMessage, RoomUserMessage
+from models.room import MAX_MESSAGE_LENGTH, RoomMessage, RoomUserMessage
 
 MAX_AGENT_URL_LENGTH = 2048
 
@@ -14,6 +14,12 @@ AgentUrl = Annotated[
         strip_whitespace=True, min_length=1, max_length=MAX_AGENT_URL_LENGTH
     ),
 ]
+ProbeText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=MAX_MESSAGE_LENGTH
+    ),
+]
 
 
 class InspectionCenterRequest(BaseModel):
@@ -21,6 +27,7 @@ class InspectionCenterRequest(BaseModel):
 
     agent_id: str | None = None
     agent_url: AgentUrl
+    probe_text: ProbeText | None = None
 
 
 class ChatRequest(BaseModel):

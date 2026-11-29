@@ -65,6 +65,33 @@ async def test_inspection_service_allows_a2a_check_without_validator_use(
 
 
 @pytest.mark.asyncio
+async def test_inspection_service_forwards_custom_probe_text(monkeypatch):
+    from agent.inspection import AgentInspectionService
+    from models.request import InspectionCenterRequest
+
+    inspect_a2a_connection = AsyncMock(return_value={"result": [], "status_code": 200})
+    monkeypatch.setattr(
+        "agent.inspection.a2a_inspection.inspect_a2a_connection",
+        inspect_a2a_connection,
+    )
+
+    center = AgentInspectionService(validator=AsyncMock())
+
+    response = await center.inspect_a2a_connection(
+        InspectionCenterRequest(
+            agent_url="https://agent.example",
+            probe_text='{"bundle_id": "bnd_1"}',
+        )
+    )
+
+    inspect_a2a_connection.assert_awaited_once_with(
+        "https://agent.example",
+        probe_text='{"bundle_id": "bnd_1"}',
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_inspection_service_uses_injected_validator(
     monkeypatch, sample_agent_card
 ):
@@ -86,6 +113,29 @@ async def test_inspection_service_uses_injected_validator(
 
     validator.assert_awaited_once_with(sample_agent_card.model_dump(exclude_none=False))
     assert response.result == ["from fake"]
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_inspection_service_returns_200_when_card_validation_passes(
+    monkeypatch, sample_agent_card
+):
+    from agent.inspection import AgentInspectionService
+    from models.request import InspectionCenterRequest
+
+    monkeypatch.setattr(
+        "agent.inspection.a2a_inspection.fetch_agent_card_for_inspection",
+        AsyncMock(return_value=sample_agent_card),
+    )
+
+    center = AgentInspectionService(validator=AsyncMock(return_value=[]))
+
+    response = await center.inspect_agent_card(
+        InspectionCenterRequest(agent_url="https://agent.example")
+    )
+
+    assert response.result == []
+    assert response.status_code == 200
 
 
 @pytest.mark.asyncio

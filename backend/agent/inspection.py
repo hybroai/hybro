@@ -63,7 +63,7 @@ class AgentInspectionService:
             agent_url=agent_url,
             agent_card=card,
             result=validation_errors,
-            status_code=200,
+            status_code=422 if validation_errors else 200,
         )
 
     async def inspect_a2a_connection(
@@ -88,7 +88,14 @@ class AgentInspectionService:
             ) from None
 
         try:
-            response = await a2a_inspection.inspect_a2a_connection(str(agent_url))
+            probe_text = getattr(request, "probe_text", None)
+            response = (
+                await a2a_inspection.inspect_a2a_connection(
+                    str(agent_url), probe_text=probe_text
+                )
+                if probe_text is not None
+                else await a2a_inspection.inspect_a2a_connection(str(agent_url))
+            )
             return InspectionCenterResponse(
                 agent_url=agent_url,
                 agent_card=response.get("agent_card"),

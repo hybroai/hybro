@@ -358,15 +358,20 @@ owner account exists the owner routes answer 401 and the Client API 401
 `app` fixture installs its own user.
 
 Routes that make the backend fetch an owner-supplied URL require a signed-in
-user and a validated `{"agent_url"}` body (at most 2048 characters):
+user and a validated `{"agent_url"}` body (at most 2048 characters, plus an
+optional `probe_text` up to 10,000 characters for `inspectA2AConnection`,
+defaulting to `"Hello, how are you?"`):
 `POST /agent/getAgentCardFromUrl` and both `/inspectionCenter` routes. Agent Card
 responses are capped at 1 MiB, the card resolver caches at most 256 cards and
 never caches a failure, and every card fetch, health probe, and inspection probe
 has an overall deadline, not only per-read timeouts (inspection: 10 seconds for
-the card, 120 seconds for the dry-send probe). Inspection results carry fixed
-failure messages (too large, timed out, not found, unreachable) rather than
-exception text; a JSON-RPC error the agent itself returns is still shown. Card
-fetches, like A2A calls, ignore proxy and TLS settings from the environment.
+the card, 120 seconds for the dry-send probe). Card validation returns
+`status_code: 422` when card schema errors are found. Inspection results carry
+fixed failure messages (too large, timed out, not found, unreachable) rather
+than exception text; a JSON-RPC error the agent itself returns is still shown,
+and JSON-RPC `-32602` / `-32005` input rejections settle the connection probe
+as reachable (`status_code: 200`) with an explanatory note. Card fetches, like
+A2A calls, ignore proxy and TLS settings from the environment.
 
 ### `chat`
 
