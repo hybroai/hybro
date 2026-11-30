@@ -621,6 +621,7 @@ def _deletion(
         ),
         epoch_store=epoch_store,
         orchestrator_epoch_cleanup=orchestrator,
+        event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
     )
 
 

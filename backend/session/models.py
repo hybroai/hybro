@@ -58,7 +58,8 @@ class SessionRecord(BaseModel):
     never back. ``client_id`` is the client that opened the session, which
     alone may reach it; a session from before clients has none and counts as
     "No token". ``client_label`` is the name the client gave, which a request
-    with a token may leave out.
+    with a token may leave out. ``title`` is the open's title, else the first
+    step's prompt.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -70,6 +71,9 @@ class SessionRecord(BaseModel):
     title: str | None = None
     conversation_id: str | None = None
     creation_request_id: str | None = None
+    # Opened by the open route, before any step: no step's request id makes
+    # this session ``created``.
+    opened_without_step: bool = False
     status: Literal["open", "closed"] = "open"
     opened_at: datetime
     last_activity_at: datetime
@@ -81,8 +85,13 @@ class SessionRecord(BaseModel):
     # only while it holds the count the close read, so a later mark, even at
     # the same time, stays.
     close_epoch: int = 0
+    # Set by a delete after its close; the record reads as gone from then on,
+    # and the sweep finishes a delete that a crash or a refusal left here.
+    deleting_at: datetime | None = None
 
-    @field_validator("opened_at", "last_activity_at", "closed_at", "close_pending_at")
+    @field_validator(
+        "opened_at", "last_activity_at", "closed_at", "close_pending_at", "deleting_at"
+    )
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         # Mongo returns naive datetimes; they are stored as UTC.

@@ -29,9 +29,12 @@ from common.dto import (
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
+    SessionDeleted,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -86,11 +89,13 @@ class SessionOwner:
 
 @runtime_checkable
 class SessionAccess(Protocol):
+    async def open(self, request: SessionOpenRequest) -> SessionOpened: ...
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse: ...
     async def check(self, session_id: str) -> SessionStatus: ...
     async def step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
     async def close(self, session_id: str) -> SessionClosed: ...
+    async def delete(self, session_id: str) -> SessionDeleted: ...
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
     ) -> SessionQuestionAnswered: ...
@@ -105,6 +110,19 @@ class OwnerSessionAccess(Protocol):
 
 
 @runtime_checkable
+class SessionContainerDeletion(Protocol):
+    """Deletes a Session's container and its data, room deletion's port.
+
+    True once nothing of the container is left, also when the room is
+    already gone; False when the deletion must be retried.
+    """
+
+    async def delete_container(
+        self, conversation_id: str, *, deletion_id: str
+    ) -> bool: ...
+
+
+@runtime_checkable
 class ClientDirectory(Protocol):
     async def identities(self, client_ids: list[str]) -> dict[str, ClientIdentity]: ...
 
@@ -116,6 +134,13 @@ class AnswerGrants(Protocol):
 
 @runtime_checkable
 class SessionService(Protocol):
+    async def open(
+        self,
+        request: SessionOpenRequest,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionOpened: ...
     async def send(
         self,
         request: SessionMessageRequest,
@@ -146,6 +171,9 @@ class SessionService(Protocol):
     async def close(
         self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
     ) -> SessionClosed: ...
+    async def delete(
+        self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
+    ) -> SessionDeleted: ...
     async def answer(
         self,
         session_id: str,
@@ -174,6 +202,9 @@ class SessionStore(Protocol):
     async def set_conversation_if_unset(
         self, session_id: str, conversation_id: str
     ) -> SessionRecord | None: ...
+    async def set_title_if_unset(
+        self, session_id: str, title: str
+    ) -> SessionRecord | None: ...
     async def record_step(self, step: SessionStepRecord) -> RecordedStep: ...
     async def step(self, session_id: str, step_id: str) -> SessionStepRecord | None: ...
     async def steps(self, session_id: str) -> list[SessionStepRecord]: ...
@@ -196,6 +227,14 @@ class SessionStore(Protocol):
     async def closes_pending(
         self, *, before: datetime, limit: int
     ) -> list[SessionRecord]: ...
+    async def mark_deleting(
+        self, session_id: str, at: datetime
+    ) -> SessionRecord | None: ...
+    async def mark_delete_pending(self, session_id: str, at: datetime) -> None: ...
+    async def deletes_pending(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionRecord]: ...
+    async def delete(self, session_id: str) -> None: ...
     async def list_for_owner(
         self, owner_user_id: str, limit: int = 100
     ) -> list[SessionRecord]: ...
@@ -218,6 +257,7 @@ __all__ = [
     "RoomMessageStore",
     "RoomRegistry",
     "SessionAccess",
+    "SessionContainerDeletion",
     "SessionOwner",
     "SessionService",
     "SessionStore",

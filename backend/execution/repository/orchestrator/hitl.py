@@ -67,6 +67,13 @@ class MongoHITLApplicationStore:
             )
         return "accepted"
 
+    async def delete_by_epoch(self, conversation_id: str, room_epoch: int) -> int:
+        """Delete the room epoch's questions and answers, for room deletion."""
+        result = await self._collection.delete_many(
+            {"route.room_id": conversation_id, "route.room_epoch": room_epoch}
+        )
+        return int(getattr(result, "deleted_count", 0) or 0)
+
     async def load_interaction(
         self, interaction_id: str
     ) -> StoredHITLInteraction | None:

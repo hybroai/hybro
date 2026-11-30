@@ -70,6 +70,7 @@ export function sessionStateView(state: SessionState): StatusView {
   switch (state) {
     case 'waiting_on_owner': return view('Needs you', 'warning', 'filled', true)
     case 'working': return view('Working', 'offline', 'spinner')
+    case 'open': return view('Open', 'offline', 'hollow')
     case 'completed': return view('Completed', 'online', 'filled')
     case 'rejected': return view('Rejected', 'offline', 'hollow')
     case 'denied': return view('Denied', 'offline', 'hollow')

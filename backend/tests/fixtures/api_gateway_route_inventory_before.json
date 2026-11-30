@@ -1400,11 +1400,47 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/sessions",
+    "methods": [
+      "POST"
+    ],
+    "name": "open_session",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/sessions/messages",
     "methods": [
       "POST"
     ],
     "name": "send_session_message",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_session",
     "endpoint_module": "api_gateway.routes.session_routes",
     "declared_owner": "api_gateway.routes.session_routes",
     "tags": [

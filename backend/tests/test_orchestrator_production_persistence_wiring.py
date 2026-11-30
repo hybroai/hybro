@@ -170,13 +170,42 @@ def test_epoch_store_binding_is_bind_reset_and_fail_fast():
         require_room_epoch_store()
 
 
+class _RunIds:
+    """The runs collection: an async cursor of run ids, and the delete."""
+
+    def __init__(self, count: int) -> None:
+        self.docs = [{"run_id": f"run-{n}"} for n in range(count)]
+        self.find_calls: list[tuple] = []
+        self.delete_many = AsyncMock(return_value=SimpleNamespace(deleted_count=2))
+        self.order: list[str] | None = None
+
+    def find(self, query, projection=None):
+        self.find_calls.append((query, projection))
+        docs = self.docs
+
+        async def cursor():
+            for doc in docs:
+                yield doc
+
+        return cursor()
+
+
 @pytest.mark.asyncio
 async def test_epoch_scoped_cleanup_deletes_every_collection_at_exact_epoch():
     stores = [
-        SimpleNamespace(delete_by_epoch=AsyncMock(return_value=1)) for _ in range(5)
+        SimpleNamespace(delete_by_epoch=AsyncMock(return_value=1)) for _ in range(6)
     ]
-    runs = SimpleNamespace(
-        delete_many=AsyncMock(return_value=SimpleNamespace(deleted_count=2))
+    runs = _RunIds(2)
+    order: list[str] = []
+    leases = SimpleNamespace(
+        delete_many=AsyncMock(
+            side_effect=lambda query: (
+                order.append("leases") or SimpleNamespace(deleted_count=2)
+            )
+        )
+    )
+    runs.delete_many.side_effect = lambda query: (
+        order.append("runs") or (SimpleNamespace(deleted_count=2))
     )
     cleanup = EpochScopedOrchestratorCleanup(
         bindings=stores[0],
@@ -185,11 +214,45 @@ async def test_epoch_scoped_cleanup_deletes_every_collection_at_exact_epoch():
         conflicts=stores[3],
         runs=runs,
         run_events=stores[4],
+        hitl_interactions=stores[5],
+        recovery_leases=leases,
     )
 
-    assert await cleanup.delete_by_epoch("room-1", 3) == 7
+    assert await cleanup.delete_by_epoch("room-1", 3) == 10
     for store in stores:
         store.delete_by_epoch.assert_awaited_once_with("room-1", 3)
-    runs.delete_many.assert_awaited_once_with(
-        {"room_id": "room-1", "request.room_epoch": 3}
+    query = {"room_id": "room-1", "request.room_epoch": 3}
+    assert runs.find_calls == [(query, {"_id": 0, "run_id": 1})]
+    leases.delete_many.assert_awaited_once_with({"run_id": {"$in": ["run-0", "run-1"]}})
+    runs.delete_many.assert_awaited_once_with(query)
+    # The leases go first, so a retry still finds their Runs.
+    assert order == ["leases", "runs"]
+
+
+@pytest.mark.asyncio
+async def test_epoch_scoped_cleanup_deletes_leases_in_bounded_batches():
+    stores = [
+        SimpleNamespace(delete_by_epoch=AsyncMock(return_value=0)) for _ in range(6)
+    ]
+    runs = _RunIds(1001)
+    leases = SimpleNamespace(
+        delete_many=AsyncMock(return_value=SimpleNamespace(deleted_count=0))
     )
+    cleanup = EpochScopedOrchestratorCleanup(
+        bindings=stores[0],
+        calls=stores[1],
+        observations=stores[2],
+        conflicts=stores[3],
+        runs=runs,
+        run_events=stores[4],
+        hitl_interactions=stores[5],
+        recovery_leases=leases,
+    )
+
+    await cleanup.delete_by_epoch("room-1", 3)
+
+    sizes = [
+        len(call.args[0]["run_id"]["$in"])
+        for call in leases.delete_many.await_args_list
+    ]
+    assert sizes == [500, 500, 1]

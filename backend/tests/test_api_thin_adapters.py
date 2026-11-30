@@ -729,7 +729,16 @@ def test_route_owner_protocols_match_handler_calls():
             "resolve_target",
             "search",
         },
-        SessionAccess: {"answer", "cancel_step", "check", "close", "send", "step"},
+        SessionAccess: {
+            "answer",
+            "cancel_step",
+            "check",
+            "close",
+            "delete",
+            "open",
+            "send",
+            "step",
+        },
         OwnerSessionAccess: {"close", "get_record", "get_steps", "list_sessions"},
         ClientRegistry: {
             "create",

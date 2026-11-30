@@ -68,6 +68,7 @@ async def test_chat_service_bind_facade_delegates_room_lifecycle_methods():
             room_lifecycle=facade,
             file_lifecycle=_file_lifecycle(),
             memory_cleanup=memory_cleanup,
+            event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
         )
     )
 
@@ -139,6 +140,7 @@ async def test_delete_room_does_not_cleanup_when_requester_is_not_owner():
             room_lifecycle=facade,
             file_lifecycle=_file_lifecycle(),
             memory_cleanup=memory_cleanup,
+            event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
         )
     )
 

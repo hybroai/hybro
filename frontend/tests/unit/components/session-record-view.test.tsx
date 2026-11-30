@@ -449,6 +449,16 @@ describe('SessionRecordView', () => {
     expect(within(record).getByText('Human input request expired')).toBeInTheDocument()
   })
 
+  it('shows a session opened without a step as Open with no requests', async () => {
+    api.record = { ...api.record, state: 'open', paused_agent_id: null }
+    api.steps = []
+    api.pending = []
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    expect(await screen.findByText('No requests yet.')).toBeInTheDocument()
+    expect(screen.getByText('Open')).toBeInTheDocument()
+  })
+
   it('shows a request that never started', async () => {
     api.pending = []
     api.steps = [step({ state: 'failed', reason: 'run_not_started', started_at: null, questions: [] })]

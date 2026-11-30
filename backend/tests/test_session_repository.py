@@ -94,7 +94,7 @@ async def test_ensure_indexes_creates_partial_unique_creation_index():
     keys, options = calls["session_close_pending"]
     assert keys == [("close_pending_at", 1)]
     assert options["partialFilterExpression"] == {"close_pending_at": {"$type": "date"}}
-    assert len(SESSION_INDEXES) == 4
+    assert len(SESSION_INDEXES) == 5
     collection.drop_index.assert_not_awaited()
 
 
@@ -202,7 +202,11 @@ async def test_set_conversation_writes_only_when_unset():
 
     assert stored.conversation_id == "conv-1"
     query, update = collection.find_one_and_update.await_args.args
-    assert query == {"session_id": "sess-1", "conversation_id": None}
+    assert query == {
+        "session_id": "sess-1",
+        "conversation_id": None,
+        "deleting_at": None,
+    }
     assert update == {"$set": {"conversation_id": "conv-1"}}
     assert (
         collection.find_one_and_update.await_args.kwargs["return_document"]
@@ -512,7 +516,10 @@ async def test_list_for_owner_sorts_by_activity():
     records = await repository.list_for_owner("owner-1", 50)
 
     assert [r.session_id for r in records] == ["sess-1"]
-    assert collection.find.await_args.args[0] == {"owner_user_id": "owner-1"}
+    assert collection.find.await_args.args[0] == {
+        "owner_user_id": "owner-1",
+        "deleting_at": None,
+    }
     assert collection.find.await_args.kwargs["sort"] == [("last_activity_at", -1)]
     assert collection.find.await_args.kwargs["limit"] == 50
 
@@ -680,3 +687,142 @@ async def test_a_canceled_step_reads_back_utc_aware():
 
     assert stored is not None and stored.client_canceled_at is not None
     assert stored.client_canceled_at.tzinfo is UTC
+
+
+@pytest.mark.asyncio
+async def test_set_title_names_only_a_session_without_one():
+    repository, _mongo = await _fake_repository()
+
+    named = await repository.set_title_if_unset("sess-1", "Trip")
+    kept = await repository.set_title_if_unset("sess-1", "Other")
+
+    assert named is not None and named.title == "Trip"
+    assert kept is not None and kept.title == "Trip"
+    assert await repository.set_title_if_unset("sess-gone", "Trip") is None
+
+
+@pytest.mark.asyncio
+async def test_a_record_from_before_the_open_was_opened_by_a_send():
+    repository, mongo = await _fake_repository()
+    [row] = mongo.collection("sessions").rows
+    row.pop("opened_without_step")
+
+    record = await repository.get("sess-1")
+
+    assert record is not None and record.opened_without_step is False
+
+
+# -- Delete -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ensure_indexes_creates_the_delete_pending_index():
+    repository, collection = _repository()
+
+    await repository.ensure_indexes()
+
+    calls = {
+        call.kwargs["name"]: (call.args[0], call.kwargs)
+        for call in collection.create_index.await_args_list
+    }
+    keys, options = calls["session_delete_pending"]
+    assert keys == [("deleting_at", 1)]
+    assert options["partialFilterExpression"] == {"deleting_at": {"$type": "date"}}
+
+
+@pytest.mark.asyncio
+async def test_mark_deleting_keeps_the_first_time():
+    repository, _mongo = await _fake_repository()
+    later = NOW + timedelta(minutes=2)
+
+    first = await repository.mark_deleting("sess-1", NOW)
+    second = await repository.mark_deleting("sess-1", later)
+
+    assert first is not None and first.deleting_at == NOW
+    assert second is not None and second.deleting_at == NOW
+    assert await repository.mark_deleting("sess-gone", NOW) is None
+
+
+@pytest.mark.asyncio
+async def test_mark_delete_pending_moves_only_a_deleting_session():
+    repository, _mongo = await _fake_repository()
+    later = NOW + timedelta(minutes=2)
+
+    await repository.mark_delete_pending("sess-1", later)
+    stored = await repository.get("sess-1")
+    assert stored is not None and stored.deleting_at is None
+
+    await repository.mark_deleting("sess-1", NOW)
+    await repository.mark_delete_pending("sess-1", later)
+    stored = await repository.get("sess-1")
+    assert stored is not None and stored.deleting_at == later
+
+
+@pytest.mark.asyncio
+async def test_deletes_pending_reads_old_deletes_oldest_first_and_bounded():
+    mongo = FakeMongo()
+    repository = MongoSessionRepository(mongo)
+    await repository.ensure_indexes()
+    for index, minutes in enumerate([3, 1, 2, 10]):
+        await repository.reserve(
+            _record(session_id=f"sess-{index}", creation_request_id=f"cr-{index}")
+        )
+        await repository.mark_deleting(
+            f"sess-{index}", NOW + timedelta(minutes=minutes)
+        )
+    await repository.reserve(_record(session_id="sess-kept", creation_request_id="k"))
+
+    pending = await repository.deletes_pending(
+        before=NOW + timedelta(minutes=5), limit=2
+    )
+
+    assert [r.session_id for r in pending] == ["sess-1", "sess-2"]
+
+
+@pytest.mark.asyncio
+async def test_deletes_pending_query_implies_the_partial_index_filter():
+    repository, collection = _repository()
+
+    await repository.deletes_pending(before=NOW, limit=5)
+
+    assert collection.find.await_args.args[0] == {
+        "deleting_at": {"$type": "date", "$lte": NOW}
+    }
+    assert collection.find.await_args.kwargs["limit"] == 5
+
+
+@pytest.mark.asyncio
+async def test_delete_removes_the_steps_and_the_record_only():
+    repository, mongo = await _fake_repository()
+    await repository.reserve(_record(session_id="sess-2", creation_request_id="cr-2"))
+    await repository.record_step(_step())
+    await repository.record_step(_step(session_id="sess-2"))
+
+    await repository.delete("sess-1")
+
+    assert await repository.get("sess-1") is None
+    assert await repository.steps("sess-1") == []
+    assert await repository.get("sess-2") is not None
+    assert len(await repository.steps("sess-2")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_step_recorded_for_a_deleted_session_returns_no_session():
+    repository, _mongo = await _fake_repository()
+    await repository.delete("sess-1")
+
+    written = await repository.record_step(_step())
+
+    assert written.session is None
+
+
+@pytest.mark.asyncio
+async def test_a_deleting_session_gets_no_container_and_is_not_listed():
+    repository, mongo = await _fake_repository()
+    await repository.mark_deleting("sess-1", NOW)
+
+    current = await repository.set_conversation_if_unset("sess-1", "conv-1")
+    listed = await repository.list_for_owner("owner-1")
+
+    assert current is not None and current.conversation_id is None
+    assert listed == []

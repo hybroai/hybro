@@ -679,6 +679,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             from execution.repository.orchestrator.event_store import (
                 MongoOrchestratorEventStore,
             )
+            from execution.repository.orchestrator.hitl import (
+                MongoHITLApplicationStore,
+            )
             from execution.repository.orchestrator.stores import (
                 MongoAgentCallLedgerStore,
                 MongoAgentToolBindingStore,
@@ -1364,6 +1367,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     delete_room_state=file_storage.delete_room_state,
                 ),
                 memory_cleanup=context_memory_facade,
+                event_log=_room_event_store,
                 epoch_store=require_room_epoch_store(),
                 orchestrator_epoch_cleanup=EpochScopedOrchestratorCleanup(
                     bindings=MongoAgentToolBindingStore(
@@ -1388,6 +1392,14 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     run_events=MongoOrchestratorEventStore(
                         mongo_dal.collection("orchestrator_run_events").raw_collection
                     ),
+                    hitl_interactions=MongoHITLApplicationStore(
+                        mongo_dal.collection(
+                            "orchestrator_hitl_interactions"
+                        ).raw_collection
+                    ),
+                    recovery_leases=mongo_dal.collection(
+                        "orchestrator_recovery_leases"
+                    ).raw_collection,
                 ),
             )
             chat_service.bind_room_deletion(room_deletion)
@@ -1557,9 +1569,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             ),
             clients=app.state.client_registry,
             grants=app.state.client_registry,
+            containers=room_deletion,
         )
-        # Finishes the closes a crash or a failed cancel left pending.
-        _session_close_sweep = SessionCloseSweep(session_facade.finish_closes)
+        # Finishes the closes and deletes a crash or a refusal left pending.
+        _session_close_sweep = SessionCloseSweep(
+            session_facade.finish_closes, finish_deletes=session_facade.finish_deletes
+        )
         _session_close_sweep.set_leader_election(_leader)
 
         bind_api_gateway_deps(

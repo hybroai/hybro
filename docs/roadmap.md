@@ -464,12 +464,14 @@ the deprecation rule.
 **Work.**
 
 1. **Stage A: the Client API grows far enough to carry an orchestrator.**
-   Today's `/sessions` routes take text only, run one request at a time in a
-   session, and make the caller poll. The orchestrator needs:
-   - **Several steps in one Session.** A Step has its own id and state, and
-     one step can be read and canceled. A client can open a Session without
-     a step, close stops every step, and a client can delete its Session's
-     data.
+   Today's `/sessions` routes take text only and make the caller poll. The
+   orchestrator needs:
+   - **Several steps in one Session.** Done (A1). A Step has its own id and
+     state, and one step can be read and canceled. A client can open a
+     Session without a step (`POST /sessions`), close stops every step, and
+     a client can delete its Session's data (`DELETE /sessions/{session_id}`,
+     MCP `delete_session`). Deleting any room now also removes its event
+     log, questions and answers, and recovery leases.
    - **Live events.** A client follows its Session's events on a stream it
      can resume, without the data only the owner may see.
    - **Questions go back to the client.** A client that opts in when it
@@ -714,10 +716,9 @@ message to one named agent, returns a receipt without waiting, and uses
 a client with the owner's grant answers a permission question through the
 Client API, and the state is read from the event log.
 
-It has five limits:
+It has four limits:
 
 - The client names itself, and the name is not verified. Phase 2 removes this.
 - A message is text only. Phase 4 removes this.
-- A session runs one request at a time. Phase 4 removes this.
 - The client polls for the result. Phase 4 removes this.
 - The agent must be named. Phase 6 removes this.

@@ -10,5 +10,10 @@ describe('session state labels', () => {
 
   it('offers every state in the list filter', () => {
     expect(SESSION_STATES).toContain('denied')
+    expect(SESSION_STATES).toContain('open')
+  })
+
+  it('shows a session opened without a step as Open', () => {
+    expect(sessionStateView('open')).toMatchObject({ label: 'Open', tone: 'offline' })
   })
 })

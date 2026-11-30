@@ -11,9 +11,12 @@ from client.protocols import ClientIdentity
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
+    SessionDeleted,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -40,6 +43,9 @@ class BoundSessionAccess:
         self._client = client
         self._resolver = resolver
 
+    async def open(self, request: SessionOpenRequest) -> SessionOpened:
+        return await self._service.open(request, owner=self._owner, client=self._client)
+
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse:
         return await self._service.send(
             request, owner=self._owner, client=self._client, resolver=self._resolver
@@ -62,6 +68,11 @@ class BoundSessionAccess:
 
     async def close(self, session_id: str) -> SessionClosed:
         return await self._service.close(
+            session_id, owner=self._owner, client=self._client
+        )
+
+    async def delete(self, session_id: str) -> SessionDeleted:
+        return await self._service.delete(
             session_id, owner=self._owner, client=self._client
         )
 

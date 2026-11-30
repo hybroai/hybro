@@ -99,6 +99,7 @@ def transport_security_for(
 
 
 SESSION_STATES = (
+    "open",
     "completed",
     "working",
     "waiting_on_owner",
@@ -108,6 +109,7 @@ SESSION_STATES = (
     "closed",
 )
 SessionState = Literal[
+    "open",
     "completed",
     "working",
     "waiting_on_owner",
@@ -123,6 +125,10 @@ RECEIPT_NEXT_ACTION = (
     "agents' responses; do not resend."
 )
 NEXT_ACTIONS = {
+    "open": (
+        "The session is open and has no message yet. Call send_message with "
+        "this session_id to send its first message."
+    ),
     "completed": (
         "Done. The latest reply is the last entry in history. Send again with "
         "the same session_id to continue, possibly with another agent."
@@ -435,6 +441,11 @@ class SessionClosed(BaseModel):
     status: Literal["open", "closed"]
 
 
+class SessionDeleted(BaseModel):
+    session_id: str
+    status: Literal["deleted"]
+
+
 class StepStatus(BaseModel):
     """One step of a session; reason canceled:client_canceled when you
     canceled it."""
@@ -661,6 +672,11 @@ def create_server(
             "it), failed and closed end the "
             "request. cancel_step stops one step and leaves the others "
             "running; close_session ends a session and all its steps. "
+            "delete_session closes a session and permanently deletes it and "
+            "all its data, its messages, replies and questions included; call "
+            "it only when the user asks. While a step is still stopping it "
+            "returns session_delete_incomplete: call it again later, or leave "
+            "it, Hybro finishes the delete. "
             "5) When the owner allowed this client, check_session shows a "
             "permission question (question) while the state is "
             "waiting_on_owner; decide with the user, then call answer_question "
@@ -704,7 +720,7 @@ def create_server(
         )
 
     async def request(
-        method: Literal["GET", "POST"],
+        method: Literal["GET", "POST", "DELETE"],
         path: str,
         *,
         params: dict[str, str | int] | None = None,
@@ -1082,6 +1098,45 @@ def create_server(
         The record stays readable by the owner in Hybro.
         """
         body = await request("POST", f"sessions/{quote(session_id, safe='')}/close")
+        if isinstance(body, CallToolResult):
+            return body
+        return tool_result(body)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=True,
+            open_world_hint=True,
+        ),
+    )
+    @logged_tool
+    async def delete_session(
+        ctx: Context,
+        session_id: Annotated[
+            str, Field(description="The session_id returned by send_message.")
+        ],
+    ) -> Annotated[CallToolResult, SessionDeleted]:
+        """Close a session and permanently delete it and all its data.
+
+        Pending work is canceled first. Nothing of the session is left, also
+        not for the owner in Hybro. Call it only when the user asks.
+        """
+        body = await request(
+            "DELETE",
+            f"sessions/{quote(session_id, safe='')}",
+            hints={
+                "session_delete_incomplete": (
+                    "A step is still stopping. Call delete_session again later, "
+                    "or leave it: Hybro finishes the delete."
+                ),
+                "session_not_found": (
+                    "The session was not found: it does not exist or is "
+                    "already deleted. Check the session_id with the user; "
+                    "there is nothing to delete."
+                ),
+            },
+        )
         if isinstance(body, CallToolResult):
             return body
         return tool_result(body)

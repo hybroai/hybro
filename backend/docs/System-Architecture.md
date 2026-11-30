@@ -59,7 +59,7 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | A client's conversation with the owner's agents, opened through `POST /sessions/messages` or MCP. |
+| Product | `session` | A client's conversation with the owner's agents, opened through `POST /sessions`, `POST /sessions/messages` or MCP. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | The engine: the orchestrator kernel, the model loop, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
 | Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
@@ -335,7 +335,7 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the eight Client API routes (see
+`get_request_client`, the dependency of the twelve Client API routes (see
 [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
 dependency that resolves it (401 `not_signed_in` without a valid cookie), and
@@ -640,7 +640,14 @@ preflight, quotes, deletion, and candidate scope.
   without mutating repository models.
 - `deletion.RoomDeletionService`: owner validation, file-write draining, phased
   cleanup, Context Memory cleanup, orchestrator epoch deactivation and cleanup,
-  and final deletion.
+  the room event log (`RoomEventLogCleanupPort`, after the owned data), and
+  final deletion. `delete_container` is the Session's port
+  (`SessionContainerDeletion`): a room that still exists goes through that
+  whole deletion; a room the room-files recovery already removed (it skips the
+  orchestrator cleanup and the event log) is finished here: its epoch row is
+  deactivated under the Session's deletion id `session:{session_id}` if still
+  active (a retry replays it; a row the room's own deletion deactivated is
+  left as it is), then the epoch's orchestrator data and the event log go.
 - `agent_call_detail.CanonicalAgentCallDetailService`: the room-authorized
   private output of one canonical Agent call (see
   [Room stream](#room-stream-and-delivery)).
@@ -1066,12 +1073,12 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the ten Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the twelve Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
-`/agents/{agent_id}/profile`, `POST /sessions/messages`,
+`/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
 `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
-`POST /sessions/{session_id}/close` and
+`POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}` and
 `POST /sessions/{session_id}/questions/{question_id}/answer`.
 
 - An `Authorization` header that is not `Bearer` and a current client token is
@@ -1489,11 +1496,14 @@ Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every boun
 `HITLLifecycleStore`) and succeeds only if all report that no rows remain.
 `orchestrator_runs`, `orchestrator_run_events`,
 `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`,
-`orchestrator_a2a_observations`, and `orchestrator_a2a_observation_conflicts` are
-deleted per room epoch by the orchestrator epoch cleanup;
-`orchestrator_room_epochs` keeps the deactivated epoch record; and
-`orchestrator_hitl_interactions`, `orchestrator_recovery_leases`, `room_events`,
-`room_event_seq`, `sessions`, `session_steps`, `clients`, `client_settings`,
+`orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts` and
+`orchestrator_hitl_interactions` (by `route.room_id` and `route.room_epoch`)
+are deleted per room epoch by the orchestrator epoch cleanup, and
+`orchestrator_recovery_leases` by the Run ids of that epoch, read in batches
+of 500 before the Runs go; `orchestrator_room_epochs` keeps the deactivated
+epoch record; a room's `room_events` and its `room_event_seq` counter go
+after its owned data; `sessions` and `session_steps` go with a Session's
+delete (`DELETE /sessions/{session_id}`); and `clients`, `client_settings`,
 `migration_markers`, and
 `agent_capability_issues` are retained, with no deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
@@ -1614,6 +1624,7 @@ port, or facade port, update the exact method inventory in
 | `AttachmentMetadataReader` | `conversation.attachments` | SimpleNamespace port in `container` | crosses to composition root |
 | `OrchestratorEpochCleanupPort` | `conversation.deletion` | `execution.repository.orchestrator.epoch_bindings.EpochScopedOrchestratorCleanup` | crosses to `execution` |
 | `RoomDeletionLifecycle` | `conversation.deletion` | SimpleNamespace port in `container` | crosses to composition root |
+| `RoomEventLogCleanupPort` | `conversation.deletion` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `RoomEpochDeactivationPort` | `conversation.deletion` | `execution.repository.orchestrator.stores.MongoRoomEpochStore` | crosses to `execution` |
 | `RoomFileDeletionLifecycle` | `conversation.deletion` | SimpleNamespace port in `container` | crosses to composition root |
 | `RoomMemoryCleanupPort` | `conversation.deletion` | `context_memory.facade.ContextMemoryFacade` | crosses to `context_memory` |
@@ -1705,6 +1716,7 @@ port, or facade port, update the exact method inventory in
 | `SessionStore` | `session.protocols` | `session.repository.mongo.MongoSessionRepository` | internal to `session` |
 | `ClientDirectory` | `session.protocols` | `client.service.ClientService` | crosses to composition root; `client` |
 | `AnswerGrants` | `session.protocols` | `client.service.ClientService` | crosses to composition root; `client` |
+| `SessionContainerDeletion` | `session.protocols` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
 | `ClientRegistry` | `client.protocols` | `client.service.ClientService` | crosses to `api_gateway`; `session` |
 | `ClientStore` | `client.protocols` | `client.repository.mongo.MongoClientRepository` | internal to `client` |
 | `RuleRegistry` | `policy.protocols` | `policy.service.PolicyService` | crosses to `api_gateway` |
@@ -4099,7 +4111,7 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first six
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first eight
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
 owner and an owner-bound `AgentNetworkService` resolver. The last four are the
@@ -4109,11 +4121,13 @@ sees the sessions that clients opened; another signed-in user is 403.
 
 | Method | Path | Returns |
 |---|---|---|
+| POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
+| DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
@@ -4121,12 +4135,15 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and four concurrent
-requests; it returns the receipt without waiting for the run. Errors use
+requests; it returns the receipt without waiting for the run. `POST /sessions`
+is limited to 64 KiB bodies; it holds no request open, so it has no
+concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable` 409,
 `request_rejected` 400 (also for an engine 409 that is not the fingerprint
-conflict), `execution_error` 500. The step routes' errors carry `session_id`
+conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
+`execution_error` 500. The step routes' errors carry `session_id`
 and `step_id`.
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
@@ -4236,9 +4253,26 @@ supervisor's question stay with the owner.
   required and at most 10,000 characters; `data` and files are not accepted.
   `client_label` is required to open a session without a client token, and
   optional with one; a session without a label shows the client's name, as its
-  room name and the sender name of its messages. The first message, on one line
-  and shortened to 120 characters, becomes the session `title`; sessions without
-  one show none.
+  room name and the sender name of its messages. The open's `title`, else the
+  first message, on one line and shortened to 120 characters, becomes the
+  session `title` (`SessionStore.set_title_if_unset`) after its run is
+  scheduled; a failed write is logged as `session_title_set_failed` and the
+  step still runs. Sessions without one show none.
+- `POST /sessions` (`SessionFacade.open`) reserves the record under the same
+  creation index as a first send, with `opened_without_step` set, then
+  creates the container, named after the title, else the label. A retry with
+  the same `client_request_id` returns the same session with the title and
+  label of the first open and its current state, and completes a crashed
+  open. One request id
+  opens one session through one route: an open with the request id of a
+  session a first send opened, or a send without `session_id` with an open's
+  request id, is `request_conflict`. The receipt of a send is `created` only
+  for the send whose first message opened the session (its request id is the
+  `creation_request_id` and `opened_without_step` is false), so a Step sent
+  with `session_id` that reuses an open's request id is `accepted`. A send
+  without `session_id` and with another request id opens another session.
+  The first recorded Step names a session opened without a title; a session
+  from before titles keeps none.
 - The agent is resolved (visible, active, in the optional subnet) before any
   write. A send without `session_id` reserves the record under the unique
   `(owner_user_id, client_id, creation_request_id)` key, partial on a string
@@ -4329,6 +4363,30 @@ supervisor's question stay with the owner.
   later cycle; the
   close route logs the same event when its own finish raises and still
   returns `closed`.
+- Delete (`SessionFacade.delete`, `DELETE /sessions/{session_id}`) reaches only
+  the calling client's session (`session_not_found` otherwise, and for a
+  session already deleted). It closes the session as above, then sets
+  `deleting_at` (kept from the first delete). From then the session reads as
+  `session_not_found` on every route but the delete, a retried open or first
+  send of its request id included, and the owner's list leaves it out. Then `_finish_delete` cancels the Steps again, and stops
+  with 503 `session_delete_incomplete` while the Room still has an active Run
+  or a pending start: the container's deletion cancels nothing, so a Run
+  still going would write into a room being deleted. Otherwise it deletes the
+  container through `SessionContainerDeletion` (deletion id
+  `session:{session_id}`; a refusal is `session_delete_incomplete` too), then
+  the session's Steps, the record, and the Steps again. A deleting session
+  gets no container (`set_conversation_if_unset` is conditional on
+  `deleting_at: null`); a send that created one meanwhile deletes it, and a
+  send whose Step write (or a retry's rewrite of its recorded Step) finds the
+  record gone removes its Step, starts no Run and returns
+  `session_not_found`; one that finds it deleting returns the same and leaves
+  the Step to the delete. A retry whose message the engine stored only now
+  reads the session again before it schedules the Run. A send that reads the record gone after
+  scheduling cancels its own start. The close sweep then calls
+  `SessionFacade.finish_deletes`: a page of 50 sessions whose `deleting_at`
+  is at least `DELETE_FINISH_AFTER_SECONDS` (60) old, oldest first; one that
+  still cannot finish, or raises, is logged as `session_delete_finish_failed`
+  and gets `deleting_at` moved to now, behind the others.
 - Limit: one backend process. Cancel and close of a Step still starting are
   exact within one backend process (the image runs one uvicorn worker). With
   several workers (gunicorn with Redis) they can miss a start pending in
@@ -4369,8 +4427,9 @@ only the worker that accepted the send knows the task. `closed` takes precedence
 Each Step resolves on its own: the grace runs from its `sent_at`. The
 session's state is `closed` when it is closed; otherwise `waiting_on_owner`
 when any resolved Step waits on the owner, `working` when any is working, else
-the latest Step's state and reason. A session without a Step reads `failed`,
-`run_not_started`. The Steps resolved are the latest, those whose
+the latest Step's state and reason. A session the open route opened reads
+`open` until its first Step; any other session without a Step (its first send
+failed) reads `failed`, `run_not_started`. The Steps resolved are the latest, those whose
 `user_message_id` triggers an active Run (one `get_runs_for_room`, or one
 `get_runs_for_rooms` for the owner's whole list) or still has its
 orchestration task running in this process
@@ -4409,7 +4468,8 @@ applied). A Step's state is never stored; it is read from the room event log.
 The session record carries `close_pending_at` (null, or when a close began
 that has not yet canceled every Step) and `close_epoch` (the count of its
 writes; 0 on a record never closed), indexed by `session_close_pending`
-(partial, on records where it is a date).
+(partial, on records where it is a date), and `deleting_at` (null, or when a
+delete began), indexed by `session_delete_pending` (partial, the same way).
 Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
 `session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and
 Steps with the same `sent_at` in insert order, in pages of 200 to the end.
@@ -4661,8 +4721,10 @@ leader election prevents duplicate execution across workers.
 - `stale_task_checker`: the HITL lifecycle reconciliation passes, then the
   unstarted-send sweep; each pass runs even when the other fails.
 - `compaction_sweep`: context memory compaction for eligible rooms.
-- `session_close_sweep`: finishes Session closes left pending
-  (`SessionFacade.finish_closes`, see [Sessions](#sessions)).
+- `session_close_sweep`: finishes Session closes, then Session deletes, left
+  pending (`SessionFacade.finish_closes` and `finish_deletes`; the deletes run
+  even when the close pass fails; see
+  [Sessions](#sessions)).
 - `orphaned_upload_cleaner`: `RoomFiles.recover`.
 - `AgentHealthService`: periodic agent health and liveness.
 

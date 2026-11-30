@@ -34,6 +34,7 @@ export const DEFAULT_SESSION_LIST_STATE: SessionListState = {
 export const SESSION_STATES: SessionState[] = [
   'waiting_on_owner',
   'working',
+  'open',
   'completed',
   'rejected',
   'denied',

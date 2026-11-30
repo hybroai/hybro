@@ -25,6 +25,7 @@ from common.utils.time import ensure_utc
 from models.room import MAX_MESSAGE_LENGTH
 
 SessionState = Literal[
+    "open",
     "completed",
     "working",
     "waiting_on_owner",
@@ -77,6 +78,31 @@ class SessionMessageRequest(BaseModel):
         return self
 
 
+class SessionOpenRequest(BaseModel):
+    """Open a session before its first message.
+
+    A retry with the same ``client_request_id`` returns the same session.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_request_id: ClientRequestId
+    client_label: ClientLabel | None = Field(
+        default=None,
+        description=(
+            "The name the client gives itself. Required without a client "
+            "token; deprecated with a token, where the client's name is used."
+        ),
+    )
+    title: SessionText | None = Field(
+        default=None,
+        description=(
+            "The name the owner sees, cut to one short line. Without it the "
+            "first message names the session."
+        ),
+    )
+
+
 class SessionClient(BaseModel):
     """The client that opened a session. "No token" has no token."""
 
@@ -120,6 +146,22 @@ class SessionMessageResponse(BaseModel):
     status: SessionReceiptStatus
     state: SessionState
     message: str
+    created_at: datetime
+    updated_at: datetime
+
+    _utc_times = field_validator("created_at", "updated_at")(_utc)
+
+
+class SessionOpened(BaseModel):
+    """The session an open created; a retry returns the same session.
+
+    ``state`` is ``open`` until the session's first message.
+    """
+
+    session_id: str
+    client_request_id: str
+    status: Literal["created"] = "created"
+    state: SessionState
     created_at: datetime
     updated_at: datetime
 
@@ -240,6 +282,11 @@ class SessionQuestionAnswered(BaseModel):
 class SessionClosed(BaseModel):
     session_id: str
     status: Literal["open", "closed"]
+
+
+class SessionDeleted(BaseModel):
+    session_id: str
+    status: Literal["deleted"] = "deleted"
 
 
 class SessionSummary(BaseModel):
@@ -397,6 +444,7 @@ __all__ = [
     "RECEIPT_TIP",
     "SessionAgent",
     "SessionClosed",
+    "SessionDeleted",
     "SessionErrorDetail",
     "SessionErrorResponse",
     "SessionInvalidRequest",
@@ -404,6 +452,8 @@ __all__ = [
     "SessionListResponse",
     "SessionMessageRequest",
     "SessionMessageResponse",
+    "SessionOpenRequest",
+    "SessionOpened",
     "SessionOwnerRecord",
     "SessionHistoryEntry",
     "SessionAnswer",

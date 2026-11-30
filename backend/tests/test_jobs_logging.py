@@ -99,7 +99,9 @@ def _compaction(*, fast: bool) -> CompactionSweep:
 
 
 def _close_sweep(*, fast: bool) -> SessionCloseSweep:
-    return SessionCloseSweep(_raise, interval_seconds=0 if fast else 60)
+    return SessionCloseSweep(
+        _raise, finish_deletes=_raise, interval_seconds=0 if fast else 60
+    )
 
 
 def _cleaner(*, fast: bool) -> OrphanedUploadCleaner:

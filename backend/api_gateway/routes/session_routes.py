@@ -1,7 +1,7 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (send, check, close, read and cancel one step, and the
-answer to a permission question) take a client token; the owner's views (the
+The Client API routes (open, send, check, close, delete, read and cancel one
+step, and the answer to a permission question) take a client token; the owner's views (the
 list, the record, the steps, and the owner's close) take the owner.
 """
 
@@ -21,6 +21,7 @@ from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     SessionClosed,
+    SessionDeleted,
     SessionErrorDetail,
     SessionErrorResponse,
     SessionIdentifier,
@@ -28,6 +29,8 @@ from models.session import (
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
@@ -57,6 +60,7 @@ _ERROR_STATUS = {
     "clients_unavailable": 503,
     "questions_unavailable": 503,
     "answer_unconfirmed": 503,
+    "session_delete_incomplete": 503,
 }
 _ERRORS = {
     status: {"model": SessionErrorResponse} for status in (400, 403, 404, 409, 422)
@@ -135,6 +139,35 @@ async def send_session_message(
         ) from exc
 
 
+@router.post(
+    "/sessions",
+    responses={
+        413: {"description": "Request body exceeds 64 KiB"},
+        **_ERRORS,
+        **_CLIENT_AUTH,
+    },
+)
+async def open_session(
+    request: SessionOpenRequest, sessions: SessionAccessDependency
+) -> SessionOpened:
+    """Open a session before its first message.
+
+    The session reads `open` until its first message; send messages to it
+    with `POST /sessions/messages` and its `session_id`. `title` names the
+    session for the owner; without it the first message does. Retrying with
+    the same `client_request_id` returns the same session, with the title and
+    label of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a
+    session through `POST /sessions/messages` is `request_conflict`.
+
+    Send the client token as `Authorization: Bearer <token>`. `client_label`
+    is required without a token, and deprecated with one.
+    """
+    try:
+        return await sessions.open(request)
+    except AppError as exc:
+        raise _http_error(exc, client_request_id=request.client_request_id) from exc
+
+
 @router.get(
     "/sessions",
     responses={**_OWNER_AUTH, 403: {"description": "Only the owner"}},
@@ -169,6 +202,38 @@ async def close_session(
     """Close the session, then cancel every step that has not ended."""
     try:
         return await sessions.close(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        503: {
+            "model": SessionErrorResponse,
+            "description": (
+                "Clients or the owner are unavailable, or the delete is not "
+                "finished yet (session_delete_incomplete)"
+            ),
+        },
+    },
+)
+async def delete_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionDeleted:
+    """Delete the session and all its data, permanently.
+
+    The session is closed first: every step that has not ended is canceled.
+    Then its messages, steps, replies, questions and answers, files and
+    events are deleted. From the start of the delete the session reads as
+    not found. While a step's run is still stopping the delete returns 503
+    `session_delete_incomplete`; retry later, or leave it: Hybro finishes it.
+    A delete of a session that is already gone is `session_not_found`.
+    """
+    try:
+        return await sessions.delete(session_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
 

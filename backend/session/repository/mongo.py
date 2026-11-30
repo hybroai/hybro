@@ -47,6 +47,12 @@ SESSION_INDEXES: tuple[dict[str, Any], ...] = (
         "name": "session_close_pending",
         "partialFilterExpression": {"close_pending_at": {"$type": "date"}},
     },
+    # The sweep reads the deletes still pending, oldest first.
+    {
+        "keys": [("deleting_at", 1)],
+        "name": "session_delete_pending",
+        "partialFilterExpression": {"deleting_at": {"$type": "date"}},
+    },
 )
 
 SESSION_STEP_INDEXES: tuple[dict[str, Any], ...] = (
@@ -138,9 +144,22 @@ class MongoSessionRepository:
     async def set_conversation_if_unset(
         self, session_id: str, conversation_id: str
     ) -> SessionRecord | None:
+        # A deleting session gets no container: the delete may have read it
+        # without one already.
         doc = await self._update(
-            {"session_id": session_id, "conversation_id": None},
+            {"session_id": session_id, "conversation_id": None, "deleting_at": None},
             {"conversation_id": conversation_id},
+        )
+        if doc is not None:
+            return doc
+        return await self.get(session_id)
+
+    async def set_title_if_unset(
+        self, session_id: str, title: str
+    ) -> SessionRecord | None:
+        """Name a session that has no title yet; None if it is gone."""
+        doc = await self._update(
+            {"session_id": session_id, "title": None}, {"title": title}
         )
         if doc is not None:
             return doc
@@ -313,12 +332,57 @@ class MongoSessionRepository:
         self, owner_user_id: str, limit: int = 100
     ) -> list[SessionRecord]:
         docs = await self._sessions.find(
-            {"owner_user_id": owner_user_id},
+            {"owner_user_id": owner_user_id, "deleting_at": None},
             projection=_PROJECTION,
             sort=[("last_activity_at", -1)],
             limit=limit,
         )
         return [SessionRecord.model_validate(doc) for doc in docs]
+
+    async def mark_deleting(
+        self, session_id: str, at: datetime
+    ) -> SessionRecord | None:
+        """Mark a session deleting from ``at``; a later mark keeps the first
+        time. None if the session is gone."""
+        doc = await self._update(
+            {"session_id": session_id, "deleting_at": None}, {"deleting_at": at}
+        )
+        if doc is not None:
+            return doc
+        return await self.get(session_id)
+
+    async def mark_delete_pending(self, session_id: str, at: datetime) -> None:
+        """Move a deleting session's mark to ``at``, so the sweep retries it
+        after the others."""
+        await self._sessions.update_one(
+            {"session_id": session_id, "deleting_at": {"$type": "date"}},
+            {"$set": {"deleting_at": at}},
+        )
+
+    async def deletes_pending(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionRecord]:
+        """Sessions deleting since ``before`` or earlier, oldest first; one
+        bounded page per sweep cycle."""
+        docs = await self._sessions.find(
+            # The $type repeats the partial index's filter.
+            {"deleting_at": {"$type": "date", "$lte": before}},
+            projection=_PROJECTION,
+            sort=[("deleting_at", 1)],
+            limit=limit,
+        )
+        return [SessionRecord.model_validate(doc) for doc in docs]
+
+    async def delete(self, session_id: str) -> None:
+        """Delete the session's steps, then its record.
+
+        The steps go again after the record: a step a send recorded before
+        the record went goes with the second pass; a send that records its
+        step after it finds no session and removes the step itself.
+        """
+        await self._steps.delete_many({"session_id": session_id})
+        await self._sessions.delete_many({"session_id": session_id})
+        await self._steps.delete_many({"session_id": session_id})
 
     async def list_open_conversations(self, owner_user_id: str) -> dict[str, str]:
         """Every open session's conversation id, mapped to its session id."""

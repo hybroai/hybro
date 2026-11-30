@@ -987,6 +987,14 @@ SESSION_CLOSE_STEP_CANCEL_FAILED = define(
 SESSION_CLOSE_FINISH_FAILED = define(
     "session_close_finish_failed", WARNING, required={"session_id"}
 )
+# The first step could not name its untitled session; the step still runs.
+SESSION_TITLE_SET_FAILED = define(
+    "session_title_set_failed", WARNING, required={"session_id"}
+)
+# The sweep could not finish one session's delete; it retries next cycle.
+SESSION_DELETE_FINISH_FAILED = define(
+    "session_delete_finish_failed", WARNING, required={"session_id"}
+)
 # The engine failed to cancel a step its client canceled.
 SESSION_STEP_CANCEL_FAILED = define(
     "session_step_cancel_failed", WARNING, required={"session_id", "step_id"}
