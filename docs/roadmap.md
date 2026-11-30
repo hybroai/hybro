@@ -472,8 +472,10 @@ the deprecation rule.
      a client can delete its Session's data (`DELETE /sessions/{session_id}`,
      MCP `delete_session`). Deleting any room now also removes its event
      log, questions and answers, and recovery leases.
-   - **Live events.** A client follows its Session's events on a stream it
-     can resume, without the data only the owner may see.
+   - **Live events.** Done (A2). A client follows its Session's events on a
+     stream it can resume (`GET /sessions/{session_id}/events`, resumed with
+     `Last-Event-ID`), without the data only the owner may see. MCP gains no
+     tool: a tool call cannot hold a stream, and `check_session` serves it.
    - **Questions go back to the client.** A client that opts in when it
      opens the Session receives an agent's questions before the owner. It
      can reply to the agent with text, pass the Question on to the owner, or

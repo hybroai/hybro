@@ -335,7 +335,7 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the twelve Client API routes (see
+`get_request_client`, the dependency of the thirteen Client API routes (see
 [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
 dependency that resolves it (401 `not_signed_in` without a valid cookie), and
@@ -1078,13 +1078,16 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the twelve Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the thirteen Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
 `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
-`POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}` and
-`POST /sessions/{session_id}/questions/{question_id}/answer`.
+`POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
+`POST /sessions/{session_id}/questions/{question_id}/answer` and
+`GET /sessions/{session_id}/events`. `ClientCaller` keeps the token's SHA-256
+digest, never the token; `get_caller_check` turns it into the event stream's
+re-check (`ClientRegistry.is_current`, or for "No token" the switch).
 
 - An `Authorization` header that is not `Bearer` and a current client token is
   401 `unknown_client_token` with `WWW-Authenticate: Bearer`, whatever the
@@ -3852,7 +3855,10 @@ fan-out), and `TerminalStatusDeduplicator`. Routes reach it as
 
 Frontend SSE is room-scoped (`GET /api/v1/sse/room/{conversation_id}/stream`), and
 `GET /sse/room/{conversation_id}/events?after=<seq>&limit=N` replays persisted events
-with the same auth.
+with the same auth. A client's Session event stream (see [Sessions](#sessions))
+reads the persisted log, not these frames; it registers a room listener that
+holds no frames and is only woken: by broadcasts, and by a Session's close
+or delete.
 
 ### Durable room event log
 
@@ -4119,7 +4125,7 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first eight
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first nine
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
 owner and an owner-bound `AgentNetworkService` resolver. The last four are the
@@ -4137,6 +4143,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
+| GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps` |
@@ -4148,9 +4155,11 @@ is limited to 64 KiB bodies; it holds no request open, so it has no
 concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
-`forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable` 409,
+`forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable`/`cursor_ahead` 409,
+`stream_limit` 429,
 `request_rejected` 400 (also for an engine 409 that is not the fingerprint
 conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
+`session_events_unavailable` 503 (the event stream's slots are not set up),
 `execution_error` 500. The step routes' errors carry `session_id`
 and `step_id`.
 
@@ -4194,6 +4203,73 @@ marks it, since the engine applies the same cancel again), a waiting Step reads 
 was canceled, so a retry does not reach the engine), and a Step canceled
 before its Run reads `failed`, `run_not_started` after its grace. The owner rejecting and the client canceling
 the same Step at once can read `canceled:client_canceled`.
+
+Client event stream (`session/events.py`, `SessionFacade.follow`). The stream
+reads the Session's durable room event log (`room_events`) by `room_seq`, not
+the broadcast frames, so a slow or reconnecting client misses nothing and the
+server holds no frames for it.
+
+- Rule: an event carries only what the other Client API routes show. Records
+  map through an allowlist (`MAPPED_RUN_EVENTS`, `MAPPED_KINDS`; every other
+  frame kind is named hidden, and a test fails on an unclassified one), and a
+  record of a request that is not a Step of this Session gives nothing.
+- Events. `step_state` (`SessionStepEvent`: `session_id`, `step_id`,
+  `client_request_id`, `state`, `reason`, `at`) has `id: <room_seq>`.
+  `run_started` and `run_resumed` give `working`, `run_waiting_input` gives
+  `waiting_on_owner`. `run_settled`, or a terminal `processing_status` of a
+  Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
+  adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`): the
+  Step read of `GET /sessions/{session_id}/steps/{step_id}`, its scan bounded
+  at the record that ended it (`SessionWaiter.scan(until=)`), with the record
+  re-read so a close's cancels read `closed`. `session_closed`
+  (`session_id`, `closed_at`) and `stream_end` (`reason`: `closed`, `deleted`,
+  `unauthorized`, `replaced`, `restart`) carry no `id`. The first line is
+  `retry: 3000`; a `: keep-alive` comment follows every 15 s.
+- Cursor. `Last-Event-ID` wins over `after`: an SSE client reconnects to its
+  first URL and adds the last id it received. Both are integers from 0 to
+  2^63 - 1, checked before any read; otherwise 422 `invalid_request` naming
+  `after` or `Last-Event-ID` without echoing it. An empty header counts as
+  absent. A cursor past the latest `room_seq` is 409 `cursor_ahead`.
+- Holes. The stream sends only the log's contiguous prefix and re-reads after
+  0.5 s while a seq the counter passed is missing. One still missing after
+  10 s is sealed with a tombstone (`ConversationEventsPort.seal_hole`,
+  `room_event_hole_sealed`); a late writer then lands at a new seq.
+- Wake-ups. The stream listens on its container through
+  `ConversationWakeups` (the delivery transport's room listeners), which says
+  only that the log may have grown. Close (after `mark_closed` and after the
+  close's marker clears) and delete (after `mark_deleting`) wake the
+  container's streams in this process, best effort
+  (`session_events_wake_failed`); the heartbeat catches a missed one. The
+  Session record is re-read at most once a second on wake-ups, and at every
+  heartbeat.
+- End rules. A deleting or gone Session ends with `deleted` at once, nothing
+  more read. A closed one sends `session_closed` after the log read so far,
+  keeps streaming the close's cancels, and ends with `closed` once the close
+  has finished, the container has no Run and no pending start, and the stream
+  has read to the latest seq; a delete seen at that point ends `deleted`. A
+  transport that drains or refuses the listener ends with `restart`. A
+  failure in the loop ends the stream without `stream_end` and logs
+  `session_events_stream_failed`.
+- Caller. The stream keeps the client id and the token's digest only. Each
+  heartbeat re-checks it (`ClientRegistry.is_current`, one read, no write; for
+  "No token", `token_required()`). A caller no longer current, or three
+  failed checks in a row (`session_events_caller_check_failed`), ends with
+  `unauthorized`.
+- Limits (`main.py`). `SESSION_EVENTS_MAX_PER_SESSION` (4): a fifth stream of
+  a Session ends its oldest with `replaced`. `SESSION_EVENTS_MAX_STREAMS`
+  (256) per process: a new stream past it is 429 `stream_limit` with
+  `Retry-After: 5` (`session_events_stream_refused`). The slot (`StreamSlots`
+  on `app.state.session_event_slots`) is taken after the Session check and
+  released when the response ends, also on a disconnect.
+- Logs: `session_events_stream_opened` (`session_id`, `client_id`, `after`)
+  and `session_events_stream_ended` (`reason`, or `disconnected` or `failed`,
+  `events_sent`, `duration_ms`). No token, digest, `Authorization` or
+  `Last-Event-ID` header, or query string is logged.
+- An ended event can differ from a later `GET` of the Step in two cases, both
+  `failed`: a client cancel marked after its Run settled reads
+  `canceled:user_requested` here and `canceled:client_canceled` in `GET`; a
+  Step that never started is reported when the log records it, up to ten
+  minutes after `GET` reads it `failed`.
 
 Permission questions (`session/questions.py`). A permission question is a
 check rule's ask (stored source `system`, prompt type `approval`) or an Agent's
