@@ -600,6 +600,16 @@ async def test_bound_canonical_active_run_reader_owns_public_room_queries():
 
 
 @pytest.mark.asyncio
+async def test_settling_runs_come_from_the_bound_canonical_reader():
+    facade, _deps = _make_facade()
+    canonical_reader = SimpleNamespace(has_settling_runs=AsyncMock(return_value=True))
+    facade.bind_active_run_reader(canonical_reader)
+
+    assert await facade.has_settling_runs("room-1") is True
+    canonical_reader.has_settling_runs.assert_awaited_once_with("room-1")
+
+
+@pytest.mark.asyncio
 async def test_execute_emits_processing_for_ready_room_preflight():
     facade, deps = _make_facade()
     deps[

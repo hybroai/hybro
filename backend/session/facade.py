@@ -681,7 +681,13 @@ class SessionFacade:
             # Pending is read before the Runs, as the close reads them.
             pending = self._engine.pending_orchestration_message_ids(conversation_id)
             runs = await self._engine.get_runs_for_room(conversation_id)
-            return not pending and not runs
+            # A terminal Run whose run_settled is not in the log yet: its
+            # Step's ended event is still to come.
+            return (
+                not pending
+                and not runs
+                and not await self._engine.has_settling_runs(conversation_id)
+            )
 
         return SessionEventStream(
             session_id=record.session_id,
@@ -1410,6 +1416,7 @@ class SessionFacade:
         if (
             outcome is not None
             and not outcome.seen
+            and not outcome.not_started
             and not closed
             and (
                 (self._now() - sent_at).total_seconds()

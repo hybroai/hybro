@@ -367,6 +367,8 @@ class FakeEngine:
     ack: ExecutionAck | None = None
     acks: list[ExecutionAck] = field(default_factory=list)
     runs: list[RunInfo] = field(default_factory=list)
+    # A terminal Run whose run_settled is not in the log yet.
+    settling: bool = False
     executed: list[ExecutionRequest] = field(default_factory=list)
     scheduled: list[tuple[ExecutionRequest, ExecutionAck]] = field(default_factory=list)
     canceled: list[tuple[str, str, str]] = field(default_factory=list)
@@ -410,6 +412,9 @@ class FakeEngine:
 
     def is_orchestration_pending(self, message_id: str) -> bool:
         return message_id in self.pending_messages
+
+    async def has_settling_runs(self, conversation_id: str) -> bool:
+        return self.settling
 
     def pending_orchestration_message_ids(
         self, conversation_id: str | None = None
@@ -1285,6 +1290,28 @@ async def test_no_correlated_event_reports_run_not_started_after_the_grace():
 
     assert status.state == "failed"
     assert status.reason == "run_not_started"
+
+
+@pytest.mark.asyncio
+async def test_a_terminal_status_before_the_run_fails_every_read_at_once():
+    # A failed preflight or a cancel before the Run: no start grace applies.
+    h = make_harness(on_schedule=[], start_grace_seconds=10.0)
+    h.engine.pending_messages.add("msg-1")
+    await h.send()
+    await h.events.append(
+        conversation_id=h.store.records["sess-1"].conversation_id,
+        kind="processing_status",
+        payload_public={"status": "failed", "client_request_id": "cr-1"},
+    )
+
+    status = await h.check()
+    [step] = (await h.facade.steps_for_owner("sess-1", owner=OWNER)).steps
+
+    assert (status.state, status.reason) == ("failed", "run_not_started")
+    assert [(item.state, item.reason) for item in status.history] == [
+        ("failed", "run_not_started")
+    ]
+    assert (step.state, step.reason) == ("failed", "run_not_started")
 
 
 @pytest.mark.asyncio

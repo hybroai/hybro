@@ -82,6 +82,7 @@ def _view(outcome: CorrelatedOutcome) -> tuple[Any, ...]:
         outcome.rejected,
         outcome.user_message_id,
         outcome.agent_label,
+        outcome.not_started,
         {key: (q.status, dict(q.items)) for key, q in outcome.questions.items()},
     )
 
@@ -110,6 +111,36 @@ async def test_a_step_without_events_reads_as_not_seen():
 
     assert outcomes["never"].seen is False
     assert outcomes["never"].settlement is None
+
+
+async def _status(events: InMemoryRoomEventStore, value: str, request: str) -> None:
+    await events.append(
+        conversation_id="room-1",
+        kind="processing_status",
+        payload_public={"status": value, "client_request_id": request},
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_terminal_status_before_any_run_reads_as_not_started():
+    events, starts = await _interleaved()
+    starts["D"] = await events.latest_seq("room-1")
+    await _status(events, "processing", "D")
+    await _status(events, "failed", "D")
+    # Another request's terminal status is not D's, nor A's after its Run.
+    await _status(events, "failed", "A")
+    await _status(events, "canceled", "E")
+    waiter = SessionWaiter(events, start_grace_seconds=1, page_size=2)
+
+    outcomes = await waiter.outcomes("room-1", ["A", "D", "E"], after=0)
+
+    assert outcomes["D"].not_started is True
+    assert outcomes["D"].seen is False
+    assert outcomes["A"].not_started is False
+    assert outcomes["E"].not_started is True
+    for step_id in ("A", "D", "E"):
+        own = await waiter.scan("room-1", step_id, after=starts.get(step_id, 0))
+        assert _view(outcomes[step_id]) == _view(own)
 
 
 @pytest.mark.asyncio

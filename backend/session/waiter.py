@@ -34,6 +34,12 @@ _STARTED = "run_started"
 _TOOL_START = "tool_execution_start"
 # The passthrough kernel's internal tool that forwards questions to the owner.
 _SURFACE_TOOL = "surface_agent_questions"
+_PROCESSING_STATUS = "processing_status"
+# A send's terminal processing statuses. One with no run event before it ends
+# the request: a cancel before the Run, or a start that failed.
+TERMINAL_STATUSES = frozenset(
+    {"completed", "failed", "canceled", "rejected", "expired", "rate_limited", "error"}
+)
 
 
 @dataclass(slots=True)
@@ -133,6 +139,9 @@ class CorrelatedOutcome:
         if kind in (_HITL_REQUEST, _HITL_RESPONSE):
             self._absorb_hitl(kind, payload, record, correlation_id)
             return
+        if kind == _PROCESSING_STATUS:
+            self._absorb_status(payload, correlation_id)
+            return
         if kind != _RUN_EVENT or payload.get("correlation_id") != correlation_id:
             return
         event_type = payload.get("type")
@@ -143,6 +152,8 @@ class CorrelatedOutcome:
         if at is not None and (self.last_event_at is None or at > self.last_event_at):
             self.last_event_at = at
         self.seen = True
+        # A Run that started after all follows its own events.
+        self.not_started = False
         self.run_id = run_id if isinstance(run_id, str) else self.run_id
         self.last_type = event_type
         inner = payload.get("payload")
@@ -160,6 +171,15 @@ class CorrelatedOutcome:
                 self.settlement.get("status") == "canceled"
                 and self.run_id in self._canceled_hitl_runs
             )
+
+    def _absorb_status(self, payload: dict[str, Any], correlation_id: str) -> None:
+        if (
+            payload.get("client_request_id") == correlation_id
+            and payload.get("status") in TERMINAL_STATUSES
+            and not self.seen
+        ):
+            # Ended before any Run: no start grace applies any more.
+            self.not_started = True
 
     def _absorb_hitl(
         self,
@@ -240,8 +260,9 @@ def _absorb_into(
         for correlation_id, outcome in outcomes.items():
             outcome.absorb(record, correlation_id)
         return
-    if record.get("kind") == _HITL_REQUEST:
-        # A Question follows its request's run_started, so the outcome exists.
+    if record.get("kind") in (_HITL_REQUEST, _PROCESSING_STATUS):
+        # A Question follows its request's run_started; a status names its
+        # request too.
         correlation_id = payload.get("client_request_id")
         known = (
             outcomes.get(correlation_id) if isinstance(correlation_id, str) else None

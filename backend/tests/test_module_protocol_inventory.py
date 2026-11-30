@@ -387,6 +387,7 @@ CONSUMER_PORT_METHODS = {
     },
     ("delivery.types", "SSETransport"): {
         "active_connection_count",
+        "active_listener_count",
         "broadcast_frame_to_room",
         "connect",
         "disconnect",

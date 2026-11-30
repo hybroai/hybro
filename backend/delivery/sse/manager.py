@@ -433,6 +433,11 @@ class SSETransportImpl:
     def active_connection_count(self) -> int:
         return sum(len(connections) for connections in self.room_connections.values())
 
+    def active_listener_count(self) -> int:
+        """Listeners not yet closed, also ended ones whose stream has still to
+        send its last event."""
+        return sum(len(listeners) for listeners in self.room_listeners.values())
+
     def _record_connection_gauge(self) -> None:
         try:
             self._metrics.gauge(

@@ -238,13 +238,16 @@ class DeliveryFacade:
         self._sse_transport.set_draining(draining)
 
     async def drain(self, timeout: float) -> None:
-        """Refuse new streams, then wait up to ``timeout`` for open ones to end."""
+        """Refuse new streams, then wait up to ``timeout`` for open ones to end,
+        the room streams and the client event streams' listeners."""
         self.set_draining(True)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
+        transport = self._sse_transport
         while (
-            self._sse_transport.active_connection_count() > 0 and loop.time() < deadline
-        ):
+            transport.active_connection_count() > 0
+            or transport.active_listener_count() > 0
+        ) and loop.time() < deadline:
             await asyncio.sleep(0.1)
 
     async def _rollback_start(self, started: list[str]) -> None:

@@ -742,6 +742,21 @@ async def test_draining_ends_listeners_and_refuses_new_ones():
         await transport.listen("room-1", Wakes())
 
 
+@pytest.mark.asyncio
+async def test_an_ended_listener_counts_until_its_stream_closes_it():
+    transport = make_transport()
+    listener = await transport.listen("room-1", Wakes())
+    assert transport.active_listener_count() == 1
+    assert transport.active_connection_count() == 0
+
+    transport.set_draining(True)
+    # Ended, not yet closed: its stream still has to send its last event.
+    assert transport.active_listener_count() == 1
+
+    await listener.close()
+    assert transport.active_listener_count() == 0
+
+
 def test_the_transport_and_the_logs_implement_the_session_ports():
     from delivery.room_events import MongoRoomEventStore
     from delivery.sse.listener import RoomListener

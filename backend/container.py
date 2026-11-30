@@ -113,7 +113,10 @@ from execution.adapters.canary_metrics import (
 from execution.orchestrator.a2a_runtime.call_counting import AgentCallCounter
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
-from execution.repository.active_runs import CanonicalActiveRunRoomReader
+from execution.repository.active_runs import (
+    CanonicalActiveRunRoomReader,
+    settling_runs_filter,
+)
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -2122,6 +2125,17 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 async def get_runs_for_room(self, conversation_id: str):
                     documents = await self._read([conversation_id])
                     return [self._to_run_info(document) for document in documents]
+
+                async def has_settling_runs(self, conversation_id: str) -> bool:
+                    document = (
+                        await _orchestrator_runtime.run_store.collection.find_one(
+                            settling_runs_filter(
+                                conversation_id, now=datetime.now(UTC)
+                            ),
+                            {"_id": 1},
+                        )
+                    )
+                    return document is not None
 
                 async def get_runs_for_rooms(self, room_ids: list[str]):
                     documents = await self._read(room_ids)

@@ -1952,8 +1952,9 @@ proxied streams and they end normally. The backend and MCP run uvicorn with a
 5-second graceful-shutdown timeout, which cancels only connections that bypass
 Caddy, and then run the application shutdown. The services' 15-second stop wait
 covers that timeout plus the drain below. The backend's
-SSE drain then waits only while streams are still registered, up to
-`shutdown_drain_seconds` (5).
+SSE drain then waits only while streams or client event stream listeners are
+still registered, up to `shutdown_drain_seconds` (5), so each client event
+stream can send its `stream_end` (`restart`).
 `scripts/image_smoke.py` checks a running image through its port; the
 `Image CI` job builds the image, runs it with an empty config directory, and
 then runs `scripts/image_ci_cases.sh` for the UID 0 and existing-UID cases and
@@ -4245,11 +4246,16 @@ server holds no frames for it.
 - End rules. A deleting or gone Session ends with `deleted` at once, nothing
   more read. A closed one sends `session_closed` after the log read so far,
   keeps streaming the close's cancels, and ends with `closed` once the close
-  has finished, the container has no Run and no pending start, and the stream
-  has read to the latest seq; a delete seen at that point ends `deleted`. A
-  transport that drains or refuses the listener ends with `restart`. A
-  failure in the loop ends the stream without `stream_end` and logs
-  `session_events_stream_failed`.
+  has finished, the container has no Run, no pending start and no settling
+  Run, and the stream has read to the latest seq; a delete seen at that point
+  ends `deleted`. A settling Run is terminal with its `run_settled` not yet
+  projected (`ExecutionEngine.has_settling_runs`: `projection_state`
+  `pending`, ended within the last 2 minutes, so a Run that never settles does
+  not hold the stream open), so a canceled Step's ended event comes before
+  `stream_end`. A `replaced` or draining stream stops at once, also in the
+  middle of a long replay; draining or a refused listener ends with
+  `restart`. A failure in the loop ends the stream without `stream_end` and
+  logs `session_events_stream_failed`.
 - Caller. The stream keeps the client id and the token's digest only. Each
   heartbeat re-checks it (`ClientRegistry.is_current`, one read, no write; for
   "No token", `token_required()`). A caller no longer current, or three
@@ -4507,7 +4513,11 @@ and cannot cancel its Run fails with `execution_error`. A request with no correl
 process still runs the message's orchestration task, which creates the run; a
 loaded backend can take longer than the grace to emit the first event, and
 reporting `failed` then would flip to `completed` later. With several workers,
-only the worker that accepted the send knows the task. `closed` takes precedence.
+only the worker that accepted the send knows the task. A request whose send
+already logged a terminal `processing_status` with no run event before it
+reports `failed` `run_not_started` at once, without the grace or the pending
+check; a run event that follows replaces it, so the Step then reads its Run.
+`closed` takes precedence.
 Each Step resolves on its own: the grace runs from its `sent_at`. The
 session's state is `closed` when it is closed; otherwise `waiting_on_owner`
 when any resolved Step waits on the owner, `working` when any is working, else

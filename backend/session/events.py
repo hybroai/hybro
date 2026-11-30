@@ -34,7 +34,7 @@ from models.session import (
     SessionStreamEndReason,
 )
 from session.models import SessionRecord, SessionStepRecord
-from session.waiter import CorrelatedOutcome
+from session.waiter import TERMINAL_STATUSES, CorrelatedOutcome
 
 if TYPE_CHECKING:
     # Types only: ``session.protocols`` names this module's stream type.
@@ -112,11 +112,6 @@ HIDDEN_KINDS = frozenset(
         "task_update",
     }
 )
-# A send's terminal processing statuses. One ends a Step only when the Step's
-# log has no run event: a cancel before the Run, or a start that was lost.
-_TERMINAL_STATUSES = frozenset(
-    {"completed", "failed", "canceled", "rejected", "expired", "rate_limited", "error"}
-)
 
 StepReader = Callable[[str], Awaitable[SessionStepRecord | None]]
 # None: the Session is gone, so nothing is sent.
@@ -152,7 +147,7 @@ def _signal(record: dict[str, Any]) -> _Signal | None:
         return _Signal(request_id, _RUN_STATES[event_type], from_status=False)
     if kind == _PROCESSING_STATUS:
         request_id = payload.get("client_request_id")
-        if payload.get("status") not in _TERMINAL_STATUSES:
+        if payload.get("status") not in TERMINAL_STATUSES:
             return None
         if not isinstance(request_id, str) or not request_id:
             return None
@@ -515,6 +510,9 @@ class SessionEventStream:
                 if self._deleted:
                     yield _end("deleted")
                     return
+                if self._stopping:
+                    # The loop's top sends the end at once.
+                    continue
                 # A fresh ended read may have seen the close first.
                 record = self._record or record
             if record.status == "closed" and not closed_sent:
@@ -564,6 +562,9 @@ class SessionEventStream:
             )
             gap = False
             for record in page:
+                if self._stopping:
+                    # Ended (replaced) or draining: stop paging the backlog.
+                    return
                 room_seq = int(record.get("room_seq") or 0)
                 if room_seq <= self.cursor:
                     continue
@@ -641,6 +642,13 @@ class SessionEventStream:
             # The log read stops here; the loop ends with ``deleted``.
             return None
         return await self._read_ended(record, step, until)
+
+    @property
+    def _stopping(self) -> bool:
+        listener = self._listener
+        return self._end_reason is not None or (
+            listener is not None and not listener.active
+        )
 
     @property
     def _deleted(self) -> bool:

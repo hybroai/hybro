@@ -1014,3 +1014,106 @@ async def test_a_disconnect_during_the_listener_close_still_leaves_the_room(capl
         r for r in caplog.records if r.getMessage() == "session_events_stream_ended"
     ]
     assert len(ended) == 1
+
+
+# -- Review of PR 299 -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_close_waits_for_the_canceled_runs_settlement_to_reach_the_log():
+    h = await opened()
+    await run(h, STARTED)
+    stream = await follow(h)
+    frames = stream.frames()
+    assert _states(await read(frames, events=1)) == [("cr-1", "working")]
+    # The close canceled the Run: it is terminal, its run_settled not written.
+    h.engine.settling = True
+
+    async def close_then_project() -> None:
+        if h.store.records["sess-1"].status != "closed":
+            await h.facade.close("sess-1", owner=OWNER, client=CLIENT)
+        elif h.engine.settling and h.clock.now >= 2:
+            await run(h, settled("canceled", cancellation_code="room_closed"))
+            h.engine.settling = False
+            h.wakeups.wake(CONV)
+
+    h.clock.on_sleep.append(close_then_project)
+    rest = await read(frames)
+    await frames.aclose()
+
+    assert [f.event for f in rest if f.event] == [
+        "session_closed",
+        "step_state",
+        "stream_end",
+    ]
+    assert _states(rest) == [("cr-1", "closed")]
+    assert rest[-1].data == {"reason": "closed"}
+
+
+@pytest.mark.asyncio
+async def test_a_failure_before_the_run_within_its_start_grace_ends_the_step():
+    h = await opened()
+    # No time has passed since the send: the Step is within its start grace.
+    await status(h, "failed")
+    stream = await follow(h)
+
+    frames = await read(stream.frames(), events=1)
+
+    [ended] = _events(frames)
+    assert (ended.data["state"], ended.data["reason"]) == ("failed", "run_not_started")
+    got = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CLIENT)
+    assert (got.state, got.reason) == ("failed", "run_not_started")
+
+
+@pytest.mark.asyncio
+async def test_a_failure_before_the_run_skips_the_pending_orchestration_check():
+    h = await opened()
+    # Its orchestration task still runs, which alone would read working.
+    h.engine.pending_messages.add("msg-1")
+    await status(h, "failed")
+    stream = await follow(h)
+
+    frames = await read(stream.frames(), events=1)
+
+    [ended] = _events(frames)
+    assert (ended.data["state"], ended.data["reason"]) == ("failed", "run_not_started")
+    got = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CLIENT)
+    assert (got.state, got.reason) == ("failed", "run_not_started")
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_starts_after_an_early_terminal_status_is_followed():
+    h = await opened()
+    await status(h, "failed")
+    await run(h, STARTED)
+    await run(h, settled("completed"))
+    stream = await follow(h)
+
+    frames = await read(stream.frames(), events=3)
+
+    assert _states(frames) == [
+        ("cr-1", "failed"),
+        ("cr-1", "working"),
+        ("cr-1", "completed"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["replaced", "restart"])
+async def test_an_ended_stream_stops_a_long_replay_at_once(stop):
+    h = await opened()
+    for _ in range(READ_PAGE + 10):
+        await run(h, STARTED)
+    stream = await follow(h)
+    frames = stream.frames()
+    await read(frames, events=1)
+
+    if stop == "replaced":
+        stream.end("replaced")
+    else:
+        h.wakeups.end_all()
+    rest = await read(frames, limit=5)
+    await frames.aclose()
+
+    assert [f.event for f in rest] == ["stream_end"]
+    assert rest[-1].data == {"reason": stop}
