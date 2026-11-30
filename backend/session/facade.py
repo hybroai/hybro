@@ -796,8 +796,9 @@ class SessionFacade:
             # (a no-op while the session is open), then fail the send.
             await self._mark_close_pending(record.session_id)
             raise
-        if current is None:
-            # Deleted: a delete closes first, so the close came first.
+        if current is None or current.deleting_at is not None:
+            # Deleted or deleting: a delete closes first, so the close came
+            # first. A delete still pending stops this step itself.
             await self._cancel_for_close(record, message_id)
             raise _error("session_not_found", "Session not found")
         if current.status != "closed":
@@ -1030,7 +1031,12 @@ class SessionFacade:
             and open_rooms[conversation_id] not in listed
         ]
         found = await asyncio.gather(*(self._store.get(sid) for sid in missing))
-        return [record for record in found if record is not None] + records
+        # A session can start deleting after the open rooms were read.
+        return [
+            record
+            for record in found
+            if record is not None and record.deleting_at is None
+        ] + records
 
     async def _session_for_send(
         self,

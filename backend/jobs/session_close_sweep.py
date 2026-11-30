@@ -85,10 +85,20 @@ class SessionCloseSweep:
 
     async def _finish(self) -> None:
         # A failed close pass still lets the deletes run; its error is raised.
+        # A cancel (the job stopping) skips the deletes.
+        failure: Exception | None = None
         try:
             await self._finish_closes()
-        finally:
+        except Exception as exc:
+            failure = exc
+        try:
             await self._finish_deletes()
+        except Exception as exc:
+            if failure is not None:
+                raise exc from failure
+            raise
+        if failure is not None:
+            raise failure
 
     async def _run_one_iteration(self) -> None:
         if self._leader:

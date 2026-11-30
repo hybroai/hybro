@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from common.observability.job_runs import job_runs
@@ -137,3 +139,44 @@ async def test_a_failing_close_pass_still_runs_the_deletes():
         await sweep._run_one_iteration()
 
     assert calls == ["deletes"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_pass_skips_the_deletes():
+    calls: list[str] = []
+
+    async def finish_closes() -> int:
+        raise asyncio.CancelledError
+
+    async def finish_deletes() -> int:
+        calls.append("deletes")
+        return 0
+
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await sweep._run_one_iteration()
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_delete_pass_keeps_the_close_failure_as_its_cause():
+    closes = RuntimeError("closes down")
+
+    async def finish_closes() -> int:
+        raise closes
+
+    async def finish_deletes() -> int:
+        raise ValueError("deletes down")
+
+    sweep = SessionCloseSweep(
+        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+    )
+
+    with pytest.raises(ValueError) as error:
+        await sweep._run_one_iteration()
+
+    assert error.value.__cause__ is closes

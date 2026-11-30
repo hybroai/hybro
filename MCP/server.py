@@ -1129,7 +1129,12 @@ def create_server(
                 "session_delete_incomplete": (
                     "A step is still stopping. Call delete_session again later, "
                     "or leave it: Hybro finishes the delete."
-                )
+                ),
+                "session_not_found": (
+                    "The session was not found: it does not exist or is "
+                    "already deleted. Check the session_id with the user; "
+                    "there is nothing to delete."
+                ),
             },
         )
         if isinstance(body, CallToolResult):

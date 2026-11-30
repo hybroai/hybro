@@ -19,6 +19,7 @@ from models.session import SessionOpenRequest
 from session.facade import DELETE_FINISH_AFTER_SECONDS
 from tests.test_session_facade import (
     CI,
+    NOW,
     OTHER,
     OTHER_AGENT,
     OWNER,
@@ -539,3 +540,56 @@ async def test_a_retried_step_whose_message_is_stored_only_now_rechecks_the_sess
 
     assert error.value.code == "session_not_found"
     assert len(h.engine.scheduled) == scheduled
+
+
+def _deleting_now(h: Harness) -> None:
+    record = h.store.records["sess-1"]
+    h.store.records["sess-1"] = record.model_copy(
+        update={"status": "closed", "deleting_at": NOW}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_send_that_reads_its_session_deleting_after_scheduling_is_not_found():
+    h = make_harness()
+    await _one_step(h)
+    schedule = h.engine.schedule_orchestration
+
+    def schedule_then_delete(request, ack):
+        schedule(request, ack)
+        _deleting_now(h)
+
+    h.engine.schedule_orchestration = schedule_then_delete
+    h.engine.canceled.clear()
+
+    with pytest.raises(AppError) as error:
+        await h.send(
+            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
+        )
+
+    assert error.value.code == "session_not_found"
+    assert h.engine.canceled == [("conv-1", "msg-2", OWNER.user_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_session_that_starts_deleting_during_the_list_is_not_listed():
+    h = make_harness()
+    await _one_step(h)
+    h.engine.runs = [
+        RunInfo(
+            run_id="run-1",
+            conversation_id="conv-1",
+            state=RunState.AWAITING_INPUT,
+            trigger_message_id="msg-1",
+        )
+    ]
+    read_rooms = h.store.list_open_conversations
+
+    async def read_then_delete(owner_user_id: str) -> dict[str, str]:
+        rooms = await read_rooms(owner_user_id)
+        _deleting_now(h)
+        return rooms
+
+    h.store.list_open_conversations = read_then_delete
+
+    assert (await h.facade.list_for_owner(owner=OWNER)).sessions == []

@@ -437,6 +437,29 @@ async def test_an_unfinished_delete_says_to_retry_later():
     assert "delete_session again later" in result.structured_content["next_action"]
 
 
+async def test_a_delete_of_an_unknown_session_does_not_say_to_open_one():
+    def backend(request):
+        return httpx.Response(
+            404,
+            json={
+                "detail": {
+                    "code": "session_not_found",
+                    "message": "Session not found",
+                    "session_id": "sess-1",
+                }
+            },
+        )
+
+    result = await call_with_transport(
+        backend, "delete_session", {"session_id": "sess-1"}
+    )
+
+    assert result.is_error
+    next_action = result.structured_content["next_action"]
+    assert "already deleted" in next_action
+    assert "new session" not in next_action
+
+
 async def test_instructions_name_delete_session():
     async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
         instructions = create_server(http).instructions
