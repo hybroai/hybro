@@ -614,3 +614,174 @@ async def test_subscription_refusal_is_logged_at_warning(caplog, error, reason):
     assert record.levelno == logging.WARNING
     assert record.reason == reason
     assert record.conversation_id == "room-1"
+
+
+# -- Wake-up listeners (the client event stream) ----------------------------
+
+
+class Wakes:
+    def __init__(self) -> None:
+        self.count = 0
+
+    def __call__(self) -> None:
+        self.count += 1
+
+
+@pytest.mark.asyncio
+async def test_a_listener_wakes_on_a_broadcast_and_holds_no_frame():
+    transport = make_transport()
+    wakes = Wakes()
+    listener = await transport.listen("room-1", wakes)
+
+    delivered = await transport.broadcast_frame_to_room(
+        "room-1", {"type": "run_event", "data": {"secret": "x"}}
+    )
+
+    assert wakes.count == 1
+    # The listener is no connection: nothing was delivered or counted.
+    assert delivered == 0
+    assert transport.get_room_status("room-1")["connection_count"] == 0
+    assert transport.active_connection_count() == 0
+    assert not hasattr(listener, "queue")
+    assert listener.active is True
+
+
+@pytest.mark.asyncio
+async def test_wake_wakes_the_rooms_listeners_only():
+    transport = make_transport()
+    room_1, room_2 = Wakes(), Wakes()
+    await transport.listen("room-1", room_1)
+    await transport.listen("room-2", room_2)
+
+    transport.wake("room-1")
+    transport.wake("room-unknown")
+
+    assert (room_1.count, room_2.count) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_listener_joins_and_leaves_the_room_subscription_like_a_connection():
+    event_bus = FakeEventBus()
+    transport = make_transport(event_bus=event_bus)
+
+    listener = await transport.listen("room-1", Wakes())
+    connection = await transport.open_connection("room-1")
+    assert event_bus.subscribed == ["room-1"]
+
+    await transport.remove_connection("room-1", connection.connection_id)
+    await transport._drain_room_cleanup_tasks()
+    # The listener still needs the room's frames from other processes.
+    assert event_bus.unsubscribed == []
+
+    await listener.close()
+    await listener.close()
+    await transport._drain_room_cleanup_tasks()
+    assert event_bus.unsubscribed == ["room-1"]
+    assert listener.active is False
+    assert transport._admission_locks == {}
+
+
+@pytest.mark.asyncio
+async def test_a_first_listener_subscribes_and_a_connection_after_it_does_not():
+    event_bus = FakeEventBus()
+    transport = make_transport(event_bus=event_bus)
+
+    connection = await transport.open_connection("room-1")
+    listener = await transport.listen("room-1", Wakes())
+    await listener.close()
+    await transport._drain_room_cleanup_tasks()
+
+    assert event_bus.subscribed == ["room-1"]
+    assert event_bus.unsubscribed == []
+    await transport.remove_connection("room-1", connection.connection_id)
+    await transport._drain_room_cleanup_tasks()
+    assert event_bus.unsubscribed == ["room-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_listener_refused_by_the_subscription_is_not_admitted():
+    event_bus = FakeEventBus()
+    event_bus.subscribe_error = RoomSubscriptionLimitExceeded("too many rooms")
+    transport = make_transport(event_bus=event_bus)
+
+    with pytest.raises(ConnectionRefusedError):
+        await transport.listen("room-1", Wakes())
+
+    transport.wake("room-1")
+    await transport._drain_room_cleanup_tasks()
+    assert transport._admission_locks == {}
+
+
+@pytest.mark.asyncio
+async def test_close_all_connections_closes_and_wakes_listeners():
+    event_bus = FakeEventBus()
+    transport = make_transport(event_bus=event_bus)
+    wakes = Wakes()
+    listener = await transport.listen("room-1", wakes)
+
+    await transport.close_all_connections()
+
+    assert listener.active is False
+    assert wakes.count == 1
+    assert event_bus.unsubscribed == ["room-1"]
+    transport.wake("room-1")
+    assert wakes.count == 1
+
+
+@pytest.mark.asyncio
+async def test_draining_ends_listeners_and_refuses_new_ones():
+    transport = make_transport()
+    wakes = Wakes()
+    listener = await transport.listen("room-1", wakes)
+
+    transport.set_draining(True)
+
+    assert listener.active is False
+    assert wakes.count == 1
+    with pytest.raises(ConnectionRefusedError):
+        await transport.listen("room-1", Wakes())
+
+
+def test_the_transport_and_the_logs_implement_the_session_ports():
+    from delivery.room_events import MongoRoomEventStore
+    from delivery.sse.listener import RoomListener
+    from session.protocols import (
+        ConversationEventsPort,
+        ConversationWakeups,
+        WakeupSubscription,
+    )
+    from tests.fakes.room_events import InMemoryRoomEventStore
+
+    assert isinstance(make_transport(), ConversationWakeups)
+    assert issubclass(MongoRoomEventStore, ConversationEventsPort)
+    assert isinstance(InMemoryRoomEventStore(), ConversationEventsPort)
+
+    async def release(_listener) -> None:
+        return None
+
+    listener = RoomListener(
+        conversation_id="room-1",
+        listener_id="l-1",
+        on_wake=lambda: None,
+        release=release,
+    )
+    assert isinstance(listener, WakeupSubscription)
+
+
+@pytest.mark.asyncio
+async def test_a_listener_admitted_while_a_drain_begins_is_ended():
+    event_bus = FakeEventBus()
+    transport = make_transport(event_bus=event_bus)
+    real_subscribe = event_bus.subscribe_room
+
+    async def subscribe_then_drain(conversation_id: str) -> None:
+        await real_subscribe(conversation_id)
+        transport.set_draining(True)
+
+    event_bus.subscribe_room = subscribe_then_drain
+    wakes = Wakes()
+
+    listener = await transport.listen("room-1", wakes)
+
+    assert listener.active is False
+    assert wakes.count == 1

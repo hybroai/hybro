@@ -703,7 +703,8 @@ cross-instance fan-out (see [Room stream and delivery](#room-stream-and-delivery
   (`delivery.room_events.MongoRoomEventStore`).
 - Exposes: implements `DeliveryEventPublisher`, `SSERouteTransport`, and
   `SSEConnectionLike` (`common.protocols.delivery_protocols`) and Session's
-  `ConversationEventsPort`; declares `SSETransport` and `TaskRunner` for the
+  `ConversationEventsPort`, `ConversationWakeups` and `WakeupSubscription`
+  (the wake-up listener of the client event stream); declares `SSETransport` and `TaskRunner` for the
   composition root.
 - Consumes: `RedisKV`, `RedisPubSub`, and `MetricsCollector`.
 
@@ -1707,6 +1708,8 @@ port, or facade port, update the exact method inventory in
 | `RoomLifecycleStore` | `room_files.ports` | `conversation.repository.mongo.RoomMongoRepository` | crosses to composition root; `conversation` |
 | `RoomStateOwner` | `room_files.service` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore`, `approval.repository.hitl_store.HITLRequestStore`, `context_memory.repository.mongo.ContentStorageMongoRepository`, `context_memory.repository.mongo.MemoryMongoRepository`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `approval`; `context_memory`; `conversation` |
 | `ConversationEventsPort` | `session.protocols` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
+| `ConversationWakeups` | `session.protocols` | `delivery.sse.manager.SSETransportImpl` | crosses to `delivery` |
+| `WakeupSubscription` | `session.protocols` | `delivery.sse.listener.RoomListener` | crosses to `delivery` |
 | `RoomManagement` | `session.protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation` |
 | `RoomMessageStore` | `session.protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation` |
 | `RoomRegistry` | `session.protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation` |

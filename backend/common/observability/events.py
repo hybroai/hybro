@@ -744,6 +744,12 @@ DIAGNOSTICS_STORE_UNAVAILABLE = define(
 
 # delivery
 
+# The client event stream found a seq still missing after its wait and filled
+# it with a skipped tombstone; a writer that still arrives appends again.
+ROOM_EVENT_HOLE_SEALED = define(
+    "room_event_hole_sealed", WARNING, required={"conversation_id", "room_seq"}
+)
+
 DELIVERY_COMPLETED = define(
     "delivery_completed",
     INFO,

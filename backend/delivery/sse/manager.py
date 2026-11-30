@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from common.observability import MetricsCollector, NoopMetricsCollector, get_log
 from common.observability import events as E
 from delivery.config import DeliveryConfig
 from delivery.sse.connection import SSEConnection
+from delivery.sse.listener import RoomListener
 from delivery.types import RoomSubscriptionLimitExceeded, TaskRunner
 
 logger = get_logger(__name__)
@@ -60,6 +62,10 @@ class SSETransportImpl:
         self._snapshot_provider = snapshot_provider
         self.room_connections: dict[str, dict[str, SSEConnection]] = {}
         self.connection_rooms: dict[str, str] = {}
+        # Wake-up listeners of the client event stream: they hold the room's
+        # subscription like a connection but receive no frames.
+        self.room_listeners: dict[str, dict[str, RoomListener]] = {}
+        self._listener_ids = itertools.count(1)
         self._lock = asyncio.Lock()
         self._admission_locks: dict[str, _AdmissionLockState] = {}
         self._admission_locks_lock = asyncio.Lock()
@@ -109,6 +115,7 @@ class SSETransportImpl:
                 delivered += 1
             else:
                 disconnected.append(connection_id)
+        self.wake(conversation_id)
 
         if disconnected:
             room_became_empty = await self._remove_connections_local(
@@ -155,19 +162,73 @@ class SSETransportImpl:
             return bool(data.get("delivery_id"))
         return False
 
+    async def listen(
+        self, conversation_id: str, on_wake: Callable[[], None]
+    ) -> RoomListener:
+        """A wake-up listener on the room: ``on_wake`` runs on each frame
+        broadcast to the room (with Redis, also those of other processes) and
+        on each ``wake``. It joins the room's subscription like a connection,
+        is not counted as one, and gets no frames. Refused while draining or
+        when the room cannot be subscribed (``ConnectionRefusedError``).
+        """
+        listener = RoomListener(
+            conversation_id=conversation_id,
+            listener_id=f"listener-{next(self._listener_ids)}",
+            on_wake=on_wake,
+            release=self._release_listener,
+        )
+        await self._admit(conversation_id, listener)
+        return listener
+
+    def wake(self, conversation_id: str) -> None:
+        """Wake the room's listeners in this process; nothing is sent."""
+        for listener in list(self.room_listeners.get(conversation_id, {}).values()):
+            listener.notify()
+
+    async def _release_listener(self, listener: RoomListener) -> None:
+        conversation_id = listener.conversation_id
+        async with self._lock:
+            room = self.room_listeners.get(conversation_id)
+            if room is None or room.pop(listener.listener_id, None) is None:
+                return
+            if not room:
+                self.room_listeners.pop(conversation_id, None)
+            room_empty = not self._room_in_use(conversation_id)
+        if room_empty:
+            self._schedule_room_cleanup(conversation_id)
+
+    def _room_in_use(self, conversation_id: str) -> bool:
+        return bool(
+            self.room_connections.get(conversation_id)
+            or self.room_listeners.get(conversation_id)
+        )
+
+    def _end_listeners(self) -> None:
+        for room in list(self.room_listeners.values()):
+            for listener in list(room.values()):
+                listener.end()
+
     async def close_all_connections(self) -> None:
         async with self._lock:
-            rooms = list(self.room_connections)
+            rooms = list(dict.fromkeys([*self.room_connections, *self.room_listeners]))
             connections = [
                 connection
                 for room_connections in self.room_connections.values()
                 for connection in room_connections.values()
             ]
+            listeners = [
+                listener
+                for room in self.room_listeners.values()
+                for listener in room.values()
+            ]
             self.room_connections.clear()
             self.connection_rooms.clear()
+            self.room_listeners.clear()
 
         for connection in connections:
             connection.close()
+        for listener in listeners:
+            listener.end()
         for conversation_id in rooms:
             self._schedule_room_cleanup(conversation_id)
         await self._drain_room_cleanup_tasks()
@@ -182,13 +243,28 @@ class SSETransportImpl:
         }
 
     def set_draining(self, draining: bool) -> None:
+        """While draining no stream is admitted; listeners end at once, so
+        their streams can tell their clients to reconnect elsewhere."""
         self._draining = draining
+        if draining:
+            self._end_listeners()
 
     async def _admit_connection(
         self,
         conversation_id: str,
         connection_id: str,
     ) -> SSEConnection:
+        connection = await self._admit(conversation_id, connection_id)
+        assert isinstance(connection, SSEConnection)
+        return connection
+
+    async def _admit(
+        self,
+        conversation_id: str,
+        member: str | RoomListener,
+    ) -> SSEConnection | RoomListener:
+        """Admit a connection (by its id) or a listener to the room; the first
+        member of a room subscribes it."""
         if self._draining:
             _log_refusal(conversation_id, "draining")
             raise ConnectionRefusedError(
@@ -206,7 +282,7 @@ class SSETransportImpl:
                     )
 
                 async with self._lock:
-                    first_for_room = not self.room_connections.get(conversation_id)
+                    first_for_room = not self._room_in_use(conversation_id)
 
                 if first_for_room:
                     first_admission_started = True
@@ -224,6 +300,18 @@ class SSETransportImpl:
                             f"Unable to subscribe room {conversation_id}"
                         ) from exc
 
+                if isinstance(member, RoomListener):
+                    async with self._lock:
+                        self.room_listeners.setdefault(conversation_id, {})[
+                            member.listener_id
+                        ] = member
+                        connection_admitted = True
+                    if self._draining:
+                        # The drain began while it subscribed: it ended the
+                        # listeners already registered, not this one.
+                        member.end()
+                    return member
+                connection_id = member
                 connection = SSEConnection(
                     conversation_id=conversation_id,
                     connection_id=connection_id,
@@ -266,7 +354,7 @@ class SSETransportImpl:
                 cleanup_is_current = cleanup is asyncio.current_task()
                 if (
                     state.users == 0
-                    and not self.room_connections.get(conversation_id)
+                    and not self._room_in_use(conversation_id)
                     and (not cleanup_active or cleanup_is_current)
                     and self._admission_locks.get(conversation_id) is state
                 ):
@@ -292,7 +380,7 @@ class SSETransportImpl:
 
             if not room_connections:
                 self.room_connections.pop(conversation_id, None)
-                room_empty = True
+                room_empty = not self._room_in_use(conversation_id)
 
             self._record_connection_gauge()
 
@@ -338,7 +426,7 @@ class SSETransportImpl:
     async def _unsubscribe_if_room_still_empty(self, conversation_id: str) -> None:
         async with self._admission(conversation_id):
             async with self._lock:
-                if self.room_connections.get(conversation_id):
+                if self._room_in_use(conversation_id):
                     return
             await self.event_bus.unsubscribe_room(conversation_id)
 

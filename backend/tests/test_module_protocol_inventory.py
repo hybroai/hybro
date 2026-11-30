@@ -182,7 +182,9 @@ EXPECTED_METHODS = {
         },
     },
     "session.protocols": {
-        "ConversationEventsPort": {"latest_seq", "read_range"},
+        "ConversationEventsPort": {"latest_seq", "read_range", "seal_hole"},
+        "ConversationWakeups": {"listen", "wake"},
+        "WakeupSubscription": {"close"},
         "RoomManagement": {
             "add_agent",
             "create_room",

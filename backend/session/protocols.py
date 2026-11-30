@@ -7,11 +7,14 @@ parameter and return of both is a public DTO from ``models.session``.
 the durable record and its steps, ``ClientDirectory`` the names of the clients
 on the owner's payloads, ``AnswerGrants`` the owner's grant to answer
 permission questions, and ``ConversationEventsPort`` the durable room event log the
-bounded wait reads.
+bounded wait and the client event stream read. ``ConversationWakeups`` tells
+the client event stream that a container's log may have grown; ``delivery``
+implements it, so ``session`` imports nothing from ``delivery``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -252,11 +255,37 @@ class ConversationEventsPort(Protocol):
         limit: int = 500,
         include_skipped: bool = False,
     ) -> list[dict[str, Any]]: ...
+    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool: ...
+
+
+@runtime_checkable
+class WakeupSubscription(Protocol):
+    """One listener on a container; inactive once the transport ended it."""
+
+    @property
+    def active(self) -> bool: ...
+    async def close(self) -> None: ...
+
+
+@runtime_checkable
+class ConversationWakeups(Protocol):
+    """In-process wake-ups of a container's listeners; they carry no data.
+
+    ``listen`` raises ``ConnectionRefusedError`` while the transport drains or
+    when it cannot subscribe the container. ``on_wake`` runs inside the
+    transport's broadcast: it must not raise or block.
+    """
+
+    async def listen(
+        self, conversation_id: str, on_wake: Callable[[], None]
+    ) -> WakeupSubscription: ...
+    def wake(self, conversation_id: str) -> None: ...
 
 
 __all__ = [
     "AnswerGrants",
     "ConversationEventsPort",
+    "ConversationWakeups",
     "OwnerSessionAccess",
     "RoomManagement",
     "RoomMessageStore",
@@ -267,4 +296,5 @@ __all__ = [
     "SessionService",
     "SessionStore",
     "ClientDirectory",
+    "WakeupSubscription",
 ]

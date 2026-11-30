@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from delivery.room_events import RoomEventAppend, _room_event_doc
+from delivery.room_events import RoomEventAppend, _room_event_doc, _skipped_doc
 
 
 class InMemoryRoomEventStore:
@@ -74,6 +74,44 @@ class InMemoryRoomEventStore:
 
     async def latest_seq(self, conversation_id: str) -> int:
         return self._counters.get(conversation_id, 0)
+
+    def burn_seq(self, conversation_id: str) -> int:
+        """Advance the counter with no record: a fallback writer between its
+        counter step and its insert, or one that died there."""
+        room_seq = self._counters.get(conversation_id, 0) + 1
+        self._counters[conversation_id] = room_seq
+        return room_seq
+
+    def fill_seq(
+        self, conversation_id: str, room_seq: int, kind: str, payload: dict[str, Any]
+    ) -> bool:
+        """The late writer's insert at a burned seq; False when it is taken."""
+        room = self._rooms.setdefault(conversation_id, {})
+        if room_seq in room:
+            return False
+        doc = _room_event_doc(
+            _id=f"{conversation_id}:{kind}:{uuid.uuid4().hex}",
+            conversation_id=conversation_id,
+            kind=kind,
+            payload_public=payload,
+            event_id=None,
+            parent_event_id=None,
+            run_id=None,
+            persist_state="settled",
+            ts=None,
+        )
+        doc["room_seq"] = room_seq
+        room[room_seq] = doc
+        return True
+
+    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool:
+        room = self._rooms.setdefault(conversation_id, {})
+        if room_seq < 1 or room_seq > self._counters.get(conversation_id, 0):
+            return False
+        if room_seq in room:
+            return False
+        room[room_seq] = _skipped_doc(conversation_id, room_seq)
+        return True
 
     async def read_range(
         self,
