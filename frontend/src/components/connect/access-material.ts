@@ -29,6 +29,8 @@ export function buildAccessMaterial(kind: Exclude<AccessKind, 'clients'>, url: s
   const messageBody = `{\n  "agent_id": "<agent_id from search or discovery>",\n  "text": "Your task",\n  "client_request_id": "<unique id for this message>"${sendSubnetField}\n}`
   const messageRequest = `curl --request POST \\\n  ${shellQuote(`${base}${messagePath}`)} \\\n  ${authHeader} \\\n  --header 'Content-Type: application/json' \\\n  --data ${shellQuote(messageBody)}`
   const checkRequest = `curl --request GET \\\n  ${authHeader} \\\n  ${shellQuote(`${base}${apiPrefix}/sessions/<session_id from the receipt>`)}`
+  // -N: print each event as it arrives; reconnect with a Last-Event-ID header.
+  const eventsRequest = `curl -N \\\n  ${authHeader} \\\n  ${shellQuote(`${base}${apiPrefix}/sessions/<session_id from the receipt>/events`)}`
 
   const configuration = kind === 'mcp' ? buildMcpConfig(url, token) : discoveryRequest
   const searchScope = scope ? ` \\
@@ -38,7 +40,7 @@ export function buildAccessMaterial(kind: Exclude<AccessKind, 'clients'>, url: s
   --data-urlencode 'query=<capability keywords>'${searchScope} \\
   ${shellQuote(`${base}${apiPrefix}/agents/search`)}`
   const checkCall = 'check_session({"session_id": "<session_id from send_message>"})'
-  const toolCalls = kind === 'mcp' ? `${findCall}\n\n${sendCall}\n\n${checkCall}` : `${messageRequest}\n\n${checkRequest}`
+  const toolCalls = kind === 'mcp' ? `${findCall}\n\n${sendCall}\n\n${checkCall}` : `${messageRequest}\n\n${checkRequest}\n\n${eventsRequest}`
   const scopeLine = scope
     ? kind === 'mcp'
       ? `Scope requests to the "${scope.name}" subnet: pass subnet_id "${scope.id}" on every find_agents, discover_agents and send_message call, and keep the same subnet_id within a session. Scope is a per-call argument, not part of the connection.`
