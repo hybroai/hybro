@@ -10,6 +10,7 @@ write routes refuse it, while chat read routes still serve it.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 
@@ -305,3 +306,144 @@ async def test_a_deleted_session_is_gone_from_every_read(
     assert again.status_code == 404, again.text
     listed = await client.get("/sessions")
     assert session_id not in {s["session_id"] for s in listed.json()["sessions"]}
+
+
+# -- The session's event stream -------------------------------------------------
+
+
+class _Events:
+    """The SSE events of one connection: (id, event, data) per event."""
+
+    def __init__(self, response: httpx.Response) -> None:
+        self._lines = response.aiter_lines()
+        self.data: list[dict] = []
+
+    async def next(self, *, timeout: float = 120.0) -> tuple[int | None, str, dict]:
+        async with asyncio.timeout(timeout):
+            event_id: int | None = None
+            event = ""
+            data = ""
+            async for line in self._lines:
+                if line.startswith("id: "):
+                    event_id = int(line[4:])
+                elif line.startswith("event: "):
+                    event = line[7:]
+                elif line.startswith("data: "):
+                    data = line[6:]
+                elif line == "" and event:
+                    self.data.append(json.loads(data))
+                    return event_id, event, self.data[-1]
+        raise AssertionError("the stream ended before its next event")
+
+    async def step(self, step_id: str) -> tuple[int | None, dict]:
+        """The next event, which must be a state of ``step_id``."""
+        event_id, event, data = await self.next()
+        assert event == "step_state", (event, data)
+        assert data["step_id"] == step_id
+        assert data["client_request_id"] == step_id
+        return event_id, data
+
+
+async def _answer(client: httpx.AsyncClient, conversation_id: str, step_id: str):
+    """Answer the waiting interaction; returns what the owner saw and said."""
+    pending = await _wait_for_pending(client, conversation_id)
+    interaction_id = pending[0]["interaction_id"]
+    questions = [r for r in pending if r["interaction_id"] == interaction_id]
+    answers = [
+        (request.get("choices") or [None])[0]
+        or "Kyoto, Japan, 3 days starting next Monday, budget $1500, "
+        "mid-range hotels, interested in temples and food"
+        for request in questions
+    ]
+    response = await client.post(
+        f"/rooms/{conversation_id}/hitl/respond-batch",
+        json={
+            "interaction_id": interaction_id,
+            "answers": [
+                {"request_id": request["request_id"], "user_input": answer}
+                for request, answer in zip(questions, answers, strict=True)
+            ],
+            "client_request_id": questions[0].get("client_request_id") or step_id,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return [request["prompt"] for request in questions], answers
+
+
+@pytest.mark.asyncio
+async def test_a_client_follows_its_session_events_and_resumes_by_id(
+    functional_client: httpx.AsyncClient,
+    travel_planner_agent_id: str,
+):
+    client = functional_client
+    opened = await client.post(
+        "/sessions",
+        json={
+            "client_request_id": str(uuid.uuid4()),
+            "client_label": "Functional client",
+            "title": "Functional events",
+        },
+    )
+    assert opened.status_code == 200, opened.text
+    session_id = opened.json()["session_id"]
+    events_path = f"/sessions/{session_id}/events"
+    hidden: list[str] = []
+    seen: list[dict] = []
+
+    # No read limit: the stream is quiet between heartbeats.
+    stream_timeout = httpx.Timeout(30.0, read=None)
+    async with client.stream("GET", events_path, timeout=stream_timeout) as response:
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("text/event-stream")
+        stream = _Events(response)
+        receipt = await _send(client, travel_planner_agent_id, session_id=session_id)
+        step_id = receipt["step_id"]
+        conversation_id = await _conversation_id(client, session_id)
+        _, data = await stream.step(step_id)
+        assert data["state"] == "working", data
+        waiting_id, data = await stream.step(step_id)
+        assert data["state"] == "waiting_on_owner", data
+        seen.extend(stream.data)
+    # Dropped after the waiting event; the owner answers meanwhile.
+    prompts, answers = await _answer(client, conversation_id, step_id)
+    hidden.extend(prompts + answers)
+
+    async with client.stream(
+        "GET",
+        events_path,
+        headers={"Last-Event-ID": str(waiting_id)},
+        timeout=stream_timeout,
+    ) as response:
+        assert response.status_code == 200, response.text
+        stream = _Events(response)
+        first_id, data = await stream.step(step_id)
+        # Only what followed the waiting event: the answer resumed the Run.
+        assert first_id is not None and first_id > waiting_id
+        assert data["state"] == "working", data
+        while data["state"] not in TERMINAL | {"denied"}:
+            previous = data["state"]
+            if previous == "waiting_on_owner":
+                prompts, answers = await _answer(client, conversation_id, step_id)
+                hidden.extend(prompts + answers)
+            _, data = await stream.step(step_id)
+            if previous == "waiting_on_owner":
+                # Each answered round resumes before anything else.
+                assert data["state"] == "working", data
+        assert data["state"] == "completed", data
+        assert data["reply"]
+        assert data["agent_id"] == travel_planner_agent_id
+
+        closed = await client.post(f"/sessions/{session_id}/close")
+        assert closed.status_code == 200, closed.text
+        event_id, event, data = await stream.next()
+        assert (event_id, event) == (None, "session_closed")
+        assert data["session_id"] == session_id
+        event_id, event, data = await stream.next()
+        assert (event_id, event, data) == (None, "stream_end", {"reason": "closed"})
+        seen.extend(stream.data)
+
+    # The owner's questions and answers never reach the client; the reply
+    # is the agent's own text and may quote an answer.
+    text = json.dumps([{k: v for k, v in d.items() if k != "reply"} for d in seen])
+    for value in hidden:
+        assert value not in text
