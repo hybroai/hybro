@@ -271,11 +271,22 @@ class SessionWaiter:
         return await self._events.latest_seq(conversation_id)
 
     async def scan(
-        self, conversation_id: str, correlation_id: str, *, after: int
+        self,
+        conversation_id: str,
+        correlation_id: str,
+        *,
+        after: int,
+        until: int | None = None,
     ) -> CorrelatedOutcome:
-        """Read every event after ``after`` once, without waiting."""
+        """Read every event after ``after`` once, without waiting.
+
+        With ``until``, the read stops after that sequence: a Step read at
+        the record that ended it reads only its own stretch of the log. A
+        settled Run's outcome does not change after its settlement, so the
+        bound gives a settled Step the outcome of an unbounded scan.
+        """
         outcome = CorrelatedOutcome(last_seq=after)
-        await self._read_new(conversation_id, correlation_id, outcome)
+        await self._read_new(conversation_id, correlation_id, outcome, until)
         return outcome
 
     async def outcomes(
@@ -326,16 +337,30 @@ class SessionWaiter:
             cursor = last
 
     async def _read_new(
-        self, conversation_id: str, correlation_id: str, outcome: CorrelatedOutcome
+        self,
+        conversation_id: str,
+        correlation_id: str,
+        outcome: CorrelatedOutcome,
+        until: int | None = None,
     ) -> None:
         while True:
             cursor = outcome.last_seq
+            limit = (
+                self._page_size
+                if until is None
+                else min(self._page_size, until - cursor)
+            )
+            if limit <= 0:
+                return
             records = await self._events.read_range(
-                conversation_id, after=cursor, limit=self._page_size
+                conversation_id, after=cursor, limit=limit
             )
             for record in records:
+                if until is not None and int(record.get("room_seq") or 0) > until:
+                    # Records skip the missing seqs; a later one is past the bound.
+                    return
                 outcome.absorb(record, correlation_id)
-            if len(records) < self._page_size or outcome.last_seq <= cursor:
+            if len(records) < limit or outcome.last_seq <= cursor:
                 return
 
 

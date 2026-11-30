@@ -200,3 +200,61 @@ async def test_two_steps_published_through_the_real_publisher_resolve_apart():
     for step_id in ("A", "B"):
         own = await waiter.scan("room-1", step_id, after=starts[step_id])
         assert _view(outcomes[step_id]) == _view(own)
+
+
+@pytest.mark.asyncio
+async def test_a_scan_bounded_at_the_settlement_gives_the_settled_outcome(
+    monkeypatch,
+):
+    events, starts = await _interleaved()
+    # B settles at 8; A's settlement follows at 9.
+    settled_b = 8
+    waiter = SessionWaiter(events, start_grace_seconds=1, page_size=2)
+    reads: list[tuple[int, int]] = []
+    real = events.read_range
+
+    async def read_range(conversation_id: str, *, after: int = 0, limit: int = 500):
+        reads.append((after, limit))
+        return await real(conversation_id, after=after, limit=limit)
+
+    monkeypatch.setattr(events, "read_range", read_range)
+
+    bounded = await waiter.scan("room-1", "B", after=starts["B"], until=settled_b)
+    read_to = max(after + limit for after, limit in reads)
+    reads.clear()
+    unbounded = await waiter.scan("room-1", "B", after=starts["B"])
+
+    assert _view(bounded) == _view(unbounded)
+    assert bounded.settlement == {"status": "completed", "final_message_id": "f"}
+    assert bounded.last_seq == settled_b
+    # No read goes past the bound.
+    assert read_to == settled_b
+
+
+@pytest.mark.asyncio
+async def test_a_scan_bounded_before_the_settlement_stops_there():
+    events, starts = await _interleaved()
+    waiter = SessionWaiter(events, start_grace_seconds=1)
+
+    outcome = await waiter.scan("room-1", "A", after=starts["A"], until=4)
+
+    assert outcome.paused is True
+    assert outcome.settlement is None
+    assert outcome.last_seq == 4
+
+
+@pytest.mark.asyncio
+async def test_a_tombstone_inside_the_bound_lets_no_later_record_in():
+    events = InMemoryRoomEventStore()
+    await _run_event(events, "run_started", "A", "run-a")
+    # A healed hole: the read skips it, so a page reaches past the bound.
+    await events.append(conversation_id="room-1", kind="skipped", payload_public={})
+    until = await _run_event(events, "run_waiting_input", "A", "run-a")
+    await _run_event(events, "run_settled", "A", "run-a", {"status": "completed"})
+    waiter = SessionWaiter(events, start_grace_seconds=1)
+
+    outcome = await waiter.scan("room-1", "A", after=0, until=until)
+
+    assert outcome.last_seq == until
+    assert outcome.settlement is None
+    assert outcome.paused is True

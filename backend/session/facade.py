@@ -1557,12 +1557,21 @@ class SessionFacade:
         return step
 
     async def _step_status(
-        self, record: SessionRecord, step: SessionStepRecord, client: ClientIdentity
+        self,
+        record: SessionRecord,
+        step: SessionStepRecord,
+        client: ClientIdentity,
+        *,
+        until: int | None = None,
     ) -> tuple[SessionStepStatus, CorrelatedOutcome]:
-        """One step as its client sees it, read from the step's log position."""
+        """One step as its client sees it, read from the step's log position.
+
+        With ``until``, the log is read up to that sequence only: the event
+        stream reads an ended Step at the record that ended it.
+        """
         assert record.conversation_id is not None
         outcome = await self._waiter.scan(
-            record.conversation_id, step.step_id, after=step.event_seq
+            record.conversation_id, step.step_id, after=step.event_seq, until=until
         )
         state, reason = self._step_state(
             step,
