@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
@@ -27,6 +28,16 @@ NO_TOKEN_NAME = "No token"
 BUILT_IN_CLIENT_IDS = frozenset({NO_TOKEN_CLIENT_ID})
 # Every token starts with this, so a leaked one is recognisable.
 TOKEN_PREFIX = "hybro_client_"
+
+
+def token_digest(token: str) -> str:
+    """The SHA-256 hex digest of a token, the only form of it ever stored.
+
+    An open client event stream keeps this digest, never the token, to check
+    that its caller is still current.
+    """
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
 
 # How a client's request reached the Client API: through the MCP server, which
 # marks its requests, or directly.
@@ -170,6 +181,7 @@ __all__ = [
     "NO_TOKEN_NAME",
     "NO_TOKEN_CLIENT_ID",
     "TOKEN_PREFIX",
+    "token_digest",
     "ClientAnswerGrantChange",
     "ClientCreate",
     "ClientIdentity",

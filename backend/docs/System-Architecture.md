@@ -1038,7 +1038,11 @@ updates `last_used_at` and `last_used_via` at most once a minute, and at once
 when the channel changes. The client-token dependency passes `via="mcp"` when
 the request carries `X-Hybro-Via: mcp` (the MCP server's mark; any other value
 counts as `api`); the mark decides nothing. A failed write of it is logged
-(`client_last_use_write_failed`) and the request goes on. The built-in "No token" client
+(`client_last_use_write_failed`) and the request goes on. `is_current(client_id,
+token_hash)` is true while the client's stored hash equals the given SHA-256
+digest (`token_digest`); it reads one record and writes nothing, so a rotate or
+revoke turns it false. An open client event stream keeps only that digest and
+asks it on each heartbeat. The built-in "No token" client
 (id `no_token`) is a constant, never a document; `BUILT_IN_CLIENT_IDS` lists
 every built-in client.
 

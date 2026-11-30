@@ -265,6 +265,7 @@ EXPECTED_METHODS = {
         "ClientRegistry": {
             "create",
             "identities",
+            "is_current",
             "list_clients",
             "may_answer_permission_questions",
             "rename",

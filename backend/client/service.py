@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import secrets
 from collections.abc import Callable
@@ -21,6 +20,7 @@ from client.models import (
     ClientWithToken,
     TokenRequirement,
     Via,
+    token_digest,
 )
 from client.protocols import (
     ClientBuiltIn,
@@ -39,10 +39,6 @@ logger = get_logger(__name__)
 
 # Last use is shown to the owner; one write a minute per client is enough.
 _TOUCH_INTERVAL = timedelta(minutes=1)
-
-
-def _digest(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _new_token() -> str:
@@ -85,7 +81,7 @@ class ClientService:
         record = ClientRecord(
             client_id="client_" + secrets.token_hex(12),
             name=name,
-            token_hash=_digest(token),
+            token_hash=token_digest(token),
             token_last4=token[-4:],
             created_at=now,
             updated_at=now,
@@ -109,7 +105,7 @@ class ClientService:
         updated = await self._store.update(
             client_id,
             {
-                "token_hash": _digest(token),
+                "token_hash": token_digest(token),
                 "token_last4": token[-4:],
                 "updated_at": self._now(),
             },
@@ -190,7 +186,7 @@ class ClientService:
         """
         if not token.startswith(TOKEN_PREFIX):
             return None
-        token_hash = _digest(token)
+        token_hash = token_digest(token)
         record = await self._store.get_by_token_hash(token_hash)
         if (
             record is None
@@ -213,6 +209,22 @@ class ClientService:
                     E.CLIENT_LAST_USE_WRITE_FAILED, exc=exc, client_id=record.client_id
                 )
         return record.identity()
+
+    async def is_current(self, client_id: str, token_hash: str) -> bool:
+        """Whether this client still has a token with this digest.
+
+        A read only: it records no use. A rotation or a revoke changes the
+        stored digest, so it turns false.
+        """
+        if client_id in BUILT_IN_CLIENT_IDS:
+            return False
+        record = await self._store.get(client_id)
+        return (
+            record is not None
+            and record.has_token
+            and record.token_hash is not None
+            and hmac.compare_digest(record.token_hash, token_hash)
+        )
 
     async def identities(self, client_ids: list[str]) -> dict[str, ClientIdentity]:
         wanted = list(dict.fromkeys(client_ids))

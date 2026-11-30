@@ -22,6 +22,7 @@ from client.protocols import (
     ClientRevoked,
     TokenRequirementLocked,
     TokenRequirementUnset,
+    token_digest,
 )
 from tests.fakes.client import MemoryClientStore, store_with_requirement
 
@@ -496,3 +497,59 @@ async def test_the_read_answers_false_for_an_identity_without_a_token():
     )
 
     assert await service.may_answer_permission_questions(tokenless) is False
+
+
+class CountingStore(MemoryClientStore):
+    """Counts writes, so a read that must write nothing is checked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writes = 0
+
+    async def update(self, client_id, fields, *, live_only=False):
+        self.writes += 1
+        return await super().update(client_id, fields, live_only=live_only)
+
+    async def touch(self, client_id, at, via):
+        self.writes += 1
+        return await super().touch(client_id, at, via)
+
+
+async def test_is_current_holds_while_the_token_digest_is_the_stored_one():
+    store = CountingStore()
+    service = ClientService(store, auth_mode="mock", now=Clock())
+    created = await service.create("CI bot")
+    digest = token_digest(created.token)
+    writes = store.writes
+
+    assert await service.is_current(created.client_id, digest) is True
+    assert await service.is_current(created.client_id, "0" * 64) is False
+    assert await service.is_current("client_unknown", digest) is False
+    assert await service.is_current(NO_TOKEN_CLIENT_ID, digest) is False
+    # A read only: an open stream is no new use.
+    assert store.writes == writes
+    assert store.records[created.client_id].last_used_at is None
+
+
+async def test_is_current_is_false_after_a_rotation_and_a_revoke():
+    service, _, _ = make()
+    created = await service.create("CI bot")
+    digest = token_digest(created.token)
+
+    rotated = await service.rotate(created.client_id)
+    assert await service.is_current(created.client_id, digest) is False
+    assert (
+        await service.is_current(created.client_id, token_digest(rotated.token)) is True
+    )
+
+    await service.revoke(created.client_id)
+    assert (
+        await service.is_current(created.client_id, token_digest(rotated.token))
+        is False
+    )
+
+
+def test_the_token_digest_is_the_stored_hash():
+    assert (
+        token_digest("hybro_client_x") == hashlib.sha256(b"hybro_client_x").hexdigest()
+    )
