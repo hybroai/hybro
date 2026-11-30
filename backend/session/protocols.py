@@ -45,6 +45,7 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
 )
+from session.events import CallerCheck, SessionEventStream
 from session.models import RecordedStep, SessionRecord, SessionStepRecord
 
 
@@ -102,6 +103,13 @@ class SessionAccess(Protocol):
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
     ) -> SessionQuestionAnswered: ...
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        after: int,
+        still_current: CallerCheck,
+    ) -> SessionEventStream: ...
 
 
 @runtime_checkable
@@ -186,6 +194,15 @@ class SessionService(Protocol):
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered: ...
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        after: int,
+        still_current: CallerCheck,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionEventStream: ...
     async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse: ...
     async def record_for_owner(
         self, session_id: str, *, owner: SessionOwner

@@ -294,6 +294,33 @@ class SessionStepEnded(SessionStepEvent):
     _utc_ended_times = field_validator("sent_at", "replied_at")(_utc)
 
 
+class SessionClosedEvent(BaseModel):
+    """A ``session_closed`` event: the Session was closed. Its open Steps end
+    after it, each with its own ``step_state``."""
+
+    session_id: str
+    closed_at: datetime | None = None
+
+    _utc_times = field_validator("closed_at")(_utc)
+
+
+SessionStreamEndReason = Literal[
+    "closed", "deleted", "unauthorized", "replaced", "restart"
+]
+
+
+class SessionStreamEnd(BaseModel):
+    """A ``stream_end`` event, the stream's last.
+
+    ``closed``: the closed Session has nothing more to send. ``deleted``: the
+    Session is gone. ``unauthorized``: the token is no longer current.
+    ``replaced``: a newer stream of the same Session took its place.
+    ``restart``: Hybro is stopping; reconnect with the last event id.
+    """
+
+    reason: SessionStreamEndReason
+
+
 class SessionQuestionAnswer(BaseModel):
     """A client's answer to a permission question of its session."""
 
@@ -502,7 +529,10 @@ __all__ = [
     "SessionStepStatus",
     "SessionSteps",
     "SessionClient",
+    "SessionClosedEvent",
     "SessionState",
+    "SessionStreamEnd",
+    "SessionStreamEndReason",
     "SessionStatus",
     "SessionSummary",
 ]

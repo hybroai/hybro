@@ -501,6 +501,49 @@ class NoGrants:
         return False
 
 
+class FakeSubscription:
+    def __init__(self, wakeups: FakeWakeups, conversation_id: str, on_wake) -> None:
+        self._wakeups = wakeups
+        self.conversation_id = conversation_id
+        self.on_wake = on_wake
+        self.active = True
+
+    async def close(self) -> None:
+        self.active = False
+        if self in self._wakeups.listening:
+            self._wakeups.listening.remove(self)
+
+
+class FakeWakeups:
+    """ConversationWakeups in process: ``wake`` calls each listener."""
+
+    def __init__(self) -> None:
+        self.listening: list[FakeSubscription] = []
+        self.woken: list[str] = []
+        self.wake_error: Exception | None = None
+        self.refuse = False
+
+    async def listen(self, conversation_id: str, on_wake) -> FakeSubscription:
+        if self.refuse:
+            raise ConnectionRefusedError("draining")
+        subscription = FakeSubscription(self, conversation_id, on_wake)
+        self.listening.append(subscription)
+        return subscription
+
+    def wake(self, conversation_id: str) -> None:
+        self.woken.append(conversation_id)
+        if self.wake_error is not None:
+            raise self.wake_error
+        for subscription in list(self.listening):
+            if subscription.conversation_id == conversation_id:
+                subscription.on_wake()
+
+    def end_all(self) -> None:
+        for subscription in list(self.listening):
+            subscription.active = False
+            subscription.on_wake()
+
+
 class FakeResolver:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
@@ -527,6 +570,19 @@ class VirtualClock:
         self.now += seconds
         for hook in list(self.on_sleep):
             await hook()
+
+    async def wait_for(self, signal: asyncio.Event, timeout: float) -> bool:
+        """The event stream's wait: the sleep hooks run first, as what
+        happens during the wait; a signal they set ends it at once, otherwise
+        the clock moves on by the whole timeout."""
+        if signal.is_set():
+            return True
+        for hook in list(self.on_sleep):
+            await hook()
+        if signal.is_set():
+            return True
+        self.now += timeout
+        return False
 
 
 # -- Event helpers ----------------------------------------------------------
@@ -592,6 +648,7 @@ class Harness:
     clock: VirtualClock
     resolver: FakeResolver
     containers: FakeContainers
+    wakeups: FakeWakeups
 
     async def send(self, client: ClientIdentity = CLIENT, **values: Any):
         data = {
@@ -630,6 +687,7 @@ def make_harness(
     messages = FakeMessages()
     approvals = FakeApprovals()
     containers = FakeContainers()
+    wakeups = FakeWakeups()
     waiter = SessionWaiter(events, start_grace_seconds=start_grace_seconds)
     facade = SessionFacade(
         store=store,
@@ -643,7 +701,10 @@ def make_harness(
         clients=FakeClients(),
         grants=grants if grants is not None else NoGrants(),
         containers=containers,
+        wakeups=wakeups,
         now=lambda: NOW + timedelta(seconds=clock.now),
+        monotonic=clock,
+        stream_wait=clock.wait_for,
         id_factory=iter(f"sess-{n}" for n in range(1, 100)).__next__,
     )
     return Harness(
@@ -657,6 +718,7 @@ def make_harness(
         clock=clock,
         resolver=resolver or FakeResolver(),
         containers=containers,
+        wakeups=wakeups,
     )
 
 

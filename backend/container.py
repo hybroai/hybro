@@ -1570,6 +1570,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             clients=app.state.client_registry,
             grants=app.state.client_registry,
             containers=room_deletion,
+            # The client event stream's wake-ups ride the room transport.
+            wakeups=_delivery_facade.sse_transport,
         )
         # Finishes the closes and deletes a crash or a refusal left pending.
         _session_close_sweep = SessionCloseSweep(

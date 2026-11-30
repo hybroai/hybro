@@ -16,10 +16,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from common.utils.time import ensure_utc
-from session.protocols import ConversationEventsPort
+
+if TYPE_CHECKING:
+    # A type only: ``session.protocols`` names this module's stream types.
+    from session.protocols import ConversationEventsPort
 
 _RUN_EVENT = "run_event"
 _HITL_RESPONSE = "hitl_response"
@@ -264,6 +267,8 @@ class SessionWaiter:
         page_size: int = 500,
     ) -> None:
         self._events = events
+        # The client event stream reads the same log.
+        self.events = events
         self.start_grace_seconds = start_grace_seconds
         self._page_size = page_size
 

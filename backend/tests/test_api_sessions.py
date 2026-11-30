@@ -181,6 +181,10 @@ class AccessStub:
         self._raise()
         return self._step(step_id)
 
+    async def follow(self, session_id: str, *, after: int, still_current):
+        self._raise()
+        raise NotImplementedError
+
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
         self.canceled.append((session_id, step_id))

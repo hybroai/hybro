@@ -24,6 +24,7 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
 )
+from session.events import CallerCheck, SessionEventStream
 from session.protocols import SessionOwner, SessionService
 
 
@@ -81,6 +82,21 @@ class BoundSessionAccess:
     ) -> SessionQuestionAnswered:
         return await self._service.answer(
             session_id, question_id, request, owner=self._owner, client=self._client
+        )
+
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        after: int,
+        still_current: CallerCheck,
+    ) -> SessionEventStream:
+        return await self._service.follow(
+            session_id,
+            after=after,
+            still_current=still_current,
+            owner=self._owner,
+            client=self._client,
         )
 
 
