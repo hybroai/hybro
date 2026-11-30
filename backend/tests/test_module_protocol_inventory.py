@@ -424,8 +424,13 @@ def test_consumer_port_methods_match_inventory(module_name, protocol_name):
 
 def test_moved_port_signatures_are_pinned():
     from agent.facade import AgentRepository
-    from session.protocols import RoomManagement
+    from session.protocols import ConversationEventsPort, RoomManagement
 
+    # The client event stream reads tombstones to keep a contiguous prefix.
+    _assert_params(
+        ConversationEventsPort.read_range,
+        ["self", "conversation_id", "after", "limit", "include_skipped"],
+    )
     _assert_params(
         AgentRepository.list_visible,
         ["self", "user_id", "active_only", "agent_ids", "query", "limit"],

@@ -262,6 +262,38 @@ class SessionStepStatus(BaseModel):
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
 
 
+class SessionStepEvent(BaseModel):
+    """A ``step_state`` event of the client event stream: one Step's state.
+
+    ``at`` is when the event log recorded it. ``reason`` is null while the
+    Step works or waits on the owner. Its SSE ``id`` is the record's place in
+    the Session's event log.
+    """
+
+    session_id: str
+    step_id: str = Field(description="The Step: its client_request_id.")
+    client_request_id: str
+    state: SessionState
+    reason: str | None = None
+    at: datetime | None = None
+
+    _utc_times = field_validator("at")(_utc)
+
+
+class SessionStepEnded(SessionStepEvent):
+    """A ``step_state`` event of a Step that ended: its Step read at that
+    point of the log, without its question."""
+
+    text: str
+    agent_id: str | None = None
+    agent_name: str | None = None
+    reply: str | None = None
+    sent_at: datetime
+    replied_at: datetime | None = None
+
+    _utc_ended_times = field_validator("sent_at", "replied_at")(_utc)
+
+
 class SessionQuestionAnswer(BaseModel):
     """A client's answer to a permission question of its session."""
 
@@ -465,6 +497,8 @@ __all__ = [
     "SessionStep",
     "SessionStepItem",
     "SessionStepQuestion",
+    "SessionStepEnded",
+    "SessionStepEvent",
     "SessionStepStatus",
     "SessionSteps",
     "SessionClient",

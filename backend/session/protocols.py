@@ -245,7 +245,12 @@ class SessionStore(Protocol):
 class ConversationEventsPort(Protocol):
     async def latest_seq(self, conversation_id: str) -> int: ...
     async def read_range(
-        self, conversation_id: str, *, after: int = 0, limit: int = 500
+        self,
+        conversation_id: str,
+        *,
+        after: int = 0,
+        limit: int = 500,
+        include_skipped: bool = False,
     ) -> list[dict[str, Any]]: ...
 
 
