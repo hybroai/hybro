@@ -115,7 +115,7 @@ from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
 from execution.repository.active_runs import (
     CanonicalActiveRunRoomReader,
-    settling_runs_filter,
+    has_settling_run,
 )
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
@@ -2127,15 +2127,11 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     return [self._to_run_info(document) for document in documents]
 
                 async def has_settling_runs(self, conversation_id: str) -> bool:
-                    document = (
-                        await _orchestrator_runtime.run_store.collection.find_one(
-                            settling_runs_filter(
-                                conversation_id, now=datetime.now(UTC)
-                            ),
-                            {"_id": 1},
-                        )
+                    return await has_settling_run(
+                        _orchestrator_runtime.run_store.collection,
+                        conversation_id,
+                        now=datetime.now(UTC),
                     )
-                    return document is not None
 
                 async def get_runs_for_rooms(self, room_ids: list[str]):
                     documents = await self._read(room_ids)

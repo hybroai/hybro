@@ -210,6 +210,46 @@ def test_a_settling_run_is_terminal_pending_and_recent(change, settling):
     assert "running" in NON_TERMINAL_RUN_STATUSES
 
 
-def test_the_container_reads_settling_runs_through_the_filter():
+class _FakeRawRunsCollection:
+    """A Motor-like collection the run store's boundary wraps."""
+
+    def __init__(self, documents: list[dict[str, Any]]) -> None:
+        self.documents = documents
+
+    async def find_one(self, query: dict[str, Any], *args: Any, **kwargs: Any):
+        return next((d for d in self.documents if _matches(d, query)), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("projection", "settling"), [("pending", True), ("settled", False)]
+)
+async def test_settling_runs_are_read_through_the_run_stores_boundary(
+    projection, settling
+):
+    from datetime import UTC, datetime, timedelta
+
+    from execution.repository.active_runs import has_settling_run
+    from execution.repository.orchestrator.stores import _bounded
+
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+    collection = _bounded(
+        _FakeRawRunsCollection(
+            [
+                {
+                    "room_id": "room-1",
+                    "status": "canceled",
+                    "projection_state": projection,
+                    "updated_at": now - timedelta(seconds=5),
+                }
+            ]
+        )
+    )
+
+    assert await has_settling_run(collection, "room-1", now=now) is settling
+
+
+def test_the_container_reads_settling_runs_through_the_shared_read():
     source = ROOT_CONTAINER.read_text()
-    assert "settling_runs_filter(" in source
+    assert "has_settling_run(" in source
+    assert "settling_runs_filter(" not in source
