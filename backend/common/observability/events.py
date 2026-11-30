@@ -744,6 +744,12 @@ DIAGNOSTICS_STORE_UNAVAILABLE = define(
 
 # delivery
 
+# The client event stream found a seq still missing after its wait and filled
+# it with a skipped tombstone; a writer that still arrives appends again.
+ROOM_EVENT_HOLE_SEALED = define(
+    "room_event_hole_sealed", WARNING, required={"conversation_id", "room_seq"}
+)
+
 DELIVERY_COMPLETED = define(
     "delivery_completed",
     INFO,
@@ -1020,6 +1026,37 @@ SESSION_QUESTIONS_READ_FAILED = define(
 )
 SESSION_ANSWER_GRANT_READ_FAILED = define(
     "session_answer_grant_read_failed", WARNING, required={"client_id"}
+)
+# The client event stream. ``after`` is the integer cursor; ``reason`` of an
+# end is the stream_end reason, ``disconnected`` or ``failed``.
+SESSION_EVENTS_STREAM_OPENED = define(
+    "session_events_stream_opened",
+    INFO,
+    required={"session_id", "client_id", "after"},
+)
+SESSION_EVENTS_STREAM_ENDED = define(
+    "session_events_stream_ended",
+    INFO,
+    required={"session_id", "client_id", "reason", "events_sent", "duration_ms"},
+)
+# A refusal before the Session check names no session.
+SESSION_EVENTS_STREAM_REFUSED = define(
+    "session_events_stream_refused", WARNING, required={"reason", "client_id"}
+)
+# The re-check of the stream's caller raised; three in a row end the stream.
+SESSION_EVENTS_CALLER_CHECK_FAILED = define(
+    "session_events_caller_check_failed",
+    WARNING,
+    required={"session_id", "client_id"},
+)
+# A close's or delete's wake-up of the Session's streams raised; their next
+# heartbeat sees it.
+SESSION_EVENTS_WAKE_FAILED = define(
+    "session_events_wake_failed", WARNING, required={"session_id"}
+)
+# The stream failed, or its wake-up listener failed to close as it ended.
+SESSION_EVENTS_STREAM_FAILED = define(
+    "session_events_stream_failed", WARNING, required={"session_id"}
 )
 
 del define

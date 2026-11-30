@@ -1,24 +1,32 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
 The Client API routes (open, send, check, close, delete, read and cancel one
-step, and the answer to a permission question) take a client token; the owner's views (the
-list, the record, the steps, and the owner's close) take the owner.
+step, the answer to a permission question, and the event stream) take a client
+token; the owner's views (the list, the record, the steps, and the owner's
+close) take the owner.
 """
 
-from collections.abc import Callable, Coroutine
-from typing import Any
+import json
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import aclosing
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
+from starlette.types import Receive, Scope, Send
 
+from api_gateway.client_token import CallerCheckDependency
 from api_gateway.dependencies import (
     OwnerSessionAccessDependency,
     SessionAccessDependency,
 )
 from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
+from common.observability import events as E
+from common.observability import log_id
+from common.utils.logger import get_logger
 from models.session import (
     SessionClosed,
     SessionDeleted,
@@ -38,8 +46,16 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
 )
+from session.protocols import (
+    RETRY_MS,
+    ClientFrame,
+    SessionEventStream,
+    StreamSlot,
+    StreamSlots,
+)
 
 router = APIRouter()
+logger = get_logger(__name__)
 
 _ERROR_STATUS = {
     "request_rejected": 400,
@@ -52,10 +68,12 @@ _ERROR_STATUS = {
     "subnet_not_found": 404,
     "not_found": 404,
     "session_closed": 409,
+    "cursor_ahead": 409,
     "request_conflict": 409,
     "agent_unavailable": 409,
     "question_not_pending": 409,
     "invalid_request": 422,
+    "stream_limit": 429,
     "answer_failed": 502,
     "clients_unavailable": 503,
     "questions_unavailable": 503,
@@ -305,6 +323,20 @@ def _answer_fields(exc: RequestValidationError) -> list[str]:
     return sorted(names)
 
 
+def _invalid_request(fields: list[str], hints: dict[str, str]) -> JSONResponse:
+    hint = ", ".join(hints.get(field, field) for field in fields)
+    return JSONResponse(
+        {
+            "detail": {
+                "code": "invalid_request",
+                "message": f"Invalid request; check: {hint}.",
+                "fields": fields,
+            }
+        },
+        status_code=422,
+    )
+
+
 class _AnswerRoute(APIRoute):
     """A 422 that names the field at fault and never echoes the input."""
 
@@ -315,20 +347,7 @@ class _AnswerRoute(APIRoute):
             try:
                 return await original(request)
             except RequestValidationError as exc:
-                fields = _answer_fields(exc)
-                hint = ", ".join(
-                    _ANSWER_FIELD_HINTS.get(field, field) for field in fields
-                )
-                return JSONResponse(
-                    {
-                        "detail": {
-                            "code": "invalid_request",
-                            "message": f"Invalid request; check: {hint}.",
-                            "fields": fields,
-                        }
-                    },
-                    status_code=422,
-                )
+                return _invalid_request(_answer_fields(exc), _ANSWER_FIELD_HINTS)
 
         return handle
 
@@ -388,6 +407,235 @@ router.add_api_route(
         },
     },
     route_class_override=_AnswerRoute,
+)
+
+
+# -- The event stream ---------------------------------------------------------
+
+# The largest value a MongoDB 64-bit integer holds; ``room_seq`` is compared
+# there.
+_MAX_CURSOR = 2**63 - 1
+_LAST_EVENT_ID = "Last-Event-ID"
+_EVENTS_FIELD_HINTS = {
+    "after": "after, an integer from 0 to 2^63 - 1",
+    _LAST_EVENT_ID: "Last-Event-ID, an integer from 0 to 2^63 - 1",
+}
+
+
+def _events_fields(exc: RequestValidationError) -> list[str]:
+    """The path parameter at fault, else the query's one field, ``after``."""
+    names: set[str] = set()
+    for error in exc.errors():
+        loc = error.get("loc", ())
+        if len(loc) > 1 and loc[0] == "path":
+            names.add(str(loc[1]))
+        else:
+            names.add("after")
+    return sorted(names)
+
+
+class _EventsRoute(APIRoute):
+    """A 422 that names ``after`` or the path parameter, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(_events_fields(exc), _EVENTS_FIELD_HINTS)
+
+        return handle
+
+
+class _BadLastEventId(Exception):
+    pass
+
+
+def _cursor(after: int, last_event_id: str | None) -> int:
+    """``Last-Event-ID`` wins: an SSE client reconnects to its first URL,
+    whose ``after`` is stale, and adds the last id it received."""
+    if last_event_id is None or not last_event_id.strip():
+        # An empty header is no id: some SSE libraries send one at first.
+        return after
+    # 2^63 - 1 has 19 digits; a longer one is refused before ``int``, which
+    # raises past 4300 digits.
+    if not (
+        last_event_id.isascii()
+        and last_event_id.isdigit()
+        and len(last_event_id) <= len(str(_MAX_CURSOR))
+    ):
+        raise _BadLastEventId
+    value = int(last_event_id)
+    if value > _MAX_CURSOR:
+        raise _BadLastEventId
+    return value
+
+
+def _sse(frame: ClientFrame) -> str:
+    if frame.event is None:
+        return ": keep-alive\n\n"
+    lines = []
+    if frame.id is not None:
+        lines.append(f"id: {frame.id}")
+    lines.append(f"event: {frame.event}")
+    lines.append(f"data: {json.dumps(frame.data)}")
+    return "\n".join(lines) + "\n\n"
+
+
+async def _encode(stream: SessionEventStream) -> AsyncIterator[str]:
+    yield f"retry: {RETRY_MS}\n\n"
+    async with aclosing(stream.frames()) as frames:
+        async for frame in frames:
+            yield _sse(frame)
+
+
+class SessionEventsResponse(StreamingResponse):
+    """The stream's SSE response; it holds the stream's slot until it ends,
+    also when the client goes away."""
+
+    def __init__(self, stream: SessionEventStream, slot: StreamSlot) -> None:
+        self._body = _encode(stream)
+        self._slot = slot
+        super().__init__(
+            self._body,
+            media_type="text/event-stream",
+            headers={
+                # Compression proxies must not buffer the stream.
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                # Ends the stream's loop and leaves its room listener.
+                await self._body.aclose()
+            finally:
+                self._slot.release()
+
+
+def get_stream_slots(request: Request) -> StreamSlots:
+    slots: StreamSlots | None = getattr(request.app.state, "session_event_slots", None)
+    if slots is None:
+        raise HTTPException(
+            503,
+            detail={
+                "code": "session_events_unavailable",
+                "message": "Session event streams are unavailable.",
+            },
+        )
+    return slots
+
+
+async def follow_session_events(
+    session_id: SessionIdentifier,
+    request: Request,
+    sessions: SessionAccessDependency,
+    still_current: CallerCheckDependency,
+    after: Annotated[int, Query(ge=0, le=_MAX_CURSOR)] = 0,
+    last_event_id: Annotated[
+        str | None,
+        Header(
+            alias=_LAST_EVENT_ID,
+            description="The last event id received; wins over `after`.",
+        ),
+    ] = None,
+) -> Response:
+    """Follow the session's events: each Step's state as it changes.
+
+    A stream of server-sent events. Each Step event carries an `id`, its
+    place in the session's log: reconnect with `Last-Event-ID` (or `after`)
+    set to the last one received to get only what came after it; `after=0`
+    replays the session from its start. Events:
+
+    - `step_state` (`SessionStepEvent`): a Step is `working` or
+      `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
+      the agent, the reply and the times, as `GET` of the Step reads.
+    - `session_closed` (`SessionClosedEvent`), without an id: the session is
+      closed; the Steps the close cancels follow.
+    - `stream_end` (`SessionStreamEnd`), without an id, the last event:
+      `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.
+
+    Only what the other Client API routes show is sent: never the owner's
+    questions, answers or the agents' interim output. A comment line keeps
+    the connection open every 15 s. At most four streams of one session are
+    open; a fifth ends the oldest with `replaced`.
+
+    An ended event can differ from a later `GET` of the Step in two cases,
+    both `failed`: a cancel recorded after its agent call ended reads
+    `canceled:user_requested` here and `canceled:client_canceled` in `GET`;
+    and a Step that never started is reported when the log records it, up
+    to ten minutes after `GET` reads it `failed`.
+    """
+    try:
+        cursor = _cursor(after, last_event_id)
+    except _BadLastEventId:
+        return _invalid_request([_LAST_EVENT_ID], _EVENTS_FIELD_HINTS)
+    slots = get_stream_slots(request)
+    try:
+        stream = await sessions.follow(
+            session_id, after=cursor, still_current=still_current
+        )
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+    slot = slots.acquire(session_id)
+    if slot is None:
+        logger.emit(
+            E.SESSION_EVENTS_STREAM_REFUSED,
+            reason="stream_limit",
+            client_id=log_id(stream.client_id),
+        )
+        error = _http_error(
+            AppError(
+                "Too many open event streams; retry shortly.", code="stream_limit"
+            ),
+            session_id=session_id,
+        )
+        error.headers = {"Retry-After": "5"}
+        raise error
+    stream.attach(slot)
+    return SessionEventsResponse(stream, slot)
+
+
+# Added directly: only this route streams and names `after` in its 422.
+router.add_api_route(
+    "/sessions/{session_id}/events",
+    follow_session_events,
+    methods=["GET"],
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {"text/event-stream": {}},
+            "description": "The session's events as server-sent events",
+        },
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        409: {
+            "model": SessionErrorResponse,
+            "description": "`after` or `Last-Event-ID` is past the session's "
+            "last event (cursor_ahead)",
+        },
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`after` or `Last-Event-ID` is not an integer from "
+            "0 to 2^63 - 1, or a path parameter is invalid",
+        },
+        429: {
+            "model": SessionErrorResponse,
+            "description": "Too many open event streams on this Hybro "
+            "(stream_limit); retry after `Retry-After` seconds",
+        },
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients, the owner or the event streams are unavailable",
+        },
+    },
+    route_class_override=_EventsRoute,
 )
 
 

@@ -16,10 +16,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from common.utils.time import ensure_utc
-from session.protocols import ConversationEventsPort
+
+if TYPE_CHECKING:
+    # A type only: ``session.protocols`` names this module's stream types.
+    from session.protocols import ConversationEventsPort
 
 _RUN_EVENT = "run_event"
 _HITL_RESPONSE = "hitl_response"
@@ -31,6 +34,12 @@ _STARTED = "run_started"
 _TOOL_START = "tool_execution_start"
 # The passthrough kernel's internal tool that forwards questions to the owner.
 _SURFACE_TOOL = "surface_agent_questions"
+_PROCESSING_STATUS = "processing_status"
+# A send's terminal processing statuses. One with no run event before it ends
+# the request: a cancel before the Run, or a start that failed.
+TERMINAL_STATUSES = frozenset(
+    {"completed", "failed", "canceled", "rejected", "expired", "rate_limited", "error"}
+)
 
 
 @dataclass(slots=True)
@@ -130,6 +139,9 @@ class CorrelatedOutcome:
         if kind in (_HITL_REQUEST, _HITL_RESPONSE):
             self._absorb_hitl(kind, payload, record, correlation_id)
             return
+        if kind == _PROCESSING_STATUS:
+            self._absorb_status(payload, correlation_id)
+            return
         if kind != _RUN_EVENT or payload.get("correlation_id") != correlation_id:
             return
         event_type = payload.get("type")
@@ -140,6 +152,8 @@ class CorrelatedOutcome:
         if at is not None and (self.last_event_at is None or at > self.last_event_at):
             self.last_event_at = at
         self.seen = True
+        # A Run that started after all follows its own events.
+        self.not_started = False
         self.run_id = run_id if isinstance(run_id, str) else self.run_id
         self.last_type = event_type
         inner = payload.get("payload")
@@ -157,6 +171,15 @@ class CorrelatedOutcome:
                 self.settlement.get("status") == "canceled"
                 and self.run_id in self._canceled_hitl_runs
             )
+
+    def _absorb_status(self, payload: dict[str, Any], correlation_id: str) -> None:
+        if (
+            payload.get("client_request_id") == correlation_id
+            and payload.get("status") in TERMINAL_STATUSES
+            and not self.seen
+        ):
+            # Ended before any Run: no start grace applies any more.
+            self.not_started = True
 
     def _absorb_hitl(
         self,
@@ -237,8 +260,9 @@ def _absorb_into(
         for correlation_id, outcome in outcomes.items():
             outcome.absorb(record, correlation_id)
         return
-    if record.get("kind") == _HITL_REQUEST:
-        # A Question follows its request's run_started, so the outcome exists.
+    if record.get("kind") in (_HITL_REQUEST, _PROCESSING_STATUS):
+        # A Question follows its request's run_started; a status names its
+        # request too.
         correlation_id = payload.get("client_request_id")
         known = (
             outcomes.get(correlation_id) if isinstance(correlation_id, str) else None
@@ -264,6 +288,8 @@ class SessionWaiter:
         page_size: int = 500,
     ) -> None:
         self._events = events
+        # The client event stream reads the same log.
+        self.events = events
         self.start_grace_seconds = start_grace_seconds
         self._page_size = page_size
 
@@ -271,11 +297,22 @@ class SessionWaiter:
         return await self._events.latest_seq(conversation_id)
 
     async def scan(
-        self, conversation_id: str, correlation_id: str, *, after: int
+        self,
+        conversation_id: str,
+        correlation_id: str,
+        *,
+        after: int,
+        until: int | None = None,
     ) -> CorrelatedOutcome:
-        """Read every event after ``after`` once, without waiting."""
+        """Read every event after ``after`` once, without waiting.
+
+        With ``until``, the read stops after that sequence: a Step read at
+        the record that ended it reads only its own stretch of the log. A
+        settled Run's outcome does not change after its settlement, so the
+        bound gives a settled Step the outcome of an unbounded scan.
+        """
         outcome = CorrelatedOutcome(last_seq=after)
-        await self._read_new(conversation_id, correlation_id, outcome)
+        await self._read_new(conversation_id, correlation_id, outcome, until)
         return outcome
 
     async def outcomes(
@@ -326,16 +363,30 @@ class SessionWaiter:
             cursor = last
 
     async def _read_new(
-        self, conversation_id: str, correlation_id: str, outcome: CorrelatedOutcome
+        self,
+        conversation_id: str,
+        correlation_id: str,
+        outcome: CorrelatedOutcome,
+        until: int | None = None,
     ) -> None:
         while True:
             cursor = outcome.last_seq
+            limit = (
+                self._page_size
+                if until is None
+                else min(self._page_size, until - cursor)
+            )
+            if limit <= 0:
+                return
             records = await self._events.read_range(
-                conversation_id, after=cursor, limit=self._page_size
+                conversation_id, after=cursor, limit=limit
             )
             for record in records:
+                if until is not None and int(record.get("room_seq") or 0) > until:
+                    # Records skip the missing seqs; a later one is past the bound.
+                    return
                 outcome.absorb(record, correlation_id)
-            if len(records) < self._page_size or outcome.last_seq <= cursor:
+            if len(records) < limit or outcome.last_seq <= cursor:
                 return
 
 

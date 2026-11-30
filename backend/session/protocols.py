@@ -7,11 +7,14 @@ parameter and return of both is a public DTO from ``models.session``.
 the durable record and its steps, ``ClientDirectory`` the names of the clients
 on the owner's payloads, ``AnswerGrants`` the owner's grant to answer
 permission questions, and ``ConversationEventsPort`` the durable room event log the
-bounded wait reads.
+bounded wait and the client event stream read. ``ConversationWakeups`` tells
+the client event stream that a container's log may have grown; ``delivery``
+implements it, so ``session`` imports nothing from ``delivery``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -42,7 +45,21 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
 )
+from session.events import (
+    RETRY_MS,
+    ClientFrame,
+    SessionEventStream,
+    StreamSlot,
+    StreamSlots,
+)
 from session.models import RecordedStep, SessionRecord, SessionStepRecord
+
+
+class CallerCheck(Protocol):
+    """Whether the caller's credential is still current; a long-lived
+    response asks it again without keeping the credential."""
+
+    async def __call__(self) -> bool: ...
 
 
 @runtime_checkable
@@ -99,6 +116,13 @@ class SessionAccess(Protocol):
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
     ) -> SessionQuestionAnswered: ...
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        after: int,
+        still_current: CallerCheck,
+    ) -> SessionEventStream: ...
 
 
 @runtime_checkable
@@ -183,6 +207,15 @@ class SessionService(Protocol):
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered: ...
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        after: int,
+        still_current: CallerCheck,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionEventStream: ...
     async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse: ...
     async def record_for_owner(
         self, session_id: str, *, owner: SessionOwner
@@ -245,21 +278,59 @@ class SessionStore(Protocol):
 class ConversationEventsPort(Protocol):
     async def latest_seq(self, conversation_id: str) -> int: ...
     async def read_range(
-        self, conversation_id: str, *, after: int = 0, limit: int = 500
+        self,
+        conversation_id: str,
+        *,
+        after: int = 0,
+        limit: int = 500,
+        include_skipped: bool = False,
     ) -> list[dict[str, Any]]: ...
+    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool: ...
+
+
+@runtime_checkable
+class WakeupSubscription(Protocol):
+    """One listener on a container; inactive once the transport ended it."""
+
+    @property
+    def active(self) -> bool: ...
+    async def close(self) -> None: ...
+
+
+@runtime_checkable
+class ConversationWakeups(Protocol):
+    """In-process wake-ups of a container's listeners; they carry no data.
+
+    ``listen`` raises ``ConnectionRefusedError`` while the transport drains or
+    when it cannot subscribe the container. ``on_wake`` runs inside the
+    transport's broadcast: it must not raise or block.
+    """
+
+    async def listen(
+        self, conversation_id: str, on_wake: Callable[[], None]
+    ) -> WakeupSubscription: ...
+    def wake(self, conversation_id: str) -> None: ...
 
 
 __all__ = [
+    "RETRY_MS",
     "AnswerGrants",
+    "CallerCheck",
+    "ClientFrame",
     "ConversationEventsPort",
+    "ConversationWakeups",
     "OwnerSessionAccess",
     "RoomManagement",
     "RoomMessageStore",
     "RoomRegistry",
     "SessionAccess",
     "SessionContainerDeletion",
+    "SessionEventStream",
     "SessionOwner",
     "SessionService",
     "SessionStore",
+    "StreamSlot",
+    "StreamSlots",
     "ClientDirectory",
+    "WakeupSubscription",
 ]

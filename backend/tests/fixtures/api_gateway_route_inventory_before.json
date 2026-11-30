@@ -1490,6 +1490,25 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/sessions/{session_id}/events",
+    "methods": [
+      "GET"
+    ],
+    "name": "follow_session_events",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_caller_check",
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/sessions/{session_id}/questions/{question_id}/answer",
     "methods": [
       "POST"

@@ -381,6 +381,7 @@ class _FakeTransport(_LifecycleComponent):
         self.closed = False
         self.draining = False
         self.open_connections = 0
+        self.open_listeners = 0
         self.compat_calls: list[tuple] = []
 
     async def start_cancellation_watcher(self):
@@ -398,6 +399,9 @@ class _FakeTransport(_LifecycleComponent):
 
     def active_connection_count(self) -> int:
         return self.open_connections
+
+    def active_listener_count(self) -> int:
+        return self.open_listeners
 
     async def open_connection(self, conversation_id: str):
         self.compat_calls.append(("open_connection", conversation_id))
@@ -662,6 +666,25 @@ async def test_drain_waits_until_the_last_stream_closes():
     await asyncio.gather(facade.drain(timeout=5.0), close_later())
 
     assert 0.2 <= loop.time() - started < 1.0
+
+
+@pytest.mark.asyncio
+async def test_drain_waits_for_the_client_event_streams_listeners():
+    facade, _publisher, transport, _bus, _calls = _make_facade()
+    transport.open_listeners = 1
+
+    async def close_later():
+        await asyncio.sleep(0.2)
+        transport.open_listeners = 0
+
+    loop = asyncio.get_running_loop()
+    closing = asyncio.create_task(close_later())
+    started = loop.time()
+    await facade.drain(timeout=5.0)
+    drained = loop.time() - started
+    await closing
+
+    assert 0.2 <= drained < 1.0
 
 
 @pytest.mark.asyncio

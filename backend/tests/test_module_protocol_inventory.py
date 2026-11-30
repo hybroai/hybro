@@ -182,7 +182,9 @@ EXPECTED_METHODS = {
         },
     },
     "session.protocols": {
-        "ConversationEventsPort": {"latest_seq", "read_range"},
+        "ConversationEventsPort": {"latest_seq", "read_range", "seal_hole"},
+        "ConversationWakeups": {"listen", "wake"},
+        "WakeupSubscription": {"close"},
         "RoomManagement": {
             "add_agent",
             "create_room",
@@ -196,6 +198,7 @@ EXPECTED_METHODS = {
             "save_user_message",
             "update_agent_message_status",
         },
+        "CallerCheck": {"__call__"},
         "OwnerSessionAccess": {"close", "get_record", "get_steps", "list_sessions"},
         "RoomRegistry": {"get_room", "get_room_agents", "get_room_owner"},
         "SessionAccess": {
@@ -204,6 +207,7 @@ EXPECTED_METHODS = {
             "check",
             "close",
             "delete",
+            "follow",
             "open",
             "send",
             "step",
@@ -215,6 +219,7 @@ EXPECTED_METHODS = {
             "close",
             "close_for_owner",
             "delete",
+            "follow",
             "list_for_owner",
             "open",
             "record_for_owner",
@@ -263,6 +268,7 @@ EXPECTED_METHODS = {
         "ClientRegistry": {
             "create",
             "identities",
+            "is_current",
             "list_clients",
             "may_answer_permission_questions",
             "rename",
@@ -381,6 +387,7 @@ CONSUMER_PORT_METHODS = {
     },
     ("delivery.types", "SSETransport"): {
         "active_connection_count",
+        "active_listener_count",
         "broadcast_frame_to_room",
         "connect",
         "disconnect",
@@ -424,8 +431,13 @@ def test_consumer_port_methods_match_inventory(module_name, protocol_name):
 
 def test_moved_port_signatures_are_pinned():
     from agent.facade import AgentRepository
-    from session.protocols import RoomManagement
+    from session.protocols import ConversationEventsPort, RoomManagement
 
+    # The client event stream reads tombstones to keep a contiguous prefix.
+    _assert_params(
+        ConversationEventsPort.read_range,
+        ["self", "conversation_id", "after", "limit", "include_skipped"],
+    )
     _assert_params(
         AgentRepository.list_visible,
         ["self", "user_id", "active_only", "agent_ids", "query", "limit"],

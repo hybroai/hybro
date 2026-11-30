@@ -514,3 +514,30 @@ async def test_the_owner_list_names_the_paused_agent_from_the_waiting_message():
 
     assert summary.state == "waiting_on_owner"
     assert summary.paused_agent_id == AGENT
+
+
+@pytest.mark.asyncio
+async def test_a_step_read_bounded_at_its_settlement_equals_the_step_read():
+    from tests.test_session_facade import CLIENT, append_event, final_message
+
+    h = make_harness(
+        on_schedule=[started("msg-1"), settled("completed", final_message_id="f1")]
+    )
+    h.messages.add(final_message("f1", "conv-1", "Here is your plan."))
+    await h.send()
+    settled_seq = await h.events.latest_seq("conv-1")
+    # A later Step's records follow the settlement.
+    await append_event(h.events, "conv-1", "run_started", {}, "cr-2", "run-2")
+    record = h.store.records["sess-1"]
+    step = await h.store.step("sess-1", "cr-1")
+    assert step is not None
+
+    bounded, outcome = await h.facade._step_status(
+        record, step, CLIENT, until=settled_seq
+    )
+
+    full = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CLIENT)
+    assert bounded == full
+    assert bounded.state == "completed"
+    assert bounded.reply == "Here is your plan."
+    assert outcome.last_seq == settled_seq

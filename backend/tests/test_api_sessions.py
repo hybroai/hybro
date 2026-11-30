@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from api_gateway.client_token import ClientCaller
+from api_gateway.client_token import ClientCaller, get_caller_check
 from api_gateway.dependencies import get_owner_session_access, get_session_access
 from api_gateway.owner_session import get_current_user
 from client.protocols import NO_TOKEN
@@ -40,6 +41,7 @@ from models.session import (
     SessionSummary,
 )
 from session.access import BoundOwnerSessionAccess, BoundSessionAccess
+from session.events import ClientFrame, StreamSlot, StreamSlots
 from session.protocols import OwnerSessionAccess, SessionAccess, SessionOwner
 from tests.fakes.account import sign_out
 
@@ -75,6 +77,26 @@ STEP = SessionStep(
 )
 
 
+class FakeStream:
+    """A followed stream: its frames, then the end of its iterator."""
+
+    def __init__(self, frames: list[ClientFrame]) -> None:
+        self._frames = frames
+        self.client_id = "no_token"
+        self.slot: StreamSlot | None = None
+        self.closed = False
+
+    def attach(self, slot: StreamSlot) -> None:
+        self.slot = slot
+
+    async def frames(self) -> AsyncIterator[ClientFrame]:
+        try:
+            for frame in self._frames:
+                yield frame
+        finally:
+            self.closed = True
+
+
 class AccessStub:
     def __init__(self) -> None:
         self.sent: list[SessionMessageRequest] = []
@@ -82,6 +104,10 @@ class AccessStub:
         self.canceled: list[tuple[str, str]] = []
         self.opened: list[SessionOpenRequest] = []
         self.deleted: list[str] = []
+        self.followed: list[tuple[str, int, object]] = []
+        self.frames: list[ClientFrame] = [
+            ClientFrame("stream_end", {"reason": "closed"})
+        ]
         self.error: AppError | None = None
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
@@ -181,6 +207,11 @@ class AccessStub:
         self._raise()
         return self._step(step_id)
 
+    async def follow(self, session_id: str, *, after: int, still_current):
+        self._raise()
+        self.followed.append((session_id, after, still_current))
+        return FakeStream(self.frames)
+
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
         self.canceled.append((session_id, step_id))
@@ -246,10 +277,15 @@ def make_app():
     app = create_app()
     app.dependency_overrides[get_session_access] = lambda: access
     app.dependency_overrides[get_owner_session_access] = lambda: access
+    app.dependency_overrides[get_caller_check] = lambda: _always_current
     app.dependency_overrides[get_current_user] = lambda: ClerkUser(
         user_id="owner", session_id="s", claims={}
     )
     return app, access
+
+
+async def _always_current() -> bool:
+    return True
 
 
 def client_for(app):
@@ -742,3 +778,278 @@ async def test_deleting_the_messages_path_is_a_delete_of_that_id():
 
     assert response.status_code == 200
     assert access.deleted == ["messages"]
+
+
+# -- The event stream -------------------------------------------------------------
+
+EVENTS = "/api/v1/sessions/sess-1/events"
+STEP_EVENT = {
+    "session_id": "sess-1",
+    "step_id": "cr-1",
+    "client_request_id": "cr-1",
+    "state": "working",
+    "reason": None,
+    "at": "2026-10-14T00:00:00Z",
+}
+
+
+async def test_the_event_stream_sends_sse_frames():
+    app, access = make_app()
+    access.frames = [
+        ClientFrame("step_state", STEP_EVENT, 3),
+        ClientFrame(None),
+        ClientFrame("session_closed", {"session_id": "sess-1"}),
+        ClientFrame("stream_end", {"reason": "closed"}),
+    ]
+    async with client_for(app) as client:
+        response = await client.get(EVENTS)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache, no-transform"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert response.text == (
+        "retry: 3000\n\n"
+        "id: 3\nevent: step_state\ndata: " + json.dumps(STEP_EVENT) + "\n\n"
+        ": keep-alive\n\n"
+        'event: session_closed\ndata: {"session_id": "sess-1"}\n\n'
+        'event: stream_end\ndata: {"reason": "closed"}\n\n'
+    )
+    [(session_id, after, check)] = access.followed
+    assert (session_id, after, check) == ("sess-1", 0, _always_current)
+    assert app.state.session_event_slots.open_streams == 0
+
+
+@pytest.mark.parametrize(
+    ("query", "headers", "expected"),
+    [
+        ("?after=7", {}, 7),
+        ("", {"Last-Event-ID": "9"}, 9),
+        # The SSE reconnect keeps the first URL and adds the header.
+        ("?after=7", {"Last-Event-ID": "9"}, 9),
+        (f"?after={2**63 - 1}", {}, 2**63 - 1),
+        ("", {"Last-Event-ID": str(2**63 - 1)}, 2**63 - 1),
+        ("?after=4", {"Last-Event-ID": ""}, 4),
+    ],
+)
+async def test_the_cursor_comes_from_after_or_last_event_id(query, headers, expected):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.get(EVENTS + query, headers=headers)
+
+    assert response.status_code == 200
+    assert access.followed[0][1] == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "headers", "field"),
+    [
+        ("?after=-1", {}, "after"),
+        (f"?after={2**63}", {}, "after"),
+        ("?after=SECRETabc", {}, "after"),
+        ("", {"Last-Event-ID": "-1"}, "Last-Event-ID"),
+        ("", {"Last-Event-ID": str(2**63)}, "Last-Event-ID"),
+        ("", {"Last-Event-ID": "SECRETabc"}, "Last-Event-ID"),
+        # Past int()'s 4300-digit limit: still a 422, not a 500.
+        ("", {"Last-Event-ID": "9" * 5000}, "Last-Event-ID"),
+        ("", {"Last-Event-ID": " 3"}, "Last-Event-ID"),
+        # A bad header is refused even with a good query.
+        ("?after=1", {"Last-Event-ID": "SECRET"}, "Last-Event-ID"),
+    ],
+)
+async def test_a_bad_cursor_is_422_naming_the_field_without_echoing_it(
+    query, headers, field
+):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.get(EVENTS + query, headers=headers)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == [field]
+    assert "SECRET" not in response.text and str(2**63) not in response.text
+    assert access.followed == []
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("session_not_found", 404), ("cursor_ahead", 409)],
+)
+async def test_the_event_stream_maps_session_errors(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.get(EVENTS + "?after=5")
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "session_id": "sess-1",
+    }
+    assert app.state.session_event_slots.open_streams == 0
+
+
+async def test_a_full_instance_refuses_a_stream_with_429(caplog):
+    app, access = make_app()
+    app.state.session_event_slots = StreamSlots(per_session=4, per_instance=1)
+    held = app.state.session_event_slots.acquire("sess-other")
+    async with client_for(app) as client:
+        with caplog.at_level("WARNING"):
+            refused = await client.get(EVENTS)
+        assert held is not None
+        held.release()
+        admitted = await client.get(EVENTS)
+
+    assert refused.status_code == 429
+    assert refused.headers["retry-after"] == "5"
+    assert refused.json()["detail"]["code"] == "stream_limit"
+    assert admitted.status_code == 200
+    [log] = [
+        r for r in caplog.records if r.getMessage() == "session_events_stream_refused"
+    ]
+    assert (log.reason, log.client_id) == ("stream_limit", "no_token")
+
+
+def test_the_stream_limits_are_four_per_session_and_256_per_instance():
+    from main import SESSION_EVENTS_MAX_PER_SESSION, SESSION_EVENTS_MAX_STREAMS
+
+    assert (SESSION_EVENTS_MAX_PER_SESSION, SESSION_EVENTS_MAX_STREAMS) == (4, 256)
+    slots = create_app().state.session_event_slots
+    assert (slots.per_session, slots.per_instance) == (4, 256)
+
+
+async def test_a_stream_holds_its_slot_until_it_ends():
+    app, access = make_app()
+    seen: list[int] = []
+
+    class Watching(FakeStream):
+        async def frames(self):
+            seen.append(app.state.session_event_slots.open_streams)
+            async for frame in super().frames():
+                yield frame
+
+    async def follow(session_id, *, after, still_current):
+        stream = Watching([ClientFrame("stream_end", {"reason": "closed"})])
+        access.followed.append((session_id, after, still_current))
+        access.last_stream = stream
+        return stream
+
+    access.follow = follow
+    async with client_for(app) as client:
+        response = await client.get(EVENTS)
+
+    assert response.status_code == 200
+    assert seen == [1]
+    assert access.last_stream.slot is not None
+    assert access.last_stream.slot.released
+    assert app.state.session_event_slots.open_streams == 0
+
+
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+async def test_a_disconnect_releases_the_slot_and_closes_the_stream(spec_version):
+    from starlette.requests import ClientDisconnect
+
+    from api_gateway.routes.session_routes import SessionEventsResponse
+
+    slots = StreamSlots(per_session=4, per_instance=4)
+    slot = slots.acquire("sess-1")
+    assert slot is not None
+    closed = asyncio.Event()
+
+    async def endless():
+        try:
+            while True:
+                yield ClientFrame(None)
+                await asyncio.sleep(0)
+        finally:
+            closed.set()
+
+    stream = FakeStream([])
+    stream.frames = endless
+    response = SessionEventsResponse(stream, slot)
+    sent: list[dict] = []
+    disconnected = asyncio.Event()
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if disconnected.is_set():
+            # ASGI 2.4: the server reports a gone client on the write.
+            raise OSError("gone")
+        sent.append(message)
+        if len(sent) >= 3:
+            disconnected.set()
+
+    scope = {"type": "http", "asgi": {"spec_version": spec_version}}
+    async with asyncio.timeout(5):
+        try:
+            await response(scope, receive, send)
+        except ClientDisconnect:
+            pass
+
+    assert slot.released
+    assert slots.open_streams == 0
+    assert closed.is_set()
+
+
+async def test_without_the_slots_the_stream_is_unavailable():
+    app, access = make_app()
+    del app.state.session_event_slots
+    async with client_for(app) as client:
+        response = await client.get(EVENTS)
+
+    assert response.status_code == 503
+    assert access.followed == []
+
+
+async def test_the_route_streams_a_real_sessions_log():
+    from tests.test_session_event_stream import opened, run
+    from tests.test_session_facade import CLIENT, OWNER, STARTED, settled
+
+    h = await opened()
+    await run(h, STARTED)
+    await run(h, settled("completed"))
+    await h.facade.close("sess-1", owner=OWNER, client=CLIENT)
+    app, _ = make_app()
+    app.dependency_overrides[get_session_access] = lambda: BoundSessionAccess(
+        h.facade, owner=OWNER, client=CLIENT, resolver=None
+    )
+    async with client_for(app) as client:
+        response = await client.get(EVENTS, headers={"Last-Event-ID": "1"})
+
+    assert response.status_code == 200
+    blocks = response.text.split("\n\n")
+    assert blocks[0] == "retry: 3000"
+    assert blocks[1].startswith("id: 2\nevent: step_state\ndata: ")
+    assert json.loads(blocks[1].split("data: ", 1)[1])["state"] == "completed"
+    assert blocks[2].startswith("event: session_closed\ndata: ")
+    assert blocks[3] == 'event: stream_end\ndata: {"reason": "closed"}'
+    assert blocks[4:] == [""]
+    assert app.state.session_event_slots.open_streams == 0
+
+
+async def test_the_route_refuses_another_clients_session_and_a_cursor_ahead():
+    from tests.test_session_event_stream import opened, run
+    from tests.test_session_facade import CI, CLIENT, OWNER, STARTED
+
+    h = await opened()
+    await run(h, STARTED)
+    app, _ = make_app()
+    caller = {"client": CI}
+    app.dependency_overrides[get_session_access] = lambda: BoundSessionAccess(
+        h.facade, owner=OWNER, client=caller["client"], resolver=None
+    )
+    async with client_for(app) as client:
+        other = await client.get(EVENTS)
+        caller["client"] = CLIENT
+        ahead = await client.get(EVENTS, headers={"Last-Event-ID": str(2**63 - 1)})
+
+    assert other.status_code == 404
+    assert other.json()["detail"]["code"] == "session_not_found"
+    assert ahead.status_code == 409
+    assert ahead.json()["detail"]["code"] == "cursor_ahead"
+    assert app.state.session_event_slots.open_streams == 0

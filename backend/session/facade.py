@@ -17,6 +17,7 @@ every session.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -72,6 +73,11 @@ from models.session import (
     SessionStepStatus,
     SessionSummary,
 )
+from session.events import (
+    SessionEventStream,
+    Waiter,
+    wait_for_signal,
+)
 from session.models import (
     RecordedStep,
     SessionRecord,
@@ -81,7 +87,9 @@ from session.models import (
 from session.projection import CLIENT_CANCELED, final_message_id, resolve_state
 from session.protocols import (
     AnswerGrants,
+    CallerCheck,
     ClientDirectory,
+    ConversationWakeups,
     RoomManagement,
     RoomMessageStore,
     RoomRegistry,
@@ -153,8 +161,11 @@ class SessionFacade:
         clients: ClientDirectory,
         grants: AnswerGrants,
         containers: SessionContainerDeletion,
+        wakeups: ConversationWakeups,
         now: Callable[[], datetime] = utcnow,
         id_factory: Callable[[], str] = new_session_id,
+        monotonic: Callable[[], float] = time.monotonic,
+        stream_wait: Waiter = wait_for_signal,
     ) -> None:
         self._store = store
         self._rooms = rooms
@@ -166,6 +177,9 @@ class SessionFacade:
         self._waiter = waiter
         self._clients = clients
         self._containers = containers
+        self._wakeups = wakeups
+        self._monotonic = monotonic
+        self._stream_wait = stream_wait
         self._questions = PermissionQuestions(
             approvals=approvals, grants=grants, waiter=waiter
         )
@@ -624,6 +638,90 @@ class SessionFacade:
     ) -> SessionClosed:
         return await self._close(await self._reachable(session_id, owner, client))
 
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        after: int,
+        still_current: CallerCheck,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionEventStream:
+        """Open the client's event stream of its Session, after ``after``.
+
+        The Session must be this client's, and ``after`` at most the
+        container's latest seq (``cursor_ahead`` otherwise: ids come from
+        this log, which is never renumbered while the Session exists). The
+        stream is returned unstarted; nothing is read until it runs.
+        ``still_current`` re-checks the caller on each heartbeat.
+        """
+        record = await self._reachable(session_id, owner, client)
+        latest = (
+            await self._waiter.latest_seq(record.conversation_id)
+            if record.conversation_id
+            else 0
+        )
+        if after > latest:
+            raise _error(
+                "cursor_ahead", "The cursor is past the end of this session's events"
+            )
+
+        async def read_record() -> SessionRecord | None:
+            return await self._store.get(record.session_id)
+
+        async def read_step(step_id: str) -> SessionStepRecord | None:
+            return await self._store.step(record.session_id, step_id)
+
+        async def read_ended(
+            current: SessionRecord, step: SessionStepRecord, until: int
+        ) -> tuple[SessionStepStatus, CorrelatedOutcome]:
+            return await self._step_status(current, step, client, until=until)
+
+        async def idle(conversation_id: str) -> bool:
+            # Pending is read before the Runs, as the close reads them.
+            pending = self._engine.pending_orchestration_message_ids(conversation_id)
+            runs = await self._engine.get_runs_for_room(conversation_id)
+            # A terminal Run whose run_settled is not in the log yet: its
+            # Step's ended event is still to come.
+            return (
+                not pending
+                and not runs
+                and not await self._engine.has_settling_runs(conversation_id)
+            )
+
+        return SessionEventStream(
+            session_id=record.session_id,
+            client_id=client.client_id,
+            after=after,
+            read_record=read_record,
+            read_step=read_step,
+            read_ended=read_ended,
+            idle=idle,
+            events=self._waiter.events,
+            wakeups=self._wakeups,
+            still_current=still_current,
+            clock=self._monotonic,
+            wait=self._stream_wait,
+        )
+
+    def _wake_streams(self, record: SessionRecord) -> None:
+        """Wake the Session's event streams in this process; best effort.
+
+        A close or a delete with no open Step appends nothing to the log, so
+        nothing else wakes them; a stream not woken sees it at its next
+        heartbeat.
+        """
+        if not record.conversation_id:
+            return
+        try:
+            self._wakeups.wake(record.conversation_id)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_EVENTS_WAKE_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+
     # -- Owner ---------------------------------------------------------------
 
     async def close_for_owner(
@@ -680,6 +778,7 @@ class SessionFacade:
             closed = await self._store.mark_closed(record.session_id, self._now())
             # None: another close marked it first; read the marker it set.
             record = closed or await self._store.get(record.session_id) or record
+            self._wake_streams(record)
         if record.close_pending_at is not None:
             try:
                 await self._finish_close(record)
@@ -700,6 +799,9 @@ class SessionFacade:
         await self._store.clear_close_pending(
             record.session_id, expected=record.close_epoch
         )
+        # A stream that read the record before this landed waits for the
+        # finished close; with no Step left nothing else wakes it.
+        self._wake_streams(record)
         return True
 
     async def _stop_steps(self, record: SessionRecord) -> bool:
@@ -825,6 +927,7 @@ class SessionFacade:
         if marked is None:
             # Another delete finished it meanwhile.
             raise _error("session_not_found", "Session not found")
+        self._wake_streams(marked)
         if not await self._finish_delete(marked):
             raise _error("session_delete_incomplete", _DELETE_INCOMPLETE)
         return SessionDeleted(session_id=session_id)
@@ -1313,6 +1416,7 @@ class SessionFacade:
         if (
             outcome is not None
             and not outcome.seen
+            and not outcome.not_started
             and not closed
             and (
                 (self._now() - sent_at).total_seconds()
@@ -1557,12 +1661,21 @@ class SessionFacade:
         return step
 
     async def _step_status(
-        self, record: SessionRecord, step: SessionStepRecord, client: ClientIdentity
+        self,
+        record: SessionRecord,
+        step: SessionStepRecord,
+        client: ClientIdentity,
+        *,
+        until: int | None = None,
     ) -> tuple[SessionStepStatus, CorrelatedOutcome]:
-        """One step as its client sees it, read from the step's log position."""
+        """One step as its client sees it, read from the step's log position.
+
+        With ``until``, the log is read up to that sequence only: the event
+        stream reads an ended Step at the record that ended it.
+        """
         assert record.conversation_id is not None
         outcome = await self._waiter.scan(
-            record.conversation_id, step.step_id, after=step.event_seq
+            record.conversation_id, step.step_id, after=step.event_seq, until=until
         )
         state, reason = self._step_state(
             step,

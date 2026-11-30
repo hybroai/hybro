@@ -847,6 +847,13 @@ class ExecutionFacade:
             conversation_id
         )
 
+    async def has_settling_runs(self, conversation_id: str) -> bool:
+        """Whether a Run of the room has ended but its ``run_settled`` is not
+        in the room's log yet (its projection is pending)."""
+        return await self._require_active_run_reader().has_settling_runs(
+            conversation_id
+        )
+
     async def get_latest_runs_for_rooms(
         self, room_ids: list[str]
     ) -> dict[str, RunInfo]:

@@ -24,7 +24,7 @@ describe('access materials', () => {
     for (const request of [material.configuration, material.searchRequest, material.toolCalls]) {
       expect(request).toContain(`--header 'Authorization: Bearer ${TOKEN_PLACEHOLDER}'`)
     }
-    expect(material.toolCalls.match(/Authorization: Bearer/g)).toHaveLength(2)
+    expect(material.toolCalls.match(/Authorization: Bearer/g)).toHaveLength(3)
   })
 
   it('puts a given token in the API requests', () => {
@@ -98,6 +98,13 @@ describe('access materials', () => {
     expect(material.toolCalls).not.toContain('"message"')
     expect(material.toolCalls).not.toContain('subnet_id')
     expect(material.toolCalls).toContain("'https://hybro.example/api/v1/sessions/<session_id from the receipt>'")
+  })
+
+  it('shows how to follow a session as a stream of events', () => {
+    const material = buildAccessMaterial('api', 'https://hybro.example', '/api/v1')
+    expect(material.toolCalls).toContain(`curl -N \\\n  --header 'Authorization: Bearer ${TOKEN_PLACEHOLDER}' \\\n  'https://hybro.example/api/v1/sessions/<session_id from the receipt>/events'`)
+    const mcp = buildAccessMaterial('mcp', 'http://127.0.0.1:8001/mcp', '/api/v1')
+    expect(mcp.toolCalls).not.toContain('/events')
   })
 
   it('builds an API search request with optional subnet scope', () => {

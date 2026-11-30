@@ -113,7 +113,10 @@ from execution.adapters.canary_metrics import (
 from execution.orchestrator.a2a_runtime.call_counting import AgentCallCounter
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
-from execution.repository.active_runs import CanonicalActiveRunRoomReader
+from execution.repository.active_runs import (
+    CanonicalActiveRunRoomReader,
+    has_settling_run,
+)
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -1570,6 +1573,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             clients=app.state.client_registry,
             grants=app.state.client_registry,
             containers=room_deletion,
+            # The client event stream's wake-ups ride the room transport.
+            wakeups=_delivery_facade.sse_transport,
         )
         # Finishes the closes and deletes a crash or a refusal left pending.
         _session_close_sweep = SessionCloseSweep(
@@ -2120,6 +2125,13 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 async def get_runs_for_room(self, conversation_id: str):
                     documents = await self._read([conversation_id])
                     return [self._to_run_info(document) for document in documents]
+
+                async def has_settling_runs(self, conversation_id: str) -> bool:
+                    return await has_settling_run(
+                        _orchestrator_runtime.run_store.collection,
+                        conversation_id,
+                        now=datetime.now(UTC),
+                    )
 
                 async def get_runs_for_rooms(self, room_ids: list[str]):
                     documents = await self._read(room_ids)

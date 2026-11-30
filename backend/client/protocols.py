@@ -26,6 +26,7 @@ from client.models import (
     TokenRequirement,
     TokenRequirementChange,
     Via,
+    token_digest,
 )
 
 
@@ -61,6 +62,7 @@ class ClientRegistry(Protocol):
     async def resolve(
         self, token: str, *, via: Via = "api"
     ) -> ClientIdentity | None: ...
+    async def is_current(self, client_id: str, token_hash: str) -> bool: ...
     async def identities(self, client_ids: list[str]) -> dict[str, ClientIdentity]: ...
     async def token_required(self) -> bool: ...
     async def token_requirement(self) -> TokenRequirement: ...
@@ -110,4 +112,5 @@ __all__ = [
     "TokenRequirementLocked",
     "TokenRequirementUnset",
     "Via",
+    "token_digest",
 ]

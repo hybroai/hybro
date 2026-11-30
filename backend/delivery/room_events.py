@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from pymongo.errors import DuplicateKeyError
 
+from common.observability import events as E
 from common.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -56,6 +57,8 @@ class RoomEventStore(Protocol):
     ) -> RoomEventAppend: ...
 
     async def latest_seq(self, conversation_id: str) -> int: ...
+
+    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool: ...
 
     async def read_range(
         self,
@@ -229,23 +232,37 @@ class MongoRoomEventStore:
             "room event fallback allocation repeatedly collided before persistence"
         )
 
-    async def _fill_skipped(self, conversation_id: str, room_seq: int) -> None:
-        tombstone = {
-            "_id": f"skip:{conversation_id}:{room_seq}",
-            "room_id": conversation_id,
-            "room_seq": room_seq,
-            "kind": "skipped",
-            "event_id": None,
-            "parent_event_id": None,
-            "run_id": None,
-            "ts": None,
-            "payload_public": {},
-            "persist_state": "settled",
-        }
+    async def _fill_skipped(self, conversation_id: str, room_seq: int) -> bool:
+        """Insert the skipped tombstone at ``room_seq``; False when the seq
+        already holds a record or a tombstone."""
         try:
-            await self._events.raw_collection.insert_one(tombstone)
+            await self._events.raw_collection.insert_one(
+                _skipped_doc(conversation_id, room_seq)
+            )
         except DuplicateKeyError:
-            pass
+            return False
+        return True
+
+    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool:
+        """Fill a seq the counter has passed but no record holds.
+
+        The client event stream asks for it when a seq stays missing on a
+        quiet room, where only a later append would heal it. Only the
+        fallback path leaves such a seq: a transaction commits the counter
+        and the record together. A writer that still arrives finds the
+        tombstone at its seq and appends again at a fresh one with the same
+        key, so nothing is lost. Returns whether a tombstone was written.
+        """
+        if room_seq < 1 or room_seq > await self.latest_seq(conversation_id):
+            return False
+        sealed = await self._fill_skipped(conversation_id, room_seq)
+        if sealed:
+            logger.emit(
+                E.ROOM_EVENT_HOLE_SEALED,
+                conversation_id=conversation_id,
+                room_seq=room_seq,
+            )
+        return sealed
 
     async def _read_back(self, conversation_id: str, _id: str) -> RoomEventAppend:
         existing = await self._events.find_one({"_id": _id, "room_id": conversation_id})
@@ -402,6 +419,22 @@ class MongoRoomEventStore:
                 }
             )
         return records
+
+
+def _skipped_doc(conversation_id: str, room_seq: int) -> dict[str, Any]:
+    """The tombstone that fills a seq no record will hold."""
+    return {
+        "_id": f"skip:{conversation_id}:{room_seq}",
+        "room_id": conversation_id,
+        "room_seq": room_seq,
+        "kind": "skipped",
+        "event_id": None,
+        "parent_event_id": None,
+        "run_id": None,
+        "ts": None,
+        "payload_public": {},
+        "persist_state": "settled",
+    }
 
 
 def _room_event_doc(
