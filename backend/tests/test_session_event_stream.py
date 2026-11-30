@@ -973,3 +973,44 @@ async def test_a_delete_after_its_own_close_ends_the_stream_as_deleted():
     frames = await read(stream.frames())
 
     assert frames[-1].data == {"reason": "deleted"}
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_during_the_listener_close_still_leaves_the_room(caplog):
+    h = await opened()
+    await run(h, STARTED)
+    stream = await follow(h)
+    frames = stream.frames()
+    await read(frames, events=1)
+    [subscription] = h.wakeups.listening
+    gate = asyncio.Event()
+    real_close = subscription.close
+
+    async def slow_close() -> None:
+        await gate.wait()
+        await real_close()
+
+    subscription.close = slow_close
+    stream.end("replaced")
+
+    async def consume() -> None:
+        async for _frame in frames:
+            pass
+
+    with caplog.at_level(logging.INFO):
+        task = asyncio.create_task(consume())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        # The client goes away while the close waits for the transport.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gate.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    assert h.wakeups.listening == []
+    ended = [
+        r for r in caplog.records if r.getMessage() == "session_events_stream_ended"
+    ]
+    assert len(ended) == 1

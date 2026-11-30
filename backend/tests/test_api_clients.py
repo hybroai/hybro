@@ -32,6 +32,7 @@ from models.session import (
     SessionStatus,
     SessionStepStatus,
 )
+from session.events import ClientFrame
 from session.protocols import SessionOwner
 from tests.fakes.account import build_service, sign_out, store_with_owner
 from tests.fakes.client import MemoryClientStore, store_with_requirement
@@ -54,6 +55,7 @@ SOURCE_ROUTES = (
     ("POST", f"{API}/sessions/sess-1/questions/int-1/answer", {"answer": "approve"}),
     ("GET", f"{API}/sessions/sess-1/steps/cr-1", None),
     ("POST", f"{API}/sessions/sess-1/steps/cr-1/cancel", None),
+    ("GET", f"{API}/sessions/sess-1/events", None),
     ("GET", f"{API}/agents/discovery", None),
     ("GET", f"{API}/agents/search?query=trip", None),
     ("GET", f"{API}/agents/groups", None),
@@ -61,11 +63,24 @@ SOURCE_ROUTES = (
 )
 
 
+class EndedStream:
+    """A followed stream that ends at once."""
+
+    client_id = "no_token"
+
+    def attach(self, slot) -> None:
+        self.slot = slot
+
+    async def frames(self):
+        yield ClientFrame("stream_end", {"reason": "closed"})
+
+
 class RecordingFacade:
     """Records the owner and client of each call; answers with fixed payloads."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, SessionOwner, ClientIdentity | None]] = []
+        self.checks: list = []
 
     async def send(self, request, *, owner, client, resolver):
         self.calls.append(("send", owner, client))
@@ -123,6 +138,11 @@ class RecordingFacade:
         return SessionStepStatus(
             step_id=step_id, text="Plan a trip", state="working", sent_at=NOW
         )
+
+    async def follow(self, session_id, *, after, still_current, owner, client):
+        self.calls.append(("follow", owner, client))
+        self.checks.append(still_current)
+        return EndedStream()
 
     async def close_for_owner(self, session_id, *, owner):
         self.calls.append(("close_for_owner", owner, None))
@@ -389,6 +409,70 @@ async def test_the_client_api_refuses_until_the_account_exists(token):
     assert "hybro" in refused.json()["detail"]["message"]
     assert accepted.status_code == 200
     assert len(facade.calls) == 1
+
+
+# -- The event stream's re-check of its caller ---------------------------------
+
+EVENTS = f"{API}/sessions/sess-1/events"
+
+
+async def test_the_event_stream_re_checks_a_token_by_its_hash():
+    app, facade, clients = make_app()
+    created = await clients.create("CI bot")
+    async with client_for(app) as client:
+        response = await client.get(EVENTS, headers=bearer(created.token))
+
+    assert response.status_code == 200
+    [check] = facade.checks
+    assert await check() is True
+    await clients.rotate(created.client_id)
+    assert await check() is False
+
+
+async def test_a_token_caller_without_its_digest_is_never_current():
+    from api_gateway.client_token import get_caller_check
+
+    app, facade, clients = make_app(required=False)
+    created = await clients.create("CI bot")
+    identity = await clients.resolve(created.token)
+    caller = ClientCaller(
+        client=identity, owner=SessionOwner(user_id="owner", name="Ada")
+    )
+
+    assert await get_caller_check(caller, clients)() is False
+
+
+async def test_the_event_stream_re_checks_no_token_by_the_switch():
+    app, facade, clients = make_app(required=False)
+    async with client_for(app) as client:
+        response = await client.get(EVENTS)
+
+    assert response.status_code == 200
+    [check] = facade.checks
+    assert await check() is True
+    await clients.set_token_required(True)
+    assert await check() is False
+
+
+async def test_the_event_stream_logs_no_token(caplog):
+    app, facade, clients = make_app()
+    created = await clients.create("CI bot")
+    async with client_for(app) as client:
+        with caplog.at_level("DEBUG"):
+            response = await client.get(
+                EVENTS + "?after=777001",
+                headers={**bearer(created.token), "Last-Event-ID": "777002"},
+            )
+
+    assert response.status_code == 200
+    assert caplog.records
+    for record in caplog.records:
+        text = f"{record.getMessage()} {vars(record)}"
+        assert created.token not in text
+        assert "Bearer" not in text
+        # The request log carries neither the query string nor the header.
+        assert "777001" not in text
+        assert "777002" not in text
 
 
 # -- Requests that another website makes a browser send ------------------------

@@ -45,8 +45,21 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
 )
-from session.events import CallerCheck, SessionEventStream
+from session.events import (
+    RETRY_MS,
+    ClientFrame,
+    SessionEventStream,
+    StreamSlot,
+    StreamSlots,
+)
 from session.models import RecordedStep, SessionRecord, SessionStepRecord
+
+
+class CallerCheck(Protocol):
+    """Whether the caller's credential is still current; a long-lived
+    response asks it again without keeping the credential."""
+
+    async def __call__(self) -> bool: ...
 
 
 @runtime_checkable
@@ -300,7 +313,10 @@ class ConversationWakeups(Protocol):
 
 
 __all__ = [
+    "RETRY_MS",
     "AnswerGrants",
+    "CallerCheck",
+    "ClientFrame",
     "ConversationEventsPort",
     "ConversationWakeups",
     "OwnerSessionAccess",
@@ -309,9 +325,12 @@ __all__ = [
     "RoomRegistry",
     "SessionAccess",
     "SessionContainerDeletion",
+    "SessionEventStream",
     "SessionOwner",
     "SessionService",
     "SessionStore",
+    "StreamSlot",
+    "StreamSlots",
     "ClientDirectory",
     "WakeupSubscription",
 ]

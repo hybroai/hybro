@@ -198,6 +198,7 @@ EXPECTED_METHODS = {
             "save_user_message",
             "update_agent_message_status",
         },
+        "CallerCheck": {"__call__"},
         "OwnerSessionAccess": {"close", "get_record", "get_steps", "list_sessions"},
         "RoomRegistry": {"get_room", "get_room_agents", "get_room_owner"},
         "SessionAccess": {

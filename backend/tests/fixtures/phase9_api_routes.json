@@ -1655,6 +1655,44 @@
   {
     "auth_dependencies": [],
     "dependencies": [
+      "get_caller_check",
+      "get_session_access"
+    ],
+    "methods": [
+      "GET"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "follow_session_events",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "429",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/events",
+    "response_class": "StreamingResponse",
+    "response_model": null,
+    "status_code": null,
+    "streaming_response": {
+      "media_type": "text/event-stream",
+      "headers": [
+        "Cache-Control",
+        "X-Accel-Buffering"
+      ]
+    },
+    "supporting_protocols": [
+      "client.protocols.ClientRegistry"
+    ]
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
       "get_session_access"
     ],
     "methods": [

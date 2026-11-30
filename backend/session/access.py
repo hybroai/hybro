@@ -24,8 +24,8 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
 )
-from session.events import CallerCheck, SessionEventStream
-from session.protocols import SessionOwner, SessionService
+from session.events import SessionEventStream
+from session.protocols import CallerCheck, SessionOwner, SessionService
 
 
 class BoundSessionAccess:

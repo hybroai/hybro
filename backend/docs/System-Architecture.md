@@ -1714,7 +1714,7 @@ port, or facade port, update the exact method inventory in
 | `ConversationEventsPort` | `session.protocols` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `ConversationWakeups` | `session.protocols` | `delivery.sse.manager.SSETransportImpl` | crosses to `delivery` |
 | `WakeupSubscription` | `session.protocols` | `delivery.sse.listener.RoomListener` | crosses to `delivery` |
-| `CallerCheck` | `session.events` | callable shape (functions or callables) | crosses to `api_gateway` |
+| `CallerCheck` | `session.protocols` | callable shape (functions or callables) | crosses to `api_gateway` |
 | `RoomManagement` | `session.protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation` |
 | `RoomMessageStore` | `session.protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation` |
 | `RoomRegistry` | `session.protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation` |

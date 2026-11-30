@@ -24,6 +24,7 @@ from common.middleware.request_size import RequestBodyLimitMiddleware
 from instance_settings import SettingsRequestError
 from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.setup_api import SetupRequestError
+from session.events import StreamSlots
 from container import (
     create_application_runtime,
     create_health_check_service,
@@ -37,6 +38,10 @@ from container import (
 # default), so four concurrent sends also cap session throughput.
 SESSION_MESSAGE_MAX_BYTES = 64 * 1024
 SESSION_MESSAGE_MAX_CONCURRENT = 4
+# A Session's event streams belong to its one client: a fifth ends the oldest.
+# The instance's streams belong to many Sessions: past the limit, refuse.
+SESSION_EVENTS_MAX_PER_SESSION = 4
+SESSION_EVENTS_MAX_STREAMS = 256
 # Remote Agents post A2A push notifications without a user session; admission
 # bounds how many bodies one worker reads at once.
 A2A_PUSH_MAX_CONCURRENT = 8
@@ -117,6 +122,10 @@ def create_app(
 
     app.state.platform_facade_factory = platform_facade_factory
     app.state.agent_rate_limiter_factory = agent_rate_limiter_factory
+    app.state.session_event_slots = StreamSlots(
+        per_session=SESSION_EVENTS_MAX_PER_SESSION,
+        per_instance=SESSION_EVENTS_MAX_STREAMS,
+    )
     app.add_exception_handler(ProviderNotConfigured, provider_not_configured_handler)
     app.add_exception_handler(SetupRequestError, setup_request_error_handler)
     app.add_exception_handler(SettingsRequestError, settings_request_error_handler)

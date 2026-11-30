@@ -28,9 +28,15 @@ from fastapi import Depends, HTTPException, Request
 from account.protocols import NoAccount, OwnerAccount
 from api_gateway.cross_site import from_own_address
 from api_gateway.owner_session import OwnerAccountDependency, get_current_user
-from client.protocols import NO_TOKEN, ClientIdentity, ClientRegistry, Via
+from client.protocols import (
+    NO_TOKEN,
+    ClientIdentity,
+    ClientRegistry,
+    Via,
+    token_digest,
+)
 from common.auth import ClerkUser
-from session.protocols import SessionOwner
+from session.protocols import CallerCheck, SessionOwner
 
 # The MCP server sends this header with every backend call. Caddy removes it
 # from requests that come in through the public port, so only a call from
@@ -47,10 +53,15 @@ UNKNOWN_TOKEN_MESSAGE = (
 
 @dataclass(frozen=True, slots=True)
 class ClientCaller:
-    """The client of one Client API request, and the owner it acts for."""
+    """The client of one Client API request, and the owner it acts for.
+
+    ``token_hash`` is the digest of the request's token, ``None`` for "No
+    token"; the raw token is never kept.
+    """
 
     client: ClientIdentity
     owner: SessionOwner
+    token_hash: str | None = None
 
 
 def _refuse(
@@ -123,12 +134,14 @@ async def get_request_client(
     account: OwnerAccountDependency,
 ) -> ClientCaller:
     header = request.headers.get("authorization")
+    token_hash: str | None = None
     if header is not None:
         token = _bearer_token(header)
         via: Via = "mcp" if request.headers.get(VIA_HEADER) == "mcp" else "api"
         client = await clients.resolve(token, via=via) if token else None
-        if client is None:
+        if client is None or token is None:
             _refuse(401, "unknown_client_token", UNKNOWN_TOKEN_MESSAGE, challenge=True)
+        token_hash = token_digest(token)
     elif await clients.token_required():
         _refuse(
             401,
@@ -145,19 +158,52 @@ async def get_request_client(
         )
     else:
         client = NO_TOKEN
-    return ClientCaller(client=client, owner=await _acting_owner(account))
+    return ClientCaller(
+        client=client, owner=await _acting_owner(account), token_hash=token_hash
+    )
 
 
 RequestClientDependency = Annotated[ClientCaller, Depends(get_request_client)]
 
 
+def get_caller_check(
+    caller: RequestClientDependency, clients: ClientRegistryDependency
+) -> CallerCheck:
+    """Whether this request's caller is still current, asked again later by a
+    long-lived response: the token by its digest, "No token" by the switch."""
+    token_hash = caller.token_hash
+    if not caller.client.has_token:
+
+        async def no_token_allowed() -> bool:
+            return not await clients.token_required()
+
+        return no_token_allowed
+    if token_hash is None:
+        # A token client without its digest cannot be re-checked: refuse.
+        async def unknown() -> bool:
+            return False
+
+        return unknown
+    client_id = caller.client.client_id
+
+    async def token_current() -> bool:
+        return await clients.is_current(client_id, token_hash)
+
+    return token_current
+
+
+CallerCheckDependency = Annotated[CallerCheck, Depends(get_caller_check)]
+
+
 __all__ = [
+    "CallerCheckDependency",
     "RequestClientDependency",
     "SignedInOwnerDependency",
     "ClientCaller",
     "ClientRegistryDependency",
     "UNKNOWN_TOKEN_MESSAGE",
     "VIA_HEADER",
+    "get_caller_check",
     "get_request_client",
     "get_signed_in_owner",
     "get_client_registry",

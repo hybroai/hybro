@@ -19,7 +19,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from common.observability import events as E
 from common.observability import log_id
@@ -39,12 +39,15 @@ from session.waiter import CorrelatedOutcome
 if TYPE_CHECKING:
     # Types only: ``session.protocols`` names this module's stream type.
     from session.protocols import (
+        CallerCheck,
         ConversationEventsPort,
         ConversationWakeups,
         WakeupSubscription,
     )
 
 logger = get_logger(__name__)
+# Listener closes still running after their stream was canceled.
+_CLOSING: set[asyncio.Task[None]] = set()
 
 STEP_STATE = "step_state"
 SESSION_CLOSED = "session_closed"
@@ -318,12 +321,6 @@ class StreamSlots:
             self._by_session.pop(slot.session_id, None)
 
 
-class CallerCheck(Protocol):
-    """Whether the caller's credential is still current."""
-
-    async def __call__(self) -> bool: ...
-
-
 RecordReader = Callable[[], Awaitable[SessionRecord | None]]
 SessionStepReader = Callable[[str], Awaitable[SessionStepRecord | None]]
 IdleCheck = Callable[[str], Awaitable[bool]]
@@ -436,23 +433,46 @@ class SessionEventStream:
             )
         finally:
             listener, self._listener = self._listener, None
-            if listener is not None:
-                try:
-                    await listener.close()
-                except Exception as exc:
-                    logger.emit(
-                        E.SESSION_EVENTS_STREAM_FAILED,
-                        exc=exc,
-                        session_id=log_id(self.session_id),
-                    )
-            logger.emit(
-                E.SESSION_EVENTS_STREAM_ENDED,
-                session_id=log_id(self.session_id),
-                client_id=log_id(self.client_id),
-                reason=reason,
-                events_sent=self.events_sent,
-                duration_ms=int((self._clock() - started) * 1000),
-            )
+            try:
+                if listener is not None:
+                    try:
+                        # Shielded: a disconnect cancels this generator, and a
+                        # half-done close would leave the listener in its room.
+                        await asyncio.shield(self._closing(listener))
+                    except Exception:
+                        # Logged by the close task's own callback, which also
+                        # runs when a disconnect stopped this wait.
+                        pass
+            finally:
+                self._log_ended(reason, started)
+
+    def _closing(self, listener: WakeupSubscription) -> asyncio.Task[None]:
+        """The listener's close as a task kept until done, so a cancel of the
+        stream neither collects it nor hides its failure."""
+        task = asyncio.ensure_future(listener.close())
+        _CLOSING.add(task)
+
+        def done(finished: asyncio.Task[None]) -> None:
+            _CLOSING.discard(finished)
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.emit(
+                    E.SESSION_EVENTS_STREAM_FAILED,
+                    exc=finished.exception(),
+                    session_id=log_id(self.session_id),
+                )
+
+        task.add_done_callback(done)
+        return task
+
+    def _log_ended(self, reason: str, started: float) -> None:
+        logger.emit(
+            E.SESSION_EVENTS_STREAM_ENDED,
+            session_id=log_id(self.session_id),
+            client_id=log_id(self.client_id),
+            reason=reason,
+            events_sent=self.events_sent,
+            duration_ms=int((self._clock() - started) * 1000),
+        )
 
     async def _run(self) -> AsyncIterator[ClientFrame]:  # noqa: C901
         closed_sent = False
@@ -629,7 +649,6 @@ class SessionEventStream:
 
 
 __all__ = [
-    "CallerCheck",
     "ClientFrame",
     "SESSION_CLOSED",
     "STREAM_END",

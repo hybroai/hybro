@@ -74,7 +74,6 @@ from models.session import (
     SessionSummary,
 )
 from session.events import (
-    CallerCheck,
     SessionEventStream,
     Waiter,
     wait_for_signal,
@@ -88,6 +87,7 @@ from session.models import (
 from session.projection import CLIENT_CANCELED, final_message_id, resolve_state
 from session.protocols import (
     AnswerGrants,
+    CallerCheck,
     ClientDirectory,
     ConversationWakeups,
     RoomManagement,
