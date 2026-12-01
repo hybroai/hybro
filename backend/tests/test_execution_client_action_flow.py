@@ -19,7 +19,6 @@ from execution.facade import ExecutionFacade
 from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
 from execution.orchestrator.kernel import KernelConflict
 from execution.orchestrator.run_state import KernelCancellationPending
-from execution.orchestrator.session import SessionConflict
 from execution.orchestrator_routing import DualRuntimeRouter
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
