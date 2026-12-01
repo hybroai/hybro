@@ -503,3 +503,31 @@ async def test_inbox_visibility_skips_published_read_without_held_kinds():
         await router.get_pending_hitl("room-1")
 
     assert reads == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_wake_logs_an_event_that_validates(monkeypatch, caplog):
+    from common.observability import events
+    from common.observability.catalog import CatalogViolation
+
+    run = _stale(_with_recorded(_run()))
+    sink = Sink()
+    router, _store, _hitl = await _router(run, sink)
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("wake failed")
+
+    monkeypatch.setattr(routing, "schedule_run_recovery", fail)
+    events.CATALOG.strict = True
+    try:
+        with caplog.at_level("WARNING"):
+            await router._wake_recorded(
+                run.run_id,
+                INTERACTION_ID,
+                due_now=True,
+            )
+    finally:
+        events.CATALOG.strict = False
+
+    assert "session_question_pass_on_failed" in caplog.text
+    assert not any(isinstance(r.msg, CatalogViolation) for r in caplog.records)

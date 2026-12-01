@@ -1427,8 +1427,11 @@ class DualRuntimeRouter:
         """Schedule recovery for a recorded pass on that has not published."""
         if self._runtime is None:
             return
+        conversation_id = None
         try:
             run = await self._runtime.run_store.load(run_id)
+            if run is not None:
+                conversation_id = run.conversation_id
             if (
                 run is None
                 or not _pass_on_recorded(run, interaction_id)
@@ -1441,10 +1444,12 @@ class DualRuntimeRouter:
                 run_id,
                 next_attempt_at=datetime.now(UTC),
             )
-        except Exception:
+        except Exception as exc:
             logger.emit(
                 E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
                 run_id=log_id(run_id),
+                conversation_id=log_id(conversation_id),
                 interaction_id=log_id(interaction_id),
             )
 
