@@ -1517,12 +1517,14 @@ class DualRuntimeRouter:
             run = await self._runtime.run_store.load(route.orchestration_run_id)
             if run is None:
                 continue
-            if not _publication_visible(
-                run,
-                await self._runtime.hitl_port.is_published(spec.interaction_id),
-                spec.interaction_id,
-            ):
-                continue
+            request = getattr(run, "request", None)
+            if request is not None and getattr(request, "client_question_kinds", None):
+                if not _publication_visible(
+                    run,
+                    await self._runtime.hitl_port.is_published(spec.interaction_id),
+                    spec.interaction_id,
+                ):
+                    continue
 
             call = await self._runtime.call_ledger.load_by_record_id(
                 route.call_record_id

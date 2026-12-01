@@ -482,3 +482,24 @@ async def test_a_recoverable_checkpoint_failure_after_recording_is_pending():
     assert sink.calls == 1
     assert store.runs[run.run_id].recovery_claim.next_attempt_at is not None
     assert store.runs[run.run_id].recovery_claim.next_attempt_at != before
+
+
+@pytest.mark.asyncio
+async def test_inbox_visibility_skips_published_read_without_held_kinds():
+    run = _run(kinds=())
+    sink = Sink()
+    router, _store, hitl = await _router(run, sink, publish=True)
+    reads = 0
+    real = hitl.is_published
+
+    async def counted(interaction_id):
+        nonlocal reads
+        reads += 1
+        return await real(interaction_id)
+
+    hitl.is_published = counted
+
+    with pytest.raises(TypeError):
+        await router.get_pending_hitl("room-1")
+
+    assert reads == 0
