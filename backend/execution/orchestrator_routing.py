@@ -1094,6 +1094,9 @@ class DualRuntimeRouter:
         assert self._runtime is not None
         if run is None:
             return
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return
         if not _publication_visible(
             run,
             await self._runtime.hitl_port.is_published(interaction_id),

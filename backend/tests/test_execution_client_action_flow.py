@@ -440,3 +440,23 @@ async def test_a_published_pass_on_replays_its_receipt_after_the_run_ends():
 
     assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
     assert sink.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_owner_visibility_is_skipped_when_no_kind_is_held():
+    run = _run(kinds=())
+    sink = Sink()
+    router, _store, hitl = await _router(run, sink)
+    reads = 0
+    real = hitl.is_published
+
+    async def counted(interaction_id):
+        nonlocal reads
+        reads += 1
+        return await real(interaction_id)
+
+    hitl.is_published = counted
+
+    await router._refuse_unpublished(run, INTERACTION_ID)
+
+    assert reads == 0
