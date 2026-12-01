@@ -35,6 +35,8 @@ SessionState = Literal[
     "closed",
 ]
 
+AgentQuestions = Literal["owner", "client"]
+
 SessionIdentifier = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
 ]
@@ -60,6 +62,15 @@ class SessionMessageRequest(BaseModel):
     text: SessionText
     subnet_id: SessionIdentifier | None = None
     client_request_id: ClientRequestId
+    agent_questions: AgentQuestions | None = Field(
+        default=None,
+        description=(
+            "Only when this message opens the session: whether its agent "
+            "questions wait for the owner (default) or are held for this "
+            "client, fixed for the session's life. On a follow-up it must "
+            "match the session's value."
+        ),
+    )
     client_label: ClientLabel | None = Field(
         default=None,
         description=(
@@ -92,6 +103,14 @@ class SessionOpenRequest(BaseModel):
         description=(
             "The name the client gives itself. Required without a client "
             "token; deprecated with a token, where the client's name is used."
+        ),
+    )
+    agent_questions: AgentQuestions = Field(
+        default="owner",
+        description=(
+            "Whether this session's agent questions wait for the owner "
+            "(default) or are held for this client. Fixed for the session's "
+            "life; a retry with another value is request_conflict."
         ),
     )
     title: SessionText | None = Field(
@@ -161,6 +180,7 @@ class SessionOpened(BaseModel):
     session_id: str
     client_request_id: str
     status: Literal["created"] = "created"
+    agent_questions: AgentQuestions = "owner"
     state: SessionState
     created_at: datetime
     updated_at: datetime
@@ -220,6 +240,7 @@ class SessionStatus(BaseModel):
     session_id: str
     state: SessionState
     reason: str | None = None
+    agent_questions: AgentQuestions = "owner"
     agents: list[SessionAgent] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -377,6 +398,7 @@ class SessionOwnerRecord(BaseModel):
     title: str | None = None
     state: SessionState
     reason: str | None = None
+    agent_questions: AgentQuestions = "owner"
     paused_agent_id: str | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     status: Literal["open", "closed"]
@@ -501,6 +523,7 @@ class SessionInvalidRequest(BaseModel):
 
 __all__ = [
     "RECEIPT_TIP",
+    "AgentQuestions",
     "SessionAgent",
     "SessionClosed",
     "SessionDeleted",

@@ -1192,7 +1192,7 @@
           "session"
         ],
         "summary": "Send Session Message",
-        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. Retrying with the same `client_request_id`\nreturns the same receipt.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.",
+        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. Retrying with the same `client_request_id`\nreturns the same receipt.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.\n\n`agent_questions` is `owner` (default) or `client`: on `client`, the\nagent's questions are held for this client instead of the owner. It is\nread only when this message opens the session and is fixed for the\nsession's life; a follow-up with another value is `request_rejected`.",
         "operationId": "send_session_message_api_v1_sessions_messages_post",
         "requestBody": {
           "content": {
@@ -1315,7 +1315,7 @@
           "session"
         ],
         "summary": "Open Session",
-        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a\nsession through `POST /sessions/messages` is `request_conflict`.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
+        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a\nsession through `POST /sessions/messages` is `request_conflict`.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.\n\n`agent_questions` is `owner` (default) or `client`: on `client`, the\nagent's questions are held for this client instead of the owner. It is\nfixed for the session's life; a retry with another value is\n`request_conflict`.",
         "operationId": "open_session_api_v1_sessions_post",
         "requestBody": {
           "content": {
@@ -8245,6 +8245,22 @@
             "minLength": 1,
             "title": "Client Request Id"
           },
+          "agent_questions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "owner",
+                  "client"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Questions",
+            "description": "Only when this message opens the session: whether its agent questions wait for the owner (default) or are held for this client, fixed for the session's life. On a follow-up it must match the session's value."
+          },
           "client_label": {
             "anyOf": [
               {
@@ -8347,6 +8363,31 @@
             "type": "string",
             "title": "Session Id"
           },
+          "client": {
+            "$ref": "#/components/schemas/SessionClient"
+          },
+          "client_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Label"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -8361,17 +8402,6 @@
             ],
             "title": "State"
           },
-          "paused_agent_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Paused Agent Id"
-          },
           "reason": {
             "anyOf": [
               {
@@ -8383,35 +8413,16 @@
             ],
             "title": "Reason"
           },
-          "agents": {
-            "items": {
-              "$ref": "#/components/schemas/SessionAgent"
-            },
-            "type": "array",
-            "title": "Agents"
-          },
-          "opened_at": {
+          "agent_questions": {
             "type": "string",
-            "format": "date-time",
-            "title": "Opened At"
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "default": "owner"
           },
-          "last_activity_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Last Activity At"
-          },
-          "client_label": {
-            "title": "Client Label",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "title": {
+          "paused_agent_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -8420,7 +8431,14 @@
                 "type": "null"
               }
             ],
-            "title": "Title"
+            "title": "Paused Agent Id"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgent"
+            },
+            "type": "array",
+            "title": "Agents"
           },
           "status": {
             "type": "string",
@@ -8441,6 +8459,16 @@
             ],
             "title": "Conversation Id"
           },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opened At"
+          },
+          "last_activity_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Activity At"
+          },
           "closed_at": {
             "anyOf": [
               {
@@ -8452,9 +8480,6 @@
               }
             ],
             "title": "Closed At"
-          },
-          "client": {
-            "$ref": "#/components/schemas/SessionClient"
           }
         },
         "type": "object",
@@ -8499,6 +8524,15 @@
               }
             ],
             "title": "Reason"
+          },
+          "agent_questions": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "default": "owner"
           },
           "agents": {
             "items": {
@@ -12580,6 +12614,16 @@
             "title": "Client Label",
             "description": "The name the client gives itself. Required without a client token; deprecated with a token, where the client's name is used."
           },
+          "agent_questions": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "description": "Whether this session's agent questions wait for the owner (default) or are held for this client. Fixed for the session's life; a retry with another value is request_conflict.",
+            "default": "owner"
+          },
           "title": {
             "anyOf": [
               {
@@ -12617,6 +12661,15 @@
             "const": "created",
             "title": "Status",
             "default": "created"
+          },
+          "agent_questions": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "default": "owner"
           },
           "state": {
             "type": "string",

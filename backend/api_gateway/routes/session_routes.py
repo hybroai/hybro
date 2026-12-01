@@ -146,6 +146,11 @@ async def send_session_message(
     Send the client token as `Authorization: Bearer <token>`. The session
     belongs to the client that opened it. `client_label` is required to open
     a session without a token, and deprecated with one.
+
+    `agent_questions` is `owner` (default) or `client`: on `client`, the
+    agent's questions are held for this client instead of the owner. It is
+    read only when this message opens the session and is fixed for the
+    session's life; a follow-up with another value is `request_rejected`.
     """
     try:
         return await sessions.send(request)
@@ -179,6 +184,11 @@ async def open_session(
 
     Send the client token as `Authorization: Bearer <token>`. `client_label`
     is required without a token, and deprecated with one.
+
+    `agent_questions` is `owner` (default) or `client`: on `client`, the
+    agent's questions are held for this client instead of the owner. It is
+    fixed for the session's life; a retry with another value is
+    `request_conflict`.
     """
     try:
         return await sessions.open(request)

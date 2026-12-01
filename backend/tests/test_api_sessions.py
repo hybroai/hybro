@@ -397,6 +397,7 @@ async def test_check_close_list_and_record():
         "session_id",
         "state",
         "reason",
+        "agent_questions",
         "agents",
         "created_at",
         "updated_at",
@@ -611,6 +612,7 @@ async def test_open_returns_the_opened_session():
         "session_id": "sess-1",
         "client_request_id": "open-1",
         "status": "created",
+        "agent_questions": "owner",
         "state": "open",
         "created_at": "2026-10-14T00:00:00Z",
         "updated_at": "2026-10-14T00:00:00Z",
@@ -631,6 +633,7 @@ async def test_open_returns_the_opened_session():
         {"client_request_id": "open-1", "agent_id": "agent-1"},
         {"client_request_id": "open-1", "title": "x" * 10_001},
         {"client_request_id": "open-1", "client_label": "x" * 121},
+        {"client_request_id": "open-1", "agent_questions": "both"},
     ],
 )
 async def test_open_rejects_invalid_requests_with_422(payload):
@@ -639,6 +642,19 @@ async def test_open_rejects_invalid_requests_with_422(payload):
         response = await client.post(OPEN, json=payload)
 
     assert response.status_code == 422
+    assert access.opened == []
+
+
+async def test_a_bad_opt_in_names_the_field():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            OPEN, json={"client_request_id": "open-1", "agent_questions": "both"}
+        )
+
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["body", "agent_questions"]
     assert access.opened == []
 
 

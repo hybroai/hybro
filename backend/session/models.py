@@ -74,6 +74,9 @@ class SessionRecord(BaseModel):
     # Opened by the open route, before any step: no step's request id makes
     # this session ``created``.
     opened_without_step: bool = False
+    # Whether the session's agent questions wait for the owner (default) or
+    # are held for its client; fixed for the session's life.
+    agent_questions: Literal["owner", "client"] = "owner"
     status: Literal["open", "closed"] = "open"
     opened_at: datetime
     last_activity_at: datetime

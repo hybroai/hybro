@@ -213,6 +213,7 @@ class SessionFacade:
                 title=_title(request.title or ""),
                 creation_request_id=client_request_id,
                 opened_without_step=True,
+                agent_questions=request.agent_questions,
                 opened_at=now,
                 last_activity_at=now,
             )
@@ -222,6 +223,11 @@ class SessionFacade:
         if not _reaches(record, owner, client) or record.deleting_at is not None:
             raise _error("session_not_found", "Session not found")
         if not record.opened_without_step:
+            raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
+        if (
+            "agent_questions" in request.model_fields_set
+            and record.agent_questions != request.agent_questions
+        ):
             raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
         if record.status != "closed":
             record = await self._ensure_container(
@@ -233,6 +239,7 @@ class SessionFacade:
         return SessionOpened(
             session_id=record.session_id,
             client_request_id=client_request_id,
+            agent_questions=record.agent_questions,
             state=state,
             created_at=record.opened_at,
             updated_at=self._updated_at(record, [r.outcome for r in resolved]),
@@ -1151,15 +1158,35 @@ class SessionFacade:
     ) -> SessionRecord:
         if request.session_id is None:
             label = _opening_label(request.client_label, client)
-            record = await self._open(owner, client, label, client_request_id, text)
+            record = await self._open(
+                owner,
+                client,
+                label,
+                client_request_id,
+                text,
+                request.agent_questions or "owner",
+            )
             # The reserved record may be an earlier one; it must be this
             # client's too, and opened by a send, not by an open.
             if not _reaches(record, owner, client) or record.deleting_at is not None:
                 raise _error("session_not_found", "Session not found")
             if record.opened_without_step:
                 raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
+            if (
+                request.agent_questions is not None
+                and record.agent_questions != request.agent_questions
+            ):
+                raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
         else:
             record = await self._reachable(request.session_id, owner, client)
+            if (
+                request.agent_questions is not None
+                and record.agent_questions != request.agent_questions
+            ):
+                raise _error(
+                    "request_rejected",
+                    "agent_questions is fixed when the session opens and cannot change",
+                )
         if record.status == "closed":
             raise _error("session_closed", "The session is closed")
         return record
@@ -1171,6 +1198,7 @@ class SessionFacade:
         label: str | None,
         client_request_id: str,
         text: str,
+        agent_questions: Literal["owner", "client"],
     ) -> SessionRecord:
         now = self._now()
         return await self._store.reserve(
@@ -1181,6 +1209,7 @@ class SessionFacade:
                 client_label=label,
                 title=_title(text),
                 creation_request_id=client_request_id,
+                agent_questions=agent_questions,
                 opened_at=now,
                 last_activity_at=now,
             )
@@ -1561,6 +1590,7 @@ class SessionFacade:
             title=record.title,
             state=state,
             reason=reason,
+            agent_questions=record.agent_questions,
             paused_agent_id=(
                 await self._step_agent_id(waiting, runs or [])
                 if waiting is not None
@@ -1585,6 +1615,7 @@ class SessionFacade:
             session_id=record.session_id,
             state=state,
             reason=reason,
+            agent_questions=record.agent_questions,
             agents=agents,
             created_at=record.opened_at,
             updated_at=max(
