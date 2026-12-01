@@ -238,6 +238,13 @@ async def test_a_completed_pass_on_with_a_running_run_gets_a_graced_wake():
 @pytest.mark.asyncio
 async def test_a_lease_less_stopped_pass_on_wakes_and_is_busy():
     run = _stale(_run(status="running"))
+    run = run.model_copy(
+        update={
+            "recovery_claim": run.recovery_claim.model_copy(
+                update={"next_attempt_at": datetime(2030, 1, 1, tzinfo=UTC)}
+            )
+        }
+    )
     sink = Sink()
     router, store, _hitl = await _router(run, sink)
 
@@ -247,6 +254,7 @@ async def test_a_lease_less_stopped_pass_on_wakes_and_is_busy():
     assert sink.calls == 0
     latest = store.runs[run.run_id]
     assert latest.recovery_claim.next_attempt_at is not None
+    assert latest.recovery_claim.next_attempt_at <= datetime.now(UTC)
 
 
 @pytest.mark.asyncio

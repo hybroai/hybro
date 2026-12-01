@@ -1338,7 +1338,7 @@ class DualRuntimeRouter:
         ):
             # A lease-less pass stopped after its ``held`` record and before
             # its hold checkpoint.
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, allow_unrecorded=True)
             return "busy"
         entry = _held_entry(run, interaction_id)
         if entry is None:
@@ -1407,7 +1407,9 @@ class DualRuntimeRouter:
                 and getattr(run.recovery_claim, "owner_id", None) is None
                 and _past_wake_grace(run)
             ):
-                await self._wake_recorded(run.run_id, interaction_id)
+                await self._wake_recorded(
+                    run.run_id, interaction_id, allow_unrecorded=True
+                )
             return "busy"
         assert self._runtime is not None
         published = await self._runtime.hitl_port.is_published(interaction_id)
@@ -1422,9 +1424,18 @@ class DualRuntimeRouter:
         return "pending"
 
     async def _wake_recorded(
-        self, run_id: str, interaction_id: str, *, due_now: bool = False
+        self,
+        run_id: str,
+        interaction_id: str,
+        *,
+        due_now: bool = False,
+        allow_unrecorded: bool = False,
     ) -> None:
-        """Schedule recovery for a recorded pass on that has not published."""
+        """Schedule recovery for a pass on that has not published.
+
+        A lease-less running Run may stop between the ``held`` record and its
+        checkpoint, so its wake is written even before the pass is recorded.
+        """
         if self._runtime is None:
             return
         conversation_id = None
@@ -1432,11 +1443,19 @@ class DualRuntimeRouter:
             run = await self._runtime.run_store.load(run_id)
             if run is not None:
                 conversation_id = run.conversation_id
+            recorded = run is not None and _pass_on_recorded(run, interaction_id)
             if (
                 run is None
-                or not _pass_on_recorded(run, interaction_id)
                 or run.status in {"canceling", *TERMINAL_RUN_STATUSES}
                 or (not due_now and not _past_wake_grace(run))
+                or (
+                    not recorded
+                    and (
+                        not allow_unrecorded
+                        or run.status != "running"
+                        or getattr(run.recovery_claim, "owner_id", None) is not None
+                    )
+                )
             ):
                 return
             await schedule_run_recovery(
