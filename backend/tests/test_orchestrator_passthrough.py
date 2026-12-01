@@ -1787,3 +1787,58 @@ async def test_a_re_ask_after_a_pass_on_is_held_again_with_a_new_record():
         "interaction-2",
     ]
     assert [record["action"] for record in runtime.client_questions][-1] == "held"
+
+
+async def test_a_crash_between_mark_published_and_hitl_request_recovers_to_answerable():
+    import asyncio
+    from types import SimpleNamespace
+
+    from execution.orchestrator_routing import DualRuntimeRouter
+
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    real_update = kernel._update_entry
+
+    async def crash(*args, **kwargs):
+        if str(kwargs.get("command", "")).startswith("surface-questions:"):
+            raise ProcessDied
+        return await real_update(*args, **kwargs)
+
+    kernel._update_entry = crash
+    with pytest.raises(ProcessDied):
+        await kernel.observe_tool(
+            run_id,
+            client_question_action_observation(
+                call_id=_agent_entry(held.run).call_id,
+                interaction_id="interaction-1",
+                interaction_revision=1,
+                observed_at=NOW,
+            ),
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+    kernel._update_entry = real_update
+    assert "interaction-1" in runtime._published_interactions
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert _agent_entry(result.run).state == "input_required"
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            hitl_port=SimpleNamespace(
+                is_published=lambda interaction_id: asyncio.sleep(
+                    0, result=interaction_id in runtime._published_interactions
+                )
+            )
+        )
+    )
+    assert await router._refuse_unpublished(result.run, "interaction-1") is None
