@@ -991,3 +991,16 @@ async def test_a_failed_question_lookup_read_is_logged(caplog):
 
     assert error.value.code == "question_not_found"
     assert "session_questions_read_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_step_waiting_on_its_client_has_no_paused_agent():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    assert record.state == "waiting_on_client"
+    assert record.paused_agent_id is None

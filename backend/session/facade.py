@@ -2014,7 +2014,7 @@ class SessionFacade:
             agent_questions=record.agent_questions,
             paused_agent_id=(
                 await self._step_agent_id(waiting, runs or [])
-                if waiting is not None
+                if waiting is not None and state == "waiting_on_owner"
                 else None
             ),
             agents=await self._agents(record),
