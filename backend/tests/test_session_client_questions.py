@@ -1032,3 +1032,65 @@ async def test_a_receipt_from_the_read_still_reaches_execution():
     await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert h.approvals.forward_calls == [("conv-1", "inter-1")]
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_kind_question_is_404_on_answer():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(kinds=["questionnaire", "policy_decision"])
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_kind_question_on_an_ended_run_is_404_on_answer():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(kinds=["questionnaire", "policy_decision"])
+    ]
+    await _started(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed"},
+        },
+        event_id="ended:cr-1",
+    )
+    await _hitl_records(h, "inter-1")
+    h.engine.runs = []
+    _filter_run_questions(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_found"

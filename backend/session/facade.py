@@ -769,6 +769,8 @@ class SessionFacade:
         )
         if found is None:
             step, outcome = await self._question_record(record, steps, question_id)
+            if step is None and outcome == "not_found":
+                raise _error("question_not_found", "Question not found")
             if step is not None and outcome in {"held", "passed_on"}:
                 # A held question is not answered in PR 1; one that ended has
                 # no answer to replay either. Both are no longer pending.
