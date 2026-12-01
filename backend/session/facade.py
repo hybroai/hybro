@@ -100,16 +100,12 @@ from session.protocols import (
     RoomManagement,
     RoomMessageStore,
     RoomRegistry,
+    SessionAnswerInvalid,
     SessionContainerDeletion,
     SessionOwner,
     SessionStore,
 )
-from session.questions import (
-    NOT_GRANTED,
-    OWNER_ONLY,
-    PermissionQuestions,
-    SessionAnswerInvalid,
-)
+from session.questions import NOT_GRANTED, OWNER_ONLY, PermissionQuestions
 from session.steps import (
     duration_ms,
     finished_at,

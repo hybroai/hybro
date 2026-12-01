@@ -29,6 +29,7 @@ from common.dto import (
     SavedUserMessage,
     UserMessageInput,
 )
+from common.errors import AppError
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
@@ -54,6 +55,17 @@ from session.events import (
     StreamSlots,
 )
 from session.models import RecordedStep, SessionRecord, SessionStepRecord
+
+
+class SessionAnswerInvalid(AppError):
+    """A 422 the facade decides after loading the Session, with its fields."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__(
+            f"Invalid request; check: {', '.join(fields)}.",
+            code="invalid_request",
+        )
+        self.fields = fields
 
 
 class CallerCheck(Protocol):
@@ -326,6 +338,7 @@ class ConversationWakeups(Protocol):
 
 __all__ = [
     "RETRY_MS",
+    "SessionAnswerInvalid",
     "AnswerGrants",
     "CallerCheck",
     "ClientFrame",

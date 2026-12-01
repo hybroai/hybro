@@ -406,7 +406,7 @@ def _rule_ask_row() -> HITLRequest:
 @pytest.mark.asyncio
 async def test_a_person_mark_on_a_session_that_did_not_opt_in_is_422():
     from models.session import SessionQuestionAnswer
-    from session.questions import SessionAnswerInvalid
+    from session.protocols import SessionAnswerInvalid
 
     h = make_harness(grants=Grants(True))
     await _session(h, agent_questions="owner")
@@ -426,7 +426,7 @@ async def test_a_person_mark_on_a_session_that_did_not_opt_in_is_422():
 @pytest.mark.asyncio
 async def test_a_rule_ask_needs_the_person_mark_on_an_opted_in_session():
     from models.session import SessionQuestionAnswer
-    from session.questions import SessionAnswerInvalid
+    from session.protocols import SessionAnswerInvalid
 
     h = make_harness(grants=Grants(True))
     await _session(h)

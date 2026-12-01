@@ -87,17 +87,6 @@ _LOST = (
 )
 
 
-class SessionAnswerInvalid(AppError):
-    """A 422 the facade decides after loading the Session, with its fields."""
-
-    def __init__(self, fields: list[str]) -> None:
-        super().__init__(
-            f"Invalid request; check: {', '.join(fields)}.",
-            code="invalid_request",
-        )
-        self.fields = fields
-
-
 def _error(pair: tuple[str, str]) -> AppError:
     code, message = pair
     return AppError(message, code=code)
@@ -336,7 +325,6 @@ class PermissionQuestions:
 
 __all__ = [
     "PANEL_ANSWER",
-    "SessionAnswerInvalid",
     "PermissionQuestions",
     "PendingInteraction",
     "is_permission_question",

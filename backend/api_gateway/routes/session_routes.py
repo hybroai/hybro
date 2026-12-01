@@ -50,11 +50,11 @@ from models.session import (
 from session.protocols import (
     RETRY_MS,
     ClientFrame,
+    SessionAnswerInvalid,
     SessionEventStream,
     StreamSlot,
     StreamSlots,
 )
-from session.questions import SessionAnswerInvalid
 
 router = APIRouter()
 logger = get_logger(__name__)

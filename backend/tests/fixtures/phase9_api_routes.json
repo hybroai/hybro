@@ -2653,5 +2653,33 @@
     "response_model": null,
     "status_code": null,
     "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "pass_on_session_question",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "502",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on",
+    "response_class": null,
+    "response_model": "SessionQuestionPassedOn",
+    "status_code": null,
+    "streaming_response": null
   }
 ]
