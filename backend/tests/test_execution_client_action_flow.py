@@ -1,0 +1,400 @@
+"""Execution's pass-on entry: pre-check, wake, shielding and outcomes."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+import execution.orchestrator_routing as routing
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    HITLAnswerKind,
+    HITLInteractionKind,
+    HITLQuestionSpec,
+)
+from execution.facade import ExecutionFacade
+from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
+from execution.orchestrator.kernel import KernelConflict
+from execution.orchestrator.run_state import KernelCancellationPending
+from execution.orchestrator_routing import DualRuntimeRouter
+from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
+from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
+from tests.test_orchestrator_client_question_action import (
+    CALL_RECORD_ID,
+    INTERACTION_ID,
+    REVISION,
+    held_run,
+)
+
+NOW = datetime.now(UTC)
+
+
+class Sink:
+    def __init__(self, error: Exception | None = None, on_deliver=None) -> None:
+        self.error = error
+        self.on_deliver = on_deliver
+        self.calls = 0
+
+    async def deliver(self, run_id, observation) -> None:
+        self.calls += 1
+        if self.on_deliver is not None:
+            await self.on_deliver(run_id, observation)
+        if self.error is not None:
+            raise self.error
+
+
+def _run(*, status="waiting_external", kinds=("questionnaire",)):
+    run = held_run(status=status)
+    return run.model_copy(
+        update={
+            "request": run.request.model_copy(
+                update={"client_question_kinds": list(kinds)}
+            )
+        }
+    )
+
+
+def _with_recorded(run, *, recorded_id: str | None = None):
+    held = run.tool_batches[0].entries[0]
+    observation_id = recorded_id or f"pass_on:{INTERACTION_ID}:{REVISION}"
+    entry = held.model_copy(
+        update={
+            "processed_observation_ids": [
+                *held.processed_observation_ids,
+                observation_id,
+            ]
+        }
+    )
+    batches = list(run.tool_batches)
+    batches[0] = batches[0].model_copy(update={"entries": [entry]})
+    return run.model_copy(update={"tool_batches": batches})
+
+
+def _with_lease(run, owner: str = "session:room-1"):
+    return run.model_copy(
+        update={
+            "recovery_claim": run.recovery_claim.model_copy(
+                update={
+                    "owner_id": owner,
+                    "lease_expires_at": NOW + timedelta(minutes=1),
+                }
+            )
+        }
+    )
+
+
+def _stale(run):
+    return run.model_copy(update={"updated_at": NOW - timedelta(hours=1)})
+
+
+async def _hitl(run):
+    hitl = InMemoryHITLApplicationPort()
+    spec = A2AInteractionSpec(
+        schema_version=1,
+        interaction_id=INTERACTION_ID,
+        questions=[
+            HITLQuestionSpec(
+                question_id="q-1",
+                interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+                prompt="Which date?",
+                answer_kind=HITLAnswerKind.TEXT,
+            )
+        ],
+    )
+    call = SimpleNamespace(
+        run_id=run.run_id,
+        call_record_id=CALL_RECORD_ID,
+        invocation_id="call-1",
+        conversation_id="room-1",
+        room_epoch=1,
+        binding_id="binding-1",
+        agent_id="agent-1",
+        a2a_task_id=None,
+        a2a_context_id=None,
+        state="input_required",
+        pending_interaction_id=INTERACTION_ID,
+        interaction_fingerprint="fp:inter",
+    )
+    await hitl.create_or_replay(
+        call=call, interaction=spec, interaction_fingerprint="fp:inter"
+    )
+    return hitl
+
+
+async def _router(run, sink: Sink, *, publish: bool = False):
+    store = InMemoryOrchestratorRunStore()
+    store.runs[run.run_id] = run
+    hitl = await _hitl(run)
+    if publish:
+        await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
+    runtime = SimpleNamespace(
+        run_store=store,
+        hitl_port=hitl,
+        observation_sink=sink,
+        public_secret_values=(),
+        call_ledger=SimpleNamespace(load_by_record_id=lambda _id: _call(run)),
+    )
+    return DualRuntimeRouter(runtime=runtime), store, hitl
+
+
+def _call(run):
+    return SimpleNamespace(
+        run_id=run.run_id,
+        call_record_id=CALL_RECORD_ID,
+        invocation_id="call-1",
+        conversation_id="room-1",
+        state="input_required",
+        pending_interaction_id=INTERACTION_ID,
+        interaction_revision=REVISION,
+    )
+
+
+def _apply(store) -> None:
+    def deliver(run_id, observation):
+        run = store.runs[run_id]
+        entry = (
+            run.tool_batches[0]
+            .entries[0]
+            .model_copy(
+                update={
+                    "processed_observation_ids": [
+                        *run.tool_batches[0].entries[0].processed_observation_ids,
+                        observation.observation_id,
+                    ]
+                }
+            )
+        )
+        batch = run.tool_batches[0].model_copy(update={"entries": [entry]})
+        batches = list(run.tool_batches)
+        batches[0] = batch
+        store.runs[run_id] = run.model_copy(update={"tool_batches": batches})
+
+    return deliver
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_that_publishes_returns_the_receipt():
+    run = _run()
+    sink = Sink()
+    router, store, hitl = await _router(run, sink)
+
+    async def publish(run_id, _observation):
+        await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
+        _apply(store)(run_id, _observation)
+
+    sink.on_deliver = publish
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+    assert sink.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_unpublished_pass_on_is_pending_without_a_wake_inside_the_grace():
+    run = _stale(_with_recorded(_run()))
+    run = run.model_copy(update={"updated_at": NOW})
+    sink = Sink()
+    router, store, _hitl = await _router(run, sink)
+    before = store.runs[run.run_id].state_version
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "pending"
+    assert sink.calls == 0
+    assert store.runs[run.run_id].state_version == before
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_unpublished_pass_on_after_the_grace_writes_a_wake():
+    run = _stale(_with_recorded(_run()))
+    sink = Sink()
+    router, store, _hitl = await _router(run, sink)
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "pending"
+    latest = store.runs[run.run_id]
+    assert latest.recovery_claim.next_attempt_at is not None
+    assert latest.recovery_claim.next_attempt_at <= datetime.now(UTC)
+
+
+@pytest.mark.asyncio
+async def test_a_completed_pass_on_with_a_running_run_gets_a_graced_wake():
+    run = _stale(_with_recorded(_run(status="running")))
+    sink = Sink()
+    router, store, hitl = await _router(run, sink, publish=True)
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "passed_on"
+    latest = store.runs[run.run_id]
+    assert latest.recovery_claim.next_attempt_at is not None
+    assert latest.recovery_claim.next_attempt_at <= datetime.now(UTC)
+
+
+@pytest.mark.asyncio
+async def test_a_lease_less_stopped_pass_on_wakes_and_is_busy():
+    run = _stale(_run(status="running"))
+    sink = Sink()
+    router, store, _hitl = await _router(run, sink)
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "busy"
+    assert sink.calls == 0
+    latest = store.runs[run.run_id]
+    assert latest.recovery_claim.next_attempt_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_lease_owner_makes_the_pass_on_busy():
+    run = _with_lease(_run())
+    sink = Sink()
+    router, _store, _hitl = await _router(run, sink)
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "busy"
+    assert sink.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_shutdown_is_unavailable():
+    run = _run()
+    sink = Sink(error=SessionShuttingDown("stopping"))
+    router, _store, _hitl = await _router(run, sink)
+
+    assert (
+        await router.forward_agent_question("room-1", INTERACTION_ID) == "unavailable"
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancellation_pending_is_not_pending():
+    run = _run()
+    sink = Sink(error=KernelCancellationPending())
+    router, _store, _hitl = await _router(run, sink)
+
+    assert (
+        await router.forward_agent_question("room-1", INTERACTION_ID) == "not_pending"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_conflict_without_a_recorded_pass_on_is_busy():
+    run = _run()
+    sink = Sink(error=KernelConflict("conflict"))
+    router, _store, _hitl = await _router(run, sink)
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "busy"
+
+
+@pytest.mark.asyncio
+async def test_a_conflict_after_a_recorded_pass_on_is_pending_and_wakes():
+    run = _stale(_with_recorded(_run()))
+    sink = Sink(error=KernelConflict("conflict"))
+    router, store, _hitl = await _router(run, sink)
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "pending"
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at is not None
+
+    # Recovery publishes it; the client's retry then reads the receipt.
+    await _hitl_publish(router, store, run.run_id)
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+
+
+async def _hitl_publish(router, store, run_id):
+    runtime = router._runtime
+    await runtime.hitl_port.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
+    run = store.runs[run_id]
+    entry = run.tool_batches[0].entries[0]
+    batch = run.tool_batches[0].model_copy(update={"entries": [entry]})
+    store.runs[run_id] = run.model_copy(
+        update={
+            "tool_batches": [batch, run.tool_batches[1]],
+            "updated_at": datetime.now(UTC),
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_any_other_failure_is_failed():
+    run = _run()
+    sink = Sink(error=RuntimeError("boom"))
+    router, _store, _hitl = await _router(run, sink)
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "failed"
+
+
+@pytest.mark.asyncio
+async def test_an_answered_question_replays_the_receipt_at_execution_level():
+    run = _with_recorded(_run(status="running"))
+    sink = Sink()
+    router, _store, _hitl = await _router(run, sink, publish=True)
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+    assert sink.calls == 0
+
+
+def _make_facade(router) -> ExecutionFacade:
+    return ExecutionFacade(
+        room_center=SimpleNamespace(),
+        hitl_manager=SimpleNamespace(),
+        hitl_message_cancellation=SimpleNamespace(),
+        event_publisher=SimpleNamespace(),
+        client_request_id_resolver=SimpleNamespace(),
+        orchestrator_router=router,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_request_does_not_cancel_the_shielded_pass_on():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            started.set()
+            await release.wait()
+            return "passed_on"
+
+    facade = _make_facade(SlowRouter())
+    request = asyncio.create_task(
+        facade.forward_agent_question("room-1", INTERACTION_ID)
+    )
+    await started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    release.set()
+    await asyncio.sleep(0.05)
+    assert not facade._inflight
+
+
+@pytest.mark.asyncio
+async def test_cancel_inflight_tasks_cancels_the_shielded_pass_on():
+    started = asyncio.Event()
+
+    class StuckRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            started.set()
+            await asyncio.Event().wait()
+            return "passed_on"
+
+    facade = _make_facade(StuckRouter())
+    task = asyncio.create_task(facade.forward_agent_question("room-1", INTERACTION_ID))
+    await started.wait()
+
+    assert await facade.cancel_inflight_tasks() == 1
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def test_the_wake_grace_is_two_settlement_timeouts_per_surface_emit():
+    from execution.adapters.session_host import LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS
+
+    assert routing.CLIENT_QUESTION_WAKE_GRACE_SECONDS == (
+        2 * LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS * 2
+    )

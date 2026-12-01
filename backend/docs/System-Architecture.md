@@ -4314,7 +4314,13 @@ surfaces to the owner as before.
 the passthrough step writes a `client_question` `passed_on` record and
 publishes the interaction, and the Step reads `waiting_on_owner`. The route is
 idempotent per question (`pass_on:<interaction>:<revision>`); a repeat returns
-the same receipt. A rule's ask and a permission question published without
+the same receipt. The pass runs inline, shielded from the request's
+cancellation and tracked in `ExecutionFacade._inflight`, so a disconnect
+cannot stop it and shutdown cancels it. A pass on recorded but not published
+answers 503 `pass_on_pending`; after twice the lifecycle settlement timeout
+times the surface sequence's two awaits it writes a due-now recovery wake,
+and a wake that meets a running pass converges through the Run's version
+fence. A rule's ask and a permission question published without
 being held read `with_owner`. The owner may not answer or cancel an
 interaction of a Run with held kinds until it is published (409), and the
 Inbox lists it only then. A client drops a held or passed-on question by

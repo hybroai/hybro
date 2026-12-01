@@ -1015,7 +1015,7 @@ SESSION_QUESTION_ANSWERED = define(
 SESSION_QUESTION_PASS_ON_FAILED = define(
     "session_question_pass_on_failed",
     WARNING,
-    required={"run_id", "conversation_id", "interaction_id"},
+    required={"conversation_id", "interaction_id"},
 )
 # A client passed a held question on; the owner's Inbox now lists it.
 SESSION_QUESTION_PASSED_ON = define(

@@ -57,6 +57,12 @@ from execution.orchestrator.session import (
     SessionConflict,
 )
 
+# The lifecycle emitter waits this long for one settlement write.
+LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS = 30.0
+# The surface sequence awaits these emits between two consecutive checkpoints
+# (tool_execution_started and model_decision).
+CLIENT_QUESTION_SURFACE_EMITS = 2
+
 KernelForCatalog = Callable[[FrozenToolCatalogSnapshot], OrchestratorKernel]
 
 
@@ -335,7 +341,7 @@ class RoomSessionHost:
         # Mongo replacement, and room-event append. Allow it to finish under
         # transient local/replica-set latency.
         emitter = LifecycleEmitter(
-            settlement_timeout_seconds=30.0,
+            settlement_timeout_seconds=LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS,
             error_hook=lambda exc: logger.emit(
                 E.ORCHESTRATOR_LIFECYCLE_LISTENER_FAILED, exc=exc
             ),

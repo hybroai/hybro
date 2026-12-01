@@ -22,7 +22,7 @@ from common.dto import (
 from common.dto.execution import OwnerCancelCause
 from common.dto.hitl import ClientQuestion
 from common.errors import NotFoundError
-from common.observability import bind_log_context, traced_create_task
+from common.observability import bind_log_context, log_id, traced_create_task
 from common.observability import events as E
 from common.protocols import EventPublisher
 from common.utils.logger import get_logger
@@ -983,10 +983,30 @@ class ExecutionFacade:
     async def forward_agent_question(
         self, conversation_id: str, interaction_id: str
     ) -> str:
+        """Run the pass on shielded and tracked, so a disconnect cannot stop it."""
         router = self._orchestrator_router
         if router is None:
             return "not_pending"
-        return await router.forward_agent_question(conversation_id, interaction_id)
+        task = self._task_factory(
+            router.forward_agent_question(conversation_id, interaction_id),
+            name=f"execution-client-question-{interaction_id}",
+        )
+        self._inflight.add(task)
+
+        def _on_done(done: asyncio.Task) -> None:
+            self._inflight.discard(done)
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                logger.emit(
+                    E.SESSION_QUESTION_PASS_ON_FAILED,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                )
+
+        task.add_done_callback(_on_done)
+        return await asyncio.shield(task)
 
     async def cancel_hitl_interaction(
         self,

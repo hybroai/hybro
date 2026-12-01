@@ -17,11 +17,12 @@ orchestrator-import-free.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -53,7 +54,12 @@ from common.observability import events as E
 from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
+from common.utils.time import ensure_utc
 from context_memory.translators import normalize_room_memory
+from execution.adapters.session_host import (
+    CLIENT_QUESTION_SURFACE_EMITS,
+    LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS,
+)
 from execution.orchestrator.a2a_runtime.hitl_prompt import (
     prompt_type_for_question,
     public_question_fields,
@@ -81,6 +87,7 @@ from execution.orchestrator.session import (
     DefaultRunFactory,
     RunFactory,
     SessionConflict,
+    schedule_run_recovery,
 )
 from execution.orchestrator.transcript import resolved_user_answers
 from models.response import OrchestrationResponse
@@ -102,6 +109,12 @@ _MAX_EARLIER_RESOURCES = 20
 _MAX_EARLIER_RESOURCE_TURNS = 50
 
 RoomMemoryReader = Callable[[str], Awaitable[dict[str, Any] | None]]
+
+# A recorded pass on is left to its own pass inside this window; a retry after
+# it writes a recovery wake. Two settlement timeouts per awaited surface emit.
+CLIENT_QUESTION_WAKE_GRACE_SECONDS = (
+    2 * LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS * CLIENT_QUESTION_SURFACE_EMITS
+)
 
 
 async def request_run_cancellation(
@@ -684,6 +697,38 @@ def _answer_for_question(question: HITLQuestionSpec, user_input: str) -> Any:
     )
 
 
+def _pass_on_recorded(run: Any, interaction_id: str) -> bool:
+    prefix = f"pass_on:{interaction_id}:"
+    return any(
+        item.startswith(prefix)
+        for batch in run.tool_batches
+        for entry in batch.entries
+        for item in entry.processed_observation_ids
+    )
+
+
+def _publication_refused(run: Any, interaction_id: str) -> bool:
+    return any(
+        entry.tool_name == "surface_agent_questions"
+        and entry.interaction_id == interaction_id
+        and entry.state == "terminal"
+        and entry.buffered_terminal_result is not None
+        and entry.buffered_terminal_result.error_code == "surface_publication_failed"
+        for batch in run.tool_batches
+        for entry in batch.entries
+    )
+
+
+def _past_wake_grace(run: Any) -> bool:
+    updated_at = getattr(run, "updated_at", None)
+    if updated_at is None:
+        return False
+    now = datetime.now(UTC)
+    return now - ensure_utc(updated_at) >= timedelta(
+        seconds=CLIENT_QUESTION_WAKE_GRACE_SECONDS
+    )
+
+
 def _held_entry(run: Any, interaction_id: str) -> Any | None:
     for batch in run.tool_batches:
         for entry in batch.entries:
@@ -1201,13 +1246,25 @@ class DualRuntimeRouter:
         request = getattr(run, "request", None)
         if request is None or not getattr(request, "client_question_kinds", None):
             return "not_held"
-        recorded_id = f"pass_on:{interaction_id}:{route.interaction_revision}"
-        if any(
-            recorded_id in candidate.processed_observation_ids
-            for batch in run.tool_batches
-            for candidate in batch.entries
+        # The pre-check runs before the busy check and delivery, from the Run
+        # and the stored published flag.
+        if _pass_on_recorded(run, interaction_id) or _publication_refused(
+            run, interaction_id
         ):
             return await self._client_action_outcome(run, interaction_id)
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if getattr(run.recovery_claim, "owner_id", None) is not None:
+            return "busy"
+        if (
+            run.status == "running"
+            and getattr(run.recovery_claim, "owner_id", None) is None
+            and _past_wake_grace(run)
+        ):
+            # A lease-less pass stopped after its ``held`` record and before
+            # its hold checkpoint.
+            await self._wake_recorded(run.run_id, interaction_id)
+            return "busy"
         entry = _held_entry(run, interaction_id)
         if entry is None:
             return "not_pending"
@@ -1219,64 +1276,96 @@ class DualRuntimeRouter:
         )
         if observation.observation_id in entry.processed_observation_ids:
             return await self._client_action_outcome(run, interaction_id)
-        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
-            return "not_pending"
+
         from container import ClientQuestionActionBusy, deliver_client_question_action
         from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
         from execution.orchestrator.kernel import KernelConflict
-        from execution.orchestrator.session import SessionConflict
+        from execution.orchestrator.run_state import KernelCancellationPending
 
         try:
             await deliver_client_question_action(self._runtime, run, observation)
+        except asyncio.CancelledError:
+            # The request went away; the shielded pass, or shutdown's cancel,
+            # left a recorded action. Wake recovery due now.
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            raise
+        except KernelCancellationPending:
+            return "not_pending"
+        except SessionShuttingDown:
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            return "unavailable"
         except ClientQuestionActionBusy:
             return "busy"
-        except SessionShuttingDown:
-            return "unavailable"
         except (SessionConflict, KernelConflict):
-            pass
-        except Exception as exc:
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+        except Exception:
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            # The ids only: an exception's text never reaches the log here.
             logger.emit(
                 E.SESSION_QUESTION_PASS_ON_FAILED,
-                exc=exc,
                 run_id=log_id(run.run_id),
                 conversation_id=log_id(conversation_id),
                 interaction_id=log_id(interaction_id),
             )
             return "failed"
+        # Every return, including a normal one, answers from the pre-check.
         latest = await self._runtime.run_store.load(run.run_id)
         if latest is None:
             return "not_pending"
         return await self._client_action_outcome(latest, interaction_id)
 
     async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
-        recorded = any(
-            item.startswith(f"pass_on:{interaction_id}:")
-            for batch in run.tool_batches
-            for entry in batch.entries
-            for item in entry.processed_observation_ids
-        )
-        if any(
-            entry.tool_name == "surface_agent_questions"
-            and entry.interaction_id == interaction_id
-            and entry.state == "terminal"
-            and entry.buffered_terminal_result is not None
-            and entry.buffered_terminal_result.error_code
-            == "surface_publication_failed"
-            for batch in run.tool_batches
-            for entry in batch.entries
-        ):
+        if _publication_refused(run, interaction_id):
             return "not_pending"
+        recorded = _pass_on_recorded(run, interaction_id)
         if not recorded:
             if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
                 return "not_pending"
+            if (
+                run.status == "running"
+                and getattr(run.recovery_claim, "owner_id", None) is None
+                and _past_wake_grace(run)
+            ):
+                await self._wake_recorded(run.run_id, interaction_id)
             return "busy"
         assert self._runtime is not None
         published = await self._runtime.hitl_port.is_published(interaction_id)
         if _publication_visible(run, published, interaction_id):
+            if run.status == "running" and _past_wake_grace(run):
+                await self._wake_recorded(run.run_id, interaction_id)
             return "passed_on"
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
+        if _past_wake_grace(run):
+            await self._wake_recorded(run.run_id, interaction_id)
         return "pending"
+
+    async def _wake_recorded(
+        self, run_id: str, interaction_id: str, *, due_now: bool = False
+    ) -> None:
+        """Schedule recovery for a recorded pass on that has not published."""
+        if self._runtime is None:
+            return
+        try:
+            run = await self._runtime.run_store.load(run_id)
+            if (
+                run is None
+                or not _pass_on_recorded(run, interaction_id)
+                or run.status in {"canceling", *TERMINAL_RUN_STATUSES}
+                or (not due_now and not _past_wake_grace(run))
+            ):
+                return
+            await schedule_run_recovery(
+                self._runtime.run_store,
+                run_id,
+                next_attempt_at=datetime.now(UTC),
+            )
+        except Exception:
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                run_id=log_id(run_id),
+                interaction_id=log_id(interaction_id),
+            )
 
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]
