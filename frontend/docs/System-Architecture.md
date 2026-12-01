@@ -722,7 +722,9 @@ src/hooks/room/sse-handlers/
 - Connection/system: `connected`, `heartbeat`, `error`, `run_event`, `cancellation`.
 - Turn and task updates: `processing_status`, `task_submitted`, `task_update`, `artifact_update`.
 - Agent output: `agent_response_partial`, `agent_response`.
-- HITL and orchestration: `hitl_request`, `hitl_response`.
+- HITL and orchestration: `hitl_request`, `hitl_response`, and
+  `client_question` (a delta that only advances the room sequence; a client
+  reads its Session's questions over HTTP).
 
 `user_message`, `turn_event`, `hitl_input_requested`, and `hitl_status_update` frames are not part of the handled room SSE contract. Unknown frame types are ignored after a debug log.
 
@@ -1114,7 +1116,7 @@ segment.
   `hitlLifecycleState`; Send calls `respondToHitlBatch`, Reject cancels through
   `cancelHitl`), and the page opens scrolled to it. The record, Steps, and
   pending questions poll every 4 s while the session is working or waiting
-  and every 20 s otherwise. Times are formatted in English
+  (on the owner or on its client) and every 20 s otherwise. Times are formatted in English
   (`src/lib/session-format.ts`)
   whatever the browser locale. The sidebar **Inbox** entry carries its own
   badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
@@ -1350,7 +1352,9 @@ never written to browser storage, a URL or a log.
 The **Can answer** column holds a switch per client for the owner's answer
 grant (`answer_grant`): with it, the client can approve or reject permission
 questions (a check rule's ask and an agent's own approval question) in its own
-sessions through the Client API or MCP; other questions stay with the owner.
+sessions through the Client API or MCP; other questions stay with the owner
+  unless the Session opted in, where an agent's question is held for the
+  client until it passes it on.
 The text above the table says so, and each switch (labelled "{name} can answer
 permission questions") is described by it. A revoked client and a built-in one
 (`BUILT_IN_CLIENT_IDS`, "No token") show a dash instead. Turning a switch on

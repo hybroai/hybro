@@ -994,12 +994,13 @@ the `room_files` deletion lifecycle through a narrow port.
 A Session is a conversation that a client of the instance owner opens with the
 owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess`,
 `SessionWaiter`, the projection helpers, the Step view (`session/steps.py`),
-`PermissionQuestions` (`session/questions.py`) and `MongoSessionRepository`
-live here.
+`PermissionQuestions` (`session/questions.py`), `ClientQuestions`
+(`session/client_questions.py`) and `MongoSessionRepository` live here.
 
 - Writes: `sessions` and `session_steps`; containers are created through
   Conversation.
-- Exposes: `SessionAccess` (the client's send, check, close and answer),
+- Exposes: `SessionAccess` (the client's send, check, close, answer and
+  pass on),
   `OwnerSessionAccess` (the owner's list, record, Steps and close) and
   `SessionService` to `api_gateway`; declares `RoomRegistry`,
   `RoomManagement`, `RoomMessageStore` (implemented by `ConversationFacade`),
@@ -1505,7 +1506,9 @@ Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every boun
 `orchestrator_runs`, `orchestrator_run_events`,
 `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`,
 `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts` and
-`orchestrator_hitl_interactions` (by `route.room_id` and `route.room_epoch`)
+`orchestrator_hitl_interactions` (by `route.room_id` and `route.room_epoch`,
+with a compound index on `route.orchestration_run_id` and `_id` for a Step's
+questions read)
 are deleted per room epoch by the orchestrator epoch cleanup, and
 `orchestrator_recovery_leases` by the Run ids of that epoch, read in batches
 of 500 before the Runs go; `orchestrator_room_epochs` keeps the deactivated
@@ -4136,14 +4139,15 @@ sees the sessions that clients opened; another signed-in user is 403.
 
 | Method | Path | Returns |
 |---|---|---|
-| POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
+| POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`, `agent_questions` (`owner` default, or `client`); returns `session_id`, `client_request_id`, `status` (`created`), `agent_questions`, `state`, `created_at`, `updated_at` |
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
-| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, and `question` for a client with the owner's grant (below); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, `question` for a client with the owner's grant, and `questions` on an opted-in Session (below); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
-| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
+| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}` with optional `by_person`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
+| POST | `/sessions/{session_id}/questions/{question_id}/pass-on` | releases a question an opted-in Session holds for its client to the owner; returns `session_id`, `step_id`, `question_id`, `client_request_id`, `status` (`passed_on`) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
@@ -4162,7 +4166,11 @@ concurrency limit. `GET /sessions` stays the owner's list. Errors use
 conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
 `session_events_unavailable` 503 (the event stream's slots are not set up),
 `execution_error` 500. The step routes' errors carry `session_id`
-and `step_id`.
+and `step_id`. The answer route accepts up to 32 MiB and the pass-on route up
+to 64 KiB; pass on has its own pool of four concurrent requests, so a send is
+never refused because of it. Pass on errors add `question_busy` 409,
+`questions_not_held`/`question_not_held` 409, `pass_on_pending` 503,
+`pass_on_unavailable` 503 and `pass_on_failed` 502.
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
 for the calling client (`session_not_found` otherwise), then the Step by
@@ -4284,7 +4292,38 @@ prompt type `approval`; Execution's pending rows carry the stored
 `interaction_kind`). It is read from the stored rows of
 `HITLManager.get_pending_hitl`, never from the request or any text. A
 `questionnaire`, an `auth_challenge`, an untyped Agent question and a
-supervisor's question stay with the owner.
+supervisor's question stay with the owner on a Session that did not opt in.
+
+Agent questions on an opted-in Session (`session/client_questions.py`). The
+Session stores `agent_questions` (`owner` default, fixed for its life) and each
+Step's Run carries the kinds it holds: `questionnaire` always, plus
+`policy_decision` and `auth_challenge` while the client holds the grant (read
+at send time). The passthrough kernel holds a matching interaction instead of
+publishing it, writes a `client_question` `held` record and leaves the Step
+`waiting_on_client`; the owner's Inbox does not list it. The client reads it in
+`questions`: `question_id`, `step_id`, `client_request_id`, `asked_by`
+(`agent` or `system`), `kind` (`information`, `permission`, `sign_in`),
+`status` (`held`, `passed_on`, `with_owner`), the agent, `items` (each
+`item_id`, `label`, `text`, `answer_kind`, choices with labels and
+descriptions, `allow_other`, `required`) and `actions`. Until item answers
+ship, a held agent question lists only `pass_on`. A mixed-kind interaction
+surfaces to the owner as before.
+
+`POST .../pass-on` releases a held question: Execution delivers a
+`ClientQuestionAction` observation to the Run through the run-addressed sink,
+the passthrough step writes a `client_question` `passed_on` record and
+publishes the interaction, and the Step reads `waiting_on_owner`. The route is
+idempotent per question (`pass_on:<interaction>:<revision>`); a repeat returns
+the same receipt. A rule's ask and a permission question published without
+being held read `with_owner`. The owner may not answer or cancel an
+interaction of a Run with held kinds until it is published (409), and the
+Inbox lists it only then. A client drops a held or passed-on question by
+canceling its Step; the Question then reads `dropped`. A closed Session or a
+Run that ended another way reads `unanswered`.
+
+A rule's ask on an opted-in Session needs `by_person: true` on the answer; a
+body that names a person on any other Session is 422 `invalid_request` with
+`fields: ["answer"]`, and a missing mark is 422 with `fields: ["by_person"]`.
 
 - `GET /sessions/{session_id}` adds `question` while the state is
   `waiting_on_owner` and the client holds the grant
@@ -4519,7 +4558,8 @@ reports `failed` `run_not_started` at once, without the grace or the pending
 check; a run event that follows replaces it, so the Step then reads its Run.
 `closed` takes precedence.
 Each Step resolves on its own: the grace runs from its `sent_at`. The
-session's state is `closed` when it is closed; otherwise `waiting_on_owner`
+session's state is `closed` when it is closed; otherwise `waiting_on_client`
+while a question is held for its client, else `waiting_on_owner`
 when any resolved Step waits on the owner, `working` when any is working, else
 the latest Step's state and reason. A session the open route opened reads
 `open` until its first Step; any other session without a Step (its first send
