@@ -825,7 +825,15 @@ class SessionFacade:
                     "The question is not held for this client.",
                 )
             if found.status == "passed_on":
-                return self._passed_on(record, found.step_id, question_id)
+                step = next(
+                    (item for item in steps if item.step_id == found.step_id), None
+                )
+                if step is None:
+                    raise _error("question_not_found", "Question not found")
+                result = await self._approvals.forward_agent_question(
+                    record.conversation_id or "", question_id
+                )
+                return await self._passed_on_outcome(record, step, question_id, result)
             step = next((item for item in steps if item.step_id == found.step_id), None)
             outcome = "held"
         else:

@@ -322,7 +322,7 @@ async def test_a_repeat_of_a_passed_on_question_returns_the_receipt():
     receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert receipt.status == "passed_on"
-    assert h.approvals.forward_calls == []
+    assert h.approvals.forward_calls == [("conv-1", "inter-1")]
 
 
 @pytest.mark.asyncio
@@ -1018,3 +1018,17 @@ async def test_a_held_record_before_the_hold_checkpoint_shows_the_question():
 
     [question] = status.questions
     assert question.status == "held"
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_from_the_read_still_reaches_execution():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=True)]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    h.approvals.forward_result = "passed_on"
+
+    await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert h.approvals.forward_calls == [("conv-1", "inter-1")]
