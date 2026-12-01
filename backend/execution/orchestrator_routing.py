@@ -1166,6 +1166,50 @@ class DualRuntimeRouter:
             )
         return questions
 
+    async def get_run_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        """Every interaction of these Runs, abandoned and answered included."""
+        if self._runtime is None or not run_ids:
+            return []
+        rows = await self._runtime.hitl_port.list_by_run_ids(run_ids)
+        questions: list[ClientQuestion] = []
+        for row in rows:
+            run = await self._runtime.run_store.load(row.run_id)
+            if run is None or run.conversation_id != conversation_id:
+                continue
+            call = await self._runtime.call_ledger.load_by_record_id(row.call_record_id)
+            held = any(
+                entry.held_interaction_id == row.interaction_id
+                for batch in run.tool_batches
+                for entry in batch.entries
+            )
+            questions.append(
+                row.model_copy(
+                    update={
+                        "run_client_question_kinds": list(
+                            run.request.client_question_kinds
+                        ),
+                        "user_message_id": run.request.user_message_id,
+                        "client_request_id": run.client_request_id,
+                        "held": held,
+                        "agent_label": (
+                            public_agent_label(
+                                call,
+                                run,
+                                secret_values=tuple(
+                                    getattr(self._runtime, "public_secret_values", ())
+                                    or ()
+                                ),
+                            )
+                            if call is not None
+                            else None
+                        ),
+                    }
+                )
+            )
+        return questions
+
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]:
         if self._runtime is None:
             return []

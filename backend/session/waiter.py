@@ -123,6 +123,8 @@ class CorrelatedOutcome:
     # A question of this request is held for its client, until it is passed on
     # or the Run settles.
     held: bool = False
+    # interaction id -> its last client question action ("held" or "passed_on")
+    client_questions: dict[str, str] = field(default_factory=dict)
     _canceled_hitl_runs: set[str] = field(default_factory=set)
 
     @property
@@ -199,6 +201,9 @@ class CorrelatedOutcome:
         if payload.get("client_request_id") != correlation_id:
             return
         action = payload.get("action")
+        interaction_id = payload.get("interaction_id")
+        if isinstance(interaction_id, str) and action in {"held", "passed_on"}:
+            self.client_questions[interaction_id] = action
         if action == "held":
             self.held = True
         elif action == "passed_on":

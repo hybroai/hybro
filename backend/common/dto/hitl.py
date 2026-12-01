@@ -398,6 +398,7 @@ class ClientQuestion(FrozenDTO):
     run_client_question_kinds: list[str] = Field(default_factory=list)
     held: bool = False
     published: bool = False
+    abandoned: bool = False
     agent_label: str | None = None
 
 

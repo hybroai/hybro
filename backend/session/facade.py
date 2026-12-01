@@ -33,6 +33,7 @@ from common.dto import (
     RoomMessageInfo,
     RunInfo,
 )
+from common.dto.hitl import ClientQuestion
 from common.errors import AppError, NotFoundError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
@@ -51,6 +52,7 @@ from common.utils.time import utcnow
 from models.room import MAX_MESSAGE_LENGTH
 from models.session import (
     RECEIPT_TIP,
+    QuestionOutcome,
     SessionAgent,
     SessionClient,
     SessionClientQuestion,
@@ -70,6 +72,8 @@ from models.session import (
     SessionState,
     SessionStatus,
     SessionStep,
+    SessionStepItem,
+    SessionStepQuestion,
     SessionSteps,
     SessionStepStatus,
     SessionSummary,
@@ -1078,6 +1082,7 @@ class SessionFacade:
         agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
         messages = await self._request_messages(recorded, outcomes)
+        run_questions = await self._run_questions(record)
         closed = record.status == "closed"
         steps: list[SessionStep] = []
         for request in recorded:
@@ -1112,12 +1117,86 @@ class SessionFacade:
                     started_at=outcome.started_at if outcome is not None else None,
                     finished_at=finished_at(outcome),
                     duration_ms=duration_ms(outcome),
-                    questions=step_questions(outcome, ended=step_ended(state)),
+                    questions=self._with_client_questions(
+                        outcome,
+                        step_questions(outcome, ended=step_ended(state)),
+                        run_questions,
+                        state=state,
+                        reason=reason,
+                    ),
                 )
             )
         return SessionSteps(session_id=record.session_id, steps=steps)
 
     # -- Internals -------------------------------------------------------------
+
+    async def _run_questions(self, record: SessionRecord) -> dict[str, ClientQuestion]:
+        """The Step's Run interactions for the owner's view; a failed read
+        leaves the held questions listed from their records alone."""
+        if not record.conversation_id:
+            return {}
+        try:
+            runs = await self._engine.get_runs_for_room(record.conversation_id)
+            listed = await self._approvals.get_run_questions(
+                record.conversation_id, [run.run_id for run in runs]
+            )
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            return {}
+        return {question.interaction_id: question for question in listed}
+
+    @staticmethod
+    def _with_client_questions(
+        outcome: CorrelatedOutcome | None,
+        questions: list[SessionStepQuestion],
+        run_questions: dict[str, ClientQuestion],
+        *,
+        state: SessionState,
+        reason: str | None,
+    ) -> list[SessionStepQuestion]:
+        """Add the questions the log has no ``hitl_request`` for.
+
+        A held question reads ``with_client``; one a client canceled reads
+        ``dropped``; any other ending leaves it ``unanswered``.
+        """
+        if outcome is None or not outcome.client_questions:
+            return questions
+        seen = {question.question_id for question in questions}
+        client_canceled = state == "failed" and reason == CLIENT_CANCELED
+        ended = step_ended(state)
+        added: list[SessionStepQuestion] = []
+        for interaction_id, action in outcome.client_questions.items():
+            if interaction_id in seen:
+                continue
+            row = run_questions.get(interaction_id)
+            if client_canceled:
+                outcome_value: QuestionOutcome = "dropped"
+            elif ended:
+                outcome_value = "unanswered"
+            elif action == "held":
+                outcome_value = "with_client"
+            else:
+                outcome_value = "pending"
+            added.append(
+                SessionStepQuestion(
+                    question_id=interaction_id,
+                    asked_by="agent",
+                    items=(
+                        [
+                            SessionStepItem(label=item.label, text=item.text)
+                            for item in row.items
+                        ]
+                        if row is not None
+                        else []
+                    ),
+                    outcome=outcome_value,
+                )
+            )
+        return [*questions, *added]
 
     async def _request_messages(
         self,

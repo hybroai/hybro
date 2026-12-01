@@ -465,6 +465,8 @@ QuestionOutcome = Literal[
     "expired",
     "error",
     "unanswered",
+    "with_client",
+    "dropped",
 ]
 
 

@@ -64,6 +64,9 @@ class HITLManager(Protocol):
     async def get_client_questions(
         self, conversation_id: str, run_ids: list[str]
     ) -> list[ClientQuestion]: ...
+    async def get_run_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]: ...
     async def cancel_hitl_interaction(
         self,
         conversation_id: str,

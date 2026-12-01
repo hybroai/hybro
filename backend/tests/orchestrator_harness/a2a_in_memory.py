@@ -936,6 +936,7 @@ class InMemoryHITLApplicationPort:
                     user_message_id="",
                     held=False,
                     published=interaction_id in self._published_interactions,
+                    abandoned=interaction_id in self._abandoned_interactions,
                 )
             )
         return questions

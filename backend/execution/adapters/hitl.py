@@ -227,6 +227,7 @@ class DurableHITLApplicationPort:
                     user_message_id="",
                     held=False,
                     published=row.published,
+                    abandoned=row.abandoned is not None,
                 )
             )
         return questions

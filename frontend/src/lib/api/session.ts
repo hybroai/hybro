@@ -64,7 +64,15 @@ export interface SessionRecord {
 }
 
 /** How a Question ended. `unanswered`: the Step ended before anyone answered. */
-export type QuestionOutcome = 'pending' | 'answered' | 'canceled' | 'expired' | 'error' | 'unanswered'
+export type QuestionOutcome =
+  | 'pending'
+  | 'answered'
+  | 'canceled'
+  | 'expired'
+  | 'error'
+  | 'unanswered'
+  | 'with_client'
+  | 'dropped'
 
 export interface SessionStepItem {
   /** The question's short header, when it has one. */

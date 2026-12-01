@@ -8828,7 +8828,9 @@
               "canceled",
               "expired",
               "error",
-              "unanswered"
+              "unanswered",
+              "with_client",
+              "dropped"
             ],
             "title": "Outcome"
           },

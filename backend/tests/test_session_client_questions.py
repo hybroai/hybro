@@ -231,3 +231,64 @@ async def test_a_step_cancel_of_a_waiting_on_client_step_cancels_it():
 
     assert status.state == "failed"
     assert status.reason == "canceled:client_canceled"
+
+
+@pytest.mark.asyncio
+async def test_the_owner_step_view_shows_a_held_question_with_its_items():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    [question] = steps.steps[0].questions
+    assert question.question_id == "inter-1"
+    assert question.asked_by == "agent"
+    assert question.outcome == "with_client"
+    assert [item.text for item in question.items] == ["Which date?"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_questions_read_still_shows_the_held_question():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions_error = RuntimeError("down")
+    await _held_events(h)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    [question] = steps.steps[0].questions
+    assert question.outcome == "with_client"
+    assert question.items == []
+
+
+@pytest.mark.asyncio
+async def test_a_client_cancel_marks_a_held_question_dropped():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+    await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    assert steps.steps[0].state == "failed"
+    assert steps.steps[0].reason == "canceled:client_canceled"
+    [question] = steps.steps[0].questions
+    assert question.outcome == "dropped"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_reads_its_held_question_unanswered():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    assert steps.steps[0].state == "closed"
+    [question] = steps.steps[0].questions
+    assert question.outcome == "unanswered"

@@ -972,6 +972,14 @@ class ExecutionFacade:
             return []
         return await router.get_client_questions(conversation_id, run_ids)
 
+    async def get_run_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        router = self._orchestrator_router
+        if router is None:
+            return []
+        return await router.get_run_questions(conversation_id, run_ids)
+
     async def cancel_hitl_interaction(
         self,
         conversation_id: str,

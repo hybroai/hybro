@@ -206,6 +206,8 @@ const QUESTION_END: Partial<Record<SessionStepQuestion['outcome'], string>> = {
   expired: 'The question expired before anyone answered.',
   error: 'The question could not be completed.',
   unanswered: 'The request ended before anyone answered.',
+  with_client: 'Held for the client.',
+  dropped: 'The client canceled the step.',
 }
 
 // A run's failure code, as the owner reads it. A reason that is not a code is
