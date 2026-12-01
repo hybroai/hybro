@@ -1208,3 +1208,15 @@ async def test_a_second_pass_on_while_the_first_is_running_reads_busy():
     assert first_response.status_code == 200
     assert second.status_code == 409
     assert second.json()["detail"]["code"] == "question_busy"
+
+
+async def test_a_pass_on_store_outage_maps_to_503():
+    app, access = make_app()
+    access.error = AppError("store down", code="pass_on_unavailable")
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "pass_on_unavailable"

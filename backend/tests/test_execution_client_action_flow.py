@@ -576,3 +576,23 @@ async def test_a_recorded_pass_on_failure_is_logged(caplog):
         events.CATALOG.strict = False
 
     assert "session_question_pass_on_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_router_store_failure_is_unavailable_and_logged(caplog):
+    from common.observability import events
+
+    class BrokenRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            raise RuntimeError("store down")
+
+    facade = _make_facade(BrokenRouter())
+    events.CATALOG.strict = True
+    try:
+        with caplog.at_level("WARNING"):
+            outcome = await facade.forward_agent_question("room-1", INTERACTION_ID)
+    finally:
+        events.CATALOG.strict = False
+
+    assert outcome == "unavailable"
+    assert "session_question_pass_on_failed" in caplog.text

@@ -1001,12 +1001,22 @@ class ExecutionFacade:
             if exc is not None:
                 logger.emit(
                     E.SESSION_QUESTION_PASS_ON_FAILED,
+                    exc=exc,
                     conversation_id=log_id(conversation_id),
                     interaction_id=log_id(interaction_id),
                 )
 
         task.add_done_callback(_on_done)
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "unavailable"
 
     async def cancel_hitl_interaction(
         self,
