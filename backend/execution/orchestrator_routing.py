@@ -1271,8 +1271,6 @@ class DualRuntimeRouter:
                 for entry in batch.entries
             )
             published = _publication_visible(run, row.published, row.interaction_id)
-            if not (held or published):
-                continue
             questions.append(
                 _sanitized_question(
                     row.model_copy(

@@ -9,6 +9,8 @@ permission question published without being held.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from common.dto import HITLRequest
 from common.dto.hitl import ClientQuestion, held_for_client
 from common.errors import AppError
@@ -54,6 +56,7 @@ class ClientQuestions:
         *,
         client,
         run_ids: list[str],
+        held_seen: Collection[str] = (),
     ) -> list[SessionClientQuestion]:
         """Every question of these steps this client may read, in step order."""
         if record.agent_questions != "client" or not record.conversation_id:
@@ -67,6 +70,8 @@ class ClientQuestions:
             step = message_steps.get(row.user_message_id)
             if step is None:
                 continue
+            if not row.held and row.interaction_id in held_seen:
+                row = row.model_copy(update={"held": True})
             question = _agent_question(row, step, granted)
             if question is not None:
                 questions.append(question)

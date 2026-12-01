@@ -420,7 +420,11 @@ class SessionFacade:
             steps = await self._store.steps(record.session_id)
             run_ids = await self._active_run_ids(record)
             questions = await self._client_questions.read(
-                record, steps, client=client, run_ids=run_ids
+                record,
+                steps,
+                client=client,
+                run_ids=run_ids,
+                held_seen=await self._held_question_ids(record, steps),
             )
             return status.model_copy(update={"questions": questions})
         if status.state != "waiting_on_owner":
@@ -753,7 +757,11 @@ class SessionFacade:
             )
         run_ids = await self._active_run_ids(record)
         questions = await self._client_questions.read(
-            record, steps, client=client, run_ids=run_ids
+            record,
+            steps,
+            client=client,
+            run_ids=run_ids,
+            held_seen=await self._held_question_ids(record, steps),
         )
         found = next(
             (question for question in questions if question.question_id == question_id),
@@ -799,7 +807,11 @@ class SessionFacade:
         steps = await self._store.steps(record.session_id)
         run_ids = await self._active_run_ids(record)
         questions = await self._client_questions.read(
-            record, steps, client=client, run_ids=run_ids
+            record,
+            steps,
+            client=client,
+            run_ids=run_ids,
+            held_seen=await self._held_question_ids(record, steps),
         )
         found = next(
             (question for question in questions if question.question_id == question_id),
@@ -1000,6 +1012,7 @@ class SessionFacade:
                 [step],
                 client=client,
                 run_ids=await self._active_run_ids(current),
+                held_seen=await self._held_question_ids(current, [step]),
             )
 
         async def idle(conversation_id: str) -> bool:
@@ -2158,6 +2171,7 @@ class SessionFacade:
                 [step],
                 client=client,
                 run_ids=await self._active_run_ids(record),
+                held_seen=await self._held_question_ids(record, [step]),
             )
         elif state == "waiting_on_owner" and await self._questions.shown_to(client):
             question = await self._question(record, [step], names)
@@ -2180,6 +2194,24 @@ class SessionFacade:
             questions=questions,
         )
         return status, outcome
+
+    async def _held_question_ids(
+        self, record: SessionRecord, steps: list[SessionStepRecord]
+    ) -> set[str]:
+        """Questions whose ``held`` record the Session's log has seen."""
+        if not record.conversation_id or not steps:
+            return set()
+        outcomes = await self._waiter.outcomes(
+            record.conversation_id,
+            [step.step_id for step in steps],
+            after=min(step.event_seq for step in steps),
+        )
+        return {
+            question_id
+            for outcome in outcomes.values()
+            for question_id, action in outcome.client_questions.items()
+            if action == "held"
+        }
 
     async def _active_run_ids(self, record: SessionRecord) -> list[str]:
         if not record.conversation_id:

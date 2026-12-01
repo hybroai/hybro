@@ -265,4 +265,46 @@ async def test_a_published_flag_with_a_pending_surface_is_not_a_receipt():
         publish=True,
     )
 
-    assert await router.get_client_questions("room-1", [run.run_id]) == []
+    [question] = await router.get_client_questions("room-1", [run.run_id])
+    assert question.published is False
+
+
+@pytest.mark.asyncio
+async def test_an_unpublished_question_before_the_hold_checkpoint_is_read():
+    run = _run()
+    held = (
+        run.tool_batches[0].entries[0].model_copy(update={"held_interaction_id": None})
+    )
+    surface = (
+        run.tool_batches[1]
+        .entries[0]
+        .model_copy(
+            update={
+                "state": "pending",
+                "interaction_id": INTERACTION_ID,
+                "buffered_terminal_result": None,
+            }
+        )
+    )
+    run = run.model_copy(
+        update={
+            "tool_batches": [
+                run.tool_batches[0].model_copy(update={"entries": [held]}),
+                run.tool_batches[1].model_copy(update={"entries": [surface]}),
+            ]
+        }
+    )
+    router = await _router(
+        run,
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which date?",
+            answer_kind=HITLAnswerKind.TEXT,
+        ),
+    )
+
+    [question] = await router.get_client_questions("room-1", [run.run_id])
+
+    assert question.held is False
+    assert question.published is False

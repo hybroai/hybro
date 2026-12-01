@@ -1452,7 +1452,54 @@ async def test_a_question_already_passed_on_sends_no_question_frame():
             "action": "held",
         },
     )
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "passed_on",
+        },
+    )
+    await h.events.append(
+        conversation_id=CONV,
+        kind="run_event",
+        payload_public={
+            "type": "run_waiting_input",
+            "run_id": "run-cr-1",
+            "correlation_id": "cr-1",
+            "payload": {},
+        },
+    )
 
     frames = await read((await follow(h, after=started)).frames(), events=1)
 
     assert "question" not in [frame.event for frame in _events(frames)]
+
+
+@pytest.mark.asyncio
+async def test_a_held_record_before_the_hold_checkpoint_sends_the_question():
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.approvals.client_questions = [
+        _held_question().model_copy(update={"held": False, "published": False})
+    ]
+    h.engine.runs = [_run_info()]
+    started = await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+    )
+
+    frames = await read((await follow(h, after=started)).frames(), events=2)
+
+    assert [frame.event for frame in _events(frames)] == ["question", "step_state"]

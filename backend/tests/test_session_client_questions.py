@@ -1004,3 +1004,17 @@ async def test_a_step_waiting_on_its_client_has_no_paused_agent():
 
     assert record.state == "waiting_on_client"
     assert record.paused_agent_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_held_record_before_the_hold_checkpoint_shows_the_question():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=False)]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.status == "held"
