@@ -261,3 +261,38 @@ async def test_client_questions_carry_the_runs_user_message_id():
     rows = await port.list_by_run_ids([call.run_id], {call.run_id: "msg-1"})
 
     assert [row.user_message_id for row in rows] == ["msg-1"]
+
+
+async def test_list_by_run_ids_caps_each_run_not_the_whole_page():
+    from execution.orchestrator.a2a_runtime.models import HITLRouteSnapshotV2
+    from execution.repository.orchestrator.hitl import MongoHITLApplicationStore
+    from tests._in_memory_mongo import InMemoryCollection
+
+    store = MongoHITLApplicationStore(InMemoryCollection("hitl"))
+    for run_id in ("run-a", "run-b"):
+        for index in range(150):
+            interaction_id = f"{run_id}-{index}"
+            await store.ensure_interaction(
+                interaction_id=interaction_id,
+                spec=_interaction(interaction_id),
+                route=HITLRouteSnapshotV2(
+                    orchestration_run_id=run_id,
+                    call_record_id=f"call-{interaction_id}",
+                    invocation_id=f"invoke-{interaction_id}",
+                    conversation_id="room-1",
+                    room_epoch=1,
+                    binding_id="binding-1",
+                    agent_id="agent-1",
+                    interaction_revision=1,
+                    interaction_fingerprint=f"fp-{interaction_id}",
+                ),
+                fingerprint=f"fp-{interaction_id}",
+            )
+
+    rows = await store.list_by_run_ids(["run-a", "run-b"])
+
+    counts = {}
+    for row in rows:
+        run_id = row.route.orchestration_run_id
+        counts[run_id] = counts.get(run_id, 0) + 1
+    assert counts == {"run-a": 100, "run-b": 100}

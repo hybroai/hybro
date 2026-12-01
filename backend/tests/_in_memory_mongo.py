@@ -202,8 +202,13 @@ class InMemoryCollection:
         rows = await cursor.limit(1).to_list()
         return rows[0] if rows else None
 
-    def find(self, query, *args, **_kwargs):
-        return _Cursor(self._find(query))
+    def find(self, query, *args, sort=None, limit=None, **_kwargs):
+        cursor = _Cursor(self._find(query))
+        if sort:
+            cursor.sort(sort)
+        if limit:
+            cursor.limit(limit)
+        return cursor
 
     async def count_documents(self, query, **_kwargs) -> int:
         return len(self._find(query))
