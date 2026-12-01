@@ -103,6 +103,7 @@ class AccessStub:
         self.sent: list[SessionMessageRequest] = []
         self.answered: list[tuple[str, str, str]] = []
         self.passed_on: list[tuple[str, str]] = []
+        self.answer_bodies: list[SessionQuestionAnswer] = []
         self.canceled: list[tuple[str, str]] = []
         self.opened: list[SessionOpenRequest] = []
         self.deleted: list[str] = []
@@ -234,6 +235,7 @@ class AccessStub:
     ) -> SessionQuestionAnswered:
         self._raise()
         self.answered.append((session_id, question_id, request.answer))
+        self.answer_bodies.append(request)
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=request.answer
         )
@@ -1153,3 +1155,15 @@ async def test_answer_body_limit_is_32_mib():
     from main import SESSION_ANSWER_MAX_BYTES
 
     assert SESSION_ANSWER_MAX_BYTES == 32 * 1024 * 1024
+
+
+async def test_answer_accepts_the_person_mark():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/answer",
+            json={"answer": "approve", "by_person": True},
+        )
+
+    assert response.status_code == 200
+    assert access.answer_bodies[0].by_person is True

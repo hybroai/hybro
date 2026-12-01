@@ -87,6 +87,17 @@ _LOST = (
 )
 
 
+class SessionAnswerInvalid(AppError):
+    """A 422 the facade decides after loading the Session, with its fields."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__(
+            f"Invalid request; check: {', '.join(fields)}.",
+            code="invalid_request",
+        )
+        self.fields = fields
+
+
 def _error(pair: tuple[str, str]) -> AppError:
     code, message = pair
     return AppError(message, code=code)
@@ -168,6 +179,18 @@ class PermissionQuestions:
         if await self.granted(client):
             kinds.update({"policy_decision", "auth_challenge"})
         return sorted(kinds)
+
+    async def is_rule_ask(
+        self,
+        record: SessionRecord,
+        question_id: str,
+        *,
+        message_ids: frozenset[str],
+    ) -> bool:
+        current = (await self._pending(record, message_ids)).get(question_id)
+        return current is not None and all(
+            row.source == "system" for row in current.rows
+        )
 
     async def shown_to(self, client: ClientIdentity) -> bool:
         """Whether a check shows the question; a failed read shows none."""
@@ -313,6 +336,7 @@ class PermissionQuestions:
 
 __all__ = [
     "PANEL_ANSWER",
+    "SessionAnswerInvalid",
     "PermissionQuestions",
     "PendingInteraction",
     "is_permission_question",

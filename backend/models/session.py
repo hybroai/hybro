@@ -393,11 +393,16 @@ class SessionStreamEnd(BaseModel):
 
 
 class SessionQuestionAnswer(BaseModel):
-    """A client's answer to a permission question of its session."""
+    """A client's answer to a permission question of its session.
+
+    ``by_person`` says a person gave the answer; an opted-in Session requires
+    it for a check rule's ask.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     answer: SessionAnswer
+    by_person: bool | None = None
 
 
 class SessionQuestionPassedOn(BaseModel):

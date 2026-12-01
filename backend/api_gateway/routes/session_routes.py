@@ -54,6 +54,7 @@ from session.protocols import (
     StreamSlot,
     StreamSlots,
 )
+from session.questions import SessionAnswerInvalid
 
 router = APIRouter()
 logger = get_logger(__name__)
@@ -326,6 +327,7 @@ async def cancel_session_step(
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
 _ANSWER_FIELD_HINTS = {
     "answer": "answer, approve or refuse, and the only field",
+    "by_person": "by_person, true when a person gave the answer",
 }
 
 
@@ -364,6 +366,8 @@ class _AnswerRoute(APIRoute):
         async def handle(request: Request) -> Response:
             try:
                 return await original(request)
+            except SessionAnswerInvalid as exc:
+                return _invalid_request(exc.fields, _ANSWER_FIELD_HINTS)
             except RequestValidationError as exc:
                 return _invalid_request(_answer_fields(exc), _ANSWER_FIELD_HINTS)
 

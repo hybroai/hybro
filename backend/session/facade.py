@@ -104,7 +104,12 @@ from session.protocols import (
     SessionOwner,
     SessionStore,
 )
-from session.questions import NOT_GRANTED, PermissionQuestions
+from session.questions import (
+    NOT_GRANTED,
+    OWNER_ONLY,
+    PermissionQuestions,
+    SessionAnswerInvalid,
+)
 from session.steps import (
     duration_ms,
     finished_at,
@@ -644,22 +649,94 @@ class SessionFacade:
     ) -> SessionQuestionAnswered:
         """Answer the session's permission question as the owner.
 
-        The grant is read first, so a client without it learns nothing about
-        the session; then the session must be this client's own.
+        On a Session that did not opt in the grant is read first, so a client
+        without it learns nothing about the session. On an opted-in Session a
+        body that names a person is refused on any other Session before the
+        grant, and a check rule's ask needs that mark.
         """
-        if not await self._questions.granted(client):
-            raise _error(*NOT_GRANTED)
-        record = await self._reachable(session_id, owner, client)
+        by_person = request.by_person
+        if by_person is not None:
+            try:
+                record = await self._reachable(session_id, owner, client)
+            except AppError:
+                raise SessionAnswerInvalid(["answer"]) from None
+            if record.agent_questions != "client":
+                raise SessionAnswerInvalid(["answer"])
+        else:
+            if not await self._questions.granted(client):
+                raise _error(*NOT_GRANTED)
+            record = await self._reachable(session_id, owner, client)
         if record.status == "closed":
             raise _error("session_closed", "The session is closed")
         if not record.conversation_id:
             raise _error("session_not_found", "Session not found")
         steps = await self._store.steps(record.session_id)
+        if record.agent_questions == "client":
+            return await self._answer_opted_in(
+                record,
+                question_id,
+                request,
+                steps,
+                owner=owner,
+                client=client,
+            )
         return await self._questions.answer(
             record,
             question_id,
             request.answer,
             message_ids=_message_ids(steps),
+            owner=owner,
+            client=client,
+        )
+
+    async def _answer_opted_in(
+        self,
+        record: SessionRecord,
+        question_id: str,
+        request: SessionQuestionAnswer,
+        steps: list[SessionStepRecord],
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionAnswered:
+        """An answer on an opted-in Session; a held question is not answered."""
+        message_ids = _message_ids(steps)
+        is_rule = await self._questions.is_rule_ask(
+            record, question_id, message_ids=message_ids
+        )
+        if is_rule:
+            if request.by_person is not True:
+                raise SessionAnswerInvalid(["by_person"])
+            if not await self._questions.granted(client):
+                raise _error(*NOT_GRANTED)
+            return await self._questions.answer(
+                record,
+                question_id,
+                request.answer,
+                message_ids=message_ids,
+                owner=owner,
+                client=client,
+            )
+        run_ids = await self._active_run_ids(record)
+        questions = await self._client_questions.read(
+            record, steps, client=client, run_ids=run_ids
+        )
+        found = next(
+            (question for question in questions if question.question_id == question_id),
+            None,
+        )
+        if found is not None and found.status == "held":
+            raise _error(*OWNER_ONLY)
+        if found is not None and found.kind != "permission":
+            raise _error(*OWNER_ONLY)
+        # A passed-on permission question is answered with the grant read now.
+        if not await self._questions.granted(client):
+            raise _error(*NOT_GRANTED)
+        return await self._questions.answer(
+            record,
+            question_id,
+            request.answer,
+            message_ids=message_ids,
             owner=owner,
             client=client,
         )

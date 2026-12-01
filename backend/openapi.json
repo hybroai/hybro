@@ -12535,6 +12535,17 @@
               "refuse"
             ],
             "title": "Answer"
+          },
+          "by_person": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Person"
           }
         },
         "additionalProperties": false,
@@ -12543,7 +12554,7 @@
           "answer"
         ],
         "title": "SessionQuestionAnswer",
-        "description": "A client's answer to a permission question of its session."
+        "description": "A client's answer to a permission question of its session.\n\n``by_person`` says a person gave the answer; an opted-in Session requires\nit for a check rule's ask."
       },
       "SessionQuestionAnswered": {
         "properties": {

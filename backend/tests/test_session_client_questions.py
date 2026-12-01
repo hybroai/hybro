@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from client.protocols import ClientIdentity
+from common.dto import HITLRequest
 from common.dto.execution import RunInfo, RunState
 from common.dto.hitl import (
     ClientQuestion,
@@ -384,3 +385,93 @@ async def test_a_busy_pass_on_is_409():
         await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert error.value.code == "question_busy"
+
+
+def _rule_ask_row() -> HITLRequest:
+    return HITLRequest(
+        request_id="req-1",
+        conversation_id="conv-1",
+        user_message_id="msg-1",
+        source="system",
+        prompt="Allow this call?",
+        prompt_type="approval",
+        choices=["Approve", "Reject"],
+        interaction_id="inter-1",
+        interaction_status="open",
+        interaction_version=1,
+        client_request_id="cr-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_person_mark_on_a_session_that_did_not_opt_in_is_422():
+    from models.session import SessionQuestionAnswer
+    from session.questions import SessionAnswerInvalid
+
+    h = make_harness(grants=Grants(True))
+    await _session(h, agent_questions="owner")
+
+    with pytest.raises(SessionAnswerInvalid) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.fields == ["answer"]
+
+
+@pytest.mark.asyncio
+async def test_a_rule_ask_needs_the_person_mark_on_an_opted_in_session():
+    from models.session import SessionQuestionAnswer
+    from session.questions import SessionAnswerInvalid
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.pending = [_rule_ask_row()]
+
+    with pytest.raises(SessionAnswerInvalid) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve"),
+            owner=OWNER,
+            client=CI,
+        )
+    assert error.value.fields == ["by_person"]
+
+    answered = await h.facade.answer(
+        "sess-1",
+        "inter-1",
+        SessionQuestionAnswer(answer="approve", by_person=True),
+        owner=OWNER,
+        client=CI,
+    )
+
+    assert answered.status == "accepted"
+    assert h.approvals.resolved[0][1] == "inter-1"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_to_a_held_question_is_owner_only():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_owner_only"
+    assert h.approvals.resolved == []

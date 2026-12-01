@@ -22,6 +22,7 @@ from common.dto import (
     ExecutionAck,
     ExecutionRequest,
     HITLRequest,
+    HITLResponse,
     MembershipUpdateRequest,
     RoomInfo,
     RoomMessageInfo,
@@ -475,6 +476,7 @@ class FakeApprovals:
     run_questions_error: Exception | None = None
     forward_result: str = "passed_on"
     forward_calls: list[tuple[str, str]] = field(default_factory=list)
+    resolved: list[tuple[str, str, list[dict[str, str]]]] = field(default_factory=list)
     canceled: list[tuple[str, str, int]] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
     cancel_error: Exception | None = None
@@ -505,8 +507,11 @@ class FakeApprovals:
             raise self.cancel_error
         return expected_version + 1
 
-    async def resolve_hitl_batch(self, *args, **kwargs):
-        raise AssertionError("session never answers approvals")
+    async def resolve_hitl_batch(
+        self, conversation_id, interaction_id, answers, responder_id, **kwargs
+    ):
+        self.resolved.append((conversation_id, interaction_id, answers))
+        return HITLResponse(request_id=interaction_id, status="ok")
 
 
 class FakeClients:
