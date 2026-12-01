@@ -25,6 +25,7 @@ from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
 from models.session import (
+    SessionClientQuestion,
     SessionClosedEvent,
     SessionState,
     SessionStepEnded,
@@ -50,6 +51,7 @@ logger = get_logger(__name__)
 _CLOSING: set[asyncio.Task[None]] = set()
 
 STEP_STATE = "step_state"
+QUESTION = "question"
 SESSION_CLOSED = "session_closed"
 STREAM_END = "stream_end"
 
@@ -222,6 +224,9 @@ class ClientEvents:
             replied_at=status.replied_at,
         )
 
+    async def step_for(self, request_id: str) -> SessionStepRecord | None:
+        return await self._step(request_id)
+
     async def _step(self, request_id: str) -> SessionStepRecord | None:
         if request_id not in self._steps:
             self._steps[request_id] = await self._read_step(request_id)
@@ -365,6 +370,9 @@ class SessionEventStream:
             Awaitable[tuple[SessionStepStatus, CorrelatedOutcome] | None],
         ],
         idle: IdleCheck,
+        read_questions: (
+            Callable[[str], Awaitable[list[SessionClientQuestion] | None]] | None
+        ) = None,
         events: ConversationEventsPort,
         wakeups: ConversationWakeups,
         still_current: CallerCheck,
@@ -377,6 +385,7 @@ class SessionEventStream:
         self._after = after
         self._read_record = read_record
         self._idle = idle
+        self._read_questions = read_questions
         self._events = events
         self._wakeups = wakeups
         self._still_current = still_current
@@ -552,7 +561,9 @@ class SessionEventStream:
                 last_refresh = None
                 next_heartbeat = self._clock() + HEARTBEAT_SECONDS
 
-    async def _read_log(self, conversation_id: str) -> AsyncIterator[ClientFrame]:
+    async def _read_log(  # noqa: C901
+        self, conversation_id: str
+    ) -> AsyncIterator[ClientFrame]:
         """Send the log's contiguous prefix after the cursor; note a hole."""
         while True:
             page = await self._events.read_range(
@@ -573,6 +584,10 @@ class SessionEventStream:
                     gap = True
                     break
                 if record.get("kind") != "skipped":
+                    for extra in await self._question_frames(record, room_seq):
+                        yield extra
+                    if self._deleted:
+                        return
                     event = await self._mapper.event(record)
                     if self._deleted:
                         return
@@ -584,6 +599,82 @@ class SessionEventStream:
             if gap or len(page) < READ_PAGE:
                 break
         await self._note_hole(conversation_id)
+
+    async def _question_frames(  # noqa: C901
+        self, record: dict[str, Any], room_seq: int
+    ) -> list[ClientFrame]:
+        """The ``question`` frames one record adds, before its step_state.
+
+        A held ``client_question`` gives the question and a waiting_on_client
+        step_state; a ``run_waiting_input`` gives a with_owner question for a
+        client with the grant. A failed read sends the step_state alone.
+        """
+        record_now = self._record
+        if (
+            self._read_questions is None
+            or record_now is None
+            or record_now.agent_questions != "client"
+        ):
+            return []
+        payload = record.get("payload_public")
+        if not isinstance(payload, dict):
+            return []
+        kind = record.get("kind")
+        request_id = payload.get("client_request_id") or payload.get("correlation_id")
+        if not isinstance(request_id, str) or not request_id:
+            return []
+        if kind == "client_question":
+            if payload.get("action") != "held":
+                return []
+            interaction_id = payload.get("interaction_id")
+            questions = await self._questions(request_id)
+            if questions is None:
+                return []
+            question = next(
+                (item for item in questions if item.question_id == interaction_id),
+                None,
+            )
+            frames: list[ClientFrame] = []
+            if question is not None:
+                frames.append(ClientFrame(QUESTION, question.model_dump(mode="json")))
+            step = await self._mapper.step_for(request_id)
+            if step is not None:
+                frames.append(
+                    ClientFrame(
+                        STEP_STATE,
+                        SessionStepEvent(
+                            session_id=self.session_id,
+                            step_id=step.step_id,
+                            client_request_id=request_id,
+                            state="waiting_on_client",
+                            at=record.get("ts"),
+                        ).model_dump(mode="json"),
+                        id=room_seq,
+                    )
+                )
+            return frames
+        if kind == _RUN_EVENT and payload.get("type") == "run_waiting_input":
+            questions = await self._questions(request_id)
+            if questions is None:
+                return []
+            return [
+                ClientFrame(QUESTION, item.model_dump(mode="json"))
+                for item in questions
+                if item.status == "with_owner"
+            ]
+        return []
+
+    async def _questions(self, request_id: str) -> list[SessionClientQuestion] | None:
+        assert self._read_questions is not None
+        try:
+            return await self._read_questions(request_id)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_EVENTS_QUESTION_READ_FAILED,
+                exc=exc,
+                session_id=log_id(self.session_id),
+            )
+            return []
 
     async def _note_hole(self, conversation_id: str) -> None:
         """A seq the counter passed with no record holds the read back; one
@@ -658,6 +749,7 @@ class SessionEventStream:
 
 
 __all__ = [
+    "QUESTION",
     "ClientFrame",
     "SESSION_CLOSED",
     "STREAM_END",

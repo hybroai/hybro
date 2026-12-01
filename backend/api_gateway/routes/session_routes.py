@@ -624,6 +624,8 @@ async def follow_session_events(
     - `step_state` (`SessionStepEvent`): a Step is `working` or
       `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
       the agent, the reply and the times, as `GET` of the Step reads.
+    - `question` (`SessionClientQuestion`), without an id: an opted-in
+      Session's client is shown a question, before its `step_state`.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
       closed; the Steps the close cancels follow.
     - `stream_end` (`SessionStreamEnd`), without an id, the last event:

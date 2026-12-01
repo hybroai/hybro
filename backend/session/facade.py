@@ -920,6 +920,20 @@ class SessionFacade:
         ) -> tuple[SessionStepStatus, CorrelatedOutcome]:
             return await self._step_status(current, step, client, until=until)
 
+        async def read_questions(
+            request_id: str,
+        ) -> list[SessionClientQuestion] | None:
+            current = await self._store.get(record.session_id)
+            step = await self._store.step(record.session_id, request_id)
+            if current is None or step is None or current.agent_questions != "client":
+                return None
+            return await self._client_questions.read(
+                current,
+                [step],
+                client=client,
+                run_ids=await self._active_run_ids(current),
+            )
+
         async def idle(conversation_id: str) -> bool:
             # Pending is read before the Runs, as the close reads them.
             pending = self._engine.pending_orchestration_message_ids(conversation_id)
@@ -940,6 +954,7 @@ class SessionFacade:
             read_step=read_step,
             read_ended=read_ended,
             idle=idle,
+            read_questions=read_questions,
             events=self._waiter.events,
             wakeups=self._wakeups,
             still_current=still_current,

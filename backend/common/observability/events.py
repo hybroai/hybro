@@ -1033,6 +1033,11 @@ SESSION_QUESTION_STATUS_UNKNOWN = define(
     WARNING,
     required={"question_id", "status"},
 )
+SESSION_EVENTS_QUESTION_READ_FAILED = define(
+    "session_events_question_read_failed",
+    WARNING,
+    required={"session_id"},
+)
 SESSION_QUESTIONS_READ_FAILED = define(
     "session_questions_read_failed", WARNING, required={"session_id"}
 )
