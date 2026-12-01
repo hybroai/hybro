@@ -780,6 +780,7 @@ def test_protocols_are_narrow_and_explicit():
             "activate",
             "abandon",
             "read_interaction",
+            "read_stored_interaction",
             "get_eligible_interactions",
             "get_published_interactions",
             "list_by_run_ids",
