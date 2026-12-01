@@ -896,6 +896,9 @@ class InMemoryHITLApplicationPort:
             )
         return interactions
 
+    async def is_published(self, interaction_id: str) -> bool:
+        return interaction_id in self._published_interactions
+
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str:
         stored = self._interactions.get(interaction_id)
         if stored is None:

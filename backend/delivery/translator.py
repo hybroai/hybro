@@ -6,6 +6,7 @@ from common.dto import (
     AgentMessagePartial,
     ArtifactUpdateEvent,
     CancellationEvent,
+    ClientQuestionEvent,
     DeliveryEvent,
     ErrorEvent,
     HITLRequestEvent,
@@ -261,6 +262,26 @@ def to_sse_frame(
         return _frame(
             event.conversation_id,
             "hitl_request",
+            data,
+            frame_timestamp,
+            room_seq=room_seq,
+            room_event_id=room_event_id,
+            parent_event_id=parent_event_id,
+        )
+
+    if isinstance(event, ClientQuestionEvent):
+        data = {
+            "run_id": event.run_id,
+            "interaction_id": event.interaction_id,
+            "interaction_revision": event.interaction_revision,
+            "request_ids": list(event.request_ids),
+            "action": event.action,
+            "client_request_id": event.client_request_id,
+        }
+        _add_trace_id(data, event.trace_id)
+        return _frame(
+            event.conversation_id,
+            "client_question",
             data,
             frame_timestamp,
             room_seq=room_seq,

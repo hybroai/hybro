@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnySSEFrame, RoomSnapshotTurn } from '@/lib/types/sse'
+import { isRoomSSEType } from '@/lib/types/sse'
 import { createProcessingLifecycle } from '@/hooks/room/processing-lifecycle'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 import {
@@ -833,5 +834,51 @@ describe('applySnapshotToStores', () => {
       content: 'Actual persisted prompt',
       turnTerminalStatus: 'completed',
     })
+  })
+})
+
+
+describe('client_question frames', () => {
+  it('is a known room type that advances the sequence without a snapshot', async () => {
+    expect(isRoomSSEType('client_question')).toBe(true)
+    const deltas: string[] = []
+    const requestSnapshot = vi.fn()
+    const reducer = makeReducer(async (f) => {
+      deltas.push(f.type)
+    }, requestSnapshot)
+    await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 5 }))
+    await reducer.handle(frame('snapshot', emptySnapshot(5)))
+
+    await reducer.handle(
+      frame(
+        'client_question',
+        {
+          run_id: 'run-1',
+          interaction_id: 'interaction-1',
+          interaction_revision: 1,
+          request_ids: ['q-1'],
+          action: 'held',
+          client_request_id: 'cr-1',
+        },
+        6,
+      ),
+    )
+    await reducer.handle(
+      frame(
+        'client_question',
+        {
+          run_id: 'run-1',
+          interaction_id: 'interaction-1',
+          interaction_revision: 1,
+          request_ids: ['q-1'],
+          action: 'passed_on',
+          client_request_id: 'cr-1',
+        },
+        7,
+      ),
+    )
+
+    expect(deltas).toEqual(['client_question', 'client_question'])
+    expect(requestSnapshot).not.toHaveBeenCalled()
   })
 })

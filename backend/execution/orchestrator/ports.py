@@ -138,6 +138,19 @@ class ToolRuntime(Protocol):
         signal: CancellationSignal,
     ) -> ToolExecutionOutcome: ...
 
+    async def record_client_question(
+        self,
+        *,
+        conversation_id: str,
+        run_id: str,
+        client_request_id: str | None,
+        interaction_id: str,
+        action: Literal["held", "passed_on"],
+        request_ids: list[str],
+    ) -> None: ...
+
+    async def is_interaction_published(self, interaction_id: str) -> bool: ...
+
     async def read_pending_interaction(
         self, call_record_id: str
     ) -> PendingCallInteraction | None:

@@ -139,7 +139,8 @@ async def test_terminal_continuation_proof_clears_initial_delivery_uncertainty()
             load=AsyncMock(return_value=SimpleNamespace(status="running"))
         ),
         hitl_port=SimpleNamespace(
-            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint"))
+            is_published=AsyncMock(return_value=True),
+            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint")),
         ),
         continuation=SimpleNamespace(
             resume=AsyncMock(return_value="delivery_uncertain")
@@ -215,7 +216,8 @@ async def test_follow_up_challenge_proves_continuation_delivery(
             load=AsyncMock(return_value=SimpleNamespace(status="awaiting_user"))
         ),
         hitl_port=SimpleNamespace(
-            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint"))
+            is_published=AsyncMock(return_value=True),
+            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint")),
         ),
         continuation=SimpleNamespace(
             resume=AsyncMock(return_value="delivery_uncertain")
@@ -269,7 +271,8 @@ async def test_unproven_continuation_still_reports_delivery_uncertain():
             load=AsyncMock(return_value=SimpleNamespace(status="awaiting_user"))
         ),
         hitl_port=SimpleNamespace(
-            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint"))
+            is_published=AsyncMock(return_value=True),
+            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint")),
         ),
         continuation=SimpleNamespace(
             resume=AsyncMock(return_value="delivery_uncertain")
@@ -702,6 +705,7 @@ async def test_router_full_cancellation_claims_run_before_descendant_cleanup(cau
     router = DualRuntimeRouter.__new__(DualRuntimeRouter)
     router._runtime = SimpleNamespace(
         hitl_port=SimpleNamespace(
+            is_published=AsyncMock(return_value=True),
             get_eligible_interactions=AsyncMock(
                 return_value=[(interaction(), route, "fingerprint")]
             ),
@@ -803,6 +807,7 @@ async def test_router_direct_hitl_cancellation_aborts_the_owning_run(cause):
     router = DualRuntimeRouter.__new__(DualRuntimeRouter)
     router._runtime = SimpleNamespace(
         hitl_port=SimpleNamespace(
+            is_published=AsyncMock(return_value=True),
             read_interaction=AsyncMock(
                 return_value=(interaction(), route, "fingerprint")
             ),
@@ -852,6 +857,7 @@ async def test_router_pending_hitl_uses_public_activity_message_id():
     router = DualRuntimeRouter.__new__(DualRuntimeRouter)
     router._runtime = SimpleNamespace(
         hitl_port=SimpleNamespace(
+            is_published=AsyncMock(return_value=True),
             get_published_interactions=AsyncMock(
                 return_value=[
                     (
@@ -868,7 +874,7 @@ async def test_router_pending_hitl_uses_public_activity_message_id():
                         "fingerprint",
                     )
                 ]
-            )
+            ),
         ),
         run_store=SimpleNamespace(
             load=AsyncMock(

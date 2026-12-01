@@ -177,6 +177,11 @@ class DurableHITLApplicationPort:
             for doc in actionable
         ]
 
+    async def is_published(self, interaction_id: str) -> bool:
+        """The stored published flag, also for abandoned or ineligible rows."""
+        stored = await self._hitl_store.load_interaction(interaction_id)
+        return stored is not None and stored.published
+
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str:
         stored = await self._hitl_store.load_interaction(interaction_id)
         if stored is None:

@@ -105,6 +105,7 @@ HIDDEN_KINDS = frozenset(
         "agent_response_partial",
         "artifact_update",
         "cancellation",
+        "client_question",
         "error",
         "hitl_request",
         "hitl_response",

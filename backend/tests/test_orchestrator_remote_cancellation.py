@@ -275,6 +275,7 @@ async def test_hitl_cancellation_sends_one_remote_cancel_per_aliased_call():
             ),
         ),
         hitl_port=SimpleNamespace(
+            is_published=AsyncMock(return_value=True),
             read_interaction=AsyncMock(
                 return_value=(interaction(), route, "fingerprint")
             ),

@@ -356,6 +356,7 @@ async def test_pending_questions_carry_the_presentation():
     router = DualRuntimeRouter.__new__(DualRuntimeRouter)
     router._runtime = SimpleNamespace(
         hitl_port=SimpleNamespace(
+            is_published=AsyncMock(return_value=True),
             get_published_interactions=AsyncMock(
                 return_value=[
                     (
@@ -368,7 +369,7 @@ async def test_pending_questions_carry_the_presentation():
                         "fp",
                     )
                 ]
-            )
+            ),
         ),
         run_store=SimpleNamespace(load=AsyncMock(return_value=canonical_run())),
         call_ledger=SimpleNamespace(load_by_record_id=AsyncMock(return_value=record)),

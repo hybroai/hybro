@@ -681,6 +681,25 @@ def _answer_for_question(question: HITLQuestionSpec, user_input: str) -> Any:
     )
 
 
+def _publication_visible(run: Any, published: bool, interaction_id: str) -> bool:
+    """Whether the owner may act on an interaction of this Run.
+
+    A Run with held kinds keeps its questions out of the owner's Inbox until
+    a pass on publishes them. The flag alone is set before the events and the
+    surface entry's checkpoint, so the entry must also have left ``pending``.
+    """
+    request = getattr(run, "request", None)
+    if request is None or not getattr(request, "client_question_kinds", None):
+        return True
+    if not published:
+        return False
+    return not any(
+        entry.interaction_id == interaction_id and entry.state == "pending"
+        for batch in run.tool_batches
+        for entry in batch.entries
+    )
+
+
 class _PreparedRunFactory:
     """Run factory that pins the Run id the catalog was prepared against."""
 
@@ -828,6 +847,7 @@ class DualRuntimeRouter:
         if route.conversation_id != conversation_id:
             raise HITLRoomMismatchError("Room mismatch")
         run = await self._runtime.run_store.load(route.orchestration_run_id)
+        await self._refuse_unpublished(run, interaction_id)
         if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             if answered_by_client_id is not None:
                 # The answer is not recorded; a client is told so. An owner's
@@ -915,6 +935,7 @@ class DualRuntimeRouter:
         run = await self._runtime.run_store.load(route.orchestration_run_id)
         if run is None:
             raise KeyError(route.orchestration_run_id)
+        await self._refuse_unpublished(run, interaction_id)
         run = await self._request_run_cancellation(run, cause=cause)
         command_id = f"cancel:{run.run_id}:{cause}"
         if run.status == "canceled" and run.cancellation_command_id == command_id:
@@ -950,6 +971,18 @@ class DualRuntimeRouter:
         await self._runtime.session_host.reconcile_cancellation(run)
         await self._runtime.session_host.signal_run_cancellation(run, command_id)
         return expected_version
+
+    async def _refuse_unpublished(self, run: Any, interaction_id: str) -> None:
+        """409 an owner action on a question its client has not released."""
+        assert self._runtime is not None
+        if run is None:
+            return
+        if not _publication_visible(
+            run,
+            await self._runtime.hitl_port.is_published(interaction_id),
+            interaction_id,
+        ):
+            raise HITLConflictError("The question is not waiting for the owner yet")
 
     async def _cancel_owned_hitl_for_run(self, run: Any, *, reason: str) -> None:
         hitl_port = getattr(self._runtime, "hitl_port", None)
@@ -1086,6 +1119,12 @@ class DualRuntimeRouter:
         for spec, route, _fingerprint in interactions:
             run = await self._runtime.run_store.load(route.orchestration_run_id)
             if run is None:
+                continue
+            if not _publication_visible(
+                run,
+                await self._runtime.hitl_port.is_published(spec.interaction_id),
+                spec.interaction_id,
+            ):
                 continue
 
             call = await self._runtime.call_ledger.load_by_record_id(
