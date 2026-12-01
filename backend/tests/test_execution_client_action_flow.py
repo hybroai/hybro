@@ -576,3 +576,39 @@ async def test_a_router_store_failure_is_unavailable_and_logged(caplog):
 
     assert outcome == "unavailable"
     assert "session_question_pass_on_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_shielded_failure_logs_its_cause(caplog):
+    from common.observability import events
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class FailingRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            started.set()
+            await release.wait()
+            raise RuntimeError("store down")
+
+    facade = _make_facade(FailingRouter())
+    request = asyncio.create_task(
+        facade.forward_agent_question("room-1", INTERACTION_ID)
+    )
+    await started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    events.CATALOG.strict = True
+    try:
+        with caplog.at_level("WARNING"):
+            release.set()
+            await asyncio.sleep(0.05)
+    finally:
+        events.CATALOG.strict = False
+
+    assert "session_question_pass_on_failed" in caplog.text
+    assert any(
+        getattr(record, "error_type", None) == "RuntimeError"
+        for record in caplog.records
+    )
