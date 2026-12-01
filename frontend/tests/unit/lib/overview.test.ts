@@ -47,6 +47,21 @@ describe('overview', () => {
     expect(recentSessions(list, 3).map(item => item.session_id)).toEqual(['wait', 'new', 'old'])
   })
 
+  it('does not count a question held for the client as needs you', () => {
+    const withClient = [
+      session('owner', 'waiting_on_owner'),
+      session('client', 'waiting_on_client'),
+    ]
+    expect(overviewMetrics({ agents, networks, rooms, sessions: withClient }).sessions).toEqual({
+      open: 2,
+      waiting: 1,
+    })
+    expect(recentSessions(withClient, 2).map(item => item.session_id)).toEqual([
+      'owner',
+      'client',
+    ])
+  })
+
   it('ranks agents by calls and drops zero-call agents', () => {
     expect(topAgentsByCalls(agents, 5).map(agent => agent.id)).toEqual(['b', 'a'])
   })

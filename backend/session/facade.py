@@ -105,7 +105,13 @@ from session.protocols import (
     SessionOwner,
     SessionStore,
 )
-from session.questions import NOT_GRANTED, OWNER_ONLY, PermissionQuestions
+from session.questions import (
+    CLIENTS_UNAVAILABLE,
+    NOT_GRANTED,
+    NOT_PENDING,
+    OWNER_ONLY,
+    PermissionQuestions,
+)
 from session.steps import (
     duration_ms,
     finished_at,
@@ -634,6 +640,47 @@ class SessionFacade:
                     "execution_error", "The step could not be canceled"
                 ) from exc
 
+    async def _answer_record(
+        self,
+        session_id: str,
+        request: SessionQuestionAnswer,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionRecord:
+        """Load the Session an answer names, before the grant where it may.
+
+        A body that names a person needs the opted-in kind first. Otherwise
+        the grant is read first, except that a failed read still loads the
+        Session so an opted-in answer can decide per question.
+        """
+        if request.by_person is not None:
+            try:
+                record = await self._reachable(session_id, owner, client)
+            except AppError:
+                raise SessionAnswerInvalid(["answer"]) from None
+            if record.agent_questions != "client":
+                raise SessionAnswerInvalid(["answer"])
+            return record
+        grant_error = False
+        try:
+            granted = await self._questions.granted(client)
+        except AppError:
+            grant_error = True
+            granted = False
+        try:
+            record = await self._reachable(session_id, owner, client)
+        except AppError:
+            if grant_error:
+                raise _error(*CLIENTS_UNAVAILABLE) from None
+            raise
+        if record.agent_questions != "client":
+            if grant_error:
+                raise _error(*CLIENTS_UNAVAILABLE)
+            if not granted:
+                raise _error(*NOT_GRANTED)
+        return record
+
     async def answer(
         self,
         session_id: str,
@@ -650,18 +697,9 @@ class SessionFacade:
         body that names a person is refused on any other Session before the
         grant, and a check rule's ask needs that mark.
         """
-        by_person = request.by_person
-        if by_person is not None:
-            try:
-                record = await self._reachable(session_id, owner, client)
-            except AppError:
-                raise SessionAnswerInvalid(["answer"]) from None
-            if record.agent_questions != "client":
-                raise SessionAnswerInvalid(["answer"])
-        else:
-            if not await self._questions.granted(client):
-                raise _error(*NOT_GRANTED)
-            record = await self._reachable(session_id, owner, client)
+        record = await self._answer_record(
+            session_id, request, owner=owner, client=client
+        )
         if record.status == "closed":
             raise _error("session_closed", "The session is closed")
         if not record.conversation_id:
@@ -721,6 +759,12 @@ class SessionFacade:
             (question for question in questions if question.question_id == question_id),
             None,
         )
+        if found is None:
+            step, outcome = await self._question_record(record, steps, question_id)
+            if step is not None and outcome in {"held", "passed_on"}:
+                # A held question is not answered in PR 1; one that ended has
+                # no answer to replay either. Both are no longer pending.
+                raise _error(*NOT_PENDING)
         if found is not None and found.status == "held":
             raise _error(*OWNER_ONLY)
         if found is not None and found.kind != "permission":

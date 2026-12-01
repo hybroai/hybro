@@ -1285,3 +1285,148 @@ async def test_a_rule_ask_sends_question_before_run_waiting_input():
 class _Granted:
     async def may_answer_permission_questions(self, client) -> bool:
         return True
+
+
+class _FailingGrant:
+    def __init__(self) -> None:
+        self.fail = False
+
+    async def may_answer_permission_questions(self, client) -> bool:
+        if self.fail:
+            raise RuntimeError("clients down")
+        return False
+
+
+@pytest.mark.asyncio
+async def test_a_resume_after_the_record_before_a_held_question_replays_it():
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.approvals.client_questions = [_held_question()]
+    h.engine.runs = [_run_info()]
+    started = await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+    )
+
+    frames = await read((await follow(h, after=started)).frames(), events=2)
+
+    assert [frame.event for frame in _events(frames)] == ["question", "step_state"]
+
+
+@pytest.mark.asyncio
+async def test_a_passed_on_question_sends_no_question_event():
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.engine.runs = [_run_info()]
+    await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "passed_on",
+        },
+    )
+    await h.events.append(
+        conversation_id=CONV,
+        kind="run_event",
+        payload_public={
+            "type": "run_waiting_input",
+            "run_id": "run-cr-1",
+            "correlation_id": "cr-1",
+            "payload": {},
+        },
+    )
+
+    frames = await read((await follow(h)).frames(), events=2)
+
+    events = _events(frames)
+    assert [frame.event for frame in events] == ["step_state", "step_state"]
+    assert events[1].data["state"] == "waiting_on_owner"
+
+
+@pytest.mark.asyncio
+async def test_a_step_cancel_of_a_held_question_sends_no_question_event():
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.approvals.client_questions = [_held_question()]
+    h.engine.runs = [_run_info()]
+    await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+    )
+    held_seq = await h.events.latest_seq(CONV)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-cr-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "canceled"},
+        },
+    )
+
+    frames = await read((await follow(h, after=held_seq)).frames(), events=1)
+
+    assert [frame.event for frame in _events(frames)] == ["step_state"]
+    assert _events(frames)[0].data["state"] in {"failed", "rejected"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_read_sends_no_with_owner_question():
+    from common.dto import HITLRequest
+
+    grants = _FailingGrant()
+    h = make_harness(grants=grants)
+    await h.send(agent_questions="client")
+    grants.fail = True
+    h.approvals.pending = [
+        HITLRequest(
+            request_id="req-1",
+            conversation_id=CONV,
+            user_message_id="msg-1",
+            source="system",
+            prompt="Allow this call?",
+            prompt_type="approval",
+            interaction_id="inter-1",
+            question_count=1,
+            question_index=0,
+        )
+    ]
+    h.engine.runs = [_run_info()]
+    await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="run_event",
+        payload_public={
+            "type": "run_waiting_input",
+            "run_id": "run-cr-1",
+            "correlation_id": "cr-1",
+            "payload": {},
+        },
+    )
+
+    frames = await read((await follow(h)).frames(), events=2)
+
+    events = _events(frames)
+    assert [frame.event for frame in events] == ["step_state", "step_state"]

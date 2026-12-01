@@ -493,3 +493,297 @@ async def test_a_mixed_kind_question_is_404_on_pass_on():
         await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_returns_the_receipt_for_a_published_pass_on():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=True)]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_pass_on_is_409():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=False)]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.forward_result = "not_pending"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_recoverable_pass_on_is_503_then_a_retry_reads_the_receipt():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=False)]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.forward_result = "pending"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+    assert error.value.code == "pass_on_pending"
+
+    h.approvals.forward_result = "passed_on"
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+    assert receipt.status == "passed_on"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_ranking_keeps_waiting_on_client_behind_waiting_on_owner():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    await h.send(
+        client=CI,
+        session_id="sess-1",
+        client_label=None,
+        client_request_id="cr-2",
+    )
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run("msg-1"), _run("msg-2")]
+    await _held_events(h, step_id="cr-1")
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_started",
+            "run_id": "run-2",
+            "correlation_id": "cr-2",
+            "payload": {},
+        },
+        event_id="started:cr-2",
+    )
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_waiting_input",
+            "run_id": "run-2",
+            "correlation_id": "cr-2",
+            "payload": {},
+        },
+        event_id="waiting:cr-2",
+    )
+
+    client = await h.check(client=CI)
+    owner = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    assert client.state == "waiting_on_client"
+    assert owner.state == "waiting_on_owner"
+
+
+async def _hitl_records(h, interaction_id: str, *, response: str | None = None):
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="hitl_request",
+        payload_public={
+            "client_request_id": "cr-1",
+            "interaction_id": interaction_id,
+            "request_id": f"{interaction_id}-q1",
+            "prompt": "Allow?",
+            "source": "agent",
+            "prompt_type": "approval",
+            "question_count": 1,
+            "question_index": 0,
+        },
+        event_id=f"hitl-request:{interaction_id}",
+    )
+    if response is not None:
+        await h.events.append(
+            conversation_id="conv-1",
+            kind="hitl_response",
+            payload_public={
+                "client_request_id": "cr-1",
+                "interaction_id": interaction_id,
+                "request_id": f"{interaction_id}-q1",
+                "status": response,
+                "run_id": "run-1",
+            },
+            event_id=f"hitl-response:{interaction_id}:{response}",
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_answered_question_is_not_dropped_by_a_later_step_cancel():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+    await _hitl_records(h, "inter-1", response="responded")
+    await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    [question] = steps.steps[0].questions
+    assert question.outcome == "answered"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_canceled_question_keeps_its_outcome():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+    await _hitl_records(h, "inter-1", response="canceled")
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    [question] = steps.steps[0].questions
+    assert question.outcome == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_a_re_ask_dropped_by_a_step_cancel_reads_dropped():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(interaction_id="inter-1"),
+        _question(interaction_id="inter-2"),
+    ]
+    await _held_events(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-1",
+            "interaction_id": "inter-2",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+        event_id="client-question:cr-1:inter-2",
+    )
+    await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    assert {q.question_id: q.outcome for q in steps.steps[0].questions} == {
+        "inter-1": "dropped",
+        "inter-2": "dropped",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_fails_while_held_reads_its_question_unanswered():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed", "failure_code": "internal_error"},
+        },
+        event_id="settled:cr-1",
+    )
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    [question] = steps.steps[0].questions
+    assert question.outcome == "unanswered"
+
+
+class FailingGrants:
+    def __init__(self) -> None:
+        self.fail = False
+
+    async def may_answer_permission_questions(self, client):
+        if self.fail:
+            raise RuntimeError("clients down")
+        return False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_read_does_not_block_a_held_question_answer():
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            __import__(
+                "models.session", fromlist=["SessionQuestionAnswer"]
+            ).SessionQuestionAnswer(answer="approve"),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_owner_only"
+
+
+@pytest.mark.asyncio
+async def test_a_rule_ask_answered_by_the_owner_first_is_409():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_pending"
+
+
+@pytest.mark.asyncio
+async def test_an_ended_held_question_is_409():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed"},
+        },
+        event_id="ended:cr-1",
+    )
+    # The live read drops an answered or ended interaction.
+    h.approvals.client_questions = []
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_pending"

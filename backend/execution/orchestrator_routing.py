@@ -697,6 +697,64 @@ def _answer_for_question(question: HITLQuestionSpec, user_input: str) -> Any:
     )
 
 
+def _sanitized_question(
+    row: ClientQuestion, secrets: tuple[str, ...]
+) -> ClientQuestion:
+    """The client reads the question in full, with secrets redacted."""
+    if not secrets:
+        return row
+    items = [
+        item.model_copy(
+            update={
+                "text": sanitize_public_text(item.text, secret_values=secrets),
+                "label": (
+                    sanitize_public_text(item.label, secret_values=secrets)
+                    if item.label is not None
+                    else None
+                ),
+                "choices": (
+                    [
+                        sanitize_public_text(choice, secret_values=secrets)
+                        for choice in item.choices
+                    ]
+                    if item.choices is not None
+                    else None
+                ),
+                "choice_options": (
+                    [
+                        option.model_copy(
+                            update={
+                                "value": sanitize_public_text(
+                                    option.value, secret_values=secrets
+                                ),
+                                "label": (
+                                    sanitize_public_text(
+                                        option.label, secret_values=secrets
+                                    )
+                                    if option.label is not None
+                                    else None
+                                ),
+                                "description": (
+                                    sanitize_public_text(
+                                        option.description, secret_values=secrets
+                                    )
+                                    if option.description is not None
+                                    else None
+                                ),
+                            }
+                        )
+                        for option in item.choice_options
+                    ]
+                    if item.choice_options is not None
+                    else None
+                ),
+            }
+        )
+        for item in row.items
+    ]
+    return row.model_copy(update={"items": items})
+
+
 def _pass_on_recorded(run: Any, interaction_id: str) -> bool:
     prefix = f"pass_on:{interaction_id}:"
     return any(
@@ -1204,22 +1262,26 @@ class DualRuntimeRouter:
             if not (held or row.published):
                 continue
             questions.append(
-                row.model_copy(
-                    update={
-                        "run_client_question_kinds": list(
-                            run.request.client_question_kinds
-                        ),
-                        "user_message_id": run.request.user_message_id,
-                        "client_request_id": run.client_request_id,
-                        "held": held,
-                        "agent_label": public_agent_label(
-                            call,
-                            run,
-                            secret_values=tuple(
-                                getattr(self._runtime, "public_secret_values", ()) or ()
+                _sanitized_question(
+                    row.model_copy(
+                        update={
+                            "run_client_question_kinds": list(
+                                run.request.client_question_kinds
                             ),
-                        ),
-                    }
+                            "user_message_id": run.request.user_message_id,
+                            "client_request_id": run.client_request_id,
+                            "held": held,
+                            "agent_label": public_agent_label(
+                                call,
+                                run,
+                                secret_values=tuple(
+                                    getattr(self._runtime, "public_secret_values", ())
+                                    or ()
+                                ),
+                            ),
+                        }
+                    ),
+                    tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
                 )
             )
         return questions
@@ -1386,27 +1448,32 @@ class DualRuntimeRouter:
                 for entry in batch.entries
             )
             questions.append(
-                row.model_copy(
-                    update={
-                        "run_client_question_kinds": list(
-                            run.request.client_question_kinds
-                        ),
-                        "user_message_id": run.request.user_message_id,
-                        "client_request_id": run.client_request_id,
-                        "held": held,
-                        "agent_label": (
-                            public_agent_label(
-                                call,
-                                run,
-                                secret_values=tuple(
-                                    getattr(self._runtime, "public_secret_values", ())
-                                    or ()
-                                ),
-                            )
-                            if call is not None
-                            else None
-                        ),
-                    }
+                _sanitized_question(
+                    row.model_copy(
+                        update={
+                            "run_client_question_kinds": list(
+                                run.request.client_question_kinds
+                            ),
+                            "user_message_id": run.request.user_message_id,
+                            "client_request_id": run.client_request_id,
+                            "held": held,
+                            "agent_label": (
+                                public_agent_label(
+                                    call,
+                                    run,
+                                    secret_values=tuple(
+                                        getattr(
+                                            self._runtime, "public_secret_values", ()
+                                        )
+                                        or ()
+                                    ),
+                                )
+                                if call is not None
+                                else None
+                            ),
+                        }
+                    ),
+                    tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
                 )
             )
         return questions

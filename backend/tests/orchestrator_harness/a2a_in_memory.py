@@ -932,8 +932,8 @@ class InMemoryHITLApplicationPort:
                         )
                         for question in spec.questions
                     ],
-                    run_id=route.orchestration_run_id or "",
-                    user_message_id="",
+                    run_id=route.orchestration_run_id or "unset",
+                    user_message_id="unset",
                     held=False,
                     published=interaction_id in self._published_interactions,
                     abandoned=interaction_id in self._abandoned_interactions,

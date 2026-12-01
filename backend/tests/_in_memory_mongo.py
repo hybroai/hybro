@@ -249,6 +249,29 @@ class InMemoryCollection:
             matched_count=1, modified_count=int(changed), upserted_id=None
         )
 
+    async def replace_one(self, query, replacement, *, upsert=False, **_kwargs):
+        if upsert:
+            raise NotImplementedError("upsert")
+        found = self._find(query)[:1]
+        if not found:
+            return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=None)
+        document = found[0]
+        before = deepcopy(document)
+        identifier = document.get("_id")
+        document.clear()
+        document.update(deepcopy(replacement))
+        if identifier is not None:
+            document["_id"] = identifier
+        try:
+            self._check_unique(document)
+        except DuplicateKeyError:
+            document.clear()
+            document.update(before)
+            raise
+        return SimpleNamespace(
+            matched_count=1, modified_count=int(document != before), upserted_id=None
+        )
+
     async def create_index(self, keys, **kwargs) -> str:
         if kwargs.get("unique"):
             self._unique.append(

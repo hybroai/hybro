@@ -5849,7 +5849,7 @@
                 }
               }
             },
-            "description": "Unprocessable Content"
+            "description": "Unprocessable Entity"
           },
           "401": {
             "description": "Unknown, revoked or missing client token"
