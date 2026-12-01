@@ -199,8 +199,6 @@ async def test_only_the_latest_refused_publication_decides_moved_on():
     runtime.pending_interactions["parent-2"] = SimpleNamespace(
         interaction_id="interaction-2"
     )
-    run = SimpleNamespace(
-        tool_batches=[SimpleNamespace(entries=[old, latest])]
-    )
+    run = SimpleNamespace(tool_batches=[SimpleNamespace(entries=[old, latest])])
 
     assert await kernel._passthrough_publication_moved_on(run) is False
