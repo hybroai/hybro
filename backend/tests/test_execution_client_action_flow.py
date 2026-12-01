@@ -194,7 +194,7 @@ async def test_a_pass_on_that_publishes_returns_the_receipt():
 @pytest.mark.asyncio
 async def test_a_recorded_unpublished_pass_on_is_pending_without_a_wake_inside_the_grace():
     run = _stale(_with_recorded(_run()))
-    run = run.model_copy(update={"updated_at": NOW})
+    run = run.model_copy(update={"updated_at": datetime.now(UTC)})
     sink = Sink()
     router, store, _hitl = await _router(run, sink)
     before = store.runs[run.run_id].state_version
