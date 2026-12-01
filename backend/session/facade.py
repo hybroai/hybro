@@ -805,6 +805,17 @@ class SessionFacade:
                 continue
             return step, outcome.client_questions[question_id]
         try:
+            rows = await self._approvals.get_run_questions(
+                record.conversation_id, await self._active_run_ids(record)
+            )
+        except Exception:
+            rows = []
+        row = next((item for item in rows if item.interaction_id == question_id), None)
+        if row is not None and len(set(row.member_kinds)) > 1:
+            # A mixed-kind interaction surfaces to the owner; the client never
+            # reads or acts on it.
+            return None, "not_found"
+        try:
             asked = await self._waiter.asked(record.conversation_id, question_id)
         except Exception as exc:
             logger.emit(

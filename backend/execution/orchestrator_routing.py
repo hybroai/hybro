@@ -1201,6 +1201,13 @@ class DualRuntimeRouter:
         request = getattr(run, "request", None)
         if request is None or not getattr(request, "client_question_kinds", None):
             return "not_held"
+        recorded_id = f"pass_on:{interaction_id}:{route.interaction_revision}"
+        if any(
+            recorded_id in candidate.processed_observation_ids
+            for batch in run.tool_batches
+            for candidate in batch.entries
+        ):
+            return await self._client_action_outcome(run, interaction_id)
         entry = _held_entry(run, interaction_id)
         if entry is None:
             return "not_pending"
@@ -1242,11 +1249,23 @@ class DualRuntimeRouter:
         return await self._client_action_outcome(latest, interaction_id)
 
     async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
-        entry = _held_entry(run, interaction_id)
-        recorded = entry is not None and any(
+        recorded = any(
             item.startswith(f"pass_on:{interaction_id}:")
+            for batch in run.tool_batches
+            for entry in batch.entries
             for item in entry.processed_observation_ids
         )
+        if any(
+            entry.tool_name == "surface_agent_questions"
+            and entry.interaction_id == interaction_id
+            and entry.state == "terminal"
+            and entry.buffered_terminal_result is not None
+            and entry.buffered_terminal_result.error_code
+            == "surface_publication_failed"
+            for batch in run.tool_batches
+            for entry in batch.entries
+        ):
+            return "not_pending"
         if not recorded:
             if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
                 return "not_pending"

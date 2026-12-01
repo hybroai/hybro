@@ -1208,7 +1208,7 @@ class A2AAgentToolRuntime:
         A question the HITL store no longer holds (abandoned, or ended with
         its Run) writes nothing.
         """
-        if self.hitl is None or self.hitl_delivery is None:
+        if self.hitl is None or self.hitl_delivery is None or not client_request_id:
             return
         parked = await self.hitl.read_interaction(interaction_id)
         if parked is None:

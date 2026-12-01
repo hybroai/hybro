@@ -475,3 +475,21 @@ async def test_an_answer_to_a_held_question_is_owner_only():
 
     assert error.value.code == "question_owner_only"
     assert h.approvals.resolved == []
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_kind_question_is_404_on_pass_on():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["questionnaire", "auth_challenge"],
+            kinds_held=["questionnaire", "auth_challenge"],
+        )
+    ]
+    h.engine.runs = [_run()]
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
