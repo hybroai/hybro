@@ -1040,9 +1040,7 @@ async def test_a_mixed_kind_question_is_404_on_answer():
 
     h = make_harness(grants=Grants(True))
     await _session(h)
-    h.approvals.run_questions = [
-        _question(kinds=["questionnaire", "policy_decision"])
-    ]
+    h.approvals.run_questions = [_question(kinds=["questionnaire", "policy_decision"])]
     h.engine.runs = [_run()]
     await _started(h)
     await _hitl_records(h, "inter-1")
@@ -1065,9 +1063,7 @@ async def test_a_mixed_kind_question_on_an_ended_run_is_404_on_answer():
 
     h = make_harness(grants=Grants(True))
     await _session(h)
-    h.approvals.run_questions = [
-        _question(kinds=["questionnaire", "policy_decision"])
-    ]
+    h.approvals.run_questions = [_question(kinds=["questionnaire", "policy_decision"])]
     await _started(h)
     await h.events.append(
         conversation_id="conv-1",

@@ -332,8 +332,7 @@ async def test_a_wake_during_publication_converges_to_one_publication():
         )
         # A retry lands while the publication is still in flight.
         assert (
-            await router.forward_agent_question("room-1", INTERACTION_ID)
-            == "passed_on"
+            await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
         )
 
     sink.on_deliver = publish_then_wake
