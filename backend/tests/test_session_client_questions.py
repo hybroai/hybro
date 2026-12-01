@@ -1,0 +1,233 @@
+"""The questions a client of an opted-in Session reads."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from client.protocols import ClientIdentity
+from common.dto.execution import RunInfo, RunState
+from common.dto.hitl import (
+    ClientQuestion,
+    ClientQuestionItem,
+    HITLAnswerKind,
+)
+from common.errors import AppError
+from tests.test_session_facade import CI, OWNER, make_harness
+
+NOW = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+
+
+class Grants:
+    def __init__(self, granted: bool) -> None:
+        self.granted = granted
+        self.reads = 0
+
+    async def may_answer_permission_questions(self, client: ClientIdentity) -> bool:
+        self.reads += 1
+        return self.granted
+
+
+def _question(
+    *,
+    interaction_id: str = "inter-1",
+    kinds: list[str] | None = None,
+    kinds_held: list[str] | None = None,
+    held: bool = True,
+    published: bool = False,
+    message_id: str = "msg-1",
+    choices: list[str] | None = None,
+    allow_other: bool = False,
+) -> ClientQuestion:
+    kinds = kinds or ["questionnaire"]
+    return ClientQuestion(
+        interaction_id=interaction_id,
+        interaction_revision=1,
+        call_record_id="call-1",
+        member_kinds=kinds,
+        items=[
+            ClientQuestionItem(
+                item_id=f"{interaction_id}-q1",
+                label="Date",
+                text="Which date?",
+                answer_kind=HITLAnswerKind.SINGLE_CHOICE,
+                choices=choices or ["2026-12-07", "2026-12-08"],
+                allow_other=allow_other,
+            )
+        ],
+        run_id="run-1",
+        user_message_id=message_id,
+        client_request_id="cr-1",
+        run_client_question_kinds=(
+            kinds_held if kinds_held is not None else ["questionnaire"]
+        ),
+        held=held,
+        published=published,
+    )
+
+
+async def _session(h, *, agent_questions: str = "client"):
+    await h.send(client=CI, agent_questions=agent_questions)
+    return
+
+
+async def _held_events(h, *, action: str = "held", step_id: str = "cr-1"):
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_started",
+            "run_id": "run-1",
+            "correlation_id": step_id,
+            "payload": {},
+        },
+        event_id=f"started:{step_id}",
+    )
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="client_question",
+        payload_public={
+            "client_request_id": step_id,
+            "run_id": "run-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": action,
+        },
+        event_id=f"client-question:{step_id}:{action}",
+    )
+    if action == "passed_on":
+        await h.events.append(
+            conversation_id="conv-1",
+            kind="run_event",
+            payload_public={
+                "type": "run_waiting_input",
+                "run_id": "run-1",
+                "correlation_id": step_id,
+                "payload": {},
+            },
+            event_id=f"waiting:{step_id}",
+        )
+
+
+def _run(step_message_id: str = "msg-1") -> RunInfo:
+    return RunInfo(
+        run_id="run-1",
+        conversation_id="conv-1",
+        state=RunState.AWAITING_INPUT,
+        trigger_message_id=step_message_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_held_question_reads_waiting_on_client_with_its_items():
+    grants = Grants(False)
+    h = make_harness(grants=grants)
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.check(client=CI)
+
+    assert status.state == "waiting_on_client"
+    [question] = status.questions
+    assert question.question_id == "inter-1"
+    assert question.status == "held"
+    assert question.kind == "information"
+    assert question.asked_by == "agent"
+    assert question.actions == ["pass_on"]
+    assert question.items[0].item_id == "inter-1-q1"
+    assert [choice.value for choice in question.items[0].choices] == [
+        "2026-12-07",
+        "2026-12-08",
+    ]
+    assert grants.reads == 2
+
+
+@pytest.mark.asyncio
+async def test_a_passed_on_question_reads_waiting_on_owner():
+    grants = Grants(False)
+    h = make_harness(grants=grants)
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=True)]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+
+    status = await h.check(client=CI)
+
+    assert status.state == "waiting_on_owner"
+    [question] = status.questions
+    assert question.status == "passed_on"
+    assert question.actions == []
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_kind_question_is_never_shown():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [
+        _question(
+            kinds=["questionnaire", "auth_challenge"],
+            kinds_held=["questionnaire", "auth_challenge"],
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.check(client=CI)
+
+    assert status.questions == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_did_not_opt_in_reads_no_questions():
+    h = make_harness(grants=Grants(True))
+    await _session(h, agent_questions="owner")
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.check(client=CI)
+
+    assert not hasattr(status, "questions") or status.questions == []
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_grant_keeps_a_held_question_visible():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [
+        _question(kinds=["policy_decision"], kinds_held=["policy_decision"])
+    ]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.check(client=CI)
+
+    assert [q.status for q in status.questions] == ["held"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_question_read_is_503():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions_error = RuntimeError("down")
+    h.engine.runs = [_run()]
+
+    with pytest.raises(AppError) as error:
+        await h.check(client=CI)
+
+    assert error.value.code == "questions_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_step_cancel_of_a_waiting_on_client_step_cancels_it():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    await _held_events(h)
+
+    status = await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    assert status.state == "failed"
+    assert status.reason == "canceled:client_canceled"

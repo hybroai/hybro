@@ -447,12 +447,12 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     queryFn: ({ signal }) => getSessionRecord(sessionId, getToken, signal),
     refetchInterval: query => {
       const state = query.state.data?.state
-      return state === 'working' || state === 'waiting_on_owner' ? ACTIVE_POLL_MS : IDLE_POLL_MS
+      return state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client' ? ACTIVE_POLL_MS : IDLE_POLL_MS
     },
     retry: false,
   })
   const conversationId = record.data?.conversation_id ?? null
-  const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner'
+  const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
   const pollMs = active ? ACTIVE_POLL_MS : IDLE_POLL_MS
 
   const steps = useQuery({

@@ -367,6 +367,40 @@ class HITLCancelCommand(_HITLContract):
     reason: _ShortReason | None = None
 
 
+class ClientQuestionItem(FrozenDTO):
+    """One question of an interaction, as a client reads it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    item_id: _NonBlankId
+    label: str | None = None
+    text: str
+    answer_kind: HITLAnswerKind
+    choices: list[str] | None = None
+    choice_options: list[HITLChoiceOption] | None = None
+    allow_other: bool = False
+    required: bool = True
+
+
+class ClientQuestion(FrozenDTO):
+    """One interaction a Session's client may read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    interaction_id: _NonBlankId
+    interaction_revision: _StrictVersion
+    call_record_id: _NonBlankId
+    member_kinds: list[str]
+    items: list[ClientQuestionItem]
+    run_id: _NonBlankId
+    user_message_id: _NonBlankId
+    client_request_id: str | None = None
+    run_client_question_kinds: list[str] = Field(default_factory=list)
+    held: bool = False
+    published: bool = False
+    agent_label: str | None = None
+
+
 class HITLRouteSnapshot(_HITLContract):
     """Immutable application target captured when an interaction is created."""
 
@@ -425,6 +459,8 @@ class HITLRouteSnapshot(_HITLContract):
 
 __all__ = [
     "A2AInteractionSpec",
+    "ClientQuestion",
+    "ClientQuestionItem",
     "ClientQuestionKind",
     "HITLAnswer",
     "HITLAnswerKind",

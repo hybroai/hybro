@@ -8299,6 +8299,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8395,6 +8396,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8507,6 +8509,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8568,6 +8571,14 @@
               }
             ],
             "description": "The permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientQuestion"
+            },
+            "type": "array",
+            "title": "Questions",
+            "description": "The Step questions of an opted-in Session; absent when empty."
           }
         },
         "type": "object",
@@ -8647,6 +8658,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8939,6 +8951,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -9476,6 +9489,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -12524,6 +12538,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -12580,6 +12595,14 @@
               }
             ],
             "description": "The Step's permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientQuestion"
+            },
+            "type": "array",
+            "title": "Questions",
+            "description": "The Step's questions on an opted-in Session; absent when empty."
           }
         },
         "type": "object",
@@ -12678,6 +12701,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -12725,6 +12749,187 @@
           "session_id"
         ],
         "title": "SessionDeleted"
+      },
+      "SessionClientQuestion": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "asked_by": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "system"
+            ],
+            "title": "Asked By"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "information",
+              "permission",
+              "sign_in"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "held",
+              "passed_on",
+              "with_owner"
+            ],
+            "title": "Status"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "pass_on",
+                "answer"
+              ]
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_id",
+          "step_id",
+          "client_request_id",
+          "asked_by",
+          "kind",
+          "status"
+        ],
+        "title": "SessionClientQuestion",
+        "description": "One question of an opted-in Session, as its client reads it."
+      },
+      "SessionClientItem": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "answer_kind": {
+            "type": "string",
+            "title": "Answer Kind"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "allow_other": {
+            "type": "boolean",
+            "title": "Allow Other",
+            "default": false
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "item_id",
+          "text",
+          "answer_kind"
+        ],
+        "title": "SessionClientItem",
+        "description": "One item of a client question; answer it with ``item_id``."
+      },
+      "SessionClientChoice": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "SessionClientChoice",
+        "description": "One choice of a client question item."
       }
     },
     "securitySchemes": {

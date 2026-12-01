@@ -29,6 +29,7 @@ SessionState = Literal[
     "completed",
     "working",
     "waiting_on_owner",
+    "waiting_on_client",
     "rejected",
     "denied",
     "failed",
@@ -234,6 +235,45 @@ class SessionQuestion(BaseModel):
     answers: list[SessionAnswer] = Field(default_factory=_answers)
 
 
+class SessionClientChoice(BaseModel):
+    """One choice of a client question item."""
+
+    value: str
+    label: str | None = None
+    description: str | None = None
+
+
+class SessionClientItem(BaseModel):
+    """One item of a client question; answer it with ``item_id``."""
+
+    item_id: str
+    label: str | None = None
+    text: str
+    answer_kind: str
+    choices: list[SessionClientChoice] = Field(default_factory=list)
+    allow_other: bool = False
+    required: bool = True
+
+
+SessionClientQuestionStatus = Literal["held", "passed_on", "with_owner"]
+SessionClientAction = Literal["pass_on", "answer"]
+
+
+class SessionClientQuestion(BaseModel):
+    """One question of an opted-in Session, as its client reads it."""
+
+    question_id: str
+    step_id: str
+    client_request_id: str
+    asked_by: Literal["agent", "system"]
+    kind: Literal["information", "permission", "sign_in"]
+    status: SessionClientQuestionStatus
+    agent_id: str | None = None
+    agent_name: str | None = None
+    items: list[SessionClientItem] = Field(default_factory=list)
+    actions: list[SessionClientAction] = Field(default_factory=list)
+
+
 class SessionStatus(BaseModel):
     """The client's view of a session. It never carries the container id."""
 
@@ -251,6 +291,11 @@ class SessionStatus(BaseModel):
         "only for a client the owner allowed to answer permission questions; "
         "absent otherwise.",
         exclude_if=lambda value: value is None,
+    )
+    questions: list[SessionClientQuestion] = Field(
+        default_factory=list,
+        description="The Step questions of an opted-in Session; absent when empty.",
+        exclude_if=lambda value: not value,
     )
 
     _utc_times = field_validator("created_at", "updated_at")(_utc)
@@ -278,6 +323,11 @@ class SessionStepStatus(BaseModel):
         "Present only for a client the owner allowed to answer permission "
         "questions; absent otherwise.",
         exclude_if=lambda value: value is None,
+    )
+    questions: list[SessionClientQuestion] = Field(
+        default_factory=list,
+        description="The Step's questions on an opted-in Session; absent when empty.",
+        exclude_if=lambda value: not value,
     )
 
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
@@ -552,6 +602,11 @@ __all__ = [
     "SessionStepStatus",
     "SessionSteps",
     "SessionClient",
+    "SessionClientAction",
+    "SessionClientChoice",
+    "SessionClientItem",
+    "SessionClientQuestion",
+    "SessionClientQuestionStatus",
     "SessionClosedEvent",
     "SessionState",
     "SessionStreamEnd",

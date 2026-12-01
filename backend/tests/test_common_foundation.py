@@ -625,6 +625,7 @@ def test_protocol_methods_match_design_doc():
         protocols.HITLManager: {
             "resolve_hitl_batch",
             "get_pending_hitl",
+            "get_client_questions",
             "cancel_hitl_interaction",
         },
         protocols.RoomRouteReader: {"get_room_by_room_id"},

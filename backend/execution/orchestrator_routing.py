@@ -38,6 +38,7 @@ from common.dto.execution import (
 )
 from common.dto.hitl import (
     A2AInteractionSpec,
+    ClientQuestion,
     HITLAnswerKind,
     HITLConfirmationAnswer,
     HITLMultiChoiceAnswer,
@@ -1107,6 +1108,63 @@ class DualRuntimeRouter:
                 None,
             ),
         )
+
+    async def get_client_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        """The interactions of these Runs a client may read.
+
+        Only those whose call still waits on the interaction and which are
+        either held for the client or published; answered ones are dropped.
+        """
+        if self._runtime is None or not run_ids:
+            return []
+        rows = await self._runtime.hitl_port.list_by_run_ids(run_ids)
+        questions: list[ClientQuestion] = []
+        for row in rows:
+            run = await self._runtime.run_store.load(row.run_id)
+            if run is None or run.conversation_id != conversation_id:
+                continue
+            call = await self._runtime.call_ledger.load_by_record_id(row.call_record_id)
+            if (
+                call is None
+                or call.state not in {"input_required", "auth_required"}
+                or call.pending_interaction_id != row.interaction_id
+                or call.interaction_revision != row.interaction_revision
+            ):
+                continue
+            answer = await self._runtime.hitl_port.read_answer_record(
+                row.interaction_id, row.interaction_revision
+            )
+            if answer is not None:
+                continue
+            held = any(
+                entry.held_interaction_id == row.interaction_id
+                for batch in run.tool_batches
+                for entry in batch.entries
+            )
+            if not (held or row.published):
+                continue
+            questions.append(
+                row.model_copy(
+                    update={
+                        "run_client_question_kinds": list(
+                            run.request.client_question_kinds
+                        ),
+                        "user_message_id": run.request.user_message_id,
+                        "client_request_id": run.client_request_id,
+                        "held": held,
+                        "agent_label": public_agent_label(
+                            call,
+                            run,
+                            secret_values=tuple(
+                                getattr(self._runtime, "public_secret_values", ()) or ()
+                            ),
+                        ),
+                    }
+                )
+            )
+        return questions
 
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]:
         if self._runtime is None:

@@ -35,6 +35,7 @@ _TOOL_START = "tool_execution_start"
 # The passthrough kernel's internal tool that forwards questions to the owner.
 _SURFACE_TOOL = "surface_agent_questions"
 _PROCESSING_STATUS = "processing_status"
+_CLIENT_QUESTION = "client_question"
 # A send's terminal processing statuses. One with no run event before it ends
 # the request: a cancel before the Run, or a start that failed.
 TERMINAL_STATUSES = frozenset(
@@ -119,6 +120,9 @@ class CorrelatedOutcome:
     not_started: bool = False
     # The request's Questions by interaction id, in the order they were asked.
     questions: dict[str, AskedQuestion] = field(default_factory=dict)
+    # A question of this request is held for its client, until it is passed on
+    # or the Run settles.
+    held: bool = False
     _canceled_hitl_runs: set[str] = field(default_factory=set)
 
     @property
@@ -136,8 +140,8 @@ class CorrelatedOutcome:
         if not isinstance(payload, dict):
             return
         kind = record.get("kind")
-        if kind in (_HITL_REQUEST, _HITL_RESPONSE):
-            self._absorb_hitl(kind, payload, record, correlation_id)
+        if kind in (_HITL_REQUEST, _HITL_RESPONSE, _CLIENT_QUESTION):
+            self._absorb_question_record(kind, payload, record, correlation_id)
             return
         if kind == _PROCESSING_STATUS:
             self._absorb_status(payload, correlation_id)
@@ -160,10 +164,12 @@ class CorrelatedOutcome:
         self._note_details(event_type, inner if isinstance(inner, dict) else {}, at)
         if event_type == _WAITING_INPUT:
             self.paused = True
+            self.held = False
         elif event_type == _RESUMED:
             self.paused = False
         if event_type == _SETTLED:
             self.paused = False
+            self.held = False
             settlement = payload.get("payload")
             self.settlement = settlement if isinstance(settlement, dict) else {}
             # A reject is an owner HITL cancel on this run before settlement.
@@ -171,6 +177,35 @@ class CorrelatedOutcome:
                 self.settlement.get("status") == "canceled"
                 and self.run_id in self._canceled_hitl_runs
             )
+
+    def _absorb_question_record(
+        self,
+        kind: str,
+        payload: dict[str, Any],
+        record: dict[str, Any],
+        correlation_id: str,
+    ) -> None:
+        if kind == _CLIENT_QUESTION:
+            self._absorb_client_question(payload, record, correlation_id)
+        else:
+            self._absorb_hitl(kind, payload, record, correlation_id)
+
+    def _absorb_client_question(
+        self,
+        payload: dict[str, Any],
+        record: dict[str, Any],
+        correlation_id: str,
+    ) -> None:
+        if payload.get("client_request_id") != correlation_id:
+            return
+        action = payload.get("action")
+        if action == "held":
+            self.held = True
+        elif action == "passed_on":
+            self.held = False
+        at = _event_time(record.get("ts"))
+        if at is not None and (self.last_event_at is None or at > self.last_event_at):
+            self.last_event_at = at
 
     def _absorb_status(self, payload: dict[str, Any], correlation_id: str) -> None:
         if (
@@ -260,7 +295,11 @@ def _absorb_into(
         for correlation_id, outcome in outcomes.items():
             outcome.absorb(record, correlation_id)
         return
-    if record.get("kind") in (_HITL_REQUEST, _PROCESSING_STATUS):
+    if record.get("kind") in (
+        _HITL_REQUEST,
+        _PROCESSING_STATUS,
+        _CLIENT_QUESTION,
+    ):
         # A Question follows its request's run_started; a status names its
         # request too.
         correlation_id = payload.get("client_request_id")

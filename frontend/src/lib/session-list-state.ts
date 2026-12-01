@@ -33,6 +33,7 @@ export const DEFAULT_SESSION_LIST_STATE: SessionListState = {
 // Status order for sorting and the filter menu: what needs the owner first.
 export const SESSION_STATES: SessionState[] = [
   'waiting_on_owner',
+  'waiting_on_client',
   'working',
   'open',
   'completed',

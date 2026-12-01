@@ -20,6 +20,7 @@ from common.dto import (
     RunInfo,
 )
 from common.dto.execution import OwnerCancelCause
+from common.dto.hitl import ClientQuestion
 from common.errors import NotFoundError
 from common.observability import bind_log_context, traced_create_task
 from common.observability import events as E
@@ -962,6 +963,14 @@ class ExecutionFacade:
             return list(merged.values())
 
         return public_requests
+
+    async def get_client_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        router = self._orchestrator_router
+        if router is None:
+            return []
+        return await router.get_client_questions(conversation_id, run_ids)
 
     async def cancel_hitl_interaction(
         self,

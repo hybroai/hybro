@@ -469,12 +469,19 @@ class FakeEngine:
 @dataclass
 class FakeApprovals:
     pending: list[HITLRequest] = field(default_factory=list)
+    client_questions: list[object] = field(default_factory=list)
+    client_questions_error: Exception | None = None
     canceled: list[tuple[str, str, int]] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
     cancel_error: Exception | None = None
 
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]:
         return [p for p in self.pending if p.conversation_id == conversation_id]
+
+    async def get_client_questions(self, conversation_id, run_ids):
+        if self.client_questions_error is not None:
+            raise self.client_questions_error
+        return list(self.client_questions)
 
     async def cancel_hitl_interaction(
         self, conversation_id, interaction_id, expected_version, *, cause

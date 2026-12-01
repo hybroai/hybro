@@ -7,6 +7,7 @@ export type SessionState =
   | 'completed'
   | 'working'
   | 'waiting_on_owner'
+  | 'waiting_on_client'
   | 'rejected'
   | 'denied'
   | 'failed'

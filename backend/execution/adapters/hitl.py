@@ -22,7 +22,12 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Protocol
 
-from common.dto.hitl import A2AInteractionSpec, HITLQuestionAnswer
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    ClientQuestion,
+    ClientQuestionItem,
+    HITLQuestionAnswer,
+)
 from execution.orchestrator.a2a_runtime.models import (
     AgentCallLedgerRecord,
     DurableHITLAnswerRecord,
@@ -51,6 +56,10 @@ class HITLApplicationStore(Protocol):
 
     async def get_published_interactions(
         self, conversation_id: str
+    ) -> list[StoredHITLInteraction]: ...
+
+    async def list_by_run_ids(
+        self, run_ids: list[str]
     ) -> list[StoredHITLInteraction]: ...
 
     async def mark_eligible(self, interaction_id: str) -> str: ...
@@ -176,6 +185,51 @@ class DurableHITLApplicationPort:
             )
             for doc in actionable
         ]
+
+    async def list_by_run_ids(self, run_ids: list[str]) -> list[ClientQuestion]:
+        """Every interaction of the given Runs, newest first by store order.
+
+        Abandoned and ineligible interactions are included: the Session decides
+        which it shows. The read is bounded by its caller's run ids.
+        """
+        if not run_ids:
+            return []
+        stored = await self._hitl_store.list_by_run_ids(run_ids)
+        questions: list[ClientQuestion] = []
+        for row in stored:
+            questions.append(
+                ClientQuestion(
+                    interaction_id=row.interaction_id,
+                    interaction_revision=row.route.interaction_revision,
+                    call_record_id=row.route.call_record_id,
+                    member_kinds=[
+                        question.interaction_kind.value
+                        for question in row.spec.questions
+                    ],
+                    items=[
+                        ClientQuestionItem(
+                            item_id=question.question_id,
+                            label=question.header,
+                            text=question.prompt,
+                            answer_kind=question.answer_kind,
+                            choices=list(question.choices)
+                            if question.choices is not None
+                            else None,
+                            choice_options=list(question.choice_options)
+                            if question.choice_options is not None
+                            else None,
+                            allow_other=question.allow_other,
+                            required=question.required,
+                        )
+                        for question in row.spec.questions
+                    ],
+                    run_id=row.route.orchestration_run_id or "",
+                    user_message_id="",
+                    held=False,
+                    published=row.published,
+                )
+            )
+        return questions
 
     async def is_published(self, interaction_id: str) -> bool:
         """The stored published flag, also for abandoned or ineligible rows."""

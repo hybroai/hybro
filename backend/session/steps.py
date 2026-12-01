@@ -31,7 +31,7 @@ _RECORDED: dict[str, QuestionOutcome] = {
     "expired": "expired",
     "error": "error",
 }
-_ACTIVE_STATES = frozenset({"working", "waiting_on_owner"})
+_ACTIVE_STATES = frozenset({"working", "waiting_on_owner", "waiting_on_client"})
 
 logger = get_logger(__name__)
 

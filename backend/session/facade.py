@@ -53,6 +53,7 @@ from models.session import (
     RECEIPT_TIP,
     SessionAgent,
     SessionClient,
+    SessionClientQuestion,
     SessionClosed,
     SessionDeleted,
     SessionHistoryEntry,
@@ -73,6 +74,7 @@ from models.session import (
     SessionStepStatus,
     SessionSummary,
 )
+from session.client_questions import ClientQuestions
 from session.events import (
     SessionEventStream,
     Waiter,
@@ -183,6 +185,7 @@ class SessionFacade:
         self._questions = PermissionQuestions(
             approvals=approvals, grants=grants, waiter=waiter
         )
+        self._client_questions = ClientQuestions(approvals=approvals, grants=grants)
         self._now = now
         self._id_factory = id_factory
 
@@ -401,6 +404,13 @@ class SessionFacade:
     ) -> SessionStatus:
         record = await self._reachable(session_id, owner, client)
         status = await self._client_status(record)
+        if record.agent_questions == "client":
+            steps = await self._store.steps(record.session_id)
+            run_ids = await self._active_run_ids(record)
+            questions = await self._client_questions.read(
+                record, steps, client=client, run_ids=run_ids
+            )
+            return status.model_copy(update={"questions": questions})
         if status.state != "waiting_on_owner":
             return status
         # Without the grant nothing more is read.
@@ -431,7 +441,9 @@ class SessionFacade:
     ) -> SessionStepStatus:
         record = await self._reachable(session_id, owner, client)
         step = await self._session_step(record, step_id)
-        status, _outcome = await self._step_status(record, step, client)
+        status, _outcome = await self._step_status(
+            record, step, client, read_questions=True
+        )
         return status
 
     async def cancel_step(
@@ -459,7 +471,7 @@ class SessionFacade:
         if record.status == "closed" or outcome.settlement is not None:
             return status
         if step.client_canceled_at is None and (
-            status.state not in ("working", "waiting_on_owner")
+            status.state not in ("working", "waiting_on_owner", "waiting_on_client")
             or outcome.question_canceled
         ):
             return status
@@ -1589,7 +1601,7 @@ class SessionFacade:
             pending = self._engine.pending_orchestration_message_ids()
             runs = await self._engine.get_runs_for_room(record.conversation_id)
         resolved = await self._resolved_steps(record, latest, runs, pending=pending)
-        state, reason, waiting = _session_state(record, resolved)
+        state, reason, waiting = _session_state(record, resolved, for_owner=True)
         return SessionOwnerRecord(
             session_id=record.session_id,
             client=clients[_client_id(record)],
@@ -1705,6 +1717,7 @@ class SessionFacade:
         client: ClientIdentity,
         *,
         until: int | None = None,
+        read_questions: bool = False,
     ) -> tuple[SessionStepStatus, CorrelatedOutcome]:
         """One step as its client sees it, read from the step's log position.
 
@@ -1727,7 +1740,24 @@ class SessionFacade:
         names = {agent.agent_id: agent.name for agent in agents}
         agent_id = _target_agent(user) or step.agent_id
         question = None
-        if state == "waiting_on_owner" and await self._questions.shown_to(client):
+        questions: list[SessionClientQuestion] = []
+        if (
+            record.agent_questions == "client"
+            and read_questions
+            and state
+            in (
+                "working",
+                "waiting_on_owner",
+                "waiting_on_client",
+            )
+        ):
+            questions = await self._client_questions.read(
+                record,
+                [step],
+                client=client,
+                run_ids=await self._active_run_ids(record),
+            )
+        elif state == "waiting_on_owner" and await self._questions.shown_to(client):
             question = await self._question(record, [step], names)
         status = SessionStepStatus(
             step_id=step.step_id,
@@ -1745,8 +1775,26 @@ class SessionFacade:
             ),
             replied_at=reply.created_at if reply is not None else None,
             question=question,
+            questions=questions,
         )
         return status, outcome
+
+    async def _active_run_ids(self, record: SessionRecord) -> list[str]:
+        if not record.conversation_id:
+            return []
+        try:
+            runs = await self._engine.get_runs_for_room(record.conversation_id)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            raise _error(
+                "questions_unavailable",
+                "The session's questions cannot be read right now; try again.",
+            ) from exc
+        return [run.run_id for run in runs]
 
     async def _question(
         self,
@@ -1906,7 +1954,10 @@ class _ResolvedStep:
 
 
 def _session_state(
-    record: SessionRecord, resolved: list[_ResolvedStep]
+    record: SessionRecord,
+    resolved: list[_ResolvedStep],
+    *,
+    for_owner: bool = False,
 ) -> tuple[SessionState, str | None, SessionStepRecord | None]:
     """The Session's state and reason over its resolved steps, and the oldest
     step waiting on the owner.
@@ -1922,10 +1973,15 @@ def _session_state(
             return "open", None, None
         state, reason = resolve_state(None, closed=False)
         return state, reason, None
-    for wanted in ("waiting_on_owner", "working"):
+    order = (
+        ("waiting_on_owner", "waiting_on_client", "working")
+        if for_owner
+        else ("waiting_on_client", "waiting_on_owner", "working")
+    )
+    for wanted in order:
         found = next((r for r in resolved if r.state == wanted), None)
         if found is not None:
-            waiting = found.step if wanted == "waiting_on_owner" else None
+            waiting = found.step if wanted != "working" else None
             return found.state, found.reason, waiting
     return resolved[-1].state, resolved[-1].reason, None
 

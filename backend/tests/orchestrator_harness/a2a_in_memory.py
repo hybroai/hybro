@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
-from common.dto.hitl import A2AInteractionSpec, HITLQuestionAnswer
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    ClientQuestion,
+    ClientQuestionItem,
+    HITLQuestionAnswer,
+)
 from execution.adapters.hitl import (
     StoredHITLInteraction,
     _clone_route,
@@ -896,6 +901,45 @@ class InMemoryHITLApplicationPort:
             )
         return interactions
 
+    async def list_by_run_ids(self, run_ids: list[str]) -> list[ClientQuestion]:
+        questions: list[ClientQuestion] = []
+        for interaction_id, stored in self._interactions.items():
+            spec, route, _fingerprint = stored
+            if route.orchestration_run_id not in run_ids:
+                continue
+            questions.append(
+                ClientQuestion(
+                    interaction_id=interaction_id,
+                    interaction_revision=route.interaction_revision,
+                    call_record_id=route.call_record_id,
+                    member_kinds=[
+                        question.interaction_kind.value for question in spec.questions
+                    ],
+                    items=[
+                        ClientQuestionItem(
+                            item_id=question.question_id,
+                            label=question.header,
+                            text=question.prompt,
+                            answer_kind=question.answer_kind,
+                            choices=list(question.choices)
+                            if question.choices is not None
+                            else None,
+                            choice_options=list(question.choice_options)
+                            if question.choice_options is not None
+                            else None,
+                            allow_other=question.allow_other,
+                            required=question.required,
+                        )
+                        for question in spec.questions
+                    ],
+                    run_id=route.orchestration_run_id or "",
+                    user_message_id="",
+                    held=False,
+                    published=interaction_id in self._published_interactions,
+                )
+            )
+        return questions
+
     async def is_published(self, interaction_id: str) -> bool:
         return interaction_id in self._published_interactions
 
@@ -1058,6 +1102,13 @@ class InMemoryHITLApplicationStore:
             and i.abandoned is None
             and i.published
             and (i.interaction_id, i.route.interaction_revision) not in self._answers
+        ]
+
+    async def list_by_run_ids(self, run_ids: list[str]) -> list[StoredHITLInteraction]:
+        return [
+            i
+            for i in self._interactions.values()
+            if i.route.orchestration_run_id in run_ids
         ]
 
     async def mark_eligible(self, interaction_id: str) -> str:
