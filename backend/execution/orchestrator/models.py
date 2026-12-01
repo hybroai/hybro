@@ -266,10 +266,24 @@ class HeldCallAnswer(ContractModel):
     approved: bool
 
 
+class ClientQuestionAction(ContractModel):
+    """A client's action on a question its Session holds for it.
+
+    Only Execution builds it; it is an observation outcome, never an
+    ``execute`` result. ``interaction_revision`` is part of the action's
+    durable identity: a pass on and the answer's own pass on of one question
+    share it.
+    """
+
+    kind: Literal["client_question_action"] = "client_question_action"
+    interaction_id: str
+    interaction_revision: int = Field(ge=1)
+
+
 class ToolObservation(ContractModel):
     observation_id: str
     invocation_id: str
-    outcome: ToolExecutionOutcome | HeldCallAnswer
+    outcome: ToolExecutionOutcome | HeldCallAnswer | ClientQuestionAction
     observed_at: datetime
     # The user's answers to the interaction this call was last resumed with.
     interaction_answers: ToolInteractionAnswers | None = None
@@ -355,6 +369,10 @@ class ToolBatchEntry(ContractModel):
     interaction_questions: list[ToolInteractionQuestion] = Field(default_factory=list)
     # User answers per interaction round, written to the model transcript.
     interaction_answers: list[ToolInteractionAnswers] = Field(default_factory=list)
+    # The interaction this entry holds for its Session's client, while it waits
+    # there. Keyed by interaction: reset with ``presented`` on a new round, so a
+    # new question is not held until the kernel holds it.
+    held_interaction_id: str | None = None
 
     @model_validator(mode="after")
     def _entry_state_is_consistent(self) -> ToolBatchEntry:

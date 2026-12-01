@@ -768,6 +768,7 @@ def test_protocols_are_narrow_and_explicit():
             "accept",
             "execute",
             "dispatch_model_reply",
+            "read_pending_interaction",
             "publish_parked_interaction",
             "abandon_parked_interaction",
         },

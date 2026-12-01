@@ -129,6 +129,7 @@ class RecordingFakeToolRuntime:
         self.accept_log: list[str] = []
         self.execute_log: list[str] = []
         self.outcomes: dict[str, ToolExecutionOutcome] = {}
+        self.pending_interactions: dict[str, object] = {}
         self.fail_accept_for = fail_accept_for or set()
 
     async def accept(self, invocation: ToolInvocation) -> ToolAcceptance:
@@ -210,6 +211,9 @@ class RecordingFakeToolRuntime:
             invocation_id=invocation.invocation_id,
             status="waiting_external",
         )
+
+    async def read_pending_interaction(self, call_record_id: str):
+        return self.pending_interactions.get(call_record_id)
 
     async def publish_parked_interaction(
         self,

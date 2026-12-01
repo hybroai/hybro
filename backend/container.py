@@ -2795,6 +2795,32 @@ def create_policy_rules(*, mongo: MongoDAL) -> PolicyService:
     return PolicyService(MongoRuleRepository(mongo))
 
 
+class ClientQuestionActionBusy(RuntimeError):
+    """A driver holds the Run's lease; the client retries shortly."""
+
+
+def client_question_action_busy(run: Any) -> bool:
+    """Whether any driver holds the Run's lease, expired or not."""
+    return getattr(run.recovery_claim, "owner_id", None) is not None
+
+
+async def _deliver_client_question_action(runtime: Any, run: Any, observation: Any):
+    """Deliver a pass on through the run-addressed sink, never a live session.
+
+    A passthrough Run's session may still be registered after its pass, and a
+    pass on under that session's lease would be settled interrupted on a crash
+    or shutdown.
+    """
+    return await runtime.observation_sink.deliver(run.run_id, observation)
+
+
+async def deliver_client_question_action(runtime: Any, run: Any, observation: Any):
+    """Refuse a pass on while a driver holds the Run's lease, else deliver."""
+    if client_question_action_busy(run):
+        raise ClientQuestionActionBusy("the Run is executing")
+    return await _deliver_client_question_action(runtime, run, observation)
+
+
 async def _deliver_run_level_answer(runtime: Any, run: Any, observation: Any):
     """Deliver through the Run's live session, or the run-addressed sink.
 

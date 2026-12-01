@@ -15,6 +15,7 @@ from jsonschema.exceptions import ValidationError
 from .models import (
     ArtifactRefPart,
     AssistantMessage,
+    ClientQuestionAction,
     DataPart,
     HeldCallAnswer,
     OrchestratorRunState,
@@ -233,6 +234,29 @@ def held_call_answer_observation(
         observation_id=observation_id,
         invocation_id=call_id,
         outcome=HeldCallAnswer(invocation_id=call_id, approved=approved),
+        observed_at=observed_at,
+    )
+
+
+def client_question_action_observation(
+    *,
+    call_id: str,
+    interaction_id: str,
+    interaction_revision: int,
+    observed_at: datetime,
+) -> ToolObservation:
+    """Build the pass on of a held question.
+
+    Its identity is ``pass_on:<interaction>:<revision>``, shared with the
+    answer's own pass on, so the two can never pass a question on twice.
+    """
+    return ToolObservation(
+        observation_id=f"pass_on:{interaction_id}:{interaction_revision}",
+        invocation_id=call_id,
+        outcome=ClientQuestionAction(
+            interaction_id=interaction_id,
+            interaction_revision=interaction_revision,
+        ),
         observed_at=observed_at,
     )
 

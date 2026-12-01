@@ -30,6 +30,7 @@ from ..ports import (
     InvalidParkedInteractionTarget,
     InvocationCheckpointReader,
     ParkedInteractionCloseout,
+    PendingCallInteraction,
 )
 from .cancellation import PARKED_CLOSEOUT_REASON, persist_local_cancellation
 from .errors import (
@@ -1188,6 +1189,22 @@ class A2AAgentToolRuntime:
             run_store=self.run_store,
             canonical_control=self.canonical_hitl_control,
             public_secret_values=self.public_secret_values,
+        )
+
+    async def read_pending_interaction(
+        self, call_record_id: str
+    ) -> PendingCallInteraction | None:
+        """The parent call's pending interaction, read from the ledger."""
+        call = await self.ledger.load_by_record_id(call_record_id)
+        if (
+            call is None
+            or call.pending_interaction_id is None
+            or call.state not in {"input_required", "auth_required"}
+        ):
+            return None
+        return PendingCallInteraction(
+            interaction_id=call.pending_interaction_id,
+            revision=call.interaction_revision,
         )
 
     async def publish_parked_interaction(
