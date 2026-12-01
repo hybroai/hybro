@@ -315,25 +315,37 @@ async def test_a_delivery_conflict_inside_the_grace_writes_no_wake():
 
 @pytest.mark.asyncio
 async def test_a_wake_during_publication_converges_to_one_publication():
-    run = _run()
+    run = _run(status="running").model_copy(update={"updated_at": datetime.now(UTC)})
     sink = Sink(error=SessionConflict("conflict"))
     router, store, hitl = await _router(run, sink)
     before = store.runs[run.run_id].recovery_claim.next_attempt_at
-    publishes = 0
+    calls = 0
 
-    async def publish(run_id, observation):
-        nonlocal publishes
-        publishes += 1
+    async def publish_then_wake(run_id, observation):
+        nonlocal calls
+        calls += 1
         await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
         _apply(store)(run_id, observation)
+        current = store.runs[run.run_id]
+        store.runs[run.run_id] = current.model_copy(
+            update={"updated_at": datetime.now(UTC) - timedelta(hours=1)}
+        )
+        # A retry lands while the publication is still in flight.
+        assert (
+            await router.forward_agent_question("room-1", INTERACTION_ID)
+            == "passed_on"
+        )
 
-    sink.on_deliver = publish
+    sink.on_deliver = publish_then_wake
 
-    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
-    assert publishes == 1
-    assert store.runs[run.run_id].recovery_claim.next_attempt_at == before
-    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
-    assert publishes == 1
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "passed_on"
+    assert calls == 1
+    latest = store.runs[run.run_id]
+    assert latest.recovery_claim.next_attempt_at is not None
+    assert latest.recovery_claim.next_attempt_at != before
+    assert latest.recovery_claim.next_attempt_at <= datetime.now(UTC)
 
 
 async def _hitl_publish(router, store, run_id):

@@ -187,7 +187,7 @@ def _passed_on_run(*, surface_state: str = "terminal"):
     run = _run().model_copy(
         update={
             "request": _run().request.model_copy(
-                update={"client_question_kinds": ["permission"]}
+                update={"client_question_kinds": ["policy_decision"]}
             )
         }
     )
@@ -247,7 +247,7 @@ async def test_a_passed_on_permission_reads_answerable_and_not_held():
 
     assert question.held is False
     assert client is not None
-    assert client.status in {"passed_on", "with_owner"}
+    assert client.status == "passed_on"
     assert client.actions == ["answer"]
 
 
