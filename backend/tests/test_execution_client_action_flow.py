@@ -460,3 +460,25 @@ async def test_owner_visibility_is_skipped_when_no_kind_is_held():
     await router._refuse_unpublished(run, INTERACTION_ID)
 
     assert reads == 0
+
+
+@pytest.mark.asyncio
+async def test_a_recoverable_checkpoint_failure_after_recording_is_pending():
+    from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
+
+    run = _run().model_copy(update={"updated_at": datetime.now(UTC)})
+    sink = Sink(error=RecoverableCheckpointError("checkpoint pending"))
+    router, store, _hitl = await _router(run, sink)
+    before = store.runs[run.run_id].recovery_claim.next_attempt_at
+
+    async def record_first(_run_id, _observation):
+        store.runs[run.run_id] = _with_recorded(store.runs[run.run_id])
+
+    sink.on_deliver = record_first
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "pending"
+    assert sink.calls == 1
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at is not None
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at != before
