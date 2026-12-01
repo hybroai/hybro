@@ -830,3 +830,29 @@ async def test_a_granted_client_answers_a_passed_on_permission_question():
     )
 
     assert h.approvals.resolved
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_receipt_survives_an_ended_run_read():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "completed"},
+        },
+        event_id="settled:cr-1",
+    )
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+    h.approvals.forward_result = "passed_on"
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"

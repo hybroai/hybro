@@ -278,6 +278,18 @@ class DurableHITLApplicationPort:
             return None
         return _clone_spec(stored.spec), _clone_route(stored.route), stored.fingerprint
 
+    async def read_stored_interaction(
+        self, interaction_id: str
+    ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None:
+        """The stored interaction even when abandoned or ineligible.
+
+        A repeat pass on still needs its route after the Run ends (Q12).
+        """
+        stored = await self._hitl_store.load_interaction(interaction_id)
+        if stored is None:
+            return None
+        return _clone_spec(stored.spec), _clone_route(stored.route), stored.fingerprint
+
     async def read_answers(
         self, interaction_id: str, interaction_revision: int
     ) -> list[HITLQuestionAnswer] | None:

@@ -1308,6 +1308,8 @@ class DualRuntimeRouter:
             return "not_pending"
         read = await self._runtime.hitl_port.read_interaction(interaction_id)
         if read is None:
+            read = await self._runtime.hitl_port.read_stored_interaction(interaction_id)
+        if read is None:
             return "not_pending"
         _spec, route, _fingerprint = read
         if route.conversation_id != conversation_id:

@@ -429,3 +429,14 @@ def test_the_wake_grace_is_two_settlement_timeouts_per_surface_emit():
     assert routing.CLIENT_QUESTION_WAKE_GRACE_SECONDS == (
         2 * LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS * 2
     )
+
+
+@pytest.mark.asyncio
+async def test_a_published_pass_on_replays_its_receipt_after_the_run_ends():
+    run = _with_recorded(_run(status="completed"))
+    sink = Sink()
+    router, store, hitl = await _router(run, sink, publish=True)
+    await hitl.abandon(INTERACTION_ID, call_record_id=CALL_RECORD_ID, reason="ended")
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+    assert sink.calls == 0

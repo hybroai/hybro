@@ -855,6 +855,11 @@ class InMemoryHITLApplicationPort:
     ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None:
         return self.read_interaction_for_test(interaction_id)
 
+    async def read_stored_interaction(
+        self, interaction_id: str
+    ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None:
+        return self._interactions.get(interaction_id)
+
     async def get_eligible_interactions(
         self, conversation_id: str
     ) -> list[tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str]]:

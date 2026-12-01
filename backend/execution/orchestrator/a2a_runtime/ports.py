@@ -298,6 +298,10 @@ class HITLApplicationPort(Protocol):
         self, interaction_id: str
     ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None: ...
 
+    async def read_stored_interaction(
+        self, interaction_id: str
+    ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None: ...
+
     async def get_eligible_interactions(
         self, conversation_id: str
     ) -> list[tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str]]: ...
