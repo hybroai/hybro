@@ -184,6 +184,8 @@ class AgentRuntime(RecordingFakeToolRuntime):
     async def publish_parked_interaction(self, *, call_record_id, interaction_id):
         if self.publish_error is not None:
             raise self.publish_error
+        if interaction_id in self._published_interactions:
+            return
         self.published.append((call_record_id, interaction_id))
         self._published_interactions.add(interaction_id)
 
@@ -1842,3 +1844,53 @@ async def test_a_crash_between_mark_published_and_hitl_request_recovers_to_answe
         )
     )
     assert await router._refuse_unpublished(result.run, "interaction-1") is None
+
+
+async def test_a_recovery_run_during_publication_surfaces_once():
+    import asyncio
+
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    real_publish = runtime.publish_parked_interaction
+
+    async def paused_publish(*, call_record_id, interaction_id):
+        await real_publish(call_record_id=call_record_id, interaction_id=interaction_id)
+        entered.set()
+        await release.wait()
+
+    runtime.publish_parked_interaction = paused_publish
+    observation = client_question_action_observation(
+        call_id=_agent_entry(held.run).call_id,
+        interaction_id="interaction-1",
+        interaction_revision=1,
+        observed_at=NOW,
+    )
+    first = asyncio.create_task(
+        kernel.observe_tool(
+            run_id,
+            observation,
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+    )
+    await entered.wait()
+    recovery = asyncio.create_task(
+        kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    )
+    await asyncio.sleep(0)
+    release.set()
+    await first
+    await recovery
+
+    assert runtime.published == [("parent-1", "interaction-1")]
+    current = await kernel.run_store.load(run_id)
+    assert current is not None
+    assert _agent_entry(current).state == "input_required"

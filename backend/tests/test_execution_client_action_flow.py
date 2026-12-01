@@ -146,6 +146,7 @@ def _call(run):
         run_id=run.run_id,
         call_record_id=CALL_RECORD_ID,
         invocation_id="call-1",
+        tool_name="agent_travel",
         conversation_id="room-1",
         state="input_required",
         pending_interaction_id=INTERACTION_ID,
@@ -321,40 +322,6 @@ async def test_a_delivery_conflict_inside_the_grace_writes_no_wake():
     assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
 
 
-@pytest.mark.asyncio
-async def test_a_wake_during_publication_converges_to_one_publication():
-    run = _run(status="running").model_copy(update={"updated_at": datetime.now(UTC)})
-    sink = Sink(error=SessionConflict("conflict"))
-    router, store, hitl = await _router(run, sink)
-    before = store.runs[run.run_id].recovery_claim.next_attempt_at
-    calls = 0
-
-    async def publish_then_wake(run_id, observation):
-        nonlocal calls
-        calls += 1
-        await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
-        _apply(store)(run_id, observation)
-        current = store.runs[run.run_id]
-        store.runs[run.run_id] = current.model_copy(
-            update={"updated_at": datetime.now(UTC) - timedelta(hours=1)}
-        )
-        # A retry lands while the publication is still in flight.
-        assert (
-            await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
-        )
-
-    sink.on_deliver = publish_then_wake
-
-    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
-
-    assert outcome == "passed_on"
-    assert calls == 1
-    latest = store.runs[run.run_id]
-    assert latest.recovery_claim.next_attempt_at is not None
-    assert latest.recovery_claim.next_attempt_at != before
-    assert latest.recovery_claim.next_attempt_at <= datetime.now(UTC)
-
-
 async def _hitl_publish(router, store, run_id):
     runtime = router._runtime
     await runtime.hitl_port.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
@@ -502,9 +469,16 @@ async def test_a_recoverable_checkpoint_failure_after_recording_is_pending():
     assert store.runs[run.run_id].recovery_claim.next_attempt_at is not None
     assert store.runs[run.run_id].recovery_claim.next_attempt_at != before
 
+    await _hitl_publish(router, store, run.run_id)
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+
 
 @pytest.mark.asyncio
-async def test_inbox_visibility_skips_published_read_without_held_kinds():
+async def test_inbox_visibility_skips_published_read_without_held_kinds(monkeypatch):
+    monkeypatch.setattr(routing, "public_agent_label", lambda *a, **k: "Travel")
+    monkeypatch.setattr(
+        routing, "public_activity_message_id", lambda *a, **k: "message-1"
+    )
     run = _run(kinds=())
     sink = Sink()
     router, _store, hitl = await _router(run, sink, publish=True)
@@ -517,10 +491,16 @@ async def test_inbox_visibility_skips_published_read_without_held_kinds():
         return await real(interaction_id)
 
     hitl.is_published = counted
+    call = _call(run)
 
-    with pytest.raises(TypeError):
-        await router.get_pending_hitl("room-1")
+    async def load_call(_id):
+        return call
 
+    router._runtime.call_ledger = SimpleNamespace(load_by_record_id=load_call)
+
+    requests = await router.get_pending_hitl("room-1")
+
+    assert requests
     assert reads == 0
 
 

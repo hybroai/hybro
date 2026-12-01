@@ -1220,3 +1220,15 @@ async def test_a_pass_on_store_outage_maps_to_503():
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "pass_on_unavailable"
+
+
+async def test_pass_on_pending_maps_to_503():
+    app, access = make_app()
+    access.error = AppError("still publishing", code="pass_on_pending")
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "pass_on_pending"
