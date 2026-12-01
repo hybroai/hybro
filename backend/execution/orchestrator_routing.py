@@ -1379,6 +1379,13 @@ class DualRuntimeRouter:
             if latest is not None and _pass_on_recorded(latest, interaction_id):
                 # The action is durable; recovery, or the next retry, carries
                 # it. Answer from the pre-check instead of 502.
+                logger.emit(
+                    E.SESSION_QUESTION_PASS_ON_FAILED,
+                    exc=exc,
+                    run_id=log_id(run.run_id),
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                )
                 return await self._client_action_outcome(latest, interaction_id)
             # The ids only: an exception's text never reaches the log here.
             logger.emit(

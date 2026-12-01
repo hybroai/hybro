@@ -550,3 +550,29 @@ async def test_a_failed_wake_logs_an_event_that_validates(monkeypatch, caplog):
 
     assert "session_question_pass_on_failed" in caplog.text
     assert not any(isinstance(r.msg, CatalogViolation) for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_pass_on_failure_is_logged(caplog):
+    from common.observability import events
+    from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
+
+    run = _run().model_copy(update={"updated_at": datetime.now(UTC)})
+    sink = Sink(error=RecoverableCheckpointError("checkpoint pending"))
+    router, store, _hitl = await _router(run, sink)
+
+    async def record_first(_run_id, _observation):
+        store.runs[run.run_id] = _with_recorded(store.runs[run.run_id])
+
+    sink.on_deliver = record_first
+    events.CATALOG.strict = True
+    try:
+        with caplog.at_level("WARNING"):
+            assert (
+                await router.forward_agent_question("room-1", INTERACTION_ID)
+                == "pending"
+            )
+    finally:
+        events.CATALOG.strict = False
+
+    assert "session_question_pass_on_failed" in caplog.text
