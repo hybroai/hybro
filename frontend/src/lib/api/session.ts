@@ -49,7 +49,7 @@ export interface SessionRecord {
   session_id: string
   state: SessionState
   /** Whether the session's agent questions wait for the owner or its client. */
-  agent_questions: 'owner' | 'client' 
+  agent_questions: 'owner' | 'client'
   paused_agent_id: string | null
   reason: string | null
   agents: SessionAgent[]
