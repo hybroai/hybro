@@ -856,3 +856,19 @@ async def test_a_closed_session_receipt_survives_an_ended_run_read():
     receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert receipt.status == "passed_on"
+
+
+@pytest.mark.asyncio
+async def test_a_client_cancel_marks_a_passed_on_question_dropped():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question(held=False, published=True)]
+    await _held_events(h, action="passed_on")
+    await _hitl_records(h, "inter-1")
+    await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    assert steps.steps[0].reason == "canceled:client_canceled"
+    [question] = steps.steps[0].questions
+    assert question.outcome == "dropped"

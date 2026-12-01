@@ -1447,6 +1447,15 @@ class SessionFacade:
         seen = {question.question_id for question in questions}
         client_canceled = state == "failed" and reason == CLIENT_CANCELED
         ended = step_ended(state)
+        if client_canceled:
+            questions = [
+                question.model_copy(update={"outcome": "dropped"})
+                if question.question_id in outcome.client_questions
+                and (asked := outcome.questions.get(question.question_id)) is not None
+                and asked.status is None
+                else question
+                for question in questions
+            ]
         added: list[SessionStepQuestion] = []
         for interaction_id, action in outcome.client_questions.items():
             if interaction_id in seen:
