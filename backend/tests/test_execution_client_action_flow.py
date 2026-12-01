@@ -19,6 +19,7 @@ from execution.facade import ExecutionFacade
 from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
 from execution.orchestrator.kernel import KernelConflict
 from execution.orchestrator.run_state import KernelCancellationPending
+from execution.orchestrator.session import SessionConflict
 from execution.orchestrator_routing import DualRuntimeRouter
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
@@ -290,19 +291,49 @@ async def test_a_conflict_without_a_recorded_pass_on_is_busy():
 
 
 @pytest.mark.asyncio
-async def test_a_conflict_after_a_recorded_pass_on_is_pending_and_wakes():
-    run = _stale(_with_recorded(_run()))
+async def test_a_delivery_conflict_inside_the_grace_writes_no_wake():
+    run = _run().model_copy(update={"updated_at": datetime.now(UTC)})
     sink = Sink(error=KernelConflict("conflict"))
     router, store, _hitl = await _router(run, sink)
+    before = store.runs[run.run_id].recovery_claim.next_attempt_at
+
+    async def record_first(_run_id, _observation):
+        store.runs[run.run_id] = _with_recorded(store.runs[run.run_id])
+
+    sink.on_deliver = record_first
 
     outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
 
     assert outcome == "pending"
-    assert store.runs[run.run_id].recovery_claim.next_attempt_at is not None
+    assert sink.calls == 1
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at == before
 
     # Recovery publishes it; the client's retry then reads the receipt.
     await _hitl_publish(router, store, run.run_id)
     assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+
+
+@pytest.mark.asyncio
+async def test_a_wake_during_publication_converges_to_one_publication():
+    run = _run()
+    sink = Sink(error=SessionConflict("conflict"))
+    router, store, hitl = await _router(run, sink)
+    before = store.runs[run.run_id].recovery_claim.next_attempt_at
+    publishes = 0
+
+    async def publish(run_id, observation):
+        nonlocal publishes
+        publishes += 1
+        await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
+        _apply(store)(run_id, observation)
+
+    sink.on_deliver = publish
+
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+    assert publishes == 1
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at == before
+    assert await router.forward_agent_question("room-1", INTERACTION_ID) == "passed_on"
+    assert publishes == 1
 
 
 async def _hitl_publish(router, store, run_id):

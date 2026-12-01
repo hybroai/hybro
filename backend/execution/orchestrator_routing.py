@@ -1369,7 +1369,7 @@ class DualRuntimeRouter:
         except ClientQuestionActionBusy:
             return "busy"
         except (SessionConflict, KernelConflict):
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(run.run_id, interaction_id)
         except Exception:
             await self._wake_recorded(run.run_id, interaction_id, due_now=True)
             # The ids only: an exception's text never reaches the log here.
