@@ -901,11 +901,16 @@ class InMemoryHITLApplicationPort:
             )
         return interactions
 
-    async def list_by_run_ids(self, run_ids: list[str]) -> list[ClientQuestion]:
+    async def list_by_run_ids(
+        self, run_ids: list[str], user_message_ids: dict[str, str]
+    ) -> list[ClientQuestion]:
         questions: list[ClientQuestion] = []
         for interaction_id, stored in self._interactions.items():
             spec, route, _fingerprint = stored
             if route.orchestration_run_id not in run_ids:
+                continue
+            user_message_id = user_message_ids.get(route.orchestration_run_id)
+            if not user_message_id:
                 continue
             questions.append(
                 ClientQuestion(
@@ -932,8 +937,8 @@ class InMemoryHITLApplicationPort:
                         )
                         for question in spec.questions
                     ],
-                    run_id=route.orchestration_run_id or "unset",
-                    user_message_id="unset",
+                    run_id=route.orchestration_run_id or "",
+                    user_message_id=user_message_id,
                     held=False,
                     published=interaction_id in self._published_interactions,
                     abandoned=interaction_id in self._abandoned_interactions,

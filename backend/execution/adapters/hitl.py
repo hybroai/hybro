@@ -17,6 +17,7 @@ to construct and inject it.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -186,17 +187,25 @@ class DurableHITLApplicationPort:
             for doc in actionable
         ]
 
-    async def list_by_run_ids(self, run_ids: list[str]) -> list[ClientQuestion]:
+    async def list_by_run_ids(
+        self, run_ids: list[str], user_message_ids: Mapping[str, str]
+    ) -> list[ClientQuestion]:
         """Every interaction of the given Runs, newest first by store order.
 
         Abandoned and ineligible interactions are included: the Session decides
-        which it shows. The read is bounded by its caller's run ids.
+        which it shows. The read is bounded by its caller's run ids. The
+        caller supplies each Run's user message id, so a Question carries the
+        id of the Step that asked it.
         """
         if not run_ids:
             return []
         stored = await self._hitl_store.list_by_run_ids(run_ids)
         questions: list[ClientQuestion] = []
         for row in stored:
+            run_id = row.route.orchestration_run_id
+            user_message_id = user_message_ids.get(run_id) if run_id else None
+            if not user_message_id:
+                continue
             questions.append(
                 ClientQuestion(
                     interaction_id=row.interaction_id,
@@ -223,8 +232,8 @@ class DurableHITLApplicationPort:
                         )
                         for question in row.spec.questions
                     ],
-                    run_id=row.route.orchestration_run_id or "",
-                    user_message_id="",
+                    run_id=run_id or "",
+                    user_message_id=user_message_id,
                     held=False,
                     published=row.published,
                     abandoned=row.abandoned is not None,

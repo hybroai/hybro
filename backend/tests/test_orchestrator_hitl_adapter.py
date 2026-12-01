@@ -247,3 +247,17 @@ async def test_publish_marks_interaction_user_visible():
         == "replayed"
     )
     assert await port.publish("missing", call_record_id=call.call_record_id) == "error"
+
+
+async def test_client_questions_carry_the_runs_user_message_id():
+    port = DurableHITLApplicationPort(hitl_store=InMemoryHITLApplicationStore())
+    call = _waiting_call()
+    await port.create_or_replay(
+        call=call,
+        interaction=_interaction(),
+        interaction_fingerprint="fingerprint-1",
+    )
+
+    rows = await port.list_by_run_ids([call.run_id], {call.run_id: "msg-1"})
+
+    assert [row.user_message_id for row in rows] == ["msg-1"]

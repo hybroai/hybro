@@ -1235,10 +1235,18 @@ class DualRuntimeRouter:
         """
         if self._runtime is None or not run_ids:
             return []
-        rows = await self._runtime.hitl_port.list_by_run_ids(run_ids)
+        runs = {}
+        for run_id in run_ids:
+            run = await self._runtime.run_store.load(run_id)
+            if run is not None:
+                runs[run_id] = run
+        rows = await self._runtime.hitl_port.list_by_run_ids(
+            run_ids,
+            {run_id: run.request.user_message_id for run_id, run in runs.items()},
+        )
         questions: list[ClientQuestion] = []
         for row in rows:
-            run = await self._runtime.run_store.load(row.run_id)
+            run = runs.get(row.run_id)
             if run is None or run.conversation_id != conversation_id:
                 continue
             call = await self._runtime.call_ledger.load_by_record_id(row.call_record_id)
@@ -1435,10 +1443,18 @@ class DualRuntimeRouter:
         """Every interaction of these Runs, abandoned and answered included."""
         if self._runtime is None or not run_ids:
             return []
-        rows = await self._runtime.hitl_port.list_by_run_ids(run_ids)
+        runs = {}
+        for run_id in run_ids:
+            run = await self._runtime.run_store.load(run_id)
+            if run is not None:
+                runs[run_id] = run
+        rows = await self._runtime.hitl_port.list_by_run_ids(
+            run_ids,
+            {run_id: run.request.user_message_id for run_id, run in runs.items()},
+        )
         questions: list[ClientQuestion] = []
         for row in rows:
-            run = await self._runtime.run_store.load(row.run_id)
+            run = runs.get(row.run_id)
             if run is None or run.conversation_id != conversation_id:
                 continue
             call = await self._runtime.call_ledger.load_by_record_id(row.call_record_id)
