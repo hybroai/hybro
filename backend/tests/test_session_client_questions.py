@@ -872,3 +872,122 @@ async def test_a_client_cancel_marks_a_passed_on_question_dropped():
     assert steps.steps[0].reason == "canceled:client_canceled"
     [question] = steps.steps[0].questions
     assert question.outcome == "dropped"
+
+
+def _filter_run_questions(h):
+    original = h.approvals.get_run_questions
+
+    async def filtered(conversation_id, run_ids):
+        listed = await original(conversation_id, run_ids)
+        return [row for row in listed if getattr(row, "run_id", None) in run_ids]
+
+    h.approvals.get_run_questions = filtered
+
+
+async def _started(h):
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_started",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {},
+        },
+        event_id="started:cr-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_ended_step_keeps_its_question_items():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [_question()]
+    await _held_events(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed"},
+        },
+        event_id="ended:cr-1",
+    )
+    h.engine.runs = []
+    _filter_run_questions(h)
+
+    steps = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    [question] = steps.steps[0].questions
+    assert question.outcome == "unanswered"
+    assert [item.text for item in question.items] == ["Which date?"]
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_kind_question_on_an_ended_run_is_404_on_pass_on():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["questionnaire", "auth_challenge"],
+            kinds_held=["questionnaire", "auth_challenge"],
+        )
+    ]
+    await _started(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed"},
+        },
+        event_id="ended:cr-1",
+    )
+    await _hitl_records(h, "inter-1")
+    h.engine.runs = []
+    _filter_run_questions(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_permission_question_not_held_without_the_grant_is_404():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_question_lookup_read_is_logged(caplog):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions_error = RuntimeError("down")
+    await _started(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
+    assert "session_questions_read_failed" in caplog.text

@@ -33,7 +33,7 @@ from common.dto import (
     RoomMessageInfo,
     RunInfo,
 )
-from common.dto.hitl import ClientQuestion
+from common.dto.hitl import ClientQuestion, held_for_client
 from common.errors import AppError, NotFoundError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
@@ -843,35 +843,52 @@ class SessionFacade:
             [step.step_id for step in steps],
             after=min(step.event_seq for step in steps),
         )
+        asked_question = None
         for step in steps:
             outcome = outcomes.get(step.step_id)
-            if outcome is None or question_id not in outcome.client_questions:
+            if outcome is None:
+                continue
+            asked_question = asked_question or outcome.questions.get(question_id)
+            if question_id not in outcome.client_questions:
                 continue
             return step, outcome.client_questions[question_id]
+        run_ids = list(
+            dict.fromkeys(
+                [
+                    *await self._active_run_ids(record),
+                    *[
+                        outcome.run_id
+                        for outcome in outcomes.values()
+                        if outcome.run_id is not None
+                    ],
+                ]
+            )
+        )
         try:
             rows = await self._approvals.get_run_questions(
-                record.conversation_id, await self._active_run_ids(record)
+                record.conversation_id, run_ids
             )
-        except Exception:
-            rows = []
-        row = next((item for item in rows if item.interaction_id == question_id), None)
-        if row is not None and len(set(row.member_kinds)) > 1:
-            # A mixed-kind interaction surfaces to the owner; the client never
-            # reads or acts on it.
-            return None, "not_found"
-        try:
-            asked = await self._waiter.asked(record.conversation_id, question_id)
         except Exception as exc:
             logger.emit(
                 E.SESSION_QUESTIONS_READ_FAILED,
                 exc=exc,
                 session_id=log_id(record.session_id),
             )
-            raise _error(
-                "questions_unavailable",
-                "The session's questions cannot be read right now; try again.",
-            ) from exc
-        return None, "not_pending" if asked else "not_found"
+            rows = []
+        row = next((item for item in rows if item.interaction_id == question_id), None)
+        if row is not None and (
+            len(set(row.member_kinds)) > 1
+            or not held_for_client(row.member_kinds, row.run_client_question_kinds)
+        ):
+            # A mixed-kind, or a kind not held for this client, interaction
+            # surfaces to the owner; the client never reads or acts on it.
+            return None, "not_found"
+        if asked_question is not None and (
+            asked_question.prompt_type == "approval"
+            and asked_question.source in {"system", "agent"}
+        ):
+            return None, "not_pending"
+        return None, "not_found"
 
     def _passed_on(
         self, record: SessionRecord, step_id: str, question_id: str
@@ -1361,7 +1378,7 @@ class SessionFacade:
         agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
         messages = await self._request_messages(recorded, outcomes)
-        run_questions = await self._run_questions(record)
+        run_questions = await self._run_questions(record, outcomes)
         closed = record.status == "closed"
         steps: list[SessionStep] = []
         for request in recorded:
@@ -1409,15 +1426,33 @@ class SessionFacade:
 
     # -- Internals -------------------------------------------------------------
 
-    async def _run_questions(self, record: SessionRecord) -> dict[str, ClientQuestion]:
+    async def _run_questions(
+        self, record: SessionRecord, outcomes: dict[str, CorrelatedOutcome]
+    ) -> dict[str, ClientQuestion]:
         """The Step's Run interactions for the owner's view; a failed read
-        leaves the held questions listed from their records alone."""
+        leaves the held questions listed from their records alone.
+
+        A Step's Run id comes from its outcome too, so a question on an ended
+        Step keeps its items.
+        """
         if not record.conversation_id:
             return {}
         try:
             runs = await self._engine.get_runs_for_room(record.conversation_id)
+            run_ids = list(
+                dict.fromkeys(
+                    [
+                        *[run.run_id for run in runs],
+                        *[
+                            outcome.run_id
+                            for outcome in outcomes.values()
+                            if outcome.run_id
+                        ],
+                    ]
+                )
+            )
             listed = await self._approvals.get_run_questions(
-                record.conversation_id, [run.run_id for run in runs]
+                record.conversation_id, run_ids
             )
         except Exception as exc:
             logger.emit(
