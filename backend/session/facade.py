@@ -840,6 +840,11 @@ class SessionFacade:
             outcome = "held"
         else:
             step, outcome = await self._question_record(record, steps, question_id)
+        if record.status == "closed" and not (
+            (found is not None and found.status == "passed_on")
+            or outcome == "passed_on"
+        ):
+            raise _error("session_closed", "The session is closed")
         if step is None:
             raise _error("question_not_found", "Question not found")
         if outcome == "with_owner":

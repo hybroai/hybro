@@ -1090,3 +1090,18 @@ async def test_a_mixed_kind_question_on_an_ended_run_is_404_on_answer():
         )
 
     assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_refuses_a_pass_on_that_is_not_recorded():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "session_closed"
