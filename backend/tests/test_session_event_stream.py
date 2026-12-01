@@ -1430,3 +1430,29 @@ async def test_a_failed_grant_read_sends_no_with_owner_question():
 
     events = _events(frames)
     assert [frame.event for frame in events] == ["step_state", "step_state"]
+
+
+@pytest.mark.asyncio
+async def test_a_question_already_passed_on_sends_no_question_frame():
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.approvals.client_questions = [
+        _held_question().model_copy(update={"held": False, "published": True})
+    ]
+    h.engine.runs = [_run_info()]
+    started = await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+    )
+
+    frames = await read((await follow(h, after=started)).frames(), events=1)
+
+    assert "question" not in [frame.event for frame in _events(frames)]

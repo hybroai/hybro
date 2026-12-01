@@ -635,7 +635,7 @@ class SessionEventStream:
                 None,
             )
             frames: list[ClientFrame] = []
-            if question is not None:
+            if question is not None and question.status == "held":
                 frames.append(ClientFrame(QUESTION, question.model_dump(mode="json")))
             step = await self._mapper.step_for(request_id)
             if step is not None:
