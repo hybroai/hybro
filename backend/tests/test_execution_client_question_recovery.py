@@ -166,3 +166,41 @@ async def test_a_refused_publication_is_retried_only_while_its_call_still_awaits
         interaction_id="interaction-2"
     )
     assert await kernel._passthrough_publication_moved_on(run) is True
+
+
+@pytest.mark.asyncio
+async def test_only_the_latest_refused_publication_decides_moved_on():
+    from types import SimpleNamespace
+
+    from execution.orchestrator.kernel import SURFACE_AGENT_QUESTIONS_TOOL_NAME
+    from execution.orchestrator.models import ToolResult
+
+    store = _real_store()
+    runtime = AgentRuntime()
+    kernel = _kernel(store, runtime)
+
+    def failed(call_record_id: str, interaction_id: str):
+        return SimpleNamespace(
+            tool_name=SURFACE_AGENT_QUESTIONS_TOOL_NAME,
+            buffered_terminal_result=ToolResult(
+                call_id=f"call-{call_record_id}",
+                tool_name=SURFACE_AGENT_QUESTIONS_TOOL_NAME,
+                status="canceled",
+                content=[],
+                artifact_refs=[],
+                error_code="surface_publication_failed",
+            ),
+            suspended_call_record_id=call_record_id,
+            interaction_id=interaction_id,
+        )
+
+    old = failed("parent-1", "interaction-1")
+    latest = failed("parent-2", "interaction-2")
+    runtime.pending_interactions["parent-2"] = SimpleNamespace(
+        interaction_id="interaction-2"
+    )
+    run = SimpleNamespace(
+        tool_batches=[SimpleNamespace(entries=[old, latest])]
+    )
+
+    assert await kernel._passthrough_publication_moved_on(run) is False

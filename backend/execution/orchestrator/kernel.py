@@ -3851,24 +3851,28 @@ class OrchestratorKernel:
         question whose call went terminal or asked again is taken over by the
         call's new state instead of ending the Step.
         """
-        for batch in run.tool_batches:
-            for entry in batch.entries:
-                if entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME:
-                    continue
-                result = entry.buffered_terminal_result
-                if (
-                    result is None
-                    or result.error_code != "surface_publication_failed"
-                    or entry.suspended_call_record_id is None
-                    or entry.interaction_id is None
-                ):
-                    continue
-                pending = await self.tool_runtime.read_pending_interaction(
-                    entry.suspended_call_record_id
-                )
-                if pending is None or pending.interaction_id != entry.interaction_id:
-                    return True
-        return False
+        surface_entries = [
+            entry
+            for batch in run.tool_batches
+            for entry in batch.entries
+            if entry.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+        ]
+        if not surface_entries:
+            return False
+        # An earlier round's refusal cannot speak for the current one.
+        entry = surface_entries[-1]
+        result = entry.buffered_terminal_result
+        if (
+            result is None
+            or result.error_code != "surface_publication_failed"
+            or entry.suspended_call_record_id is None
+            or entry.interaction_id is None
+        ):
+            return False
+        pending = await self.tool_runtime.read_pending_interaction(
+            entry.suspended_call_record_id
+        )
+        return pending is None or pending.interaction_id != entry.interaction_id
 
     async def _passthrough_surface(
         self,
