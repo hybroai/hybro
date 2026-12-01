@@ -787,3 +787,46 @@ async def test_an_ended_held_question_is_409():
         )
 
     assert error.value.code == "question_not_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_granted_client_answers_a_passed_on_permission_question():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["policy_decision"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    h.approvals.pending = [
+        HITLRequest(
+            request_id="req-1",
+            conversation_id="conv-1",
+            user_message_id="msg-1",
+            source="agent",
+            prompt="Allow this call?",
+            prompt_type="approval",
+            interaction_kind="policy_decision",
+            interaction_status="open",
+            interaction_version=1,
+            interaction_id="inter-1",
+            client_request_id="cr-1",
+        )
+    ]
+    await _held_events(h, action="passed_on")
+
+    await h.facade.answer(
+        "sess-1",
+        "inter-1",
+        SessionQuestionAnswer(answer="approve"),
+        owner=OWNER,
+        client=CI,
+    )
+
+    assert h.approvals.resolved

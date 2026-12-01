@@ -978,11 +978,10 @@ class OrchestratorKernel:
         entry = run.tool_batches[batch_index].entries[entry_index]
         action = observation.outcome
         assert isinstance(action, ClientQuestionAction)
-        if (
-            entry.held_interaction_id != action.interaction_id
-            or entry.interaction_id != action.interaction_id
-            or entry.state not in {"input_required", "auth_required"}
-        ):
+        if entry.interaction_id != action.interaction_id or entry.state not in {
+            "input_required",
+            "auth_required",
+        }:
             raise KernelConflict(
                 "client question action targets a question the Run does not hold"
             )
@@ -1000,6 +999,10 @@ class OrchestratorKernel:
                 )
             raise KernelConflict(
                 "a replayed client question action does not drive a running Run"
+            )
+        if entry.held_interaction_id != action.interaction_id:
+            raise KernelConflict(
+                "client question action targets a question the Run does not hold"
             )
         if run.status in TERMINAL_RUN_STATUSES:
             raise KernelConflict("terminal Run cannot accept a new tool observation")
@@ -3783,6 +3786,28 @@ class OrchestratorKernel:
             request_ids = [
                 question.question_id for question in entry.interaction_questions
             ]
+            if _pass_on_recorded(entry, interaction_id):
+                await self.tool_runtime.record_client_question(
+                    conversation_id=run.conversation_id,
+                    run_id=run.run_id,
+                    client_request_id=run.client_request_id,
+                    interaction_id=interaction_id,
+                    action="passed_on",
+                    request_ids=request_ids,
+                )
+                batches = list(run.tool_batches)
+                batch = batches[batch_index]
+                entries = list(batch.entries)
+                entries[entry_index] = entry.model_copy(
+                    update={"held_interaction_id": None}
+                )
+                batches[batch_index] = batch.model_copy(update={"entries": entries})
+                run = await self._checkpoint(
+                    run,
+                    updates={"tool_batches": batches},
+                    command_id=f"passthrough-passed-on:{entry.call_id}:{interaction_id}",
+                )
+                return run, None
             if entry.held_interaction_id != interaction_id:
                 await self.tool_runtime.record_client_question(
                     conversation_id=run.conversation_id,
@@ -3805,16 +3830,6 @@ class OrchestratorKernel:
                     command_id=f"passthrough-hold:{entry.call_id}:{interaction_id}",
                 )
                 entry = run.tool_batches[batch_index].entries[entry_index]
-            if _pass_on_recorded(entry, interaction_id):
-                await self.tool_runtime.record_client_question(
-                    conversation_id=run.conversation_id,
-                    run_id=run.run_id,
-                    client_request_id=run.client_request_id,
-                    interaction_id=interaction_id,
-                    action="passed_on",
-                    request_ids=request_ids,
-                )
-                return run, None
             if run.status != "waiting_external":
                 run = await self._checkpoint(
                     run,

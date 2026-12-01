@@ -1267,7 +1267,8 @@ class DualRuntimeRouter:
                 for batch in run.tool_batches
                 for entry in batch.entries
             )
-            if not (held or row.published):
+            published = _publication_visible(run, row.published, row.interaction_id)
+            if not (held or published):
                 continue
             questions.append(
                 _sanitized_question(
@@ -1279,6 +1280,7 @@ class DualRuntimeRouter:
                             "user_message_id": run.request.user_message_id,
                             "client_request_id": run.client_request_id,
                             "held": held,
+                            "published": published,
                             "agent_label": public_agent_label(
                                 call,
                                 run,

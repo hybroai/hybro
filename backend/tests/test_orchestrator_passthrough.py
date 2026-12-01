@@ -1469,6 +1469,7 @@ async def test_a_pass_on_records_passed_on_then_surfaces():
         "held",
         "passed_on",
     ]
+    assert _agent_entry(result.run).held_interaction_id is None
 
 
 async def test_a_crash_between_the_hold_record_and_checkpoint_records_once():
