@@ -1167,3 +1167,44 @@ async def test_answer_accepts_the_person_mark():
 
     assert response.status_code == 200
     assert access.answer_bodies[0].by_person is True
+
+
+async def test_a_second_pass_on_while_the_first_is_running_reads_busy():
+    import asyncio
+
+    class BusyAccess(AccessStub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.first_started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.calls = 0
+
+        async def pass_on(self, session_id: str, question_id: str):
+            self.calls += 1
+            if self.calls == 1:
+                self.first_started.set()
+                await self.release.wait()
+            else:
+                raise AppError("executing", code="question_busy")
+            return SessionQuestionPassedOn(
+                session_id=session_id,
+                step_id="cr-1",
+                question_id=question_id,
+                client_request_id="cr-1",
+            )
+
+    app, _access = make_app()
+    access = BusyAccess()
+    app.dependency_overrides[get_session_access] = lambda: access
+    async with client_for(app) as client:
+        first = asyncio.create_task(
+            client.post("/api/v1/sessions/sess-1/questions/inter-1/pass-on")
+        )
+        await access.first_started.wait()
+        second = await client.post("/api/v1/sessions/sess-1/questions/inter-1/pass-on")
+        access.release.set()
+        first_response = await first
+
+    assert first_response.status_code == 200
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "question_busy"

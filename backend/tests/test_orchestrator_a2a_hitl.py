@@ -1181,3 +1181,185 @@ async def test_hitl_cancel_produces_complete_foldable_canonical_snapshot():
     ]
     assert len(dispatch.commands) == 1
     assert len(model.requests) == 2
+
+
+# -- The owner fence on a Run with held kinds --------------------------------
+
+
+def _held_run(*, surface_state: str = "pending", status: str = "running"):
+    return SimpleNamespace(
+        run_id="run-1",
+        conversation_id="room-1",
+        status=status,
+        state_version=1,
+        cancellation_command_id=None,
+        request=SimpleNamespace(
+            user_message_id="user-1",
+            client_question_kinds=["questionnaire", "policy_decision"],
+        ),
+        client_request_id="cr-1",
+        recovery_claim=SimpleNamespace(owner_id=None),
+        tool_batches=[
+            SimpleNamespace(
+                entries=[
+                    SimpleNamespace(
+                        call_id="call-surface",
+                        tool_name="surface_agent_questions",
+                        state=surface_state,
+                        interaction_id="interaction-1",
+                        buffered_terminal_result=None,
+                    )
+                ]
+            )
+        ],
+    )
+
+
+def _owner_fence_router(run, *, published: bool, resume=None):
+    route = HITLRouteSnapshotV2(
+        orchestration_run_id="run-1",
+        call_record_id="record-1",
+        invocation_id="call-1",
+        conversation_id="room-1",
+        room_epoch=1,
+        binding_id="binding-1",
+        agent_id="agent-1",
+        task_id="task-1",
+        context_id="context-1",
+        interaction_revision=1,
+        interaction_fingerprint="fingerprint",
+    )
+    runtime = SimpleNamespace(
+        hitl_port=SimpleNamespace(
+            is_published=AsyncMock(return_value=published),
+            read_interaction=AsyncMock(
+                return_value=(interaction(), route, "fingerprint")
+            ),
+            abandon=AsyncMock(return_value="accepted"),
+            get_published_interactions=AsyncMock(return_value=[]),
+        ),
+        run_store=SimpleNamespace(
+            load=AsyncMock(return_value=run),
+            request_cancellation=AsyncMock(
+                return_value=SimpleNamespace(outcome="accepted", run=run)
+            ),
+        ),
+        continuation=SimpleNamespace(
+            resume=resume or AsyncMock(return_value="input_required"),
+            canonical_hitl_control=AsyncMock(),
+        ),
+        call_ledger=SimpleNamespace(
+            load_by_record_id=AsyncMock(
+                return_value=SimpleNamespace(
+                    state="input_required",
+                    pending_interaction_id="interaction-1",
+                    interaction_revision=1,
+                    recent_observation_ids=[],
+                )
+            )
+        ),
+        observation_processor=SimpleNamespace(process=AsyncMock()),
+        cancellation_coordinator=SimpleNamespace(cancel_run=AsyncMock(return_value={})),
+        session_host=SimpleNamespace(
+            reconcile_cancellation=AsyncMock(),
+            signal_run_cancellation=AsyncMock(),
+        ),
+    )
+    return DualRuntimeRouter(runtime=runtime), runtime
+
+
+@pytest.mark.asyncio
+async def test_the_owner_cannot_answer_a_pending_unpublished_held_question():
+    run = _held_run(surface_state="pending")
+    router, runtime = _owner_fence_router(run, published=True)
+
+    with pytest.raises(HITLConflictError):
+        await router.route_hitl_answer(
+            interaction_id="interaction-1",
+            answers=[{"request_id": "q1", "user_input": "a"}],
+            responder_id="owner-1",
+            conversation_id="room-1",
+        )
+
+    runtime.continuation.resume.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_owner_cannot_answer_an_unpublished_held_question():
+    run = _held_run(surface_state="input_required")
+    router, runtime = _owner_fence_router(run, published=False)
+
+    with pytest.raises(HITLConflictError):
+        await router.route_hitl_answer(
+            interaction_id="interaction-1",
+            answers=[{"request_id": "q1", "user_input": "a"}],
+            responder_id="owner-1",
+            conversation_id="room-1",
+        )
+
+    runtime.continuation.resume.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_owner_cannot_cancel_an_unpublished_held_question():
+    run = _held_run(surface_state="input_required")
+    router, runtime = _owner_fence_router(run, published=False)
+
+    with pytest.raises(HITLConflictError):
+        await router.cancel_hitl_interaction(
+            conversation_id="room-1",
+            interaction_id="interaction-1",
+            expected_version=1,
+        )
+
+    runtime.run_store.request_cancellation.assert_not_awaited()
+    runtime.cancellation_coordinator.cancel_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_published_answered_question_replays_without_get_published_interactions():
+    run = _held_run(surface_state="terminal")
+    router, runtime = _owner_fence_router(run, published=True)
+
+    state = await router.route_hitl_answer(
+        interaction_id="interaction-1",
+        answers=[{"request_id": "q1", "user_input": "a"}],
+        responder_id="owner-1",
+        conversation_id="room-1",
+    )
+
+    assert state == "input_required"
+    runtime.continuation.resume.assert_awaited_once()
+    runtime.hitl_port.get_published_interactions.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_first_answer_wins_between_a_client_and_the_owner():
+    run = _held_run(surface_state="terminal")
+    calls = 0
+
+    async def resume(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise HITLConflictError("first answer won")
+        return "input_required"
+
+    router, _runtime = _owner_fence_router(run, published=True, resume=resume)
+
+    first = await router.route_hitl_answer(
+        interaction_id="interaction-1",
+        answers=[{"request_id": "q1", "user_input": "a"}],
+        responder_id="client-1",
+        conversation_id="room-1",
+        answered_by_client_id="client-1",
+    )
+    with pytest.raises(HITLConflictError):
+        await router.route_hitl_answer(
+            interaction_id="interaction-1",
+            answers=[{"request_id": "q1", "user_input": "a"}],
+            responder_id="owner-1",
+            conversation_id="room-1",
+        )
+
+    assert first == "input_required"
