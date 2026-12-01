@@ -68,6 +68,7 @@ from models.session import (
     SessionQuestion,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionReceiptStatus,
     SessionState,
     SessionStatus,
@@ -661,6 +662,141 @@ class SessionFacade:
             message_ids=_message_ids(steps),
             owner=owner,
             client=client,
+        )
+
+    async def pass_on(
+        self,
+        session_id: str,
+        question_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionPassedOn:
+        """Release a held question to the owner; a repeat returns the receipt."""
+        record = await self._reachable(session_id, owner, client)
+        if record.agent_questions != "client":
+            raise _error(
+                "questions_not_held",
+                "This session's questions wait for the owner.",
+            )
+        steps = await self._store.steps(record.session_id)
+        run_ids = await self._active_run_ids(record)
+        questions = await self._client_questions.read(
+            record, steps, client=client, run_ids=run_ids
+        )
+        found = next(
+            (question for question in questions if question.question_id == question_id),
+            None,
+        )
+        step: SessionStepRecord | None = None
+        if found is not None:
+            if found.status == "with_owner":
+                raise _error(
+                    "question_not_held",
+                    "The question is not held for this client.",
+                )
+            if found.status == "passed_on":
+                return self._passed_on(record, found.step_id, question_id)
+            step = next((item for item in steps if item.step_id == found.step_id), None)
+            outcome = "held"
+        else:
+            step, outcome = await self._question_record(record, steps, question_id)
+        if step is None:
+            raise _error("question_not_found", "Question not found")
+        if outcome == "with_owner":
+            raise _error(
+                "question_not_held", "The question is not held for this client."
+            )
+        result = await self._approvals.forward_agent_question(
+            record.conversation_id or "", question_id
+        )
+        return await self._passed_on_outcome(record, step, question_id, result)
+
+    async def _question_record(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        question_id: str,
+    ) -> tuple[SessionStepRecord | None, str]:
+        """The Step whose ``client_question`` records name this question."""
+        if not record.conversation_id or not steps:
+            return None, "not_found"
+        outcomes = await self._waiter.outcomes(
+            record.conversation_id,
+            [step.step_id for step in steps],
+            after=min(step.event_seq for step in steps),
+        )
+        for step in steps:
+            outcome = outcomes.get(step.step_id)
+            if outcome is None or question_id not in outcome.client_questions:
+                continue
+            return step, outcome.client_questions[question_id]
+        try:
+            asked = await self._waiter.asked(record.conversation_id, question_id)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            raise _error(
+                "questions_unavailable",
+                "The session's questions cannot be read right now; try again.",
+            ) from exc
+        return None, "not_pending" if asked else "not_found"
+
+    def _passed_on(
+        self, record: SessionRecord, step_id: str, question_id: str
+    ) -> SessionQuestionPassedOn:
+        return SessionQuestionPassedOn(
+            session_id=record.session_id,
+            step_id=step_id,
+            question_id=question_id,
+            client_request_id=step_id,
+        )
+
+    async def _passed_on_outcome(
+        self,
+        record: SessionRecord,
+        step: SessionStepRecord,
+        question_id: str,
+        outcome: str,
+    ) -> SessionQuestionPassedOn:
+        if outcome == "passed_on":
+            logger.emit(
+                E.SESSION_QUESTION_PASSED_ON,
+                session_id=log_id(record.session_id),
+                question_id=log_id(question_id),
+                step_id=log_id(step.step_id),
+            )
+            return self._passed_on(record, step.step_id, question_id)
+        if outcome == "busy":
+            raise _error(
+                "question_busy",
+                "The step is still being processed; retry shortly.",
+            )
+        if outcome == "pending":
+            raise _error(
+                "pass_on_pending",
+                "Hybro is publishing the question; check the step and retry.",
+            )
+        if outcome == "unavailable":
+            raise _error(
+                "pass_on_unavailable",
+                "Hybro is shutting down; retry shortly.",
+            )
+        if outcome == "not_held":
+            raise _error(
+                "question_not_held", "The question is not held for this client."
+            )
+        if outcome == "failed":
+            raise _error(
+                "pass_on_failed",
+                "The pass on may not have been applied. Check the step.",
+            )
+        raise _error(
+            "question_not_pending",
+            "The question is no longer waiting for an answer. Check the session.",
         )
 
     async def close(

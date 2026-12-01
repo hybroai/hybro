@@ -50,6 +50,7 @@ from common.dto.hitl import (
     HITLTextAnswer,
 )
 from common.observability import events as E
+from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
 from context_memory.translators import normalize_room_memory
@@ -75,6 +76,7 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
+from execution.orchestrator.run_state import client_question_action_observation
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RunFactory,
@@ -682,6 +684,17 @@ def _answer_for_question(question: HITLQuestionSpec, user_input: str) -> Any:
     )
 
 
+def _held_entry(run: Any, interaction_id: str) -> Any | None:
+    for batch in run.tool_batches:
+        for entry in batch.entries:
+            if (
+                entry.held_interaction_id == interaction_id
+                or entry.interaction_id == interaction_id
+            ) and entry.state in {"input_required", "auth_required"}:
+                return entry
+    return None
+
+
 def _publication_visible(run: Any, published: bool, interaction_id: str) -> bool:
     """Whether the owner may act on an interaction of this Run.
 
@@ -1165,6 +1178,86 @@ class DualRuntimeRouter:
                 )
             )
         return questions
+
+    async def forward_agent_question(  # noqa: C901
+        self, conversation_id: str, interaction_id: str
+    ) -> str:
+        """Release a held question to the owner by delivering a pass on.
+
+        Returns ``passed_on``, ``pending``, ``busy``, ``unavailable``,
+        ``failed`` or ``not_pending``; the Session maps them to HTTP.
+        """
+        if self._runtime is None:
+            return "not_pending"
+        read = await self._runtime.hitl_port.read_interaction(interaction_id)
+        if read is None:
+            return "not_pending"
+        _spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_pending"
+        run = await self._runtime.run_store.load(route.orchestration_run_id)
+        if run is None:
+            return "not_pending"
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return "not_held"
+        entry = _held_entry(run, interaction_id)
+        if entry is None:
+            return "not_pending"
+        observation = client_question_action_observation(
+            call_id=entry.call_id,
+            interaction_id=interaction_id,
+            interaction_revision=route.interaction_revision,
+            observed_at=datetime.now(UTC),
+        )
+        if observation.observation_id in entry.processed_observation_ids:
+            return await self._client_action_outcome(run, interaction_id)
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        from container import ClientQuestionActionBusy, deliver_client_question_action
+        from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
+        from execution.orchestrator.kernel import KernelConflict
+        from execution.orchestrator.session import SessionConflict
+
+        try:
+            await deliver_client_question_action(self._runtime, run, observation)
+        except ClientQuestionActionBusy:
+            return "busy"
+        except SessionShuttingDown:
+            return "unavailable"
+        except (SessionConflict, KernelConflict):
+            pass
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
+                run_id=log_id(run.run_id),
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "failed"
+        latest = await self._runtime.run_store.load(run.run_id)
+        if latest is None:
+            return "not_pending"
+        return await self._client_action_outcome(latest, interaction_id)
+
+    async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
+        entry = _held_entry(run, interaction_id)
+        recorded = entry is not None and any(
+            item.startswith(f"pass_on:{interaction_id}:")
+            for item in entry.processed_observation_ids
+        )
+        if not recorded:
+            if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+                return "not_pending"
+            return "busy"
+        assert self._runtime is not None
+        published = await self._runtime.hitl_port.is_published(interaction_id)
+        if _publication_visible(run, published, interaction_id):
+            return "passed_on"
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        return "pending"
 
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]

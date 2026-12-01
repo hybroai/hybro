@@ -20,6 +20,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -82,6 +83,13 @@ class BoundSessionAccess:
     ) -> SessionQuestionAnswered:
         return await self._service.answer(
             session_id, question_id, request, owner=self._owner, client=self._client
+        )
+
+    async def pass_on(
+        self, session_id: str, question_id: str
+    ) -> SessionQuestionPassedOn:
+        return await self._service.pass_on(
+            session_id, question_id, owner=self._owner, client=self._client
         )
 
     async def follow(

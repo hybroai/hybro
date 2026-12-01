@@ -41,6 +41,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -116,6 +117,9 @@ class SessionAccess(Protocol):
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
     ) -> SessionQuestionAnswered: ...
+    async def pass_on(
+        self, session_id: str, question_id: str
+    ) -> SessionQuestionPassedOn: ...
     async def follow(
         self,
         session_id: str,
@@ -207,6 +211,14 @@ class SessionService(Protocol):
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered: ...
+    async def pass_on(
+        self,
+        session_id: str,
+        question_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionPassedOn: ...
     async def follow(
         self,
         session_id: str,

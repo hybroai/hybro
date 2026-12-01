@@ -32,6 +32,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionStep,
     SessionStepItem,
@@ -101,6 +102,7 @@ class AccessStub:
     def __init__(self) -> None:
         self.sent: list[SessionMessageRequest] = []
         self.answered: list[tuple[str, str, str]] = []
+        self.passed_on: list[tuple[str, str]] = []
         self.canceled: list[tuple[str, str]] = []
         self.opened: list[SessionOpenRequest] = []
         self.deleted: list[str] = []
@@ -211,6 +213,16 @@ class AccessStub:
         self._raise()
         self.followed.append((session_id, after, still_current))
         return FakeStream(self.frames)
+
+    async def pass_on(self, session_id: str, question_id: str):
+        self._raise()
+        self.passed_on.append((session_id, question_id))
+        return SessionQuestionPassedOn(
+            session_id=session_id,
+            step_id="cr-1",
+            question_id=question_id,
+            client_request_id="cr-1",
+        )
 
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
@@ -1069,3 +1081,75 @@ async def test_the_route_refuses_another_clients_session_and_a_cursor_ahead():
     assert ahead.status_code == 409
     assert ahead.json()["detail"]["code"] == "cursor_ahead"
     assert app.state.session_event_slots.open_streams == 0
+
+
+# -- Pass on ------------------------------------------------------------------
+
+
+async def test_pass_on_returns_the_receipt():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "session_id": "sess-1",
+        "step_id": "cr-1",
+        "question_id": "inter-1",
+        "client_request_id": "cr-1",
+        "status": "passed_on",
+    }
+    assert access.passed_on == [("sess-1", "inter-1")]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("question_not_found", 404),
+        ("questions_not_held", 409),
+        ("question_not_held", 409),
+        ("question_not_pending", 409),
+        ("question_busy", 409),
+        ("pass_on_pending", 503),
+        ("pass_on_unavailable", 503),
+        ("pass_on_failed", 502),
+    ],
+)
+async def test_pass_on_maps_session_errors(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "session_id": "sess-1",
+        "question_id": "inter-1",
+    }
+
+
+async def test_pass_on_body_limit_is_64_kib():
+    from main import SESSION_MESSAGE_MAX_BYTES
+
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on",
+            content=b"x" * (SESSION_MESSAGE_MAX_BYTES + 1),
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 413
+    assert access.passed_on == []
+
+
+async def test_answer_body_limit_is_32_mib():
+    from main import SESSION_ANSWER_MAX_BYTES
+
+    assert SESSION_ANSWER_MAX_BYTES == 32 * 1024 * 1024

@@ -22,6 +22,11 @@ from .errors import RecoverableAdapterError
 
 logger = get_logger(__name__)
 
+
+class SessionShuttingDown(SessionConflict):
+    """The runtime began shutting down; the client retries shortly."""
+
+
 # Called with a Run's id after a pass over it ends and its driver let it go.
 RunPassEnded = Callable[[str], Awaitable[object]]
 
@@ -141,12 +146,12 @@ class RunAddressedToolObservationSink:
 
     async def deliver(self, run_id: str, observation: ToolObservation) -> None:
         if self.closed():
-            raise SessionConflict("the runtime is shutting down")
+            raise SessionShuttingDown("the runtime is shutting down")
         run = await self.run_store.load(run_id)
         if run is None:
             raise KeyError(run_id)
         if self.closed():
-            raise SessionConflict("the runtime is shutting down")
+            raise SessionShuttingDown("the runtime is shutting down")
         if run.status in SUSPENDED_RUN_STATUSES:
             # No driver owns this re-entry. Re-arm the dormant watchdog at the
             # deadline the resume extends to, so a crash after re-entry is
@@ -191,7 +196,7 @@ class RunAddressedToolObservationSink:
 
         if self.closed():
             # Shutdown began while the Run and its kernel were read.
-            raise SessionConflict("the runtime is shutting down")
+            raise SessionShuttingDown("the runtime is shutting down")
         with self.pass_end_hooks.after_pass(
             lambda: run_id, conversation_id=run.conversation_id
         ):

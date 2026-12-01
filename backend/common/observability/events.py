@@ -1011,6 +1011,18 @@ SESSION_QUESTION_ANSWERED = define(
     INFO,
     required={"session_id", "question_id", "client_id", "answer"},
 )
+# A pass on could not be delivered to its Run.
+SESSION_QUESTION_PASS_ON_FAILED = define(
+    "session_question_pass_on_failed",
+    WARNING,
+    required={"run_id", "conversation_id", "interaction_id"},
+)
+# A client passed a held question on; the owner's Inbox now lists it.
+SESSION_QUESTION_PASSED_ON = define(
+    "session_question_passed_on",
+    INFO,
+    required={"session_id", "question_id", "step_id"},
+)
 SESSION_QUESTION_ANSWER_FAILED = define(
     "session_question_answer_failed",
     WARNING,

@@ -292,3 +292,95 @@ async def test_a_closed_session_reads_its_held_question_unanswered():
     assert steps.steps[0].state == "closed"
     [question] = steps.steps[0].questions
     assert question.outcome == "unanswered"
+
+
+@pytest.mark.asyncio
+async def test_passing_on_a_held_question_returns_the_receipt():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+    assert receipt.question_id == "inter-1"
+    assert receipt.step_id == "cr-1"
+    assert h.approvals.forward_calls == [("conv-1", "inter-1")]
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_of_a_passed_on_question_returns_the_receipt():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=True)]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+    assert h.approvals.forward_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_with_owner_question_is_not_held_for_the_client():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_held"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_question_is_404():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "missing", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_pending_pass_on_is_503():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=False)]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.forward_result = "pending"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "pass_on_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_busy_pass_on_is_409():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=False)]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.forward_result = "busy"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_busy"

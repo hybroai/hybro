@@ -473,6 +473,8 @@ class FakeApprovals:
     client_questions_error: Exception | None = None
     run_questions: list[object] = field(default_factory=list)
     run_questions_error: Exception | None = None
+    forward_result: str = "passed_on"
+    forward_calls: list[tuple[str, str]] = field(default_factory=list)
     canceled: list[tuple[str, str, int]] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
     cancel_error: Exception | None = None
@@ -489,6 +491,10 @@ class FakeApprovals:
         if self.run_questions_error is not None:
             raise self.run_questions_error
         return list(self.run_questions)
+
+    async def forward_agent_question(self, conversation_id, interaction_id):
+        self.forward_calls.append((conversation_id, interaction_id))
+        return self.forward_result
 
     async def cancel_hitl_interaction(
         self, conversation_id, interaction_id, expected_version, *, cause

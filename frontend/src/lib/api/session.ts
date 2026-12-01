@@ -121,6 +121,14 @@ export interface SessionSteps {
   steps: SessionStep[]
 }
 
+export interface SessionQuestionPassedOn {
+  session_id: string
+  step_id: string
+  question_id: string
+  client_request_id: string
+  status: 'passed_on'
+}
+
 export interface SessionClosed {
   session_id: string
   status: 'open' | 'closed'

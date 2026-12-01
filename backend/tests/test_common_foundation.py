@@ -627,6 +627,7 @@ def test_protocol_methods_match_design_doc():
             "get_pending_hitl",
             "get_client_questions",
             "get_run_questions",
+            "forward_agent_question",
             "cancel_hitl_interaction",
         },
         protocols.RoomRouteReader: {"get_room_by_room_id"},

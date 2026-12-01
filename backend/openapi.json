@@ -5757,6 +5757,125 @@
           }
         }
       }
+    },
+    "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Pass On Session Question",
+        "description": "Pass a question its client holds on to the owner.\n\nThe Step's state becomes `waiting_on_owner` once the question is\npublished. A repeat returns the same receipt. A question that is not held\nfor this client, or no longer pending that way, is refused with\n`question_not_held` or `question_not_pending`; while the Step's Run is\nstill processing the pass on it answers `question_busy`, and the client\nretries shortly.",
+        "operationId": "pass_on_session_question_api_v1_sessions__session_id__questions__question_id__pass_on_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Question Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionQuestionPassedOn"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "A token-less request from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "The question is not held for this client, is not pending, or the step is still being processed (question_busy)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "The question is being published, Hybro is shutting down, or the session is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Not applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12932,6 +13051,41 @@
         ],
         "title": "SessionClientChoice",
         "description": "One choice of a client question item."
+      },
+      "SessionQuestionPassedOn": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "passed_on",
+            "title": "Status",
+            "default": "passed_on"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "step_id",
+          "question_id",
+          "client_request_id"
+        ],
+        "title": "SessionQuestionPassedOn",
+        "description": "A held question was released to the owner."
       }
     },
     "securitySchemes": {

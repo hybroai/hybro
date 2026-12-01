@@ -400,6 +400,16 @@ class SessionQuestionAnswer(BaseModel):
     answer: SessionAnswer
 
 
+class SessionQuestionPassedOn(BaseModel):
+    """A held question was released to the owner."""
+
+    session_id: str
+    step_id: str
+    question_id: str
+    client_request_id: str
+    status: Literal["passed_on"] = "passed_on"
+
+
 class SessionQuestionAnswered(BaseModel):
     """The answer was accepted; the session's state shows what follows."""
 
@@ -594,6 +604,7 @@ __all__ = [
     "SessionQuestion",
     "SessionQuestionAnswer",
     "SessionQuestionAnswered",
+    "SessionQuestionPassedOn",
     "SessionReceiptStatus",
     "QuestionOutcome",
     "SessionStep",

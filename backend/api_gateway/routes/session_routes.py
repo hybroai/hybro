@@ -42,6 +42,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -72,12 +73,19 @@ _ERROR_STATUS = {
     "request_conflict": 409,
     "agent_unavailable": 409,
     "question_not_pending": 409,
+    "question_busy": 409,
+    "questions_not_held": 409,
+    "question_not_held": 409,
+    "question_not_found": 404,
     "invalid_request": 422,
     "stream_limit": 429,
     "answer_failed": 502,
+    "pass_on_failed": 502,
     "clients_unavailable": 503,
     "questions_unavailable": 503,
     "answer_unconfirmed": 503,
+    "pass_on_pending": 503,
+    "pass_on_unavailable": 503,
     "session_delete_incomplete": 503,
 }
 _ERRORS = {
@@ -417,6 +425,52 @@ router.add_api_route(
         },
     },
     route_class_override=_AnswerRoute,
+)
+
+
+async def pass_on_session_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+) -> SessionQuestionPassedOn:
+    """Pass a question its client holds on to the owner.
+
+    The Step's state becomes `waiting_on_owner` once the question is
+    published. A repeat returns the same receipt. A question that is not held
+    for this client, or no longer pending that way, is refused with
+    `question_not_held` or `question_not_pending`; while the Step's Run is
+    still processing the pass on it answers `question_busy`, and the client
+    retries shortly.
+    """
+    try:
+        return await sessions.pass_on(session_id, question_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/questions/{question_id}/pass-on",
+    pass_on_session_question,
+    methods=["POST"],
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        403: {
+            "model": SessionErrorResponse,
+            "description": "A token-less request from another website",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The question is not held for this client, is not "
+            "pending, or the step is still being processed (question_busy)",
+        },
+        502: {"model": SessionErrorResponse, "description": "Not applied"},
+        503: {
+            "model": SessionErrorResponse,
+            "description": "The question is being published, Hybro is shutting "
+            "down, or the session is unavailable",
+        },
+    },
 )
 
 

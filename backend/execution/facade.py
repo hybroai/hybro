@@ -980,6 +980,14 @@ class ExecutionFacade:
             return []
         return await router.get_run_questions(conversation_id, run_ids)
 
+    async def forward_agent_question(
+        self, conversation_id: str, interaction_id: str
+    ) -> str:
+        router = self._orchestrator_router
+        if router is None:
+            return "not_pending"
+        return await router.forward_agent_question(conversation_id, interaction_id)
+
     async def cancel_hitl_interaction(
         self,
         conversation_id: str,
