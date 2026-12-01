@@ -1269,6 +1269,7 @@ class DualRuntimeRouter:
             frozen_catalog=prepared.snapshot,
             resource_manifest=resource_manifest,
             conversation_history=room_context.history,
+            client_question_kinds=tuple(request.client_question_kinds),
             run_factory=_PreparedRunFactory(run_id, self._run_factory),
             session_key=run_id if passthrough else None,
         )

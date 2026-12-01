@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from common.dto.base import stored_conversation_id
+from common.dto.hitl import ClientQuestionKind
 
 from .persistence import TERMINAL_RUN_STATUSES
 
@@ -660,6 +661,10 @@ class RunRequestSnapshot(ContractModel):
     user_message_id: str
     quoted_message_id: str | None = None
     attachment_refs: list[str] = Field(default_factory=list)
+    # The kinds this Run holds for its Session's client. The Session reads the
+    # Run's copy, never a recomputed set; a Run stored before this field loads
+    # with none.
+    client_question_kinds: list[ClientQuestionKind] = Field(default_factory=list)
 
 
 class RecoveryClaim(ContractModel):

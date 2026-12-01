@@ -259,6 +259,12 @@ class SessionFacade:
         record = await self._session_for_send(
             request, owner, client, client_request_id, text
         )
+        # Read before any write: a failed grant read refuses the send with
+        # nothing created, and a replay computes the kinds again while the
+        # existing Run keeps its own.
+        client_question_kinds = await self._questions.client_question_kinds(
+            record, client
+        )
         record = await self._ensure_container(record, owner, client, text)
         conversation_id = record.conversation_id
         assert conversation_id is not None
@@ -281,6 +287,7 @@ class SessionFacade:
             client_request_id=client_request_id,
             mode="passthrough",
             agent_scope={"source": "mention", "agent_ids": [request.agent_id]},
+            client_question_kinds=client_question_kinds,
         )
         ack = await self._engine.execute(execution_request)
         if not ack.success:

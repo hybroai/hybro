@@ -476,3 +476,67 @@ async def test_the_client_and_owner_views_show_the_opt_in():
 
     assert status.agent_questions == "client"
     assert record.agent_questions == "client"
+
+
+# -- The client's held question kinds ------------------------------------------
+
+
+class RecordingGrants:
+    def __init__(self, granted: bool, *, error: Exception | None = None) -> None:
+        self.granted = granted
+        self.error = error
+        self.reads = 0
+
+    async def may_answer_permission_questions(self, client: ClientIdentity) -> bool:
+        self.reads += 1
+        if self.error is not None:
+            raise self.error
+        return self.granted
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_did_not_opt_in_reads_no_grant_and_holds_nothing():
+    grants = RecordingGrants(True)
+    h = make_harness(grants=grants)
+
+    await h.send(client=CI)
+
+    assert h.engine.executed[0].client_question_kinds == []
+    assert grants.reads == 0
+
+
+@pytest.mark.asyncio
+async def test_an_opted_in_session_holds_questionnaires_without_the_grant():
+    grants = RecordingGrants(False)
+    h = make_harness(grants=grants)
+
+    await h.send(client=CI, agent_questions="client")
+
+    assert h.engine.executed[0].client_question_kinds == ["questionnaire"]
+    assert grants.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_an_opted_in_session_with_the_grant_holds_every_kind():
+    grants = RecordingGrants(True)
+    h = make_harness(grants=grants)
+
+    await h.send(client=CI, agent_questions="client")
+
+    assert h.engine.executed[0].client_question_kinds == [
+        "auth_challenge",
+        "policy_decision",
+        "questionnaire",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_read_refuses_an_opted_in_send():
+    grants = RecordingGrants(True, error=RuntimeError("down"))
+    h = make_harness(grants=grants)
+
+    with pytest.raises(AppError) as error:
+        await h.send(client=CI, agent_questions="client")
+
+    assert error.value.code == "clients_unavailable"
+    assert h.engine.executed == []

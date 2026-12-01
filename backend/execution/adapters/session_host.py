@@ -106,6 +106,7 @@ class RoomSessionHost:
         frozen_catalog: FrozenToolCatalogSnapshot,
         resource_manifest: RunResourceManifestSnapshot | None = None,
         conversation_history: tuple[ModelMessage, ...] = (),
+        client_question_kinds: tuple[str, ...] = (),
         run_factory: RunFactory | None = None,
         session_key: str | None = None,
     ) -> RoomAgentSession:
@@ -134,6 +135,7 @@ class RoomSessionHost:
             frozen_tool_catalog=frozen_catalog,
             resource_manifest=resource_manifest,
             conversation_history=conversation_history,
+            client_question_kinds=client_question_kinds,
         )
         lifecycle = self._new_lifecycle_emitter()
         session = RoomAgentSession(

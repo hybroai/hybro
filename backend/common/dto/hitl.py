@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection, Iterable
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 
@@ -66,6 +67,20 @@ class HITLInteractionKind(StrEnum):
     QUESTIONNAIRE = "questionnaire"
     AUTH_CHALLENGE = "auth_challenge"
     POLICY_DECISION = "policy_decision"
+
+
+# The interaction kinds a session may hold for its client.
+ClientQuestionKind = Literal["questionnaire", "policy_decision", "auth_challenge"]
+
+
+def held_for_client(member_kinds: Iterable[str], held_kinds: Collection[str]) -> bool:
+    """Whether every member of one interaction shares a kind held for a client.
+
+    A mixed-kind interaction surfaces to the owner as it does today, so a
+    client always reads one kind.
+    """
+    kinds = set(member_kinds)
+    return len(kinds) == 1 and kinds <= set(held_kinds)
 
 
 class HITLApplicationRoute(StrEnum):
@@ -410,6 +425,7 @@ class HITLRouteSnapshot(_HITLContract):
 
 __all__ = [
     "A2AInteractionSpec",
+    "ClientQuestionKind",
     "HITLAnswer",
     "HITLAnswerKind",
     "HITLApplicationRoute",
@@ -428,4 +444,5 @@ __all__ = [
     "HITLRouteSnapshot",
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
+    "held_for_client",
 ]

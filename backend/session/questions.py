@@ -27,6 +27,7 @@ from approval import (
 )
 from client.protocols import ClientIdentity
 from common.dto import HITLRequest
+from common.dto.hitl import ClientQuestionKind
 from common.errors import AppError
 from common.observability import events as E
 from common.observability import log_id
@@ -153,6 +154,20 @@ class PermissionQuestions:
                 client_id=log_id(client.client_id),
             )
             raise _error(CLIENTS_UNAVAILABLE) from exc
+
+    async def client_question_kinds(
+        self, record: SessionRecord, client: ClientIdentity
+    ) -> list[ClientQuestionKind]:
+        """The kinds this send's Step Run holds; a failed grant read refuses.
+
+        A Session that did not opt in reads no grant and holds nothing.
+        """
+        if record.agent_questions != "client":
+            return []
+        kinds: set[ClientQuestionKind] = {"questionnaire"}
+        if await self.granted(client):
+            kinds.update({"policy_decision", "auth_challenge"})
+        return sorted(kinds)
 
     async def shown_to(self, client: ClientIdentity) -> bool:
         """Whether a check shows the question; a failed read shows none."""
