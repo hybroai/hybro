@@ -840,9 +840,8 @@ class SessionFacade:
             outcome = "held"
         else:
             step, outcome = await self._question_record(record, steps, question_id)
-        if record.status == "closed" and not (
-            (found is not None and found.status == "passed_on")
-            or outcome == "passed_on"
+        if record.status == "closed" and not await self._question_published(
+            record, steps, question_id
         ):
             raise _error("session_closed", "The session is closed")
         if step is None:
@@ -2209,6 +2208,33 @@ class SessionFacade:
             questions=questions,
         )
         return status, outcome
+
+    async def _question_published(
+        self, record: SessionRecord, steps: list[SessionStepRecord], question_id: str
+    ) -> bool:
+        """Whether Execution has fully published this question's pass on."""
+        if not record.conversation_id or not steps:
+            return False
+        outcomes = await self._waiter.outcomes(
+            record.conversation_id,
+            [step.step_id for step in steps],
+            after=min(step.event_seq for step in steps),
+        )
+        run_ids = list(
+            dict.fromkeys(
+                outcome.run_id for outcome in outcomes.values() if outcome.run_id
+            )
+        )
+        if not run_ids:
+            return False
+        try:
+            rows = await self._approvals.get_run_questions(
+                record.conversation_id, run_ids
+            )
+        except Exception:
+            return False
+        row = next((item for item in rows if item.interaction_id == question_id), None)
+        return bool(row is not None and row.published)
 
     async def _held_question_ids(
         self, record: SessionRecord, steps: list[SessionStepRecord]

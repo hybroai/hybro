@@ -837,6 +837,7 @@ async def test_a_closed_session_receipt_survives_an_ended_run_read():
     h = make_harness(grants=Grants(False))
     await _session(h)
     h.approvals.client_questions = []
+    h.approvals.run_questions = [_question(held=False, published=True)]
     h.engine.runs = [_run()]
     await _held_events(h, action="passed_on")
     await h.events.append(
@@ -1105,3 +1106,20 @@ async def test_a_closed_session_refuses_a_pass_on_that_is_not_recorded():
         await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert error.value.code == "session_closed"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_refuses_a_recorded_unpublished_pass_on():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=False)]
+    h.approvals.run_questions = [_question(held=False, published=False)]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "session_closed"
+    assert h.approvals.forward_calls == []
