@@ -132,6 +132,8 @@ class AgentRuntime(RecordingFakeToolRuntime):
         self.client_questions: list[dict] = []
         self._client_question_keys: set[tuple] = set()
         self._published_interactions: set[str] = set()
+        # Every call, including a replayed publication.
+        self.publish_calls: list[tuple[str, str]] = []
         self.publish_error: Exception | None = None
 
     async def execute(self, invocation, acceptance, *, signal):
@@ -184,6 +186,7 @@ class AgentRuntime(RecordingFakeToolRuntime):
     async def publish_parked_interaction(self, *, call_record_id, interaction_id):
         if self.publish_error is not None:
             raise self.publish_error
+        self.publish_calls.append((call_record_id, interaction_id))
         if interaction_id in self._published_interactions:
             return
         self.published.append((call_record_id, interaction_id))
@@ -1890,6 +1893,12 @@ async def test_a_recovery_run_during_publication_surfaces_once():
     await first
     await recovery
 
+    # The fake publication is idempotent, and recovery retries it. Two calls
+    # surface one question: one log record and one Inbox row.
+    assert runtime.publish_calls == [
+        ("parent-1", "interaction-1"),
+        ("parent-1", "interaction-1"),
+    ]
     assert runtime.published == [("parent-1", "interaction-1")]
     current = await kernel.run_store.load(run_id)
     assert current is not None
