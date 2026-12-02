@@ -1123,3 +1123,19 @@ async def test_a_closed_session_refuses_a_recorded_unpublished_pass_on():
 
     assert error.value.code == "session_closed"
     assert h.approvals.forward_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_store_outage_is_503_without_a_shutdown_claim():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.forward_result = "store_unavailable"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "pass_on_unavailable"
+    assert "shutting down" not in error.value.message

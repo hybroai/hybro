@@ -573,7 +573,7 @@ async def test_a_router_store_failure_is_unavailable_and_logged(caplog):
     finally:
         events.CATALOG.strict = False
 
-    assert outcome == "unavailable"
+    assert outcome == "failed"
     assert "session_question_pass_on_failed" in caplog.text
 
 
@@ -610,4 +610,52 @@ async def test_a_shielded_failure_logs_its_cause(caplog):
     assert any(
         getattr(record, "error_type", None) == "RuntimeError"
         for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_programming_error_is_failed():
+    class BrokenRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            raise TypeError("bug")
+
+    facade = _make_facade(BrokenRouter())
+
+    assert (
+        await facade.forward_agent_question("room-1", INTERACTION_ID) == "failed"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_store_outage_is_retriable():
+    from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
+
+    class BrokenRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            raise RecoverableAdapterError("store down")
+
+    facade = _make_facade(BrokenRouter())
+
+    assert (
+        await facade.forward_agent_question("room-1", INTERACTION_ID)
+        == "store_unavailable"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failure_is_logged_once(caplog):
+    class BrokenRouter:
+        async def forward_agent_question(self, conversation_id, interaction_id):
+            raise TypeError("bug")
+
+    facade = _make_facade(BrokenRouter())
+    with caplog.at_level("WARNING"):
+        await facade.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert (
+        sum(
+            "session_question_pass_on_failed" in record.getMessage()
+            for record in caplog.records
+        )
+        == 1
     )

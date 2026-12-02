@@ -992,6 +992,19 @@ class ExecutionFacade:
             name=f"execution-client-question-{interaction_id}",
         )
         self._inflight.add(task)
+        logged = False
+
+        def _log_once(exc: BaseException) -> None:
+            nonlocal logged
+            if logged:
+                return
+            logged = True
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
 
         def _on_done(done: asyncio.Task) -> None:
             self._inflight.discard(done)
@@ -999,24 +1012,16 @@ class ExecutionFacade:
                 return
             exc = done.exception()
             if exc is not None:
-                logger.emit(
-                    E.SESSION_QUESTION_PASS_ON_FAILED,
-                    exc=exc,
-                    conversation_id=log_id(conversation_id),
-                    interaction_id=log_id(interaction_id),
-                )
+                _log_once(exc)
 
         task.add_done_callback(_on_done)
         try:
             return await asyncio.shield(task)
         except Exception as exc:
-            logger.emit(
-                E.SESSION_QUESTION_PASS_ON_FAILED,
-                exc=exc,
-                conversation_id=log_id(conversation_id),
-                interaction_id=log_id(interaction_id),
-            )
-            return "unavailable"
+            _log_once(exc)
+            if _is_retriable_pass_on_failure(exc):
+                return "store_unavailable"
+            return "failed"
 
     async def cancel_hitl_interaction(
         self,
@@ -1046,6 +1051,18 @@ class ExecutionFacade:
             expected_version=expected_version,
             cause=cause,
         )
+
+
+def _is_retriable_pass_on_failure(exc: BaseException) -> bool:
+    """Whether a retry can clear this failure: shutdown or a transient store."""
+    from pymongo.errors import PyMongoError
+
+    from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
+    from execution.repository.orchestrator.stores import _is_transient_mongo_error
+
+    if isinstance(exc, RecoverableAdapterError):
+        return True
+    return isinstance(exc, PyMongoError) and _is_transient_mongo_error(exc)
 
 
 __all__ = [

@@ -956,6 +956,11 @@ class SessionFacade:
                 "pass_on_unavailable",
                 "Hybro is shutting down; retry shortly.",
             )
+        if outcome == "store_unavailable":
+            raise _error(
+                "pass_on_unavailable",
+                "Hybro cannot reach its store; retry shortly.",
+            )
         if outcome == "not_held":
             raise _error(
                 "question_not_held", "The question is not held for this client."
