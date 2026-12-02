@@ -95,5 +95,8 @@ describe('canonical HITL frames as the backend translator sends them', () => {
     expect(isCanonicalHITLResponseData({ ...response, answered_by: 'client', answered_by_client_id: 'client-7' })).toBe(true)
     expect(isCanonicalHITLResponseData({ ...response, answered_by: 'owner' })).toBe(true)
     expect(isCanonicalHITLResponseData({ ...response, answered_by: 'someone' })).toBe(false)
+    expect(isCanonicalHITLResponseData({ ...response, answered_by_person: true })).toBe(true)
+    expect(isCanonicalHITLResponseData({ ...response, answered_by_person: null })).toBe(true)
+    expect(isCanonicalHITLResponseData({ ...response, answered_by_person: 42 })).toBe(false)
   })
 })

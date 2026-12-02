@@ -20,7 +20,7 @@ from common.dto import (
     RunInfo,
 )
 from common.dto.execution import OwnerCancelCause
-from common.dto.hitl import ClientQuestion
+from common.dto.hitl import ClientAnswerItem, ClientQuestion
 from common.errors import NotFoundError
 from common.observability import bind_log_context, log_id, traced_create_task
 from common.observability import events as E
@@ -890,14 +890,16 @@ class ExecutionFacade:
         responder_id: str,
         client_request_id: str | None = None,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> HITLResponse:
         """Apply the answers as ``responder_id``, the owner.
 
         ``answered_by_client_id`` names a client with the owner's grant that
-        gave them; it is recorded with the answer. A client's answer to a Run
-        that ended before it was recorded is refused in both stores (the
-        router refuses it for an Agent's question). An owner's answer in the
-        Panel is not refused this way.
+        gave them; it is recorded with the answer. ``answered_by_person``
+        records the client's claim that a person gave it. A client's answer
+        to a Run that ended before it was recorded is refused in both stores
+        (the router refuses it for an Agent's question). An owner's answer in
+        the Panel is not refused this way.
         """
         router = self._orchestrator_router
         if router is not None:
@@ -908,6 +910,7 @@ class ExecutionFacade:
                     responder_id=responder_id,
                     conversation_id=conversation_id,
                     answered_by_client_id=answered_by_client_id,
+                    answered_by_person=answered_by_person,
                 )
             except OrchestratorHITLNotOwnedError:
                 # Supervisor ask_user interactions live in the unified HITL
@@ -932,6 +935,7 @@ class ExecutionFacade:
             user_id=responder_id,
             client_request_id=client_request_id,
             answered_by_client_id=answered_by_client_id,
+            answered_by_person=answered_by_person,
         )
         if hasattr(result, "model_dump"):
             result = result.model_dump(mode="json")
@@ -1022,6 +1026,65 @@ class ExecutionFacade:
             _log_once(exc)
             if is_retriable_pass_on_failure(exc):
                 return "store_unavailable"
+            return "failed"
+
+    async def answer_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        items: list[ClientAnswerItem] | None,
+        answer: str | None,
+        responder_id: str,
+        answered_by_client_id: str,
+        answered_by_person: bool = False,
+    ) -> str:
+        """Run the client's answer shielded and tracked, so a disconnect cannot stop it."""
+        router = self._orchestrator_router
+        if router is None:
+            return "not_found"
+        task = self._task_factory(
+            router.answer_client_question(
+                conversation_id,
+                interaction_id,
+                items=items,
+                answer=answer,
+                responder_id=responder_id,
+                answered_by_client_id=answered_by_client_id,
+                answered_by_person=answered_by_person,
+            ),
+            name=f"execution-client-answer-{interaction_id}",
+        )
+        self._inflight.add(task)
+        logged = False
+
+        def _log_once(exc: BaseException) -> None:
+            nonlocal logged
+            if logged:
+                return
+            logged = True
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+
+        def _on_done(done: asyncio.Task) -> None:
+            self._inflight.discard(done)
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                _log_once(exc)
+
+        task.add_done_callback(_on_done)
+        try:
+            return await asyncio.shield(task)
+        except Exception as exc:
+            _log_once(exc)
+            if is_retriable_pass_on_failure(exc):
+                return "unconfirmed"
             return "failed"
 
     async def cancel_hitl_interaction(

@@ -599,6 +599,8 @@ class DurableHITLAnswerRecord(A2ADurableModel):
     authenticated_answerer_id: str
     # The client that answered as the owner; None when the owner answered.
     answered_by_client_id: str | None = None
+    # The client's claim that a person gave the answer.
+    answered_by_person: bool = False
     answer_digest: str
     answers: list[HITLQuestionAnswer]
     verified_auth_reference_digests: list[str] = Field(default_factory=list)

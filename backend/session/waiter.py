@@ -64,6 +64,7 @@ class AskedQuestion:
     # answered or the event predates the field.
     answered_by: str | None = None
     answered_by_client_id: str | None = None
+    answered_by_person: bool | None = None
 
     def note_request(self, payload: dict[str, Any], at: datetime | None) -> None:
         if self.asked_at is None:
@@ -92,6 +93,8 @@ class AskedQuestion:
                     self.answered_by_client_id = _text(
                         payload.get("answered_by_client_id")
                     )
+                mark = payload.get("answered_by_person")
+                self.answered_by_person = mark if isinstance(mark, bool) else None
         request_id = _text(payload.get("request_id"))
         answer = _text(payload.get("answer_text"))
         if request_id and answer and status == "responded":

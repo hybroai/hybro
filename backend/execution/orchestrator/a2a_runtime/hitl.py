@@ -125,12 +125,14 @@ class A2AContinuationCoordinator:
         answers: list[HITLQuestionAnswer],
         authenticated_answerer_id: str,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> str:
         """Apply the answers as ``authenticated_answerer_id``, the owner.
 
         ``answered_by_client_id`` names a client with the owner's grant that
-        gave them. It is part of the answer's identity, so the same answer
-        from another answerer is refused rather than replayed.
+        gave them. It and ``answered_by_person`` are part of the answer's
+        identity, so the same answer from another answerer or with another mark
+        is refused rather than replayed.
         """
         try:
             return await self._resume(
@@ -141,6 +143,7 @@ class A2AContinuationCoordinator:
                 answers=answers,
                 authenticated_answerer_id=authenticated_answerer_id,
                 answered_by_client_id=answered_by_client_id,
+                answered_by_person=answered_by_person,
             )
         except RecoverableAdapterError:
             return "delivery_uncertain"
@@ -155,6 +158,7 @@ class A2AContinuationCoordinator:
         answers: list[HITLQuestionAnswer],
         authenticated_answerer_id: str,
         answered_by_client_id: str | None,
+        answered_by_person: bool,
     ) -> str:
         call = await self.ledger.load_by_record_id(call_record_id)
         if call is None:
@@ -181,6 +185,7 @@ class A2AContinuationCoordinator:
                 answers=answers,
                 authenticated_answerer_id=authenticated_answerer_id,
                 answered_by_client_id=answered_by_client_id,
+                answered_by_person=answered_by_person,
             )
             if call.answer_applied is not None:
                 self._validate_applied_outcome(call, existing_answer)
@@ -233,6 +238,7 @@ class A2AContinuationCoordinator:
             verified_auth_reference_digests=verified_auth_digests,
             verified_auth_references=verified_auth_bindings,
             answered_by_client_id=answered_by_client_id,
+            answered_by_person=answered_by_person,
         )
         answer_record = await self.hitl.read_answer_record(
             interaction_id, interaction_revision
@@ -340,6 +346,7 @@ class A2AContinuationCoordinator:
         answers: list[HITLQuestionAnswer],
         authenticated_answerer_id: str,
         answered_by_client_id: str | None,
+        answered_by_person: bool,
     ) -> None:
         if (
             answer_record.interaction_id != interaction_id
@@ -347,6 +354,7 @@ class A2AContinuationCoordinator:
             or answer_record.route_fingerprint != route_fingerprint
             or answer_record.authenticated_answerer_id != authenticated_answerer_id
             or answer_record.answered_by_client_id != answered_by_client_id
+            or answer_record.answered_by_person != answered_by_person
             or answer_record.answer_digest != answer_digest
             or answer_record.answers != answers
             or _digest(authenticated_answerer_id) != call.requesting_subject_digest
@@ -585,6 +593,7 @@ class A2AContinuationCoordinator:
             status="responded",
             answers=answer_record.answers,
             answered_by_client_id=answer_record.answered_by_client_id,
+            answered_by_person=answer_record.answered_by_person,
             public_secret_values=self.public_secret_values,
             hitl_delivery=self.hitl_delivery,
             run_store=self.run_store,

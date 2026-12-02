@@ -5287,7 +5287,7 @@
           "session"
         ],
         "summary": "Answer Session Question",
-        "description": "Answer the session's permission question: `approve` or `refuse`.\n\nOnly a client the owner allowed to answer permission questions may call\nit, in its own session; every other client is refused. The question is\nthe `question` that `GET /sessions/{session_id}` shows, a check rule's\nask or an agent's own approval question. Other questions stay with the\nowner. The answer applies as the owner's Approve or Reject in the Panel,\nand the session records which client gave it. A question that is no\nlonger waiting, also because the owner answered it first, is refused\nwith `question_not_pending`.",
+        "description": "Answer the session's question: approve or refuse, or item by item.\n\nA permission question takes `{\"answer\": \"approve\" | \"refuse\"}`. A\nquestion an opted-in session holds or has passed on takes\n`{\"items\": [{\"item_id\", \"value\"}], \"by_person\": bool}`; `value` is typed\nby the item: text, a choice, choices plus other, or a boolean for a\nconfirmation. A held question is passed to the owner first, then\nanswered, in this one request. `by_person` records that a person gave the\nanswer; an opted-in session requires it for a check rule's ask. A sign-in\nrequest is never answered by a client: `question_owner_only`.\n\nA permission question needs a client the owner allowed to answer\npermission questions, in its own session. Other questions stay with the\nowner. The session records which client gave the answer. A question that\nis no longer waiting, also because the owner answered it first, is\nrefused with `question_not_pending`.",
         "operationId": "answer_session_question_api_v1_sessions__session_id__questions__question_id__answer_post",
         "parameters": [
           {
@@ -8999,6 +8999,18 @@
             ],
             "title": "Answered By Client Id",
             "description": "The client that answered, when ``answered_by`` is ``client``."
+          },
+          "answered_by_person": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered By Person",
+            "description": "Whether the answering client said a person gave the answer."
           }
         },
         "type": "object",
@@ -12529,12 +12541,19 @@
       "SessionQuestionAnswer": {
         "properties": {
           "answer": {
-            "type": "string",
-            "enum": [
-              "approve",
-              "refuse"
-            ],
-            "title": "Answer"
+            "title": "Answer",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "approve",
+                  "refuse"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "by_person": {
             "anyOf": [
@@ -12546,15 +12565,27 @@
               }
             ],
             "title": "By Person"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SessionQuestionItemAnswer"
+                },
+                "type": "array",
+                "maxItems": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items"
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "answer"
-        ],
         "title": "SessionQuestionAnswer",
-        "description": "A client's answer to a permission question of its session.\n\n``by_person`` says a person gave the answer; an opted-in Session requires\nit for a check rule's ask."
+        "description": "A client's answer to a question of its session.\n\nEither ``answer`` (approve or refuse) or ``items``, one entry per question\nitem. ``by_person`` says a person gave the answer; an opted-in Session\nrequires it for a check rule's ask."
       },
       "SessionQuestionAnswered": {
         "properties": {
@@ -12567,28 +12598,40 @@
             "title": "Question Id"
           },
           "answer": {
-            "type": "string",
-            "enum": [
-              "approve",
-              "refuse"
-            ],
-            "title": "Answer"
+            "title": "Answer",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "approve",
+                  "refuse"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "type": "string",
             "const": "accepted",
             "title": "Status",
             "default": "accepted"
+          },
+          "items_answered": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Items Answered",
+            "default": 0
           }
         },
         "type": "object",
         "required": [
           "session_id",
-          "question_id",
-          "answer"
+          "question_id"
         ],
         "title": "SessionQuestionAnswered",
-        "description": "The answer was accepted; the session's state shows what follows."
+        "description": "The answer was accepted; the session's state shows what follows.\n\n``answer`` is set for an approve/refuse body; ``items_answered`` for an\nitem-by-item body."
       },
       "SessionInvalidRequest": {
         "properties": {
@@ -13097,6 +13140,28 @@
         ],
         "title": "SessionQuestionPassedOn",
         "description": "A held question was released to the owner."
+      },
+      "SessionQuestionItemAnswer": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue",
+            "description": "Typed by the item: text, a choice, choices and other, or a boolean for a confirmation."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "value"
+        ],
+        "title": "SessionQuestionItemAnswer",
+        "description": "One item's answer; ``value`` is typed by the item's ``answer_kind``."
       }
     },
     "securitySchemes": {

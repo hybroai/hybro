@@ -56,6 +56,7 @@ class RecordingApprovals:
         responder_id: str,
         client_request_id: str | None = None,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> HITLResponse:
         if self.on_resolve is not None:
             await self.on_resolve()
@@ -69,6 +70,7 @@ class RecordingApprovals:
                 "responder_id": responder_id,
                 "client_request_id": client_request_id,
                 "answered_by_client_id": answered_by_client_id,
+                "answered_by_person": answered_by_person,
             }
         )
         return HITLResponse(
@@ -373,6 +375,7 @@ async def test_an_answer_goes_through_the_panels_path_as_the_owner(row, answer, 
             "responder_id": OWNER.user_id,
             "client_request_id": "cr-1",
             "answered_by_client_id": client.client_id,
+            "answered_by_person": False,
         }
     ]
 

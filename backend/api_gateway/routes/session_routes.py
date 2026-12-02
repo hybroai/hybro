@@ -326,17 +326,21 @@ async def cancel_session_step(
 
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
 _ANSWER_FIELD_HINTS = {
-    "answer": "answer, approve or refuse, and the only field",
+    "answer": "answer, approve or refuse, or items",
+    "items": "items, one {item_id, value} per question item",
     "by_person": "by_person, true when a person gave the answer",
 }
+_ANSWER_BODY_FIELDS = frozenset({"items", "by_person"})
 
 
 def _answer_fields(exc: RequestValidationError) -> list[str]:
-    """The path parameter at fault, else the body's one field, ``answer``."""
+    """The path parameter or body field at fault, else ``answer``."""
     names: set[str] = set()
     for error in exc.errors():
         loc = error.get("loc", ())
         if len(loc) > 1 and loc[0] == "path" and loc[1] in _ANSWER_PATH_FIELDS:
+            names.add(str(loc[1]))
+        elif len(loc) > 1 and loc[0] == "body" and loc[1] in _ANSWER_BODY_FIELDS:
             names.add(str(loc[1]))
         else:
             names.add("answer")
@@ -380,16 +384,22 @@ async def answer_session_question(
     body: SessionQuestionAnswer,
     sessions: SessionAccessDependency,
 ) -> SessionQuestionAnswered:
-    """Answer the session's permission question: `approve` or `refuse`.
+    """Answer the session's question: approve or refuse, or item by item.
 
-    Only a client the owner allowed to answer permission questions may call
-    it, in its own session; every other client is refused. The question is
-    the `question` that `GET /sessions/{session_id}` shows, a check rule's
-    ask or an agent's own approval question. Other questions stay with the
-    owner. The answer applies as the owner's Approve or Reject in the Panel,
-    and the session records which client gave it. A question that is no
-    longer waiting, also because the owner answered it first, is refused
-    with `question_not_pending`.
+    A permission question takes `{"answer": "approve" | "refuse"}`. A
+    question an opted-in session holds or has passed on takes
+    `{"items": [{"item_id", "value"}], "by_person": bool}`; `value` is typed
+    by the item: text, a choice, choices plus other, or a boolean for a
+    confirmation. A held question is passed to the owner first, then
+    answered, in this one request. `by_person` records that a person gave the
+    answer; an opted-in session requires it for a check rule's ask. A sign-in
+    request is never answered by a client: `question_owner_only`.
+
+    A permission question needs a client the owner allowed to answer
+    permission questions, in its own session. Other questions stay with the
+    owner. The session records which client gave the answer. A question that
+    is no longer waiting, also because the owner answered it first, is
+    refused with `question_not_pending`.
     """
     try:
         return await sessions.answer(session_id, question_id, body)

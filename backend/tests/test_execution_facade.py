@@ -1463,5 +1463,6 @@ async def test_supervisor_hitl_answer_falls_back_to_unified_manager():
         user_id="user-1",
         client_request_id=None,
         answered_by_client_id=None,
+        answered_by_person=False,
     )
     assert response.status == "applied"

@@ -995,6 +995,7 @@ class InMemoryHITLApplicationPort:
         verified_auth_reference_digests: list[str],
         verified_auth_references: list[VerifiedAuthReferenceBinding],
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> str:
         stored = self._interactions.get(interaction_id)
         if (
@@ -1019,6 +1020,7 @@ class InMemoryHITLApplicationPort:
             route_fingerprint=route_fingerprint,
             authenticated_answerer_id=authenticated_answerer_id,
             answered_by_client_id=answered_by_client_id,
+            answered_by_person=answered_by_person,
             answer_digest=answer_digest,
             answers=answers,
             verified_auth_reference_digests=verified_auth_reference_digests,
@@ -1043,6 +1045,7 @@ def _answer_identity(record: DurableHITLAnswerRecord) -> tuple[object, ...]:
         record.route_fingerprint,
         record.authenticated_answerer_id,
         record.answered_by_client_id,
+        record.answered_by_person,
         record.answer_digest,
         tuple(record.answers),
         tuple(record.verified_auth_reference_digests),

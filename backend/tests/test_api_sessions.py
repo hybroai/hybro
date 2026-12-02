@@ -237,7 +237,10 @@ class AccessStub:
         self.answered.append((session_id, question_id, request.answer))
         self.answer_bodies.append(request)
         return SessionQuestionAnswered(
-            session_id=session_id, question_id=question_id, answer=request.answer
+            session_id=session_id,
+            question_id=question_id,
+            answer=request.answer,
+            items_answered=len(request.items or ()),
         )
 
     async def list_sessions(self) -> SessionListResponse:

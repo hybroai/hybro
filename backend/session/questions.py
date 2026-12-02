@@ -219,6 +219,7 @@ class PermissionQuestions:
         message_ids: frozenset[str],
         owner: SessionOwner,
         client: ClientIdentity,
+        answered_by_person: bool = False,
     ) -> SessionQuestionAnswered:
         """Apply the answer as the owner; the caller checked the grant."""
         assert record.conversation_id is not None
@@ -245,6 +246,7 @@ class PermissionQuestions:
                 owner.user_id,
                 client_request_id=current.rows[0].client_request_id,
                 answered_by_client_id=client.client_id,
+                answered_by_person=answered_by_person,
             )
         except _LOST as exc:
             raise _error(NOT_PENDING) from exc

@@ -1009,7 +1009,13 @@ SESSION_STEP_CANCEL_FAILED = define(
 SESSION_QUESTION_ANSWERED = define(
     "session_question_answered",
     INFO,
-    required={"session_id", "question_id", "client_id", "answer"},
+    required={"session_id", "question_id", "client_id"},
+)
+# Execution could not deliver or apply a client's answer.
+SESSION_CLIENT_ANSWER_FAILED = define(
+    "session_client_answer_failed",
+    WARNING,
+    required={"conversation_id", "interaction_id"},
 )
 # A pass on could not be delivered to its Run.
 SESSION_QUESTION_PASS_ON_FAILED = define(

@@ -1,0 +1,694 @@
+"""Execution's client answer: typed items, pass-then-answer and outcomes."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from approval.exceptions import HITLDeliveryUncertainError
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    ClientAnswerItem,
+    HITLAnswerKind,
+    HITLInteractionKind,
+    HITLQuestionSpec,
+)
+from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
+from execution.orchestrator.run_state import KernelCancellationPending
+from execution.orchestrator_routing import DualRuntimeRouter
+from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
+from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
+from tests.test_execution_client_action_flow import (
+    CALL_RECORD_ID,
+    INTERACTION_ID,
+    Sink,
+    _make_facade,
+    _run,
+)
+
+NOW = datetime.now(UTC)
+
+
+def _spec(*questions: HITLQuestionSpec) -> A2AInteractionSpec:
+    return A2AInteractionSpec(
+        schema_version=1,
+        interaction_id=INTERACTION_ID,
+        questions=list(questions),
+    )
+
+
+def _text_spec() -> A2AInteractionSpec:
+    return _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which date?",
+            answer_kind=HITLAnswerKind.TEXT,
+        )
+    )
+
+
+def _choice_spec(*, choices: list[str] | None = None) -> A2AInteractionSpec:
+    return _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which date?",
+            answer_kind=HITLAnswerKind.SINGLE_CHOICE,
+            choices=choices or ["2026-12-07", "2026-12-08"],
+        )
+    )
+
+
+def _policy_spec() -> A2AInteractionSpec:
+    return _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.POLICY_DECISION,
+            prompt="May I pay?",
+            answer_kind=HITLAnswerKind.POLICY_DECISION,
+        )
+    )
+
+
+def _sign_in_spec() -> A2AInteractionSpec:
+    return _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.AUTH_CHALLENGE,
+            prompt="Sign in",
+            answer_kind=HITLAnswerKind.AUTHORIZATION_RESULT,
+        )
+    )
+
+
+def _call(run, spec: A2AInteractionSpec):
+    return SimpleNamespace(
+        run_id=run.run_id,
+        call_record_id=CALL_RECORD_ID,
+        invocation_id="call-1",
+        conversation_id="room-1",
+        room_epoch=1,
+        binding_id="binding-1",
+        agent_id="agent-1",
+        a2a_task_id=None,
+        a2a_context_id=None,
+        state="input_required",
+        pending_interaction_id=INTERACTION_ID,
+        interaction_fingerprint="fp:inter",
+        tool_name="agent_travel",
+    )
+
+
+async def _hitl(run, spec: A2AInteractionSpec, *, publish: bool = False):
+    hitl = InMemoryHITLApplicationPort()
+    await hitl.create_or_replay(
+        call=_call(run, spec),
+        interaction=spec,
+        interaction_fingerprint="fp:inter",
+    )
+    if publish:
+        await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
+    return hitl
+
+
+def _apply(store) -> None:
+    def deliver(run_id, observation):
+        run = store.runs[run_id]
+        entry = (
+            run.tool_batches[0]
+            .entries[0]
+            .model_copy(
+                update={
+                    "processed_observation_ids": [
+                        *run.tool_batches[0].entries[0].processed_observation_ids,
+                        observation.observation_id,
+                    ]
+                }
+            )
+        )
+        batch = run.tool_batches[0].model_copy(update={"entries": [entry]})
+        batches = list(run.tool_batches)
+        batches[0] = batch
+        store.runs[run_id] = run.model_copy(update={"tool_batches": batches})
+
+    return deliver
+
+
+class Continuation:
+    def __init__(self, *, order=None, result="working", error=None) -> None:
+        self.order = order
+        self.result = result
+        self.error = error
+        self.calls: list[dict] = []
+
+    async def resume(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.order is not None:
+            self.order.append("answer")
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+async def _router(
+    run,
+    spec: A2AInteractionSpec,
+    *,
+    publish: bool = False,
+    sink: Sink | None = None,
+    continuation: Continuation | None = None,
+    order=None,
+):
+    store = InMemoryOrchestratorRunStore()
+    store.runs[run.run_id] = run
+    hitl = await _hitl(run, spec, publish=publish)
+    sink = sink or Sink(
+        on_deliver=_publish_and_record(store, hitl, order if order is not None else [])
+    )
+    continuation = continuation or Continuation(order=order)
+    runtime = SimpleNamespace(
+        run_store=store,
+        hitl_port=hitl,
+        observation_sink=sink,
+        public_secret_values=(),
+        continuation=continuation,
+        call_ledger=SimpleNamespace(load_by_record_id=lambda _id: _call(run, spec)),
+    )
+    return DualRuntimeRouter(runtime=runtime), store, hitl, sink, continuation
+
+
+def _publish_and_record(store, hitl, order):
+    apply = _apply(store)
+
+    async def deliver(run_id, observation):
+        await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
+        apply(run_id, observation)
+        order.append("pass")
+
+    return deliver
+
+
+def _held(kinds=("questionnaire",), *, status="waiting_external"):
+    return _run(status=status, kinds=kinds)
+
+
+async def _answer(router, *, items=None, answer=None, mark=True):
+    if items is not None:
+        items = [
+            ClientAnswerItem(**item) if isinstance(item, dict) else item
+            for item in items
+        ]
+    return await router.answer_client_question(
+        "room-1",
+        INTERACTION_ID,
+        items=items,
+        answer=answer,
+        responder_id="user-1",
+        answered_by_client_id="client_ci",
+        answered_by_person=mark,
+    )
+
+
+# -- Pass on then answer ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_held_question_is_passed_on_then_answered_in_one_call():
+    order: list[str] = []
+    run = _held()
+    router, store, hitl, sink, continuation = await _router(
+        run, _text_spec(), order=order
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "2026-12-07"}])
+
+    assert outcome == "answered"
+    assert order == ["pass", "answer"]
+    assert sink.calls == 1
+    assert await hitl.is_published(INTERACTION_ID)
+    assert f"pass_on:{INTERACTION_ID}:1" in (
+        store.runs[run.run_id].tool_batches[0].entries[0].processed_observation_ids
+    )
+    [resume] = continuation.calls
+    assert resume["answers"][0].answer.text == "2026-12-07"
+    assert resume["answered_by_client_id"] == "client_ci"
+    assert resume["answered_by_person"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_published_question_is_answered_without_another_pass():
+    run = _held()
+    router, _store, _hitl, sink, continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "2026-12-07"}])
+
+    assert outcome == "answered"
+    assert sink.calls == 0
+    assert len(continuation.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_held_permission_question_is_passed_on_then_approved():
+    order: list[str] = []
+    run = _held(kinds=("policy_decision",))
+    router, _store, _hitl, _sink, continuation = await _router(
+        run, _policy_spec(), order=order
+    )
+
+    outcome = await _answer(router, answer="approve", items=None)
+
+    assert outcome == "answered"
+    assert order == ["pass", "answer"]
+    [resume] = continuation.calls
+    assert resume["answers"][0].answer.decision.value == "approve"
+
+
+# -- Validation against the stored spec ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_choice_beyond_the_owner_cut_is_accepted():
+    choices = [f"choice-{index}" for index in range(25)]
+    run = _held()
+    router, _store, _hitl, sink, continuation = await _router(
+        run, _choice_spec(choices=choices)
+    )
+
+    outcome = await _answer(
+        router, items=[{"item_id": "q-1", "value": {"choice": "choice-24"}}]
+    )
+
+    assert outcome == "answered"
+    assert sink.calls == 1
+    assert continuation.calls[0]["answers"][0].answer.choice == "choice-24"
+
+
+async def _invalid_before_pass(*, spec, items=None, answer=None):
+    run = _held()
+    router, _store, _hitl, sink, continuation = await _router(run, spec)
+
+    outcome = await _answer(router, items=items, answer=answer)
+
+    assert outcome == "invalid_items" if items is not None else "invalid_answer"
+    assert sink.calls == 0
+    assert continuation.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_choice_is_invalid_before_the_pass_on():
+    await _invalid_before_pass(
+        spec=_choice_spec(),
+        items=[{"item_id": "q-1", "value": {"choice": "nope"}}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_missing_required_item_is_invalid_before_the_pass_on():
+    spec = _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which date?",
+            answer_kind=HITLAnswerKind.TEXT,
+        ),
+        HITLQuestionSpec(
+            question_id="q-2",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which hotel?",
+            answer_kind=HITLAnswerKind.TEXT,
+        ),
+    )
+    await _invalid_before_pass(spec=spec, items=[{"item_id": "q-1", "value": "Lyon"}])
+
+
+@pytest.mark.asyncio
+async def test_an_other_over_its_length_is_invalid_before_the_pass_on():
+    spec = _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which dates?",
+            answer_kind=HITLAnswerKind.MULTI_CHOICE,
+            choices=["a", "b"],
+            allow_other=True,
+        )
+    )
+    await _invalid_before_pass(
+        spec=spec,
+        items=[{"item_id": "q-1", "value": {"other": "x" * 1001}}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_confirmation_item_is_typed_and_a_string_is_invalid():
+    spec = _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Book it?",
+            answer_kind=HITLAnswerKind.CONFIRMATION,
+        )
+    )
+    run = _held()
+    router, _store, _hitl, _sink, continuation = await _router(run, spec)
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": True}])
+
+    assert outcome == "answered"
+    assert continuation.calls[0]["answers"][0].answer.confirmed is True
+
+    await _invalid_before_pass(spec=spec, items=[{"item_id": "q-1", "value": "true"}])
+
+
+@pytest.mark.asyncio
+async def test_a_multi_choice_item_is_typed_with_other():
+    spec = _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which dates?",
+            answer_kind=HITLAnswerKind.MULTI_CHOICE,
+            choices=["a", "b"],
+            allow_other=True,
+        )
+    )
+    run = _held()
+    router, _store, _hitl, _sink, continuation = await _router(run, spec)
+
+    outcome = await _answer(
+        router,
+        items=[{"item_id": "q-1", "value": {"choices": ["a"], "other": "c"}}],
+    )
+
+    assert outcome == "answered"
+    answer = continuation.calls[0]["answers"][0].answer
+    assert answer.choices == ["a"]
+    assert answer.other == "c"
+
+
+@pytest.mark.asyncio
+async def test_an_items_body_on_a_permission_question_is_invalid():
+    await _invalid_before_pass(
+        spec=_policy_spec(),
+        items=[{"item_id": "q-1", "value": {"choice": "approve"}}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_answer_body_on_a_questionnaire_is_invalid():
+    await _invalid_before_pass(spec=_text_spec(), answer="approve")
+
+
+# -- The sign-in refusal ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_answer_is_owner_only_with_nothing_sent():
+    run = _held(kinds=("auth_challenge",))
+    router, _store, _hitl, sink, continuation = await _router(run, _sign_in_spec())
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "owner_only"
+    assert sink.calls == 0
+    assert continuation.calls == []
+
+
+# -- Failures -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_passed_on_sign_in_answer_is_owner_only_with_nothing_sent():
+    run = _held(kinds=("auth_challenge",))
+    router, _store, _hitl, sink, continuation = await _router(
+        run, _sign_in_spec(), publish=True
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "owner_only"
+    assert sink.calls == 0
+    assert continuation.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_ended_run_is_not_pending():
+    run = _held(status="canceled")
+    router, _store, _hitl, sink, continuation = await _router(run, _text_spec())
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "not_pending"
+    assert sink.calls == 0
+    assert continuation.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_recoverable_pass_on_failure_is_pending_and_records_no_answer():
+    run = _held().model_copy(update={"updated_at": datetime.now(UTC)})
+
+    async def record_first(run_id, observation):
+        store.runs[run_id] = _recorded(store.runs[run_id], observation.observation_id)
+
+    sink = Sink(error=RecoverableCheckpointError("checkpoint pending"))
+    sink.on_deliver = record_first
+    router, store, _hitl, _sink, continuation = await _router(
+        run, _text_spec(), sink=sink
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "pass_on_pending"
+    assert continuation.calls == []
+
+
+def _recorded(run, observation_id):
+    entry = (
+        run.tool_batches[0]
+        .entries[0]
+        .model_copy(
+            update={
+                "processed_observation_ids": [
+                    *run.tool_batches[0].entries[0].processed_observation_ids,
+                    observation_id,
+                ]
+            }
+        )
+    )
+    batch = run.tool_batches[0].model_copy(update={"entries": [entry]})
+    batches = list(run.tool_batches)
+    batches[0] = batch
+    return run.model_copy(update={"tool_batches": batches})
+
+
+@pytest.mark.asyncio
+async def test_an_uncertain_delivery_is_unconfirmed():
+    run = _held()
+    router, _store, hitl, _sink, _continuation = await _router(
+        run,
+        _text_spec(),
+        publish=True,
+        continuation=Continuation(error=HITLDeliveryUncertainError("uncertain")),
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "unconfirmed"
+
+
+@pytest.mark.asyncio
+async def test_an_unproven_uncertain_receipt_is_unconfirmed():
+    run = _held()
+    router, _store, _hitl, _sink, _continuation = await _router(
+        run,
+        _text_spec(),
+        publish=True,
+        continuation=Continuation(result="delivery_uncertain"),
+    )
+
+    async def load_call(_id):
+        return SimpleNamespace(
+            state="input_required",
+            pending_interaction_id=INTERACTION_ID,
+            interaction_revision=1,
+            answer_applied=None,
+        )
+
+    router._runtime.call_ledger = SimpleNamespace(load_by_record_id=load_call)
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "unconfirmed"
+
+
+@pytest.mark.asyncio
+async def test_another_failure_is_failed():
+    run = _held()
+    router, _store, hitl, _sink, _continuation = await _router(
+        run,
+        _text_spec(),
+        publish=True,
+        continuation=Continuation(error=RuntimeError("bug")),
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "failed"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_answer_racing_the_client_is_not_pending():
+    run = _held()
+    router, _store, hitl, _sink, _continuation = await _router(
+        run,
+        _text_spec(),
+        publish=True,
+        continuation=Continuation(error=PermissionError("changed answer identity")),
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "not_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_request_does_not_cancel_the_shielded_answer():
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowRouter:
+        async def answer_client_question(self, *args, **kwargs):
+            started.set()
+            await release.wait()
+            return "answered"
+
+    facade = _make_facade(SlowRouter())
+    request = asyncio.create_task(
+        facade.answer_client_question(
+            "room-1",
+            INTERACTION_ID,
+            items=[],
+            answer=None,
+            responder_id="user-1",
+            answered_by_client_id="client_ci",
+        )
+    )
+    await started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    release.set()
+    await asyncio.sleep(0.05)
+    assert not facade._inflight
+
+
+@pytest.mark.asyncio
+async def test_cancel_inflight_tasks_cancels_the_shielded_answer():
+    import asyncio
+
+    started = asyncio.Event()
+
+    class StuckRouter:
+        async def answer_client_question(self, *args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+            return "answered"
+
+    facade = _make_facade(StuckRouter())
+    task = asyncio.create_task(
+        facade.answer_client_question(
+            "room-1",
+            INTERACTION_ID,
+            items=[],
+            answer=None,
+            responder_id="user-1",
+            answered_by_client_id="client_ci",
+        )
+    )
+    await started.wait()
+
+    assert await facade.cancel_inflight_tasks() == 1
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_pass_on_records_no_answer():
+    run = _held()
+
+    class CancelingSink(Sink):
+        async def deliver(self, run_id, observation):
+            raise KernelCancellationPending("canceling")
+
+    sink = CancelingSink()
+    router, _store, _hitl, _sink, continuation = await _router(
+        run, _text_spec(), sink=sink
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "not_pending"
+    assert continuation.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_refused():
+    run = _held()
+    router, _store, hitl, sink, continuation = await _router(run, _text_spec())
+
+    class AnsweringContinuation(Continuation):
+        async def resume(self, **kwargs):
+            self.calls.append(kwargs)
+            stored = await hitl.read_stored_interaction(INTERACTION_ID)
+            assert stored is not None
+            _spec, route, _fingerprint = stored
+            await hitl.answer(
+                interaction_id=INTERACTION_ID,
+                interaction_revision=kwargs["interaction_revision"],
+                route_fingerprint=kwargs["route_fingerprint"],
+                answers=kwargs["answers"],
+                authenticated_answerer_id=kwargs["authenticated_answerer_id"],
+                answered_by_client_id=kwargs["answered_by_client_id"],
+                answered_by_person=kwargs["answered_by_person"],
+                verified_auth_reference_digests=[],
+                verified_auth_references=[],
+            )
+            return "working"
+
+    router._runtime.continuation = AnsweringContinuation()
+    continuation = router._runtime.continuation
+
+    first = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+    second = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+    third = await _answer(router, items=[{"item_id": "q-1", "value": "x"}], mark=False)
+
+    assert (first, second, third) == ("answered", "answered", "not_pending")
+    assert len(continuation.calls) == 1
+    assert sink.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_the_answer_reaches_the_step_in_the_same_request(monkeypatch):
+    run = _held()
+    router, _store, _hitl, _sink, _continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+    wakes: list[str] = []
+    real = router._wake_after_hitl_resume
+
+    async def counted(call_record_id, *, answered_interaction_id=None):
+        wakes.append(call_record_id)
+        await real(call_record_id, answered_interaction_id=answered_interaction_id)
+
+    monkeypatch.setattr(router, "_wake_after_hitl_resume", counted)
+
+    await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert wakes == [CALL_RECORD_ID]

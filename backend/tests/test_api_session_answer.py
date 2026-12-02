@@ -39,6 +39,7 @@ async def test_an_answer_reaches_the_session(answer):
         {"answer": ["approve"]},
         {"answer": "approve", "reason": "secret-reason-text"},
         {"decision": "approve"},
+        {"items": [{"item_id": "q-1", "value": "a"}], "answer": "approve"},
     ],
 )
 async def test_a_bad_body_is_a_422_that_names_the_field(payload):
@@ -53,6 +54,52 @@ async def test_a_bad_body_is_a_422_that_names_the_field(payload):
     assert "secret-reason-text" not in response.text
     assert "yes" not in response.text.replace("only", "")
     assert access.answered == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"items": "x"},
+        {"items": [{"item_id": ""}]},
+        {"items": [{"item_id": "q-1", "value": "a"}] * 101},
+        {"items": [{"item_id": "q-1"}]},
+    ],
+)
+async def test_a_bad_items_body_is_a_422_that_names_items(payload):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(ANSWER, json=payload)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == ["items"]
+    assert access.answered == []
+
+
+async def test_an_items_answer_reaches_the_session():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            ANSWER,
+            json={
+                "items": [{"item_id": "q-1", "value": {"choice": "2026-12-07"}}],
+                "by_person": True,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "session_id": "sess-1",
+        "question_id": "int-1",
+        "items_answered": 1,
+        "status": "accepted",
+    }
+    body = access.answer_bodies[0]
+    assert [item.model_dump() for item in body.items or ()] == [
+        {"item_id": "q-1", "value": {"choice": "2026-12-07"}}
+    ]
+    assert body.by_person is True
 
 
 async def test_a_body_that_is_not_json_is_a_422():
@@ -106,8 +153,14 @@ async def test_the_route_is_in_the_schema_with_its_body():
     ]["post"]
     assert set(operation["responses"]) >= {"200", "403", "404", "409", "422", "503"}
     body = schema["components"]["schemas"]["SessionQuestionAnswer"]
-    assert body["properties"]["answer"]["enum"] == ["approve", "refuse"]
+    answer_options = body["properties"]["answer"].get(
+        "anyOf", [body["properties"]["answer"]]
+    )
+    assert ["approve", "refuse"] in [option.get("enum") for option in answer_options]
+    assert "items" in body["properties"]
     assert body["additionalProperties"] is False
+    answered = schema["components"]["schemas"]["SessionQuestionAnswered"]
+    assert "items_answered" in answered["properties"]
     status = schema["components"]["schemas"]["SessionStatus"]
     assert "question" in status["properties"]
 

@@ -33,7 +33,7 @@ from common.dto import (
     RoomMessageInfo,
     RunInfo,
 )
-from common.dto.hitl import ClientQuestion, held_for_client
+from common.dto.hitl import ClientAnswerItem, ClientQuestion, held_for_client
 from common.errors import AppError, NotFoundError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
@@ -107,9 +107,11 @@ from session.protocols import (
 )
 from session.questions import (
     CLIENTS_UNAVAILABLE,
+    FAILED,
     NOT_GRANTED,
     NOT_PENDING,
     OWNER_ONLY,
+    UNCONFIRMED,
     PermissionQuestions,
 )
 from session.steps import (
@@ -654,11 +656,11 @@ class SessionFacade:
     ) -> SessionRecord:
         """Load the Session an answer names, before the grant where it may.
 
-        A body that names a person needs the opted-in kind first. Otherwise
-        the grant is read first, except that a failed read still loads the
-        Session so an opted-in answer can decide per question.
+        An items body or a body that names a person needs the opted-in kind
+        first. Otherwise the grant is read first, except that a failed read
+        still loads the Session so an opted-in answer can decide per question.
         """
-        if request.by_person is not None:
+        if request.items is not None or request.by_person is not None:
             try:
                 record = await self._reachable(session_id, owner, client)
             except AppError:
@@ -694,12 +696,14 @@ class SessionFacade:
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
-        """Answer the session's permission question as the owner.
+        """Answer the session's question.
 
-        On a Session that did not opt in the grant is read first, so a client
-        without it learns nothing about the session. On an opted-in Session a
-        body that names a person is refused on any other Session before the
-        grant, and a check rule's ask needs that mark.
+        On a Session that did not opt in the grant is read first and the body
+        is today's approve/refuse, so a client without the grant learns nothing
+        about the session. On an opted-in Session an items or person-mark body
+        is refused on any other Session before the grant, a held question is
+        passed on and answered by Execution, and a check rule's ask needs the
+        mark.
         """
         record = await self._answer_record(
             session_id, request, owner=owner, client=client
@@ -737,12 +741,14 @@ class SessionFacade:
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
-        """An answer on an opted-in Session; a held question is not answered."""
+        """An answer on an opted-in Session, resolved in the client's read."""
         message_ids = _message_ids(steps)
         is_rule = await self._questions.is_rule_ask(
             record, question_id, message_ids=message_ids
         )
         if is_rule:
+            if request.items is not None:
+                raise SessionAnswerInvalid(["items"])
             if request.by_person is not True:
                 raise SessionAnswerInvalid(["by_person"])
             if not await self._questions.granted(client):
@@ -754,6 +760,7 @@ class SessionFacade:
                 message_ids=message_ids,
                 owner=owner,
                 client=client,
+                answered_by_person=True,
             )
         run_ids = await self._active_run_ids(record)
         questions = await self._client_questions.read(
@@ -769,27 +776,116 @@ class SessionFacade:
         )
         if found is None:
             step, outcome = await self._question_record(record, steps, question_id)
-            if step is None and outcome == "not_found":
+            if step is None:
+                if outcome == "not_pending":
+                    raise _error(*NOT_PENDING)
                 raise _error("question_not_found", "Question not found")
-            if step is not None and outcome in {"held", "passed_on"}:
-                # A held question is not answered in PR 1; one that ended has
-                # no answer to replay either. Both are no longer pending.
+            if outcome not in {"held", "passed_on"}:
                 raise _error(*NOT_PENDING)
-        if found is not None and found.status == "held":
-            raise _error(*OWNER_ONLY)
-        if found is not None and found.kind != "permission":
-            raise _error(*OWNER_ONLY)
-        # A passed-on permission question is answered with the grant read now.
-        if not await self._questions.granted(client):
+        elif found.kind == "permission" and not await self._questions.granted(client):
+            # A permission question needs the grant now; a failed read is 503.
             raise _error(*NOT_GRANTED)
-        return await self._questions.answer(
+        return await self._answer_with_execution(
             record,
             question_id,
-            request.answer,
-            message_ids=message_ids,
+            request,
             owner=owner,
             client=client,
         )
+
+    async def _answer_with_execution(  # noqa: C901
+        self,
+        record: SessionRecord,
+        question_id: str,
+        request: SessionQuestionAnswer,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionAnswered:
+        """Hand the typed answer to Execution, which passes on then answers."""
+        assert record.conversation_id is not None
+        session_ref = log_id(record.session_id)
+        question_ref = log_id(question_id)
+        client_ref = log_id(client.client_id)
+        outcome = await self._approvals.answer_client_question(
+            record.conversation_id,
+            question_id,
+            items=(
+                None
+                if request.items is None
+                else [
+                    ClientAnswerItem(item_id=item.item_id, value=item.value)
+                    for item in request.items
+                ]
+            ),
+            answer=request.answer,
+            responder_id=owner.user_id,
+            answered_by_client_id=client.client_id,
+            answered_by_person=request.by_person is True,
+        )
+        if outcome == "answered":
+            logger.emit(
+                E.SESSION_QUESTION_ANSWERED,
+                session_id=session_ref,
+                question_id=question_ref,
+                client_id=client_ref,
+                **(
+                    {"items_answered": len(request.items)}
+                    if request.items is not None
+                    else {"answer": request.answer}
+                ),
+            )
+            return SessionQuestionAnswered(
+                session_id=record.session_id,
+                question_id=question_id,
+                answer=request.answer,
+                items_answered=len(request.items or ()),
+            )
+        if outcome == "owner_only":
+            raise _error(*OWNER_ONLY)
+        if outcome == "not_pending":
+            raise _error(*NOT_PENDING)
+        if outcome == "not_found":
+            raise _error("question_not_found", "Question not found")
+        if outcome == "invalid_items":
+            raise SessionAnswerInvalid(["items"])
+        if outcome == "invalid_answer":
+            raise SessionAnswerInvalid(["answer"])
+        if outcome == "busy":
+            raise _error(
+                "question_busy",
+                "The step is still being processed; retry shortly.",
+            )
+        if outcome == "pass_on_pending":
+            raise _error(
+                "pass_on_pending",
+                "Hybro is publishing the question; check the step and retry.",
+            )
+        if outcome == "pass_on_unavailable":
+            raise _error(
+                "pass_on_unavailable",
+                "Hybro is shutting down; retry shortly.",
+            )
+        if outcome == "pass_on_failed":
+            raise _error(
+                "pass_on_failed",
+                "The pass on may not have been applied. Check the step.",
+            )
+        if outcome != "unconfirmed":
+            logger.emit(
+                E.SESSION_QUESTION_ANSWER_FAILED,
+                session_id=session_ref,
+                question_id=question_ref,
+                client_id=client_ref,
+            )
+            raise _error(*FAILED)
+        logger.emit(
+            E.SESSION_QUESTION_ANSWER_FAILED,
+            session_id=session_ref,
+            question_id=question_ref,
+            client_id=client_ref,
+        )
+        raise _error(*UNCONFIRMED)
 
     async def pass_on(
         self,
