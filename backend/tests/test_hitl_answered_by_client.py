@@ -18,7 +18,7 @@ from models.hitl import HITLInteractionStatus, HITLRequest
 from tests.test_rule_ask_answer import _coordinator, _interaction_for, _rule_question
 
 
-async def _answer(coordinator, service, text, *, client_id=None):
+async def _answer(coordinator, service, text, *, client_id=None, person=False):
     return await coordinator.handle_batch_response(
         service,
         conversation_id="room-1",
@@ -26,10 +26,11 @@ async def _answer(coordinator, service, text, *, client_id=None):
         answers=[{"request_id": "request-1", "user_input": text}],
         user_id="user-1",
         answered_by_client_id=client_id,
+        answered_by_person=person,
     )
 
 
-def _answered(row, *, client_id):
+def _answered(row, *, client_id, person=False):
     return {
         **row,
         "status": "answer_recorded",
@@ -37,6 +38,7 @@ def _answered(row, *, client_id):
         "answer_digest": None,
         "responded_by_user_id": "user-1",
         "answered_by_client_id": client_id,
+        "answered_by_person": person,
     }
 
 
@@ -45,12 +47,15 @@ async def test_the_claim_records_the_answering_client():
     coordinator, service, _lifecycle = _coordinator(row, _interaction_for(row))
 
     with pytest.raises(Exception) as raised:
-        await _answer(coordinator, service, "Approve", client_id="client_ci")
+        await _answer(
+            coordinator, service, "Approve", client_id="client_ci", person=True
+        )
 
     assert not isinstance(raised.value, HITLConflictError)
     claim = service.persistence.claim_hitl_request.await_args
     assert claim.kwargs["responded_by_user_id"] == "user-1"
     assert claim.kwargs["answered_by_client_id"] == "client_ci"
+    assert claim.kwargs["answered_by_person"] is True
 
 
 async def test_the_owners_claim_records_no_client():
@@ -104,6 +109,29 @@ def test_the_stored_row_keeps_the_answering_client():
     row.pop("answer_digest")
 
     assert HITLRequest(**row).answered_by_client_id == "client_ci"
+
+
+def test_the_stored_row_keeps_the_person_mark():
+    row = _answered(_rule_question(), client_id="client_ci", person=True)
+    row.pop("answer_digest")
+
+    assert HITLRequest(**row).answered_by_person is True
+
+
+async def test_the_same_answer_with_another_mark_loses():
+    row = _rule_question()
+    coordinator, service, lifecycle = _coordinator(row, _interaction_for(row))
+    answered = _answered(row, client_id="client_ci", person=True)
+    answered["answer_digest"] = _digest("Approve")
+    service.persistence.claim_hitl_request = AsyncMock(return_value=None)
+    service.persistence.get_hitl_request = AsyncMock(side_effect=[row, answered])
+
+    with pytest.raises(HITLConflictError):
+        await _answer(
+            coordinator, service, "Approve", client_id="client_ci", person=False
+        )
+
+    lifecycle.record_interaction_answer.assert_not_awaited()
 
 
 def _digest(value: str) -> str:
