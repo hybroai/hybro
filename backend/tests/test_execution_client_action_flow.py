@@ -621,9 +621,7 @@ async def test_a_programming_error_is_failed():
 
     facade = _make_facade(BrokenRouter())
 
-    assert (
-        await facade.forward_agent_question("room-1", INTERACTION_ID) == "failed"
-    )
+    assert await facade.forward_agent_question("room-1", INTERACTION_ID) == "failed"
 
 
 @pytest.mark.asyncio
