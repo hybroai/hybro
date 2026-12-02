@@ -5855,7 +5855,7 @@
             "description": "Unknown, revoked or missing client token"
           },
           "503": {
-            "description": "The question is being published, Hybro is shutting down, or the session is unavailable",
+            "description": "The question is being published, Hybro is shutting down, the client store is unavailable, or the session is unavailable",
             "content": {
               "application/json": {
                 "schema": {

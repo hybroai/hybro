@@ -4170,7 +4170,7 @@ and `step_id`. The answer route accepts up to 32 MiB and the pass-on route up
 to 64 KiB; pass on has its own pool of four concurrent requests, so a send is
 never refused because of it. Pass on errors add `question_busy` 409,
 `questions_not_held`/`question_not_held` 409, `pass_on_pending` 503,
-`pass_on_unavailable` 503 and `pass_on_failed` 502.
+`pass_on_unavailable` 503, `clients_unavailable` 503 and `pass_on_failed` 502.
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
 for the calling client (`session_not_found` otherwise), then the Step by
