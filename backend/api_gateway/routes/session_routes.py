@@ -326,21 +326,18 @@ async def cancel_session_step(
 
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
 _ANSWER_FIELD_HINTS = {
-    "answer": "answer, approve or refuse, or items",
+    "answer": "answer, approve or refuse, and the only field",
     "items": "items, one {item_id, value} per question item",
     "by_person": "by_person, true when a person gave the answer",
 }
-_ANSWER_BODY_FIELDS = frozenset({"items", "by_person"})
 
 
 def _answer_fields(exc: RequestValidationError) -> list[str]:
-    """The path parameter or body field at fault, else ``answer``."""
+    """The path parameter at fault, else the body's one field, ``answer``."""
     names: set[str] = set()
     for error in exc.errors():
         loc = error.get("loc", ())
         if len(loc) > 1 and loc[0] == "path" and loc[1] in _ANSWER_PATH_FIELDS:
-            names.add(str(loc[1]))
-        elif len(loc) > 1 and loc[0] == "body" and loc[1] in _ANSWER_BODY_FIELDS:
             names.add(str(loc[1]))
         else:
             names.add("answer")
@@ -403,6 +400,9 @@ async def answer_session_question(
     """
     try:
         return await sessions.answer(session_id, question_id, body)
+    except SessionAnswerInvalid:
+        # The route class maps this to its field-naming 422.
+        raise
     except AppError as exc:
         raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
 

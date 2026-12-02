@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from pydantic import TypeAdapter, ValidationError
+
 from client.protocols import NO_TOKEN_CLIENT_ID, ClientIdentity
 from common.dto import (
     CancellationAck,
@@ -68,6 +70,7 @@ from models.session import (
     SessionQuestion,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionItemAnswer,
     SessionQuestionPassedOn,
     SessionReceiptStatus,
     SessionState,
@@ -731,7 +734,7 @@ class SessionFacade:
             client=client,
         )
 
-    async def _answer_opted_in(
+    async def _answer_opted_in(  # noqa: C901
         self,
         record: SessionRecord,
         question_id: str,
@@ -742,14 +745,16 @@ class SessionFacade:
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
         """An answer on an opted-in Session, resolved in the client's read."""
+        items = _typed_answer_items(request.items)
+        by_person = _person_mark(request.by_person)
         message_ids = _message_ids(steps)
         is_rule = await self._questions.is_rule_ask(
             record, question_id, message_ids=message_ids
         )
         if is_rule:
-            if request.items is not None:
+            if items is not None:
                 raise SessionAnswerInvalid(["items"])
-            if request.by_person is not True:
+            if by_person is not True:
                 raise SessionAnswerInvalid(["by_person"])
             if not await self._questions.granted(client):
                 raise _error(*NOT_GRANTED)
@@ -793,6 +798,8 @@ class SessionFacade:
             record,
             question_id,
             request,
+            items,
+            by_person,
             owner=owner,
             client=client,
         )
@@ -802,6 +809,8 @@ class SessionFacade:
         record: SessionRecord,
         question_id: str,
         request: SessionQuestionAnswer,
+        items: list[SessionQuestionItemAnswer] | None,
+        by_person: bool,
         *,
         owner: SessionOwner,
         client: ClientIdentity,
@@ -816,16 +825,16 @@ class SessionFacade:
             question_id,
             items=(
                 None
-                if request.items is None
+                if items is None
                 else [
                     ClientAnswerItem(item_id=item.item_id, value=item.value)
-                    for item in request.items
+                    for item in items
                 ]
             ),
             answer=request.answer,
             responder_id=owner.user_id,
             answered_by_client_id=client.client_id,
-            answered_by_person=request.by_person is True,
+            answered_by_person=by_person,
         )
         if outcome == "answered":
             logger.emit(
@@ -834,8 +843,8 @@ class SessionFacade:
                 question_id=question_ref,
                 client_id=client_ref,
                 **(
-                    {"items_answered": len(request.items)}
-                    if request.items is not None
+                    {"items_answered": len(items)}
+                    if items is not None
                     else {"answer": request.answer}
                 ),
             )
@@ -843,7 +852,7 @@ class SessionFacade:
                 session_id=record.session_id,
                 question_id=question_id,
                 answer=request.answer,
-                items_answered=len(request.items or ()),
+                items_answered=len(items or ()),
             )
         if outcome == "owner_only":
             raise _error(*OWNER_ONLY)
@@ -2662,6 +2671,30 @@ def _room_name(client_label: str, text: str) -> str:
     words = " ".join(text.split()[:_ROOM_NAME_WORDS])
     name = f"{client_label}: {words}" if words else client_label
     return name if len(name) <= _ROOM_NAME_MAX else name[: _ROOM_NAME_MAX - 3] + "..."
+
+
+_ANSWER_ITEMS = TypeAdapter(list[SessionQuestionItemAnswer])
+
+
+def _typed_answer_items(value: object) -> list[SessionQuestionItemAnswer] | None:
+    """The typed item list, or a 422 the Session decides after its opt-in."""
+    if value is None:
+        return None
+    try:
+        items = _ANSWER_ITEMS.validate_python(value)
+    except ValidationError as exc:
+        raise SessionAnswerInvalid(["items"]) from exc
+    if len(items) > 100:
+        raise SessionAnswerInvalid(["items"])
+    return items
+
+
+def _person_mark(value: object) -> bool:
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise SessionAnswerInvalid(["by_person"])
+    return value
 
 
 __all__ = ["FINGERPRINT_CONFLICT_ERROR", "SessionFacade", "SessionOwner"]

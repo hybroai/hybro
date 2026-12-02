@@ -12561,6 +12561,9 @@
                 "type": "boolean"
               },
               {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -12574,6 +12577,9 @@
                 },
                 "type": "array",
                 "maxItems": 100
+              },
+              {
+                "$ref": "#/components/schemas/JsonValue"
               },
               {
                 "type": "null"

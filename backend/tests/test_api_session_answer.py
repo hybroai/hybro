@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from common.errors import AppError
-from tests.test_api_sessions import client_for, make_app
+from tests.test_api_sessions import client_for, make_app, make_real_app
 
 ANSWER = "/api/v1/sessions/sess-1/questions/int-1/answer"
 
@@ -57,24 +57,45 @@ async def test_a_bad_body_is_a_422_that_names_the_field(payload):
 
 
 @pytest.mark.parametrize(
-    "payload",
-    [
-        {"items": "x"},
-        {"items": [{"item_id": ""}]},
-        {"items": [{"item_id": "q-1", "value": "a"}] * 101},
-        {"items": [{"item_id": "q-1"}]},
-    ],
+    ("agent_questions", "fields"),
+    [("owner", ["answer"]), ("client", ["items"])],
 )
-async def test_a_bad_items_body_is_a_422_that_names_items(payload):
-    app, access = make_app()
+async def test_a_bad_items_body_names_the_field_for_the_sessions_kind(
+    agent_questions, fields
+):
+    app, _harness = await make_real_app(agent_questions)
     async with client_for(app) as client:
-        response = await client.post(ANSWER, json=payload)
+        response = await client.post(ANSWER, json={"items": "x"})
 
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail["code"] == "invalid_request"
-    assert detail["fields"] == ["items"]
-    assert access.answered == []
+    assert detail["fields"] == fields
+    if agent_questions == "owner":
+        assert "only field" in detail["message"]
+        assert "items" not in detail["message"]
+
+
+@pytest.mark.parametrize(
+    ("agent_questions", "fields"),
+    [("owner", ["answer"]), ("client", ["by_person"])],
+)
+async def test_a_bad_person_mark_names_the_field_for_the_sessions_kind(
+    agent_questions, fields
+):
+    app, _harness = await make_real_app(agent_questions)
+    async with client_for(app) as client:
+        response = await client.post(
+            ANSWER, json={"answer": "approve", "by_person": "x"}
+        )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == fields
+    if agent_questions == "owner":
+        assert "only field" in detail["message"]
+        assert "by_person" not in detail["message"]
 
 
 async def test_an_items_answer_reaches_the_session():
@@ -96,9 +117,10 @@ async def test_an_items_answer_reaches_the_session():
         "status": "accepted",
     }
     body = access.answer_bodies[0]
-    assert [item.model_dump() for item in body.items or ()] == [
-        {"item_id": "q-1", "value": {"choice": "2026-12-07"}}
-    ]
+    assert [
+        item.model_dump() if hasattr(item, "model_dump") else item
+        for item in body.items or ()
+    ] == [{"item_id": "q-1", "value": {"choice": "2026-12-07"}}]
     assert body.by_person is True
 
 

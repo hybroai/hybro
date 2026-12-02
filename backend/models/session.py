@@ -416,8 +416,14 @@ class SessionQuestionAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     answer: SessionAnswer | None = None
-    items: list[SessionQuestionItemAnswer] | None = Field(default=None, max_length=100)
-    by_person: bool | None = None
+    # The typed list is the valid shape; the raw JSON alternative lets the
+    # Session decide the 422 for a Session that did not opt in.
+    items: (
+        Annotated[list[SessionQuestionItemAnswer], Field(max_length=100)]
+        | JsonValue
+        | None
+    ) = None
+    by_person: bool | JsonValue | None = None
 
     @model_validator(mode="after")
     def _one_body(self) -> Self:
