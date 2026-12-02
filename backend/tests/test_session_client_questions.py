@@ -1452,3 +1452,61 @@ async def test_a_registry_failure_still_fails_a_non_opted_session_read(monkeypat
 
     with pytest.raises(RuntimeError):
         await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_session_reads_no_questions_or_runs(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    async def fail(_record):
+        raise RuntimeError("runs down")
+
+    monkeypatch.setattr(h.facade, "_active_runs", fail)
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    assert status.state == "closed"
+    assert status.questions == []
+
+
+@pytest.mark.asyncio
+async def test_an_ended_session_survives_a_run_store_outage(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(h.facade, "_active_runs", fail)
+    monkeypatch.setattr(h.facade._client_questions, "read", fail)
+    monkeypatch.setattr(h.engine, "get_runs_for_room", fail)
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    assert status.state == "closed"
+    assert status.questions == []
+
+
+@pytest.mark.asyncio
+async def test_canceling_a_waiting_step_does_not_fill_the_old_question():
+    from common.errors import NotFoundError
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=True)]
+    h.approvals.pending = [_rule_ask_row()]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    h.engine.cancel_error = NotFoundError("run", "run-1")
+
+    status = await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    assert status.question is None

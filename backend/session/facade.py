@@ -428,6 +428,12 @@ class SessionFacade:
         record = await self._reachable(session_id, owner, client)
         status = await self._client_status(record)
         if record.agent_questions == "client":
+            if status.state not in (
+                "working",
+                "waiting_on_owner",
+                "waiting_on_client",
+            ):
+                return status
             steps = await self._store.steps(record.session_id)
             runs = await self._active_runs(record)
             run_ids = [run.run_id for run in runs]
@@ -2371,7 +2377,11 @@ class SessionFacade:
                 held_seen=await self._held_question_ids(record, [step]),
                 step_agents=await self._question_agents(record, [step], runs=runs),
             )
-        elif state == "waiting_on_owner" and await self._questions.shown_to(client):
+        elif (
+            record.agent_questions != "client"
+            and state == "waiting_on_owner"
+            and await self._questions.shown_to(client)
+        ):
             question = await self._question(record, [step], names)
         status = SessionStepStatus(
             step_id=step.step_id,
