@@ -1769,6 +1769,15 @@ class DualRuntimeRouter:
             return "not_found"
         try:
             await self._refuse_unpublished(run, interaction_id)
+        except HITLConflictError as exc:
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "not_pending"
+        try:
             state = await self._resume_hitl_answer(
                 interaction_id=interaction_id,
                 answers=answers,
@@ -1810,7 +1819,7 @@ class DualRuntimeRouter:
                 interaction_id=log_id(interaction_id),
             )
             if is_retriable_pass_on_failure(exc):
-                return "store_unavailable"
+                return "unconfirmed"
             return "failed"
         if state == "delivery_uncertain":
             return "unconfirmed"

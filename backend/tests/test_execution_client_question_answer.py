@@ -950,6 +950,32 @@ async def test_a_retry_after_the_run_was_canceled_is_not_pending():
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
+        (RecoverableAdapterError("store down"), "unconfirmed"),
+        (RuntimeError("bug"), "failed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_post_dispatch_failure_is_unconfirmed_or_failed(
+    monkeypatch, error, expected
+):
+    run = _held()
+    router, _store, _hitl, _sink, _continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+
+    async def fail(call_record_id, *, answered_interaction_id=None):
+        raise error
+
+    monkeypatch.setattr(router, "_wake_after_hitl_resume", fail)
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == expected
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
         (RecoverableAdapterError("store down"), "store_unavailable"),
         (RuntimeError("bug"), "failed"),
     ],
@@ -961,8 +987,16 @@ async def test_a_published_question_refusal_read_failure_is_classified(error, ex
         run, _policy_spec(), publish=True
     )
     hitl.is_published = AsyncMock(side_effect=error)
+    facade = _make_facade(router)
 
-    outcome = await _answer(router, answer="approve", items=None)
+    outcome = await facade.answer_client_question(
+        "room-1",
+        INTERACTION_ID,
+        items=None,
+        answer="approve",
+        responder_id="user-1",
+        answered_by_client_id="client_ci",
+    )
 
     assert outcome == expected
     assert continuation.calls == []
@@ -980,8 +1014,16 @@ async def test_a_held_question_refusal_read_failure_is_classified(error, expecte
     run = _held()
     router, _store, hitl, _sink, continuation = await _router(run, _text_spec())
     hitl.is_published = AsyncMock(side_effect=[False, True, error])
+    facade = _make_facade(router)
 
-    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+    outcome = await facade.answer_client_question(
+        "room-1",
+        INTERACTION_ID,
+        items=[ClientAnswerItem(item_id="q-1", value="x")],
+        answer=None,
+        responder_id="user-1",
+        answered_by_client_id="client_ci",
+    )
 
     assert outcome == expected
     assert continuation.calls == []

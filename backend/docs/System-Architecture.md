@@ -4174,10 +4174,10 @@ concurrent requests, so a send is never refused because of it. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
 `pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
 `pass_on_failed` 502. An answer on a held question has the same pass-on errors;
-a transient store failure before delivery is 503 `pass_on_unavailable`, any
-other failure before delivery is 502 `answer_failed`, and a transient error
-after the answer may have been delivered is 503 `answer_unconfirmed`; a
-sign-in answer is 403 `question_owner_only`. A 503 does not say whether the
+a transient store failure before dispatch is 503 `pass_on_unavailable`, any
+other failure before dispatch is 502 `answer_failed`, and a transient error
+after dispatch is 503 `answer_unconfirmed`; a sign-in answer is 403
+`question_owner_only`. A 503 does not say whether the
 answer reached the agent; check the Session or Step before retrying. A retry
 never applies an answer twice and returns the same receipt or 409.
 `question_busy` right after a `question` event is expected while the first
@@ -4435,11 +4435,11 @@ body that names a person on any other Session is 422 `invalid_request` with
   was applied is refused the same way. An owner's answer in the Panel is not refused
   this way. An
   answer that was delivered stays accepted, whatever the call's own state
-  after it. A failure before the answer can have been delivered is classified
-  once with the pass on's retriable test: a transient store outage is 503
-  `pass_on_unavailable`, anything else is 502 `answer_failed`; a transient
-  error after the answer may have been delivered is 503
-  `answer_unconfirmed`. The 503 texts do not say whether the answer reached
+  after it. A failure before dispatch, including a read in
+  `_refuse_unpublished`, is classified once with the pass on's retriable test:
+  a transient store outage is 503 `pass_on_unavailable`, anything else is 502
+  `answer_failed`. A transient error after dispatch is 503
+  `answer_unconfirmed`; a non-retriable one is 502 `answer_failed`. The 503 texts do not say whether the answer reached
   the agent; check the Session or Step before retrying. A retry never applies
   an answer twice and returns the same receipt or 409. The pass
   on keeps its own `pass_on_pending` 503 and `pass_on_failed` 502. A
