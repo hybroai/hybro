@@ -343,11 +343,12 @@ or a check rule needs your approval, `state` is `waiting_on_owner` and you
 answer it there. A Session a client opened with `agent_questions: "client"`
 shows `waiting_on_client` and lists the agent's questions in `questions`
 instead; the client passes each one on to you with
-`POST .../questions/<question_id>/pass-on`. A
+`POST .../questions/<question_id>/pass-on`, or answers it item by item with
+`POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
+`{"items": [{"item_id", "value"}], "by_person": true}`. A
 client you allowed to answer permission questions (**Can answer** under
 **Access**, **Clients**) also gets the question in `question`, and answers it
-with `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
-`{"answer": "approve"}` or `{"answer": "refuse"}`.
+with the same route and `{"answer": "approve"}` or `{"answer": "refuse"}`.
 
 To continue a session, send again with its `session_id` and a new
 `client_request_id`. Each message is a step, named by the receipt's `step_id`,

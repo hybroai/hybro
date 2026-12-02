@@ -476,13 +476,13 @@ the deprecation rule.
      stream it can resume (`GET /sessions/{session_id}/events`, resumed with
      `Last-Event-ID`), without the data only the owner may see. MCP gains no
      tool: a tool call cannot hold a stream, and `check_session` serves it.
-   - **Questions go back to the client.** A client subscribes to its
-     Session's event stream and receives an agent's questions before the
+   - **Questions go back to the client.** Done (A3). A client subscribes to
+     its Session's event stream and receives an agent's questions before the
      owner when it opted in with `agent_questions: "client"`. It passes a
-     question on to the owner, and drops one by canceling its Step. A client
-     that did not opt in keeps today's behaviour. Item answers with the
-     person mark land with the same release; the reply to an agent is the
-     change that follows, before stage B.
+     question on to the owner, answers it item by item with the person mark,
+     and drops one by canceling its Step. A client that did not opt in keeps
+     today's behaviour. The reply to an agent, in its own words, is the
+     later change before stage B.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
      files and the agent's error detail.

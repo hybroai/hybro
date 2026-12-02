@@ -277,8 +277,15 @@ own approval question of interaction kind `policy_decision`) is added as
 `POST /sessions/{session_id}/questions/{question_id}/answer` and
 `{"answer": "approve"}`, `{"answer": "refuse"}`, or the same with
 `"by_person": true`; every other question stays with the owner unless the
-Session opted in. On an opted-in Session an answer to a check rule's ask needs
-`by_person: true`. A request a check rule denied reads `denied`; one the owner or
+Session opted in. On an opted-in Session an information question is answered
+item by item, `{"items": [{"item_id", "value"}], "by_person": bool}`, with
+`value` typed by the item (text, a choice, choices plus other, or a boolean);
+answering a held question passes it on first, then answers, in the same
+request, and a sign-in request is never answered by a client (403
+`question_owner_only`). On an opted-in Session an answer to a check rule's ask
+needs `by_person: true`. An answer waits for the agent as the owner's does;
+past the transport timeout the route is 503 `answer_unconfirmed` and a retry
+replays the recorded answer. A request a check rule denied reads `denied`; one the owner or
 the client refused at a check rule's ask, or whose question the owner
 canceled, reads `rejected`. A refused `policy_decision` is the agent's deny decision, and
 the request's state follows the agent's result. A request with no run event within
