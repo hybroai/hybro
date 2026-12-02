@@ -1268,7 +1268,7 @@ async def test_a_rule_ask_sends_question_before_run_waiting_input():
             "type": "run_waiting_input",
             "run_id": "run-cr-1",
             "correlation_id": "cr-1",
-            "payload": {},
+            "payload": {"interaction_id": "inter-1"},
         },
     )
 
@@ -1505,3 +1505,55 @@ async def test_a_held_record_before_the_hold_checkpoint_sends_the_question():
     frames = await read((await follow(h, after=started)).frames(), events=2)
 
     assert [frame.event for frame in _events(frames)] == ["question", "step_state"]
+
+
+@pytest.mark.asyncio
+async def test_a_replay_sends_only_the_waitings_question():
+    from common.dto import HITLRequest
+
+    h = make_harness(grants=_Granted())
+    await h.send(agent_questions="client")
+    h.approvals.pending = [
+        HITLRequest(
+            request_id="req-1",
+            conversation_id=CONV,
+            user_message_id="msg-1",
+            source="system",
+            prompt="Allow this call?",
+            prompt_type="approval",
+            interaction_id="inter-1",
+            question_count=1,
+            question_index=0,
+        ),
+        HITLRequest(
+            request_id="req-2",
+            conversation_id=CONV,
+            user_message_id="msg-1",
+            source="system",
+            prompt="Allow that call?",
+            prompt_type="approval",
+            interaction_id="inter-2",
+            question_count=1,
+            question_index=0,
+        ),
+    ]
+    h.engine.runs = [_run_info()]
+    started = await run(h, STARTED)
+    for interaction_id in ("inter-1", "inter-2"):
+        await h.events.append(
+            conversation_id=CONV,
+            kind="run_event",
+            payload_public={
+                "type": "run_waiting_input",
+                "run_id": "run-cr-1",
+                "correlation_id": "cr-1",
+                "payload": {"interaction_id": interaction_id},
+            },
+        )
+
+    frames = await read((await follow(h, after=started)).frames(), events=4)
+
+    questions = [
+        frame.data["question_id"] for frame in _events(frames) if frame.event == "question"
+    ]
+    assert questions == ["inter-1", "inter-2"]
