@@ -471,6 +471,110 @@ async def test_answer_unconfirmed_does_not_claim_the_answer_was_recorded():
 
 
 @pytest.mark.asyncio
+async def test_a_passed_on_permission_question_without_the_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+    assert h.approvals.answer_calls == []
+    assert h.approvals.resolved == []
+
+
+@pytest.mark.asyncio
+async def test_an_ended_held_permission_question_without_the_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [
+        _question(kinds=["policy_decision"], kinds_held=["policy_decision"])
+    ]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await _hitl_records(h, "inter-1")
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed"},
+        },
+        event_id="ended:cr-1",
+    )
+    h.approvals.client_questions = []
+    h.approvals.answer_result = "not_pending"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+    assert h.approvals.answer_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_permission_answer_without_the_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await _hitl_records(h, "inter-1", response="responded")
+    h.approvals.answer_result = "answered"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+    assert h.approvals.answer_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_questionnaire_on_the_record_path_answers_without_the_grant():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.answer_result = "answered"
+
+    answered = await h.facade.answer(
+        "sess-1",
+        "inter-1",
+        _items_body(),
+        owner=OWNER,
+        client=CI,
+    )
+
+    assert answered.items_answered == 1
+    assert len(h.approvals.answer_calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_replayed_answer_returns_the_same_receipt():
     h = make_harness(grants=Grants(False))
     await _session(h)

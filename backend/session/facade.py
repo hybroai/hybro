@@ -783,7 +783,7 @@ class SessionFacade:
         if found is not None:
             return found, None, None, None
         granted = await self._questions.granted(client)
-        step, outcome = await self._question_record(
+        step, outcome, needs_grant = await self._question_record(
             record,
             steps,
             question_id,
@@ -800,6 +800,8 @@ class SessionFacade:
             if not granted:
                 raise _error(*NOT_GRANTED)
             raise _error(*NOT_PENDING)
+        if needs_grant and not granted:
+            raise _error(*NOT_GRANTED)
         return None, step, outcome, granted
 
     async def _answer_opted_in(  # noqa: C901
@@ -997,7 +999,7 @@ class SessionFacade:
             step = next((item for item in steps if item.step_id == found.step_id), None)
             outcome = "held"
         else:
-            step, outcome = await self._question_record(
+            step, outcome, _needs_grant = await self._question_record(
                 record,
                 steps,
                 question_id,
@@ -1026,10 +1028,11 @@ class SessionFacade:
         *,
         unavailable: tuple[str, str],
         allow_owner_answered: bool = False,
-    ) -> tuple[SessionStepRecord | None, str]:
-        """The Step whose ``client_question`` records name this question."""
+    ) -> tuple[SessionStepRecord | None, str, bool]:
+        """The Step whose ``client_question`` records name this question,
+        and whether the question needs the permission grant."""
         if not record.conversation_id or not steps:
-            return None, "not_found"
+            return None, "not_found", False
         outcomes = await self._waiter.outcomes(
             record.conversation_id,
             [step.step_id for step in steps],
@@ -1043,7 +1046,11 @@ class SessionFacade:
             asked_question = asked_question or outcome.questions.get(question_id)
             if question_id not in outcome.client_questions:
                 continue
-            return step, outcome.client_questions[question_id]
+            return (
+                step,
+                outcome.client_questions[question_id],
+                asked_question is not None and asked_question.prompt_type == "approval",
+            )
         run_ids = list(
             dict.fromkeys(
                 [
@@ -1071,20 +1078,20 @@ class SessionFacade:
         if row is not None and len(set(row.member_kinds)) > 1:
             # A mixed-kind interaction surfaces to the owner; the client never
             # reads or acts on it.
-            return None, "not_found"
+            return None, "not_found", False
         if row is not None and not held_for_client(
             row.member_kinds, row.run_client_question_kinds
         ):
             if not (
                 allow_owner_answered and set(row.member_kinds) == {"policy_decision"}
             ):
-                return None, "not_found"
+                return None, "not_found", False
         if asked_question is not None and (
             asked_question.prompt_type == "approval"
             and asked_question.source in {"system", "agent"}
         ):
-            return None, "not_pending"
-        return None, "not_found"
+            return None, "not_pending", False
+        return None, "not_found", False
 
     def _passed_on(
         self, record: SessionRecord, step_id: str, question_id: str
