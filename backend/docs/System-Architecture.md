@@ -4397,14 +4397,16 @@ body that names a person on any other Session is 422 `invalid_request` with
   other Session is 422 before the grant's 403 and any 503. A granted client
   keeps today's order for a permission question. A failed grant read is
   tolerated for a questionnaire answer (it needs no grant); it is 503
-  `clients_unavailable` for a permission question. On the opted-in Session the
-  question resolves in the client's read first; else a `client_question` record
-  under one of its Steps: a held or passed-on one goes to
-  `answer_client_question` (which replays a matching stored answer without
-  `resume`, else 409 `question_not_pending`), and a permission-shaped
-  `hitl_request` for an ended one is 409. Anything else is 404. A repeated
-  answer with the same client, digest and person mark replays; another mark is
-  refused, not replayed.
+  `clients_unavailable` for a permission question. When the client's read does
+  not list the question, a failed grant read is 503 `clients_unavailable` for
+  any kind. On the opted-in Session the question resolves in the client's read
+  first; else a `client_question` record under one of its Steps: a held or
+  passed-on one goes to `answer_client_question` (which replays a matching
+  stored answer without `resume`, else 409 `question_not_pending`), and a
+  permission-shaped `hitl_request` for an ended one is 409. Without the grant,
+  an ended published permission question is 403 `answer_not_granted`.
+  Anything else is 404. A repeated answer with the same client, digest and
+  person mark replays; another mark is refused, not replayed.
 - `approve` and `refuse` map to what the Panel's Approve and Reject send,
   `Approve` and `Reject`, for every member. For a check rule's ask they go
   through `HITLManager.resolve_hitl_batch` as the owner (`responder_id` is the

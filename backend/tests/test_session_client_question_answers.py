@@ -21,6 +21,7 @@ from tests.test_session_client_questions import (
     _rule_ask_row,
     _run,
     _session,
+    _started,
 )
 from tests.test_session_facade import CI, OTHER, OWNER, make_harness
 
@@ -347,6 +348,36 @@ async def test_a_published_permission_question_with_a_failed_grant_read_is_503()
         )
 
     assert error.value.code == "clients_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_answered_published_permission_question_without_the_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+    assert h.approvals.answer_calls == []
+    assert h.approvals.resolved == []
 
 
 @pytest.mark.asyncio
