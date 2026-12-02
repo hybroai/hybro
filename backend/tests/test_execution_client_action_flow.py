@@ -659,3 +659,45 @@ async def test_a_failure_is_logged_once(caplog):
         )
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_a_lease_less_pass_on_inside_the_grace_writes_no_wake_after_delivery():
+    run = _run(status="running").model_copy(
+        update={
+            "updated_at": datetime.now(UTC),
+            "recovery_claim": _run().recovery_claim.model_copy(
+                update={"next_attempt_at": datetime(2030, 1, 1, tzinfo=UTC)}
+            ),
+        }
+    )
+    sink = Sink()
+    router, store, _hitl = await _router(run, sink)
+    before = store.runs[run.run_id].recovery_claim.next_attempt_at
+
+    outcome = await router._client_action_outcome(run, INTERACTION_ID)
+
+    assert outcome == "busy"
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at == before
+
+
+@pytest.mark.asyncio
+async def test_a_lease_less_pass_on_inside_the_grace_writes_no_wake_from_precheck():
+    from container import ClientQuestionActionBusy
+
+    run = _run(status="running").model_copy(
+        update={
+            "updated_at": datetime.now(UTC),
+            "recovery_claim": _run().recovery_claim.model_copy(
+                update={"next_attempt_at": datetime(2030, 1, 1, tzinfo=UTC)}
+            ),
+        }
+    )
+    sink = Sink(error=ClientQuestionActionBusy("busy"))
+    router, store, _hitl = await _router(run, sink)
+    before = store.runs[run.run_id].recovery_claim.next_attempt_at
+
+    outcome = await router.forward_agent_question("room-1", INTERACTION_ID)
+
+    assert outcome == "busy"
+    assert store.runs[run.run_id].recovery_claim.next_attempt_at == before
