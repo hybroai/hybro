@@ -289,7 +289,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
     )
   } else if (question.outcome === 'dropped') {
     entries.push(
-      <Entry key="dropped" actor="client" name={client} action="canceled the step" at={question.resolved_at} />,
+      <Entry key="dropped" actor="client" name={client} action="dropped the question" at={question.resolved_at} />,
     )
   } else if (QUESTION_END[question.outcome]) {
     entries.push(

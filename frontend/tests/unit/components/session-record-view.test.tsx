@@ -503,8 +503,8 @@ describe('SessionRecordView', () => {
 
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText('asked the client')).toBeInTheDocument()
-    expect(within(record).getByText('canceled the step')).toBeInTheDocument()
-    expect(within(record).queryByText('The client canceled the step.')).toBeNull()
+    expect(within(record).getByText('dropped the question')).toBeInTheDocument()
+    expect(within(record).queryByText('canceled the step')).toBeNull()
     expect(within(record).queryByText('asked you')).toBeNull()
     expect(within(record).queryByText('got no answer')).toBeNull()
   })
