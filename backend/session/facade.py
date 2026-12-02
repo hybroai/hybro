@@ -79,7 +79,7 @@ from models.session import (
     SessionStepStatus,
     SessionSummary,
 )
-from session.client_questions import ClientQuestions
+from session.client_questions import QUESTIONS_UNAVAILABLE, ClientQuestions
 from session.events import (
     SessionEventStream,
     Waiter,
@@ -154,6 +154,12 @@ _DELETE_INCOMPLETE = (
 
 def _error(code: str, message: str) -> AppError:
     return AppError(message, code=code)
+
+
+PASS_ON_UNAVAILABLE = (
+    "pass_on_unavailable",
+    "Hybro cannot read the question; retry shortly.",
+)
 
 
 def _state_value(run: RunInfo) -> str:
@@ -782,7 +788,12 @@ class SessionFacade:
         if found is None and read.grant_unknown:
             raise _error(*CLIENTS_UNAVAILABLE)
         if found is None:
-            step, outcome = await self._question_record(record, steps, question_id)
+            step, outcome = await self._question_record(
+                record,
+                steps,
+                question_id,
+                unavailable=QUESTIONS_UNAVAILABLE,
+            )
             if step is None and outcome == "not_found":
                 raise _error("question_not_found", "Question not found")
             if step is not None and outcome in {"held", "passed_on"}:
@@ -860,9 +871,14 @@ class SessionFacade:
             step = next((item for item in steps if item.step_id == found.step_id), None)
             outcome = "held"
         else:
-            step, outcome = await self._question_record(record, steps, question_id)
+            step, outcome = await self._question_record(
+                record,
+                steps,
+                question_id,
+                unavailable=PASS_ON_UNAVAILABLE,
+            )
         if record.status == "closed" and not await self._question_published(
-            record, steps, question_id
+            record, steps, question_id, unavailable=PASS_ON_UNAVAILABLE
         ):
             raise _error("session_closed", "The session is closed")
         if step is None:
@@ -881,6 +897,8 @@ class SessionFacade:
         record: SessionRecord,
         steps: list[SessionStepRecord],
         question_id: str,
+        *,
+        unavailable: tuple[str, str],
     ) -> tuple[SessionStepRecord | None, str]:
         """The Step whose ``client_question`` records name this question."""
         if not record.conversation_id or not steps:
@@ -921,7 +939,7 @@ class SessionFacade:
                 exc=exc,
                 session_id=log_id(record.session_id),
             )
-            rows = []
+            raise _error(*unavailable) from exc
         row = next((item for item in rows if item.interaction_id == question_id), None)
         if row is not None and (
             len(set(row.member_kinds)) > 1
@@ -2238,7 +2256,12 @@ class SessionFacade:
         return status, outcome
 
     async def _question_published(
-        self, record: SessionRecord, steps: list[SessionStepRecord], question_id: str
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        question_id: str,
+        *,
+        unavailable: tuple[str, str],
     ) -> bool:
         """Whether Execution has fully published this question's pass on."""
         if not record.conversation_id or not steps:
@@ -2265,7 +2288,7 @@ class SessionFacade:
                 exc=exc,
                 session_id=log_id(record.session_id),
             )
-            return False
+            raise _error(*unavailable) from exc
         row = next((item for item in rows if item.interaction_id == question_id), None)
         return bool(row is not None and row.published)
 

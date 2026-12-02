@@ -990,7 +990,7 @@ async def test_a_failed_question_lookup_read_is_logged(caplog):
     with pytest.raises(AppError) as error:
         await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
-    assert error.value.code == "question_not_found"
+    assert error.value.code == "pass_on_unavailable"
     assert "session_questions_read_failed" in caplog.text
 
 
@@ -1160,7 +1160,7 @@ async def test_a_failed_published_read_on_a_closed_session_is_logged(caplog):
     finally:
         events.CATALOG.strict = False
 
-    assert error.value.code == "session_closed"
+    assert error.value.code == "pass_on_unavailable"
     assert (
         sum(
             "session_questions_read_failed" in record.getMessage()
@@ -1269,3 +1269,25 @@ async def test_a_rule_ask_carries_the_steps_agent():
     assert question.kind == "permission"
     assert question.agent_id == "agent-travel"
     assert question.agent_name == "Travel Planner"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_question_lookup_on_answer_is_questions_unavailable(caplog):
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions_error = RuntimeError("down")
+    await _started(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "questions_unavailable"
+    assert "session_questions_read_failed" in caplog.text
