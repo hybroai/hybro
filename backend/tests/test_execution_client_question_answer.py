@@ -20,16 +20,29 @@ from execution.orchestrator.a2a_runtime.errors import (
     RecoverableAdapterError,
     RecoverableCheckpointError,
 )
+from execution.orchestrator.a2a_runtime.observations import (
+    RunAddressedToolObservationSink,
+)
+from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.run_state import KernelCancellationPending
 from execution.orchestrator_routing import DualRuntimeRouter
+from tests._orchestrator_helpers import FixedClock, FixedIDs, NeverCancelled
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
-from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
+from tests.orchestrator_harness.fake_tools import RecordingFakeToolRuntime
+from tests.orchestrator_harness.in_memory import (
+    InMemoryOrchestratorRunStore,
+    InMemoryProjectionDriver,
+)
 from tests.test_execution_client_action_flow import (
     CALL_RECORD_ID,
     INTERACTION_ID,
     Sink,
     _make_facade,
     _run,
+)
+from tests.test_orchestrator_a2a_hitl_recovery_auth import (
+    questionnaire_answers,
+    setup_waiting,
 )
 
 NOW = datetime.now(UTC)
@@ -775,6 +788,130 @@ async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_re
     assert (first, second, third) == ("answered", "answered", "not_pending")
     assert len(continuation.calls) == 1
     assert sink.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_an_owner_answer_first_is_not_pending_through_the_real_resume():
+    coordinator, _ledger, hitl, _refs, dispatch, call, route = await setup_waiting()
+    await hitl.publish(call.pending_interaction_id, call_record_id=call.call_record_id)
+    run = _run(kinds=("questionnaire",)).model_copy(
+        update={"run_id": route.orchestration_run_id}
+    )
+    store = InMemoryOrchestratorRunStore()
+    store.runs[run.run_id] = run
+    original = hitl.read_answer_record
+    calls = 0
+
+    async def racing_read(interaction_id, revision):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # The client's pre-check misses the owner's answer.
+            return None
+        if calls == 2:
+            await hitl.answer(
+                interaction_id=call.pending_interaction_id,
+                interaction_revision=call.interaction_revision,
+                route_fingerprint=route.fingerprint,
+                answers=questionnaire_answers(),
+                authenticated_answerer_id="user-1",
+                verified_auth_reference_digests=[],
+                verified_auth_references=[],
+            )
+        return await original(interaction_id, revision)
+
+    hitl.read_answer_record = racing_read
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            run_store=store,
+            hitl_port=hitl,
+            public_secret_values=(),
+            continuation=coordinator,
+        )
+    )
+
+    outcome = await router.answer_client_question(
+        call.conversation_id,
+        call.pending_interaction_id,
+        items=[ClientAnswerItem(item_id="q1", value={"choice": "a"})],
+        answer=None,
+        responder_id="user-1",
+        answered_by_client_id="client_ci",
+        answered_by_person=False,
+    )
+
+    assert outcome == "not_pending"
+    record = await original(call.pending_interaction_id, call.interaction_revision)
+    assert record is not None
+    assert record.answered_by_client_id is None
+    assert dispatch.commands == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_pass_on_uses_the_real_kernel():
+    run = _held()
+    base = InMemoryOrchestratorRunStore()
+    base.runs[run.run_id] = run
+    spec = _text_spec()
+    hitl = await _hitl(run, spec)
+    loads = 0
+
+    class FlippingStore:
+        def __getattr__(self, name):
+            return getattr(base, name)
+
+        async def load(self, run_id):
+            nonlocal loads
+            loads += 1
+            current = base.runs[run_id]
+            if loads >= 3:
+                # The cancel lands after the router's pre-checks.
+                return current.model_copy(
+                    update={
+                        "status": "canceling",
+                        "cancellation_command_id": "cancel-1",
+                        "cancellation_requested_at": NOW,
+                        "cancellation_cause": "user_requested",
+                    }
+                )
+            return current
+
+    store = FlippingStore()
+
+    def kernel_factory(current):
+        return OrchestratorKernel(
+            run_store=store,
+            model_runtime=object(),
+            tool_runtime=RecordingFakeToolRuntime(),
+            tool_catalog=None,
+            context_compiler=object(),
+            budget_policy=object(),
+            projection_driver=InMemoryProjectionDriver(base),
+            clock=FixedClock(),
+            id_factory=FixedIDs(),
+        )
+
+    sink = RunAddressedToolObservationSink(
+        run_store=store,
+        kernel_factory=kernel_factory,
+        signal_factory=NeverCancelled,
+        closed=lambda: False,
+    )
+    continuation = Continuation()
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            run_store=store,
+            hitl_port=hitl,
+            observation_sink=sink,
+            public_secret_values=(),
+            continuation=continuation,
+        )
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "not_pending"
+    assert continuation.calls == []
 
 
 @pytest.mark.asyncio
