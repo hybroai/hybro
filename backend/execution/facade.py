@@ -133,6 +133,7 @@ class HITLServicePort(Protocol):
         user_id: str,
         client_request_id: str | None = None,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> dict[str, Any]: ...
 
     async def get_pending_requests(self, conversation_id: str) -> list[Any]: ...
