@@ -57,15 +57,23 @@ async def test_a_bad_body_is_a_422_that_names_the_field(payload):
 
 
 @pytest.mark.parametrize(
+    "payload",
+    [
+        {"items": "x"},
+        {"items": [{"item_id": "q-1"}]},
+        {"items": [{"item_id": "q-1", "value": "a"}] * 101},
+    ],
+)
+@pytest.mark.parametrize(
     ("agent_questions", "fields"),
     [("owner", ["answer"]), ("client", ["items"])],
 )
 async def test_a_bad_items_body_names_the_field_for_the_sessions_kind(
-    agent_questions, fields
+    payload, agent_questions, fields
 ):
     app, _harness = await make_real_app(agent_questions)
     async with client_for(app) as client:
-        response = await client.post(ANSWER, json={"items": "x"})
+        response = await client.post(ANSWER, json=payload)
 
     assert response.status_code == 422
     detail = response.json()["detail"]
