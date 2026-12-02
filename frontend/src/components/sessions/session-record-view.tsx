@@ -285,15 +285,11 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
     entries.push(<Entry key="rejected" actor="owner" name="You" action="rejected the request" at={question.resolved_at} />)
   } else if (question.outcome === 'with_client') {
     entries.push(
-      <Entry key="with-client" actor="agent" agentId={agentId} name={agent} action="question is with the client" at={question.resolved_at}>
-        <p className="text-muted-foreground">The question is with the client.</p>
-      </Entry>,
+      <Entry key="with-client" actor="client" name={client} action="has the question" at={question.resolved_at} />,
     )
   } else if (question.outcome === 'dropped') {
     entries.push(
-      <Entry key="dropped" actor="owner" name="You" action="step canceled" at={question.resolved_at}>
-        <p className="text-muted-foreground">The client canceled the step.</p>
-      </Entry>,
+      <Entry key="dropped" actor="client" name={client} action="canceled the step" at={question.resolved_at} />,
     )
   } else if (QUESTION_END[question.outcome]) {
     entries.push(
