@@ -474,3 +474,35 @@ describe('SessionRecordView', () => {
     expect(await screen.findByText('This session was not found.')).toBeInTheDocument()
   })
 })
+
+  it('shows a held question with the client without a no-answer entry', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'waiting_on_client',
+      questions: [question({ outcome: 'with_client' })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('The question is with the client.')).toBeInTheDocument()
+    expect(within(record).queryByText('got no answer')).toBeNull()
+    expect(within(record).queryByText('asked you')).toBeNull()
+    api.record = { ...api.record, state: 'waiting_on_owner' }
+  })
+
+  it('shows a dropped question without saying the agent asked you', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'failed',
+      reason: 'canceled:client_canceled',
+      questions: [question({ outcome: 'dropped' })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('The client canceled the step.')).toBeInTheDocument()
+    expect(within(record).queryByText('asked you')).toBeNull()
+    expect(within(record).queryByText('got no answer')).toBeNull()
+  })
