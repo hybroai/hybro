@@ -277,13 +277,7 @@ class SessionFacade:
         client_request_id = _validated_request_id(request.client_request_id)
         text = _validated_text(request.text)
         await _resolve_agent(resolver, request.agent_id, request.subnet_id)
-        opening_granted: bool | None = None
-        if (
-            request.session_id is None
-            and (request.agent_questions or "owner") == "client"
-        ):
-            # Read before any write: a failed grant read creates nothing.
-            opening_granted = await self._questions.granted(client)
+        opening_granted = await self._opening_grant(request, client)
         record = await self._session_for_send(
             request, owner, client, client_request_id, text
         )
@@ -740,6 +734,57 @@ class SessionFacade:
             client=client,
         )
 
+    async def _answer_question_lookup(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        question_id: str,
+        *,
+        client: ClientIdentity,
+    ) -> tuple[
+        SessionClientQuestion | None,
+        SessionStepRecord | None,
+        str | None,
+        bool | None,
+    ]:
+        """The client's read, then the log and grant when the read drops it."""
+        run_ids = await self._active_run_ids(record)
+        read = await self._client_questions.read_with_grant(
+            record,
+            steps,
+            client=client,
+            run_ids=run_ids,
+            held_seen=await self._held_question_ids(record, steps),
+            step_agents=await self._question_agents(record, steps),
+        )
+        found = next(
+            (
+                question
+                for question in read.questions
+                if question.question_id == question_id
+            ),
+            None,
+        )
+        if found is None and read.grant_unknown:
+            raise _error(*CLIENTS_UNAVAILABLE)
+        if found is not None:
+            return found, None, None, None
+        granted = await self._questions.granted(client)
+        step, outcome = await self._question_record(
+            record,
+            steps,
+            question_id,
+            unavailable=QUESTIONS_UNAVAILABLE,
+            allow_owner_answered=granted,
+        )
+        if step is None and outcome == "not_found":
+            raise _error("question_not_found", "Question not found")
+        if step is not None and outcome in {"held", "passed_on"}:
+            # A held question is not answered in PR 1; one that ended has no
+            # answer to replay either. Both are no longer pending.
+            raise _error(*NOT_PENDING)
+        return None, step, outcome, granted
+
     async def _answer_opted_in(
         self,
         record: SessionRecord,
@@ -768,41 +813,9 @@ class SessionFacade:
                 owner=owner,
                 client=client,
             )
-        run_ids = await self._active_run_ids(record)
-        read = await self._client_questions.read_with_grant(
-            record,
-            steps,
-            client=client,
-            run_ids=run_ids,
-            held_seen=await self._held_question_ids(record, steps),
-            step_agents=await self._question_agents(record, steps),
+        found, _step, _outcome, granted = await self._answer_question_lookup(
+            record, steps, question_id, client=client
         )
-        found = next(
-            (
-                question
-                for question in read.questions
-                if question.question_id == question_id
-            ),
-            None,
-        )
-        if found is None and read.grant_unknown:
-            raise _error(*CLIENTS_UNAVAILABLE)
-        granted: bool | None = None
-        if found is None:
-            granted = await self._questions.granted(client)
-            step, outcome = await self._question_record(
-                record,
-                steps,
-                question_id,
-                unavailable=QUESTIONS_UNAVAILABLE,
-                allow_owner_answered=granted,
-            )
-            if step is None and outcome == "not_found":
-                raise _error("question_not_found", "Question not found")
-            if step is not None and outcome in {"held", "passed_on"}:
-                # A held question is not answered in PR 1; one that ended has
-                # no answer to replay either. Both are no longer pending.
-                raise _error(*NOT_PENDING)
         if found is not None and found.status == "held":
             raise _error(*OWNER_ONLY)
         if found is not None and found.kind != "permission":
@@ -1650,6 +1663,17 @@ class SessionFacade:
             for record in found
             if record is not None and record.deleting_at is None
         ] + records
+
+    async def _opening_grant(
+        self, request: SessionMessageRequest, client: ClientIdentity
+    ) -> bool | None:
+        """The grant an opening opted-in send reads before any write."""
+        if (
+            request.session_id is None
+            and (request.agent_questions or "owner") == "client"
+        ):
+            return await self._questions.granted(client)
+        return None
 
     async def _session_for_send(
         self,

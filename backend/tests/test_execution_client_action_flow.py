@@ -706,20 +706,24 @@ async def test_a_crashed_publication_closed_out_is_not_a_receipt():
     from execution.orchestrator.models import ToolResult
 
     run = _with_recorded(_run(status="completed"))
-    surface = run.tool_batches[1].entries[0].model_copy(
-        update={
-            "state": "terminal",
-            "interaction_id": INTERACTION_ID,
-            "opaque_public_call_id": None,
-            "buffered_terminal_result": ToolResult(
-                call_id="call-surface",
-                tool_name="surface_agent_questions",
-                status="canceled",
-                content=[],
-                artifact_refs=[],
-                error_code="run_canceled",
-            ),
-        }
+    surface = (
+        run.tool_batches[1]
+        .entries[0]
+        .model_copy(
+            update={
+                "state": "terminal",
+                "interaction_id": INTERACTION_ID,
+                "opaque_public_call_id": None,
+                "buffered_terminal_result": ToolResult(
+                    call_id="call-surface",
+                    tool_name="surface_agent_questions",
+                    status="canceled",
+                    content=[],
+                    artifact_refs=[],
+                    error_code="run_canceled",
+                ),
+            }
+        )
     )
     run = run.model_copy(
         update={
@@ -733,6 +737,5 @@ async def test_a_crashed_publication_closed_out_is_not_a_receipt():
     router, _store, _hitl = await _router(run, sink, publish=True)
 
     assert (
-        await router.forward_agent_question("room-1", INTERACTION_ID)
-        == "not_pending"
+        await router.forward_agent_question("room-1", INTERACTION_ID) == "not_pending"
     )

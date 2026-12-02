@@ -1554,6 +1554,8 @@ async def test_a_replay_sends_only_the_waitings_question():
     frames = await read((await follow(h, after=started)).frames(), events=4)
 
     questions = [
-        frame.data["question_id"] for frame in _events(frames) if frame.event == "question"
+        frame.data["question_id"]
+        for frame in _events(frames)
+        if frame.event == "question"
     ]
     assert questions == ["inter-1", "inter-2"]
