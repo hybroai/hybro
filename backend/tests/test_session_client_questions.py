@@ -1486,3 +1486,19 @@ async def test_an_ended_session_survives_a_run_store_outage(monkeypatch):
     assert status.state == "closed"
     assert status.questions == []
 
+
+@pytest.mark.asyncio
+async def test_canceling_a_waiting_step_does_not_fill_the_old_question():
+    from common.errors import NotFoundError
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [_question(held=False, published=True)]
+    h.approvals.pending = [_rule_ask_row()]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+    h.engine.cancel_error = NotFoundError("run", "run-1")
+
+    status = await h.facade.cancel_step("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    assert status.question is None

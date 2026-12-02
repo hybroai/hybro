@@ -2274,7 +2274,11 @@ class SessionFacade:
                 held_seen=await self._held_question_ids(record, [step]),
                 step_agents=await self._question_agents(record, [step], runs=runs),
             )
-        elif state == "waiting_on_owner" and await self._questions.shown_to(client):
+        elif (
+            record.agent_questions != "client"
+            and state == "waiting_on_owner"
+            and await self._questions.shown_to(client)
+        ):
             question = await self._question(record, [step], names)
         status = SessionStepStatus(
             step_id=step.step_id,
