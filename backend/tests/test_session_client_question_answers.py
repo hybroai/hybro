@@ -280,6 +280,34 @@ async def test_an_items_body_on_another_clients_session_is_422():
     assert h.approvals.answer_calls == []
 
 
+@pytest.mark.asyncio
+async def test_a_valid_answer_on_another_clients_session_is_404():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve"),
+            owner=OWNER,
+            client=OTHER,
+        )
+
+    assert error.value.code == "session_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_of_another_clients_session_is_404():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=OTHER)
+
+    assert error.value.code == "session_not_found"
+
+
 # -- A published permission question without the grant -----------------------
 
 
