@@ -1470,7 +1470,7 @@ class SessionFacade:
         outcomes = await self._waiter.outcomes(
             record.conversation_id, [step.step_id for step in recorded], after=0
         )
-        agents = await self._agents(record)
+        agents = await self._agents_or_empty(record)
         names = {agent.agent_id: agent.name for agent in agents}
         messages = await self._request_messages(recorded, outcomes)
         run_questions = await self._run_questions(record, outcomes)
@@ -2136,7 +2136,7 @@ class SessionFacade:
         latest = steps[-1] if steps else None
         resolved = await self._resolved_steps(record, latest, None, steps)
         state, reason, _waiting = _session_state(record, resolved)
-        agents = await self._agents(record)
+        agents = await self._agents_or_empty(record)
         history = await self._client_history(record, steps, agents)
         return SessionStatus(
             session_id=record.session_id,
@@ -2433,11 +2433,10 @@ class SessionFacade:
             }
         )
 
-    async def _agents(self, record: SessionRecord) -> list[SessionAgent]:
-        if not record.conversation_id:
-            return []
+    async def _agents_or_empty(self, record: SessionRecord) -> list[SessionAgent]:
+        """Room agents for a question read; a failed lookup leaves no names."""
         try:
-            room = await self._registry.get_room(record.conversation_id)
+            return await self._agents(record)
         except Exception as exc:
             logger.emit(
                 E.SESSION_QUESTIONS_READ_FAILED,
@@ -2445,6 +2444,11 @@ class SessionFacade:
                 session_id=log_id(record.session_id),
             )
             return []
+
+    async def _agents(self, record: SessionRecord) -> list[SessionAgent]:
+        if not record.conversation_id:
+            return []
+        room = await self._registry.get_room(record.conversation_id)
         if room is None:
             return []
         return [

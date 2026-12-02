@@ -1386,3 +1386,17 @@ async def test_a_registry_failure_keeps_the_question_on_status(monkeypatch):
     assert question.status == "held"
     assert question.agent_id == "agent-travel"
     assert question.agent_name is None
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_the_owner_record_read(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.record_for_owner("sess-1", owner=OWNER)
