@@ -1368,24 +1368,17 @@ async def test_a_registry_failure_does_not_break_a_held_pass_on(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_registry_failure_keeps_the_question_on_status(monkeypatch):
+async def test_a_registry_failure_still_fails_the_session_status(monkeypatch):
     h = make_harness(grants=Grants(False))
     await _session(h)
-    h.approvals.client_questions = [_question()]
-    h.engine.runs = [_run()]
-    await _held_events(h)
 
     async def fail(_conversation_id):
         raise RuntimeError("registry down")
 
     monkeypatch.setattr(h.facade._registry, "get_room", fail)
 
-    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
-
-    [question] = status.questions
-    assert question.status == "held"
-    assert question.agent_id == "agent-travel"
-    assert question.agent_name is None
+    with pytest.raises(RuntimeError):
+        await h.facade.check("sess-1", owner=OWNER, client=CI)
 
 
 @pytest.mark.asyncio
@@ -1400,3 +1393,54 @@ async def test_a_registry_failure_still_fails_the_owner_record_read(monkeypatch)
 
     with pytest.raises(RuntimeError):
         await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+
+@pytest.mark.asyncio
+async def test_a_message_failure_keeps_the_question_on_status(monkeypatch, caplog):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    async def fail(_message_id):
+        raise RuntimeError("message down")
+
+    monkeypatch.setattr(h.messages, "get_message", fail)
+
+    with caplog.at_level("WARNING"):
+        status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.status == "held"
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name is None
+    assert "session_questions_read_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_steps_for_owner(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_a_non_opted_session_read(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h, agent_questions="owner")
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.check("sess-1", owner=OWNER, client=CI)

@@ -1564,7 +1564,7 @@ async def test_a_replay_sends_only_the_waitings_question():
 
 
 @pytest.mark.asyncio
-async def test_a_registry_failure_keeps_the_question_on_the_stream(monkeypatch):
+async def test_a_message_failure_keeps_the_question_on_the_stream(monkeypatch, caplog):
     h = make_harness()
     await h.send(agent_questions="client")
     h.approvals.client_questions = [_held_question()]
@@ -1582,13 +1582,15 @@ async def test_a_registry_failure_keeps_the_question_on_the_stream(monkeypatch):
         },
     )
 
-    async def fail(_conversation_id):
-        raise RuntimeError("registry down")
+    async def fail(_message_id):
+        raise RuntimeError("message down")
 
-    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+    monkeypatch.setattr(h.messages, "get_message", fail)
 
-    frames = await read((await follow(h)).frames(), events=3)
+    with caplog.at_level("WARNING"):
+        frames = await read((await follow(h)).frames(), events=3)
 
     questions = [frame.data for frame in _events(frames) if frame.event == "question"]
     assert questions[0]["agent_id"] == "agent-travel"
     assert questions[0]["agent_name"] is None
+    assert "session_questions_read_failed" in caplog.text

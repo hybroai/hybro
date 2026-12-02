@@ -1470,7 +1470,7 @@ class SessionFacade:
         outcomes = await self._waiter.outcomes(
             record.conversation_id, [step.step_id for step in recorded], after=0
         )
-        agents = await self._agents_or_empty(record)
+        agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
         messages = await self._request_messages(recorded, outcomes)
         run_questions = await self._run_questions(record, outcomes)
@@ -2136,7 +2136,7 @@ class SessionFacade:
         latest = steps[-1] if steps else None
         resolved = await self._resolved_steps(record, latest, None, steps)
         state, reason, _waiting = _session_state(record, resolved)
-        agents = await self._agents_or_empty(record)
+        agents = await self._agents(record)
         history = await self._client_history(record, steps, agents)
         return SessionStatus(
             session_id=record.session_id,
@@ -2356,7 +2356,8 @@ class SessionFacade:
                     exc=exc,
                     session_id=log_id(record.session_id),
                 )
-                agent_id = step.agent_id
+                agents[step.step_id] = (step.agent_id, None)
+                continue
             agents[step.step_id] = (agent_id, names.get(agent_id))
         return agents
 
@@ -2432,18 +2433,6 @@ class SessionFacade:
                 "agent_name": names.get(agent_id) if agent_id else None,
             }
         )
-
-    async def _agents_or_empty(self, record: SessionRecord) -> list[SessionAgent]:
-        """Room agents for a question read; a failed lookup leaves no names."""
-        try:
-            return await self._agents(record)
-        except Exception as exc:
-            logger.emit(
-                E.SESSION_QUESTIONS_READ_FAILED,
-                exc=exc,
-                session_id=log_id(record.session_id),
-            )
-            return []
 
     async def _agents(self, record: SessionRecord) -> list[SessionAgent]:
         if not record.conversation_id:
