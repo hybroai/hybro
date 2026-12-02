@@ -354,6 +354,7 @@ async def test_a_published_permission_question_that_ended_is_409():
         ("pass_on_failed", "pass_on_failed", None),
         ("unconfirmed", "answer_unconfirmed", None),
         ("failed", "answer_failed", None),
+        ("store_unavailable", "pass_on_unavailable", None),
         ("invalid_items", "invalid_request", ["items"]),
         ("invalid_answer", "invalid_request", ["answer"]),
     ],
@@ -374,6 +375,26 @@ async def test_executions_outcomes_keep_their_codes(outcome, code, fields):
     else:
         assert isinstance(error.value, SessionAnswerInvalid)
         assert error.value.fields == fields
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "code"),
+    [("store_unavailable", "pass_on_unavailable"), ("failed", "answer_failed")],
+)
+async def test_a_pre_delivery_answer_failure_never_claims_it_was_recorded(
+    outcome, code
+):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    await _held(h)
+    h.approvals.answer_result = outcome
+
+    with pytest.raises(AppError) as error:
+        await _answer(h)
+
+    assert error.value.code == code
+    assert "recorded" not in error.value.message.lower()
 
 
 @pytest.mark.asyncio

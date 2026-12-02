@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,7 +16,10 @@ from common.dto.hitl import (
     HITLInteractionKind,
     HITLQuestionSpec,
 )
-from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
+from execution.orchestrator.a2a_runtime.errors import (
+    RecoverableAdapterError,
+    RecoverableCheckpointError,
+)
 from execution.orchestrator.run_state import KernelCancellationPending
 from execution.orchestrator_routing import DualRuntimeRouter
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
@@ -554,6 +558,105 @@ async def test_an_owner_answer_racing_the_client_is_not_pending():
     outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
 
     assert outcome == "not_pending"
+
+
+def _router_failing_read(read: str, error: Exception):
+    spec = _text_spec()
+    route = SimpleNamespace(
+        conversation_id="room-1",
+        orchestration_run_id="run-1",
+        call_record_id=CALL_RECORD_ID,
+        interaction_revision=1,
+        fingerprint="route-fingerprint",
+    )
+    run = _held()
+    hitl = SimpleNamespace(
+        read_stored_interaction=AsyncMock(return_value=(spec, route, "fp")),
+        read_answer_record=AsyncMock(return_value=None),
+        is_published=AsyncMock(return_value=True),
+        read_interaction=AsyncMock(return_value=(spec, route, "fp")),
+    )
+    run_store = SimpleNamespace(load=AsyncMock(return_value=run))
+    if read == "read_stored_interaction":
+        hitl.read_stored_interaction = AsyncMock(side_effect=error)
+    elif read == "read_answer_record":
+        hitl.read_answer_record = AsyncMock(side_effect=error)
+    elif read == "run_store.load":
+        run_store.load = AsyncMock(side_effect=error)
+    elif read == "is_published":
+        hitl.is_published = AsyncMock(side_effect=error)
+    elif read == "read_interaction":
+        hitl.read_interaction = AsyncMock(side_effect=error)
+    else:
+        raise AssertionError(read)
+    return DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            hitl_port=hitl,
+            run_store=run_store,
+            public_secret_values=(),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "read_stored_interaction",
+        "read_answer_record",
+        "run_store.load",
+        "is_published",
+        "read_interaction",
+    ],
+)
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RecoverableAdapterError("store down"), "store_unavailable"),
+        (RuntimeError("bug"), "failed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_pre_delivery_read_failure_is_not_unconfirmed(read, error, expected):
+    router = _router_failing_read(read, error)
+    facade = _make_facade(router)
+
+    outcome = await facade.answer_client_question(
+        "room-1",
+        INTERACTION_ID,
+        items=[ClientAnswerItem(item_id="q-1", value="x")],
+        answer=None,
+        responder_id="user-1",
+        answered_by_client_id="client_ci",
+    )
+
+    assert outcome == expected
+
+
+@pytest.mark.asyncio
+async def test_a_pre_delivery_failure_logs_once_with_ids_only(caplog):
+    router = _router_failing_read(
+        "read_stored_interaction", RecoverableAdapterError("store down")
+    )
+    facade = _make_facade(router)
+
+    with caplog.at_level("WARNING"):
+        outcome = await facade.answer_client_question(
+            "room-1",
+            INTERACTION_ID,
+            items=[ClientAnswerItem(item_id="q-1", value="secret-answer")],
+            answer=None,
+            responder_id="user-1",
+            answered_by_client_id="client_ci",
+        )
+
+    assert outcome == "store_unavailable"
+    events = [
+        record for record in caplog.records if getattr(record, "_hybro_event", False)
+    ]
+    assert [record.msg for record in events] == ["session_client_answer_failed"]
+    assert events[0].conversation_id == "room-1"
+    assert events[0].interaction_id == INTERACTION_ID
+    assert "secret-answer" not in caplog.text
 
 
 @pytest.mark.asyncio

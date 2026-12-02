@@ -875,21 +875,14 @@ class SessionFacade:
                 "pass_on_failed",
                 "The pass on may not have been applied. Check the step.",
             )
-        if outcome != "unconfirmed":
-            logger.emit(
-                E.SESSION_QUESTION_ANSWER_FAILED,
-                session_id=session_ref,
-                question_id=question_ref,
-                client_id=client_ref,
+        if outcome == "store_unavailable":
+            raise _error(
+                "pass_on_unavailable",
+                "Hybro cannot reach its store; retry shortly.",
             )
-            raise _error(*FAILED)
-        logger.emit(
-            E.SESSION_QUESTION_ANSWER_FAILED,
-            session_id=session_ref,
-            question_id=question_ref,
-            client_id=client_ref,
-        )
-        raise _error(*UNCONFIRMED)
+        if outcome == "unconfirmed":
+            raise _error(*UNCONFIRMED)
+        raise _error(*FAILED)
 
     async def pass_on(
         self,

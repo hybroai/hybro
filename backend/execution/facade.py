@@ -1084,7 +1084,8 @@ class ExecutionFacade:
         except Exception as exc:
             _log_once(exc)
             if is_retriable_pass_on_failure(exc):
-                return "unconfirmed"
+                # Nothing was delivered; the caller may retry.
+                return "store_unavailable"
             return "failed"
 
     async def cancel_hitl_interaction(
