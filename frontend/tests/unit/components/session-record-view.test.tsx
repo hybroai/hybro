@@ -473,7 +473,6 @@ describe('SessionRecordView', () => {
     render(<SessionRecordView sessionId="missing" />)
     expect(await screen.findByText('This session was not found.')).toBeInTheDocument()
   })
-})
 
   it('shows a held question with the client without a no-answer entry', async () => {
     api.pending = []
@@ -489,7 +488,6 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('The question is with the client.')).toBeNull()
     expect(within(record).queryByText('got no answer')).toBeNull()
     expect(within(record).queryByText('asked you')).toBeNull()
-    api.record = { ...api.record, state: 'waiting_on_owner' }
   })
 
   it('shows a dropped question without saying the agent asked you', async () => {
@@ -508,3 +506,5 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('asked you')).toBeNull()
     expect(within(record).queryByText('got no answer')).toBeNull()
   })
+})
+
