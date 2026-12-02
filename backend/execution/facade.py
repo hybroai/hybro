@@ -35,6 +35,7 @@ from execution.idempotency import (
 from execution.orchestrator_routing import (
     OrchestratorHITLNotOwnedError,
     OrchestratorRoutingError,
+    is_retriable_pass_on_failure,
 )
 from execution.ports import (
     ClientRequestIdResolver,
@@ -1019,7 +1020,7 @@ class ExecutionFacade:
             return await asyncio.shield(task)
         except Exception as exc:
             _log_once(exc)
-            if _is_retriable_pass_on_failure(exc):
+            if is_retriable_pass_on_failure(exc):
                 return "store_unavailable"
             return "failed"
 
@@ -1051,18 +1052,6 @@ class ExecutionFacade:
             expected_version=expected_version,
             cause=cause,
         )
-
-
-def _is_retriable_pass_on_failure(exc: BaseException) -> bool:
-    """Whether a retry can clear this failure: shutdown or a transient store."""
-    from pymongo.errors import PyMongoError
-
-    from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
-    from execution.repository.orchestrator.stores import _is_transient_mongo_error
-
-    if isinstance(exc, RecoverableAdapterError):
-        return True
-    return isinstance(exc, PyMongoError) and _is_transient_mongo_error(exc)
 
 
 __all__ = [

@@ -1874,6 +1874,18 @@ class DualRuntimeRouter:
         return run
 
 
+def is_retriable_pass_on_failure(exc: BaseException) -> bool:
+    """Whether a retry can clear this failure: a transient store outage."""
+    from pymongo.errors import PyMongoError
+
+    from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
+    from execution.repository.orchestrator.stores import _is_transient_mongo_error
+
+    if isinstance(exc, RecoverableAdapterError):
+        return True
+    return isinstance(exc, PyMongoError) and _is_transient_mongo_error(exc)
+
+
 __all__ = [
     "AttachmentEnvelope",
     "DualRuntimeRouter",
@@ -1883,5 +1895,6 @@ __all__ = [
     "RoomMessageEnvelope",
     "RoomMessageEnvelopeResolver",
     "UnsupportedEnvelopeError",
+    "is_retriable_pass_on_failure",
     "map_mode_to_profile",
 ]
