@@ -1767,6 +1767,8 @@ class DualRuntimeRouter:
                 conversation_id=log_id(conversation_id),
                 interaction_id=log_id(interaction_id),
             )
+            if is_retriable_pass_on_failure(exc):
+                return "store_unavailable"
             return "failed"
         if state == "delivery_uncertain":
             return "unconfirmed"

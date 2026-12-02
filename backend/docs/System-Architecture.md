@@ -4173,9 +4173,10 @@ limit; the pass-on route accepts up to 64 KiB and has its own pool of four
 concurrent requests, so a send is never refused because of it. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
 `pass_on_pending` 503, `pass_on_unavailable` 503 and `pass_on_failed` 502. An
-answer on a held question has the same pass-on errors, `answer_unconfirmed`
-503 after the transport timeout, and `answer_failed` 502; a sign-in answer is
-403 `question_owner_only`. `question_busy` right after a `question` event is
+answer on a held question has the same pass-on errors; a transient store
+failure before delivery is 503 `pass_on_unavailable`, any other failure before
+delivery is 502 `answer_failed`, and only a possibly delivered answer is 503
+`answer_unconfirmed`; a sign-in answer is 403 `question_owner_only`. `question_busy` right after a `question` event is
 expected while the first driver still holds the Run's lease; the client
 retries shortly.
 
@@ -4420,14 +4421,17 @@ body that names a person on any other Session is 422 `invalid_request` with
   was applied is refused the same way. An owner's answer in the Panel is not refused
   this way. An
   answer that was delivered stays accepted, whatever the call's own state
-  after it. An unconfirmed delivery is 503
-  `answer_unconfirmed`, any other failure 502 `answer_failed`, both with fixed
-  text; the cause goes to `session_question_answer_failed`. A recorded answer
-  logs `session_question_answered` (`session_id`, `question_id`, `client_id`
-  through `log_id`, and `answer` or `items_answered`). Execution's swallowed
-  answer failures log `session_client_answer_failed` with `conversation_id` and
-  `interaction_id` through `log_id`; no answer, prompt or choice text is
-  logged. Errors carry `session_id` and `question_id`.
+  after it. A failure before the answer can have been delivered is classified
+  once with the pass on's retriable test: a transient store outage is 503
+  `pass_on_unavailable`, anything else is 502 `answer_failed`. Only a possibly
+  delivered answer is 503 `answer_unconfirmed`. The pass on keeps its own
+  `pass_on_pending` 503 and `pass_on_failed` 502. The texts are fixed; a
+  recorded answer logs `session_question_answered` (`session_id`,
+  `question_id`, `client_id` through `log_id`, and `answer` or
+  `items_answered`). Execution's swallowed answer failures log
+  `session_client_answer_failed` with `conversation_id` and `interaction_id`
+  through `log_id`; no answer, prompt or choice text is logged. Errors carry
+  `session_id` and `question_id`.
 
 `SessionFacade` invariants:
 

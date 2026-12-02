@@ -790,6 +790,46 @@ async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_re
     assert sink.calls == 1
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RecoverableAdapterError("store down"), "store_unavailable"),
+        (RuntimeError("bug"), "failed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_published_question_refusal_read_failure_is_classified(error, expected):
+    run = _held()
+    router, _store, hitl, _sink, continuation = await _router(
+        run, _policy_spec(), publish=True
+    )
+    hitl.is_published = AsyncMock(side_effect=error)
+
+    outcome = await _answer(router, answer="approve", items=None)
+
+    assert outcome == expected
+    assert continuation.calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RecoverableAdapterError("store down"), "store_unavailable"),
+        (RuntimeError("bug"), "failed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_held_question_refusal_read_failure_is_classified(error, expected):
+    run = _held()
+    router, _store, hitl, _sink, continuation = await _router(run, _text_spec())
+    hitl.is_published = AsyncMock(side_effect=[False, True, error])
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == expected
+    assert continuation.calls == []
+
+
 @pytest.mark.asyncio
 async def test_an_owner_answer_first_is_not_pending_through_the_real_resume():
     coordinator, _ledger, hitl, _refs, dispatch, call, route = await setup_waiting()
@@ -845,6 +885,55 @@ async def test_an_owner_answer_first_is_not_pending_through_the_real_resume():
     assert record is not None
     assert record.answered_by_client_id is None
     assert dispatch.commands == []
+
+
+@pytest.mark.asyncio
+async def test_an_existing_owner_answer_is_not_pending_for_the_client():
+    coordinator, _ledger, hitl, _refs, dispatch, call, route = await setup_waiting()
+    run = _run(kinds=("questionnaire",)).model_copy(
+        update={"run_id": route.orchestration_run_id}
+    )
+    store = InMemoryOrchestratorRunStore()
+    store.runs[run.run_id] = run
+
+    assert (
+        await coordinator.resume(
+            call_record_id=call.call_record_id,
+            interaction_id=call.pending_interaction_id,
+            interaction_revision=call.interaction_revision,
+            route_fingerprint=route.fingerprint,
+            answers=questionnaire_answers(),
+            authenticated_answerer_id="user-1",
+        )
+        == "working"
+    )
+    commands = len(dispatch.commands)
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            run_store=store,
+            hitl_port=hitl,
+            public_secret_values=(),
+            continuation=coordinator,
+        )
+    )
+
+    outcome = await router.answer_client_question(
+        call.conversation_id,
+        call.pending_interaction_id,
+        items=[ClientAnswerItem(item_id="q1", value={"choice": "a"})],
+        answer=None,
+        responder_id="user-1",
+        answered_by_client_id="client_ci",
+        answered_by_person=False,
+    )
+
+    assert outcome == "not_pending"
+    record = await hitl.read_answer_record(
+        call.pending_interaction_id, call.interaction_revision
+    )
+    assert record is not None
+    assert record.answered_by_client_id is None
+    assert len(dispatch.commands) == commands
 
 
 @pytest.mark.asyncio
