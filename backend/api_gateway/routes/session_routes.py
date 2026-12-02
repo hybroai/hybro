@@ -417,25 +417,39 @@ router.add_api_route(
         **_CLIENT_AUTH,
         403: {
             "model": SessionErrorResponse,
-            "description": "Not allowed to answer permission questions, a "
-            "question only the owner answers, or a token-less request from "
-            "another website",
+            "description": "Not allowed to answer permission questions "
+            "(answer_not_granted), a question only the owner answers "
+            "(question_owner_only), or a token-less request from another "
+            "website",
+        },
+        404: {
+            "model": SessionErrorResponse,
+            "description": "The session or the question is unknown "
+            "(session_not_found, question_not_found)",
         },
         409: {
             "model": SessionErrorResponse,
-            "description": "The session is closed, or the question is no "
-            "longer pending",
+            "description": "The session is closed (session_closed), the "
+            "question is no longer pending (question_not_pending), or the "
+            "step is still being processed (question_busy; retry shortly)",
         },
         422: {
             "model": SessionInvalidRequest,
-            "description": 'The body is not {"answer": "approve" or "refuse"}, '
-            "or a path parameter is invalid",
+            "description": 'The body is not {"answer": "approve" or "refuse"} '
+            'or {"items": [{"item_id", "value"}], "by_person": bool}, or a path '
+            "parameter is invalid",
         },
-        502: {"model": SessionErrorResponse, "description": "Not applied"},
+        502: {
+            "model": SessionErrorResponse,
+            "description": "The answer was not applied (answer_failed, pass_on_failed)",
+        },
         503: {
             "model": SessionErrorResponse,
-            "description": "Clients, the questions or the owner are "
-            "unavailable, or the delivery is not confirmed",
+            "description": "Clients or the questions are unavailable "
+            "(clients_unavailable, questions_unavailable), the question is "
+            "being published (pass_on_pending), Hybro is shutting down or its "
+            "store is unreachable (pass_on_unavailable), or the delivery is "
+            "not confirmed (answer_unconfirmed)",
         },
     },
     route_class_override=_AnswerRoute,

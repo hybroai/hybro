@@ -20,6 +20,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from common.idempotency import MAX_CLIENT_REQUEST_ID_LENGTH
 from common.utils.time import ensure_utc
@@ -420,10 +421,10 @@ class SessionQuestionAnswer(BaseModel):
     # Session decide the 422 for a Session that did not opt in.
     items: (
         Annotated[list[SessionQuestionItemAnswer], Field(max_length=100)]
-        | JsonValue
+        | SkipJsonSchema[JsonValue]
         | None
     ) = None
-    by_person: bool | JsonValue | None = None
+    by_person: bool | SkipJsonSchema[JsonValue] | None = None
 
     @model_validator(mode="after")
     def _one_body(self) -> Self:

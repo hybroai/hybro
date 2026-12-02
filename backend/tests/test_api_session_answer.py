@@ -5,6 +5,8 @@ The route is thin: a strict body, fixed error text, and the session's codes.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from common.errors import AppError
@@ -154,9 +156,16 @@ async def test_a_body_that_is_not_json_is_a_422():
         ("session_not_found", 404),
         ("session_closed", 409),
         ("question_not_pending", 409),
+        ("question_busy", 409),
+        ("question_not_found", 404),
+        ("invalid_request", 422),
         ("answer_failed", 502),
+        ("pass_on_failed", 502),
         ("clients_unavailable", 503),
+        ("questions_unavailable", 503),
         ("answer_unconfirmed", 503),
+        ("pass_on_pending", 503),
+        ("pass_on_unavailable", 503),
     ],
 )
 async def test_session_errors_keep_their_code(code, status):
@@ -172,6 +181,44 @@ async def test_session_errors_keep_their_code(code, status):
         "session_id": "sess-1",
         "question_id": "int-1",
     }
+
+
+async def test_the_answer_route_lists_every_code_it_can_return():
+    from api_gateway.routes.session_routes import _ERROR_STATUS
+
+    expected = {
+        "answer_not_granted": 403,
+        "question_owner_only": 403,
+        "session_not_found": 404,
+        "question_not_found": 404,
+        "session_closed": 409,
+        "question_not_pending": 409,
+        "question_busy": 409,
+        "invalid_request": 422,
+        "answer_failed": 502,
+        "pass_on_failed": 502,
+        "clients_unavailable": 503,
+        "questions_unavailable": 503,
+        "answer_unconfirmed": 503,
+        "pass_on_pending": 503,
+        "pass_on_unavailable": 503,
+    }
+    app, _ = make_app()
+    operation = app.openapi()["paths"][
+        "/api/v1/sessions/{session_id}/questions/{question_id}/answer"
+    ]["post"]
+    for code, status in expected.items():
+        assert _ERROR_STATUS[code] == status
+        assert str(status) in operation["responses"]
+    assert "items" in operation["responses"]["422"]["description"]
+    assert "question_busy" in operation["responses"]["409"]["description"]
+    assert "pass_on_pending" in operation["responses"]["503"]["description"]
+    assert "pass_on_unavailable" in operation["responses"]["503"]["description"]
+    assert "answer_unconfirmed" in operation["responses"]["503"]["description"]
+    assert "clients_unavailable" in operation["responses"]["503"]["description"]
+    assert "questions_unavailable" in operation["responses"]["503"]["description"]
+    assert "answer_failed" in operation["responses"]["502"]["description"]
+    assert "pass_on_failed" in operation["responses"]["502"]["description"]
 
 
 async def test_the_route_is_in_the_schema_with_its_body():
@@ -193,6 +240,27 @@ async def test_the_route_is_in_the_schema_with_its_body():
     assert "items_answered" in answered["properties"]
     status = schema["components"]["schemas"]["SessionStatus"]
     assert "question" in status["properties"]
+
+
+async def test_the_answer_body_schema_has_no_raw_json_branch():
+    app, _ = make_app()
+    schema = app.openapi()
+    body = schema["components"]["schemas"]["SessionQuestionAnswer"]
+
+    assert "JsonValue" not in json.dumps(body["properties"]["items"])
+    assert "JsonValue" not in json.dumps(body["properties"]["by_person"])
+    item_options = body["properties"]["items"].get(
+        "anyOf", [body["properties"]["items"]]
+    )
+    assert any(
+        option.get("type") == "array" and option.get("maxItems") == 100
+        for option in item_options
+    )
+    assert any(option.get("type") == "null" for option in item_options)
+    person_options = body["properties"]["by_person"].get(
+        "anyOf", [body["properties"]["by_person"]]
+    )
+    assert any(option.get("type") == "boolean" for option in person_options)
 
 
 @pytest.mark.parametrize(
