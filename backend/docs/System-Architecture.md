@@ -4404,10 +4404,12 @@ body that names a person on any other Session is 422 `invalid_request` with
   answer with the same client, digest and person mark replays; another mark is
   refused, not replayed.
 - `approve` and `refuse` map to what the Panel's Approve and Reject send,
-  `Approve` and `Reject`, for every member, and go through
-  `HITLManager.resolve_hitl_batch` as the owner (`responder_id` is the acting
-  owner) with `answered_by_client_id`, the stored `client_request_id` and the
-  person mark (`answered_by_person`). A
+  `Approve` and `Reject`, for every member. For a check rule's ask they go
+  through `HITLManager.resolve_hitl_batch` as the owner (`responder_id` is the
+  acting owner) with `answered_by_client_id`, the stored `client_request_id`
+  and the person mark (`answered_by_person`). On an opted-in Session an
+  Agent's permission question, held or already published, goes through
+  `HITLManager.answer_client_question` like every other client answer. A
   refused check rule's ask ends the step `rejected`; a refused
   `policy_decision` is the Agent's deny decision, and the state follows the
   Agent's result, as with the Panel's Reject.
