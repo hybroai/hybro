@@ -4407,7 +4407,12 @@ body that names a person on any other Session is 422 `invalid_request` with
   question on the record path still needs no grant. A permission-shaped
   `hitl_request` for an ended one is 409 with the grant and 403 without it.
   Anything else is 404. A repeated answer with the same client, digest and
-  person mark replays; another mark is refused, not replayed.
+  person mark resumes the continuation while the Run is active, so the answer
+  is delivered and the parked Run wakes. It returns without resume only when
+  the call ledger proves it was applied: a terminal call whose applied marker
+  matches this interaction and revision, or a call moved to a later
+  interaction or revision. A Run that ended without applying it is 409; another
+  mark is refused, not replayed.
 - `approve` and `refuse` map to what the Panel's Approve and Reject send,
   `Approve` and `Reject`, for every member. For a check rule's ask they go
   through `HITLManager.resolve_hitl_batch` as the owner (`responder_id` is the

@@ -1698,18 +1698,49 @@ class DualRuntimeRouter:
             interaction_id, route.interaction_revision
         )
         if existing is not None:
-            if _client_answer_matches(
+            if not _client_answer_matches(
                 existing,
                 answers,
                 answered_by_client_id=answered_by_client_id,
                 answered_by_person=answered_by_person,
             ):
+                return "not_pending"
+            call = await self._runtime.call_ledger.load_by_record_id(
+                route.call_record_id
+            )
+            if call is None:
+                return "not_pending"
+            marker = getattr(call, "answer_applied", None)
+            if (
+                call.state in TERMINAL_AGENT_CALL_STATES
+                and marker is not None
+                and marker.interaction_id == interaction_id
+                and marker.interaction_revision == route.interaction_revision
+            ):
                 return "answered"
-            return "not_pending"
+            pending_interaction_id = getattr(call, "pending_interaction_id", None)
+            interaction_revision = getattr(call, "interaction_revision", None)
+            moved_on = getattr(call, "state", None) in {
+                "input_required",
+                "auth_required",
+            } and (
+                (
+                    pending_interaction_id is not None
+                    and pending_interaction_id != interaction_id
+                )
+                or (
+                    interaction_revision is not None
+                    and interaction_revision != route.interaction_revision
+                )
+            )
+            if moved_on:
+                return "answered"
+            if call.state in TERMINAL_AGENT_CALL_STATES:
+                return "not_pending"
         run = await self._runtime.run_store.load(route.orchestration_run_id)
         if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
-        if _run_holds_for_client(run, spec):
+        if existing is None and _run_holds_for_client(run, spec):
             published = await self._runtime.hitl_port.is_published(interaction_id)
             if not _publication_visible(run, published, interaction_id):
                 outcome = await self.forward_agent_question(

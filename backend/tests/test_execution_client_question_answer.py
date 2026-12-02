@@ -14,7 +14,9 @@ from common.dto.hitl import (
     ClientAnswerItem,
     HITLAnswerKind,
     HITLInteractionKind,
+    HITLQuestionAnswer,
     HITLQuestionSpec,
+    HITLTextAnswer,
 )
 from execution.orchestrator.a2a_runtime.errors import (
     RecoverableAdapterError,
@@ -196,6 +198,22 @@ class RecordingContinuation(Continuation):
         return "working"
 
 
+class FailingRecordingContinuation(RecordingContinuation):
+    """Record the answer, then fail its first delivery attempt."""
+
+    def __init__(self, hitl):
+        super().__init__(hitl)
+        self.writes = 0
+
+    async def resume(self, **kwargs):
+        if not self.calls:
+            await super().resume(**kwargs)
+            self.writes += 1
+            raise HITLDeliveryUncertainError("uncertain")
+        self.calls.append(kwargs)
+        return "working"
+
+
 async def _router(
     run,
     spec: A2AInteractionSpec,
@@ -218,7 +236,9 @@ async def _router(
         observation_sink=sink,
         public_secret_values=(),
         continuation=continuation,
-        call_ledger=SimpleNamespace(load_by_record_id=lambda _id: _call(run, spec)),
+        call_ledger=SimpleNamespace(
+            load_by_record_id=AsyncMock(side_effect=lambda _id: _call(run, spec))
+        ),
     )
     return DualRuntimeRouter(runtime=runtime), store, hitl, sink, continuation
 
@@ -236,6 +256,18 @@ def _publish_and_record(store, hitl, order):
 
 def _held(kinds=("questionnaire",), *, status="waiting_external"):
     return _run(status=status, kinds=kinds)
+
+
+def _applied_ledger():
+    return SimpleNamespace(
+        load_by_record_id=AsyncMock(
+            return_value=SimpleNamespace(
+                state="input_required",
+                pending_interaction_id="inter-2",
+                interaction_revision=2,
+            )
+        )
+    )
 
 
 async def _answer(router, *, items=None, answer=None, mark=True):
@@ -789,6 +821,7 @@ async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_re
     continuation = router._runtime.continuation
 
     first = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+    router._runtime.call_ledger = _applied_ledger()
     second = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
     third = await _answer(router, items=[{"item_id": "q-1", "value": "x"}], mark=False)
 
@@ -823,11 +856,95 @@ async def test_a_reordered_item_retry_replays_the_same_answer():
     ]
 
     first = await _answer(router, items=items)
+    router._runtime.call_ledger = _applied_ledger()
     second = await _answer(router, items=list(reversed(items)))
 
     assert (first, second) == ("answered", "answered")
     assert len(continuation.calls) == 1
     assert sink.calls == 1
+
+
+async def _record_answer(hitl):
+    stored = await hitl.read_stored_interaction(INTERACTION_ID)
+    assert stored is not None
+    _spec, route, _fingerprint = stored
+    await hitl.answer(
+        interaction_id=INTERACTION_ID,
+        interaction_revision=route.interaction_revision,
+        route_fingerprint=route.fingerprint,
+        answers=[
+            HITLQuestionAnswer(
+                question_id="q-1",
+                answer=HITLTextAnswer(text="x"),
+            )
+        ],
+        authenticated_answerer_id="user-1",
+        answered_by_client_id="client_ci",
+        answered_by_person=True,
+        verified_auth_reference_digests=[],
+        verified_auth_references=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_recorded_answer_resumes_the_run(monkeypatch):
+    run = _held()
+    router, _store, hitl, _sink, _continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+    continuation = FailingRecordingContinuation(hitl)
+    router._runtime.continuation = continuation
+    wakes: list[str] = []
+
+    async def counted(call_record_id, *, answered_interaction_id=None):
+        wakes.append(call_record_id)
+
+    monkeypatch.setattr(router, "_wake_after_hitl_resume", counted)
+
+    first = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+    second = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert (first, second) == ("unconfirmed", "answered")
+    assert len(continuation.calls) == 2
+    assert continuation.writes == 1
+    assert wakes == [CALL_RECORD_ID]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_an_applied_answer_does_not_deliver_again():
+    run = _held()
+    router, _store, hitl, _sink, continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+    await _record_answer(hitl)
+    router._runtime.call_ledger = SimpleNamespace(
+        load_by_record_id=AsyncMock(
+            return_value=SimpleNamespace(
+                state="input_required",
+                pending_interaction_id="inter-2",
+                interaction_revision=2,
+            )
+        )
+    )
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "answered"
+    assert continuation.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_the_run_was_canceled_is_not_pending():
+    run = _held(status="canceling")
+    router, _store, hitl, _sink, continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+    await _record_answer(hitl)
+
+    outcome = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
+
+    assert outcome == "not_pending"
+    assert continuation.calls == []
 
 
 @pytest.mark.parametrize(
