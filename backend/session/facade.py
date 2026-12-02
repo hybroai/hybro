@@ -423,6 +423,12 @@ class SessionFacade:
         record = await self._reachable(session_id, owner, client)
         status = await self._client_status(record)
         if record.agent_questions == "client":
+            if status.state not in (
+                "working",
+                "waiting_on_owner",
+                "waiting_on_client",
+            ):
+                return status
             steps = await self._store.steps(record.session_id)
             runs = await self._active_runs(record)
             run_ids = [run.run_id for run in runs]
