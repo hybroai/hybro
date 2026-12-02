@@ -2236,7 +2236,12 @@ class SessionFacade:
             rows = await self._approvals.get_run_questions(
                 record.conversation_id, run_ids
             )
-        except Exception:
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
             return False
         row = next((item for item in rows if item.interaction_id == question_id), None)
         return bool(row is not None and row.published)

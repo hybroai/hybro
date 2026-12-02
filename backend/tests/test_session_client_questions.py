@@ -1139,3 +1139,32 @@ async def test_a_store_outage_is_503_without_a_shutdown_claim():
 
     assert error.value.code == "pass_on_unavailable"
     assert "shutting down" not in error.value.message
+
+
+@pytest.mark.asyncio
+async def test_a_failed_published_read_on_a_closed_session_is_logged(caplog):
+    from common.observability import events
+
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.approvals.run_questions_error = RuntimeError("down")
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await h.facade.close("sess-1", owner=OWNER, client=CI)
+    events.CATALOG.strict = True
+    try:
+        with caplog.at_level("WARNING"):
+            with pytest.raises(AppError) as error:
+                await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+    finally:
+        events.CATALOG.strict = False
+
+    assert error.value.code == "session_closed"
+    assert (
+        sum(
+            "session_questions_read_failed" in record.getMessage()
+            for record in caplog.records
+        )
+        == 1
+    )
