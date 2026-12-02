@@ -787,12 +787,15 @@ class SessionFacade:
         )
         if found is None and read.grant_unknown:
             raise _error(*CLIENTS_UNAVAILABLE)
+        granted: bool | None = None
         if found is None:
+            granted = await self._questions.granted(client)
             step, outcome = await self._question_record(
                 record,
                 steps,
                 question_id,
                 unavailable=QUESTIONS_UNAVAILABLE,
+                allow_owner_answered=granted,
             )
             if step is None and outcome == "not_found":
                 raise _error("question_not_found", "Question not found")
@@ -805,7 +808,9 @@ class SessionFacade:
         if found is not None and found.kind != "permission":
             raise _error(*OWNER_ONLY)
         # A passed-on permission question is answered with the grant read now.
-        if not await self._questions.granted(client):
+        if granted is None:
+            granted = await self._questions.granted(client)
+        if not granted:
             raise _error(*NOT_GRANTED)
         return await self._questions.answer(
             record,
@@ -899,6 +904,7 @@ class SessionFacade:
         question_id: str,
         *,
         unavailable: tuple[str, str],
+        allow_owner_answered: bool = False,
     ) -> tuple[SessionStepRecord | None, str]:
         """The Step whose ``client_question`` records name this question."""
         if not record.conversation_id or not steps:
@@ -941,13 +947,17 @@ class SessionFacade:
             )
             raise _error(*unavailable) from exc
         row = next((item for item in rows if item.interaction_id == question_id), None)
-        if row is not None and (
-            len(set(row.member_kinds)) > 1
-            or not held_for_client(row.member_kinds, row.run_client_question_kinds)
-        ):
-            # A mixed-kind, or a kind not held for this client, interaction
-            # surfaces to the owner; the client never reads or acts on it.
+        if row is not None and len(set(row.member_kinds)) > 1:
+            # A mixed-kind interaction surfaces to the owner; the client never
+            # reads or acts on it.
             return None, "not_found"
+        if row is not None and not held_for_client(
+            row.member_kinds, row.run_client_question_kinds
+        ):
+            if not (
+                allow_owner_answered and set(row.member_kinds) == {"policy_decision"}
+            ):
+                return None, "not_found"
         if asked_question is not None and (
             asked_question.prompt_type == "approval"
             and asked_question.source in {"system", "agent"}

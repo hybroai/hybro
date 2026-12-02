@@ -1291,3 +1291,55 @@ async def test_a_failed_question_lookup_on_answer_is_questions_unavailable(caplo
 
     assert error.value.code == "questions_unavailable"
     assert "session_questions_read_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_answer_after_the_owner_answered_a_permission_question_is_409():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_of_an_owner_answered_permission_question_stays_404():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
