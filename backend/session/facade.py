@@ -762,7 +762,7 @@ class SessionFacade:
                 client=client,
             )
         run_ids = await self._active_run_ids(record)
-        questions = await self._client_questions.read(
+        read = await self._client_questions.read_with_grant(
             record,
             steps,
             client=client,
@@ -770,9 +770,15 @@ class SessionFacade:
             held_seen=await self._held_question_ids(record, steps),
         )
         found = next(
-            (question for question in questions if question.question_id == question_id),
+            (
+                question
+                for question in read.questions
+                if question.question_id == question_id
+            ),
             None,
         )
+        if found is None and read.grant_unknown:
+            raise _error(*CLIENTS_UNAVAILABLE)
         if found is None:
             step, outcome = await self._question_record(record, steps, question_id)
             if step is None and outcome == "not_found":
@@ -814,7 +820,7 @@ class SessionFacade:
             )
         steps = await self._store.steps(record.session_id)
         run_ids = await self._active_run_ids(record)
-        questions = await self._client_questions.read(
+        read = await self._client_questions.read_with_grant(
             record,
             steps,
             client=client,
@@ -822,9 +828,15 @@ class SessionFacade:
             held_seen=await self._held_question_ids(record, steps),
         )
         found = next(
-            (question for question in questions if question.question_id == question_id),
+            (
+                question
+                for question in read.questions
+                if question.question_id == question_id
+            ),
             None,
         )
+        if found is None and read.grant_unknown:
+            raise _error(*CLIENTS_UNAVAILABLE)
         step: SessionStepRecord | None = None
         if found is not None:
             if found.status == "with_owner":

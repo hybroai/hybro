@@ -10,6 +10,7 @@ permission question published without being held.
 from __future__ import annotations
 
 from collections.abc import Collection
+from dataclasses import dataclass
 
 from common.dto import HITLRequest
 from common.dto.hitl import ClientQuestion, held_for_client
@@ -44,6 +45,12 @@ def _error() -> AppError:
     return AppError(QUESTIONS_UNAVAILABLE[1], code=QUESTIONS_UNAVAILABLE[0])
 
 
+@dataclass(frozen=True)
+class ClientQuestionRead:
+    questions: list[SessionClientQuestion]
+    grant_unknown: bool = False
+
+
 class ClientQuestions:
     def __init__(self, *, approvals: HITLManager, grants: AnswerGrants) -> None:
         self._approvals = approvals
@@ -59,9 +66,28 @@ class ClientQuestions:
         held_seen: Collection[str] = (),
     ) -> list[SessionClientQuestion]:
         """Every question of these steps this client may read, in step order."""
+        result = await self.read_with_grant(
+            record,
+            steps,
+            client=client,
+            run_ids=run_ids,
+            held_seen=held_seen,
+        )
+        return result.questions
+
+    async def read_with_grant(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        *,
+        client,
+        run_ids: list[str],
+        held_seen: Collection[str] = (),
+    ) -> ClientQuestionRead:
+        """The read, and whether the grant itself could not be read."""
         if record.agent_questions != "client" or not record.conversation_id:
-            return []
-        granted = await self._granted(client, record)
+            return ClientQuestionRead([])
+        granted, grant_unknown = await self._granted(client, record)
         message_steps = {step.user_message_id: step for step in steps}
         order = {step.step_id: index for index, step in enumerate(steps)}
         questions: list[SessionClientQuestion] = []
@@ -77,11 +103,12 @@ class ClientQuestions:
                 questions.append(question)
         questions.extend(await self._rule_questions(record, steps, granted))
         questions.sort(key=lambda item: order.get(item.step_id, 0))
-        return questions
+        return ClientQuestionRead(questions, grant_unknown=grant_unknown)
 
-    async def _granted(self, client, record: SessionRecord) -> bool:
+    async def _granted(self, client, record: SessionRecord) -> tuple[bool, bool]:
         try:
-            return await self._grants.may_answer_permission_questions(client)
+            granted = await self._grants.may_answer_permission_questions(client)
+            return granted, False
         except Exception as exc:
             logger.emit(
                 E.SESSION_ANSWER_GRANT_READ_FAILED,
@@ -89,8 +116,8 @@ class ClientQuestions:
                 client_id=log_id(client.client_id),
             )
             # Held and passed-on questions need no grant; only with_owner
-            # questions are left out.
-            return False
+            # questions are left out. A write path treats this as unknown.
+            return False, True
 
     async def _agent_questions(
         self, record: SessionRecord, run_ids: list[str]

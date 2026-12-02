@@ -1168,3 +1168,71 @@ async def test_a_failed_published_read_on_a_closed_session_is_logged(caplog):
         )
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_an_answer_needs_the_grant_read_when_the_question_is_absent():
+    from models.session import SessionQuestionAnswer
+
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "clients_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_needs_the_grant_read_when_the_question_is_absent():
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "clients_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_held_question_can_still_be_passed_on_without_the_grant_read():
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+    assert h.approvals.forward_calls == [("conv-1", "inter-1")]
