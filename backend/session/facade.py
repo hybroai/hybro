@@ -778,6 +778,10 @@ class SessionFacade:
             step, outcome = await self._question_record(record, steps, question_id)
             if step is None:
                 if outcome == "not_pending":
+                    # A permission question the read omits because the grant
+                    # is gone or unreadable is not an ended one.
+                    if not await self._questions.granted(client):
+                        raise _error(*NOT_GRANTED)
                     raise _error(*NOT_PENDING)
                 raise _error("question_not_found", "Question not found")
             if outcome not in {"held", "passed_on"}:

@@ -16,6 +16,7 @@ from session.protocols import SessionAnswerInvalid
 from tests.test_session_client_questions import (
     Grants,
     _held_events,
+    _hitl_records,
     _question,
     _rule_ask_row,
     _run,
@@ -277,6 +278,65 @@ async def test_an_items_body_on_another_clients_session_is_422():
 
     assert error.value.fields == ["answer"]
     assert h.approvals.answer_calls == []
+
+
+# -- A published permission question without the grant -----------------------
+
+
+@pytest.mark.asyncio
+async def test_a_published_permission_question_without_the_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+
+
+@pytest.mark.asyncio
+async def test_a_published_permission_question_with_a_failed_grant_read_is_503():
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    await _hitl_records(h, "inter-1")
+    grants.fail = True
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "clients_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_published_permission_question_that_ended_is_409():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_pending"
 
 
 # -- Execution's outcomes -----------------------------------------------------
