@@ -817,7 +817,7 @@ def _publication_visible(run: Any, published: bool, interaction_id: str) -> bool
             or (
                 entry.tool_name == "surface_agent_questions"
                 and entry.state == "terminal"
-                and entry.opaque_public_call_id is None
+                and getattr(entry, "opaque_public_call_id", None) is None
             )
         )
         for batch in run.tool_batches

@@ -201,6 +201,9 @@ def _passed_on_run(*, surface_state: str = "terminal"):
             update={
                 "state": surface_state,
                 "interaction_id": INTERACTION_ID,
+                "opaque_public_call_id": (
+                    "public-surface" if surface_state == "terminal" else None
+                ),
                 "buffered_terminal_result": (
                     None
                     if surface_state == "pending"

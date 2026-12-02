@@ -1207,6 +1207,9 @@ def _held_run(*, surface_state: str = "pending", status: str = "running"):
                         tool_name="surface_agent_questions",
                         state=surface_state,
                         interaction_id="interaction-1",
+                        opaque_public_call_id=(
+                            "public-surface" if surface_state == "terminal" else None
+                        ),
                         buffered_terminal_result=None,
                     )
                 ]
