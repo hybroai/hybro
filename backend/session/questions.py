@@ -69,8 +69,9 @@ QUESTIONS_UNAVAILABLE = (
 )
 UNCONFIRMED = (
     "answer_unconfirmed",
-    "The answer's delivery to the agent is not confirmed yet. Retry shortly; "
-    "a retry is safe.",
+    "The answer may or may not have reached the agent. Check the Session or "
+    "Step before retrying; a retry never applies an answer twice and returns "
+    "the same receipt or 409.",
 )
 FAILED = (
     "answer_failed",

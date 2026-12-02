@@ -4178,7 +4178,8 @@ a transient store failure before delivery is 503 `pass_on_unavailable`, any
 other failure before delivery is 502 `answer_failed`, and a transient error
 after the answer may have been delivered is 503 `answer_unconfirmed`; a
 sign-in answer is 403 `question_owner_only`. A 503 does not say whether the
-answer was recorded; a retry is safe because the answer identity replays it.
+answer reached the agent; check the Session or Step before retrying. A retry
+never applies an answer twice and returns the same receipt or 409.
 `question_busy` right after a `question` event is expected while the first
 driver still holds the Run's lease; the client retries shortly.
 
@@ -4336,7 +4337,8 @@ is 422 with nothing published. A sign-in request is refused first with 403
 passed on and then answered in the same request (D5); the pass on reuses the
 pass-on identity, so a pass on and an answer can never pass one question on
 twice. The answer then waits on the Agent's continuation as the owner's does,
-up to the transport timeout; past it the route is 503 `answer_unconfirmed`.
+up to the transport timeout; past it the route is 503 `answer_unconfirmed`;
+the text says to check the Session or Step before retrying.
 The pass and the answer run shielded in `ExecutionFacade._inflight`, so a
 disconnect does not stop them and shutdown cancels them. `by_person` is a
 claim, not proof; it is part of the answer's identity, stored on the answer
@@ -4429,8 +4431,9 @@ body that names a person on any other Session is 422 `invalid_request` with
   once with the pass on's retriable test: a transient store outage is 503
   `pass_on_unavailable`, anything else is 502 `answer_failed`; a transient
   error after the answer may have been delivered is 503
-  `answer_unconfirmed`. The 503 texts do not say whether the answer was
-  recorded; a retry is safe because the answer identity replays it. The pass
+  `answer_unconfirmed`. The 503 texts do not say whether the answer reached
+  the agent; check the Session or Step before retrying. A retry never applies
+  an answer twice and returns the same receipt or 409. The pass
   on keeps its own `pass_on_pending` 503 and `pass_on_failed` 502. A
   recorded answer logs `session_question_answered` (`session_id`,
   `question_id`, `client_id` through `log_id`, and `answer` or

@@ -535,8 +535,9 @@ passed on and then answered in the same request. A client's answer is applied
 as the owner's, the client that gave it is recorded, and on an opted-in Session
 an answer to a check rule's ask must carry the client's claim that a person
 gave it. The answer waits for the agent as the owner's does: past the
-transport timeout it reads 503 `answer_unconfirmed`, and a retry replays the
-recorded answer rather than applying it twice. The client's reply to an
+transport timeout it reads 503 `answer_unconfirmed`; the answer may or may
+not have reached the agent. Check the Session or Step before retrying; a retry
+never applies it twice and returns the same receipt or 409. The client's reply to an
 agent, in its own words, is the later change before stage B.
 
 ## Evaluation

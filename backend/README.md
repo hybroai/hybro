@@ -284,8 +284,10 @@ answering a held question passes it on first, then answers, in the same
 request, and a sign-in request is never answered by a client (403
 `question_owner_only`). On an opted-in Session an answer to a check rule's ask
 needs `by_person: true`. An answer waits for the agent as the owner's does;
-past the transport timeout the route is 503 `answer_unconfirmed` and a retry
-replays the recorded answer. A request a check rule denied reads `denied`; one the owner or
+past the transport timeout the route is 503 `answer_unconfirmed`; the answer
+may or may not have reached the agent. Check the Session or Step before
+retrying; a retry never applies an answer twice and returns the same receipt
+or 409. A request a check rule denied reads `denied`; one the owner or
 the client refused at a check rule's ask, or whose question the owner
 canceled, reads `rejected`. A refused `policy_decision` is the agent's deny decision, and
 the request's state follows the agent's result. A request with no run event within
