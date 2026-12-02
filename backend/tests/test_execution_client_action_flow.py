@@ -699,3 +699,40 @@ async def test_a_lease_less_pass_on_inside_the_grace_writes_no_wake_from_prechec
 
     assert outcome == "busy"
     assert store.runs[run.run_id].recovery_claim.next_attempt_at == before
+
+
+@pytest.mark.asyncio
+async def test_a_crashed_publication_closed_out_is_not_a_receipt():
+    from execution.orchestrator.models import ToolResult
+
+    run = _with_recorded(_run(status="completed"))
+    surface = run.tool_batches[1].entries[0].model_copy(
+        update={
+            "state": "terminal",
+            "interaction_id": INTERACTION_ID,
+            "opaque_public_call_id": None,
+            "buffered_terminal_result": ToolResult(
+                call_id="call-surface",
+                tool_name="surface_agent_questions",
+                status="canceled",
+                content=[],
+                artifact_refs=[],
+                error_code="run_canceled",
+            ),
+        }
+    )
+    run = run.model_copy(
+        update={
+            "tool_batches": [
+                run.tool_batches[0],
+                run.tool_batches[1].model_copy(update={"entries": [surface]}),
+            ]
+        }
+    )
+    sink = Sink()
+    router, _store, _hitl = await _router(run, sink, publish=True)
+
+    assert (
+        await router.forward_agent_question("room-1", INTERACTION_ID)
+        == "not_pending"
+    )
