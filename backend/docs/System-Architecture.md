@@ -4175,11 +4175,12 @@ add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
 `pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
 `pass_on_failed` 502. An answer on a held question has the same pass-on errors;
 a transient store failure before delivery is 503 `pass_on_unavailable`, any
-other failure before delivery is 502 `answer_failed`, and only a possibly
-delivered answer is 503 `answer_unconfirmed`; a sign-in answer is 403
-`question_owner_only`. `question_busy` right after a `question` event is
-expected while the first driver still holds the Run's lease; the client
-retries shortly.
+other failure before delivery is 502 `answer_failed`, and a transient error
+after the answer may have been delivered is 503 `answer_unconfirmed`; a
+sign-in answer is 403 `question_owner_only`. A 503 does not say whether the
+answer was recorded; a retry is safe because the answer identity replays it.
+`question_busy` right after a `question` event is expected while the first
+driver still holds the Run's lease; the client retries shortly.
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
 for the calling client (`session_not_found` otherwise), then the Step by
@@ -4424,9 +4425,11 @@ body that names a person on any other Session is 422 `invalid_request` with
   answer that was delivered stays accepted, whatever the call's own state
   after it. A failure before the answer can have been delivered is classified
   once with the pass on's retriable test: a transient store outage is 503
-  `pass_on_unavailable`, anything else is 502 `answer_failed`. Only a possibly
-  delivered answer is 503 `answer_unconfirmed`. The pass on keeps its own
-  `pass_on_pending` 503 and `pass_on_failed` 502. The texts are fixed; a
+  `pass_on_unavailable`, anything else is 502 `answer_failed`; a transient
+  error after the answer may have been delivered is 503
+  `answer_unconfirmed`. The 503 texts do not say whether the answer was
+  recorded; a retry is safe because the answer identity replays it. The pass
+  on keeps its own `pass_on_pending` 503 and `pass_on_failed` 502. A
   recorded answer logs `session_question_answered` (`session_id`,
   `question_id`, `client_id` through `log_id`, and `answer` or
   `items_answered`). Execution's swallowed answer failures log

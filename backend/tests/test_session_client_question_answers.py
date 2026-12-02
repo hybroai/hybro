@@ -398,6 +398,20 @@ async def test_a_pre_delivery_answer_failure_never_claims_it_was_recorded(
 
 
 @pytest.mark.asyncio
+async def test_answer_unconfirmed_does_not_claim_the_answer_was_recorded():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    await _held(h)
+    h.approvals.answer_result = "unconfirmed"
+
+    with pytest.raises(AppError) as error:
+        await _answer(h)
+
+    assert error.value.code == "answer_unconfirmed"
+    assert "recorded" not in error.value.message.lower()
+
+
+@pytest.mark.asyncio
 async def test_a_replayed_answer_returns_the_same_receipt():
     h = make_harness(grants=Grants(False))
     await _session(h)

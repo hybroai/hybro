@@ -69,8 +69,8 @@ QUESTIONS_UNAVAILABLE = (
 )
 UNCONFIRMED = (
     "answer_unconfirmed",
-    "The answer was recorded, but its delivery to the agent is not confirmed "
-    "yet. Check the session for its state.",
+    "The answer's delivery to the agent is not confirmed yet. Retry shortly; "
+    "a retry is safe.",
 )
 FAILED = (
     "answer_failed",
