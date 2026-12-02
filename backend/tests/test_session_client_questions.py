@@ -1265,10 +1265,14 @@ async def test_a_rule_ask_carries_the_steps_agent():
 
     status = await h.facade.check("sess-1", owner=OWNER, client=CI)
 
+    step = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CI)
     [question] = status.questions
     assert question.kind == "permission"
     assert question.agent_id == "agent-travel"
     assert question.agent_name == "Travel Planner"
+    [step_question] = step.questions
+    assert step_question.agent_id == "agent-travel"
+    assert step_question.agent_name == "Travel Planner"
 
 
 @pytest.mark.asyncio

@@ -1281,6 +1281,8 @@ async def test_a_rule_ask_sends_question_before_run_waiting_input():
         "step_state",
     ]
     assert events[1].data["status"] == "with_owner"
+    assert events[1].data["agent_id"] == "agent-travel"
+    assert events[1].data["agent_name"] == "Travel Planner"
     assert events[2].data["state"] == "waiting_on_owner"
 
 
