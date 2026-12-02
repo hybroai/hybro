@@ -134,6 +134,23 @@ async def test_an_items_answer_reaches_the_session():
     assert body.by_person is True
 
 
+async def test_an_empty_items_answer_reports_zero_items_answered():
+    app, _access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            ANSWER,
+            json={"items": [], "by_person": True},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "session_id": "sess-1",
+        "question_id": "int-1",
+        "items_answered": 0,
+        "status": "accepted",
+    }
+
+
 async def test_a_body_that_is_not_json_is_a_422():
     app, access = make_app()
     async with client_for(app) as client:

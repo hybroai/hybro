@@ -575,6 +575,19 @@ async def test_a_questionnaire_on_the_record_path_answers_without_the_grant():
 
 
 @pytest.mark.asyncio
+async def test_an_empty_items_answer_reports_zero_items_answered():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    await _held(h)
+    h.approvals.answer_result = "answered"
+
+    answered = await _answer(h, body=_items_body(items=[]))
+
+    assert answered.items_answered == 0
+    assert answered.model_dump()["items_answered"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_replayed_answer_returns_the_same_receipt():
     h = make_harness(grants=Grants(False))
     await _session(h)

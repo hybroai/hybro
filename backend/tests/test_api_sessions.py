@@ -240,7 +240,7 @@ class AccessStub:
             session_id=session_id,
             question_id=question_id,
             answer=request.answer,
-            items_answered=len(request.items or ()),
+            items_answered=(len(request.items) if request.items is not None else None),
         )
 
     async def list_sessions(self) -> SessionListResponse:

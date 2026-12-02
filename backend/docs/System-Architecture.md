@@ -4148,7 +4148,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
-| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body either `{"answer": "approve" \| "refuse"}` or `{"items": [{"item_id", "value"}], "by_person": bool}`; returns `session_id`, `question_id`, `answer` or `items_answered`, `status` (`accepted`) |
+| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body either `{"answer": "approve" \| "refuse"}` or `{"items": [{"item_id", "value"}], "by_person": bool}`; returns `session_id`, `question_id`, `answer` or `items_answered` (0 for an empty items list), `status` (`accepted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/pass-on` | releases a question an opted-in Session holds for its client to the owner; returns `session_id`, `step_id`, `question_id`, `client_request_id`, `status` (`passed_on`) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |

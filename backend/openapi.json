@@ -12619,10 +12619,16 @@
             "default": "accepted"
           },
           "items_answered": {
-            "type": "integer",
-            "minimum": 0.0,
             "title": "Items Answered",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

@@ -904,7 +904,7 @@ class SessionFacade:
                 session_id=record.session_id,
                 question_id=question_id,
                 answer=request.answer,
-                items_answered=len(items or ()),
+                items_answered=len(items) if items is not None else None,
             )
         if outcome == "owner_only":
             raise _error(*OWNER_ONLY)

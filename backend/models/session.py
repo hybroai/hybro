@@ -453,7 +453,9 @@ class SessionQuestionAnswered(BaseModel):
     session_id: str
     question_id: str
     answer: SessionAnswer | None = Field(default=None, exclude_if=lambda v: v is None)
-    items_answered: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    items_answered: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     status: Literal["accepted"] = "accepted"
 
 
