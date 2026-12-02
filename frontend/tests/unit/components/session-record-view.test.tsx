@@ -507,4 +507,3 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('got no answer')).toBeNull()
   })
 })
-
