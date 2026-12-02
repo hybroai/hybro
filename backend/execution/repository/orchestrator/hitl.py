@@ -109,6 +109,21 @@ class MongoHITLApplicationStore:
             not in (doc.get("answers") or {})
         ]
 
+    async def list_by_run_ids(self, run_ids: list[str]) -> list[StoredHITLInteraction]:
+        """The interactions of these Runs, newest first, bounded per Run."""
+        if not run_ids:
+            return []
+        documents: list[dict] = []
+        for run_id in run_ids:
+            cursor = self._collection.find(
+                {"route.orchestration_run_id": run_id},
+                sort=[("_id", -1)],
+                limit=100,
+            )
+            documents.extend(await cursor.to_list(None))
+        documents.sort(key=lambda doc: doc.get("_id"), reverse=True)
+        return [_interaction_from_doc(doc) for doc in documents]
+
     async def mark_eligible(self, interaction_id: str) -> str:
         doc = await self._collection.find_one({"interaction_id": interaction_id})
         if doc is None:

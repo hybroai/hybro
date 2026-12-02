@@ -476,11 +476,13 @@ the deprecation rule.
      stream it can resume (`GET /sessions/{session_id}/events`, resumed with
      `Last-Event-ID`), without the data only the owner may see. MCP gains no
      tool: a tool call cannot hold a stream, and `check_session` serves it.
-   - **Questions go back to the client.** A client that opts in when it
-     opens the Session receives an agent's questions before the owner. It
-     can reply to the agent with text, pass the Question on to the owner, or
-     answer it, and it can drop the questions its work leaves open. A client
-     that does not opt in keeps today's behaviour.
+   - **Questions go back to the client.** A client subscribes to its
+     Session's event stream and receives an agent's questions before the
+     owner when it opted in with `agent_questions: "client"`. It passes a
+     question on to the owner, and drops one by canceling its Step. A client
+     that did not opt in keeps today's behaviour. Item answers with the
+     person mark land with the same release; the reply to an agent is the
+     change that follows, before stage B.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
      files and the agent's error detail.
@@ -521,13 +523,16 @@ change that builds each of these:
   its token or revoke it.
 - **Information questions need an opt-in.** The design says the client that
   wrote the prompt answers. Without the opt-in the owner answers, as today.
+  A question is held for the client; the owner's Inbox lists it only after
+  the client passes it on.
 - **A sign-in request can reach a client:** one that holds the grant and
   opted in. For every other client it stays with the owner.
-- **New Client API actions:** reply to an agent with text, pass a Question
-  on, drop open questions, cancel a permission question with the grant, add
-  a file, delete a Session's data, and set a step's time limit.
+- **New Client API actions:** pass a Question on, cancel a Step to drop the
+  questions its work leaves open, add a file, delete a Session's data, and
+  set a step's time limit. A reply to an agent with text is the later change
+  before stage B; a client's cancel of a permission question is out.
 - **A Question has more states** than pending, answered and canceled, among
-  them passed on, superseded and dropped.
+  them with client and dropped; it has no superseded state.
 - **An answer can carry a mark that a person gave it.** It is the client's
   own claim. On a Session that opted in, the core refuses an answer to a
   check rule's ask without it.

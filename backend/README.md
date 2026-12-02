@@ -257,18 +257,28 @@ The steps of one session run at once. The agents' responses come from
 its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
 `reason`, and the agent's final `reply` and `replied_at`. The owner's
 decisions are never included. `GET /sessions/{session_id}/steps/{step_id}`
-reads one step the same way, with its own `question`.
+reads one step the same way, with its own `question`. A Session opened with
+`agent_questions: "client"` instead carries `questions`: each agent question
+it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
+choices and the actions it may take. Pass one on with
+`POST /sessions/{session_id}/questions/{question_id}/pass-on`; a repeat
+returns the same receipt. Canceling the Step drops a question its work leaves
+open.
 `POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
 waiting step and returns it: it reads `failed` with reason
 `canceled:client_canceled`. A step that has ended is returned unchanged. An
-unknown step is `step_not_found` (404). A waiting request shows `waiting_on_owner`; for a client with the
+unknown step is `step_not_found` (404). A waiting request shows
+`waiting_on_owner`, or `waiting_on_client` while it holds a question for its
+client; for a client with the
 owner's grant, a pending permission question (a check rule's ask or an agent's
 own approval question of interaction kind `policy_decision`) is added as
 `question`, with its `question_id`, `kind`
 (`permission`), `text`, the agent, and the answers `approve` and `refuse`. The client answers it with
 `POST /sessions/{session_id}/questions/{question_id}/answer` and
-`{"answer": "approve"}` or `{"answer": "refuse"}`; every other question stays
-with the owner. A request a check rule denied reads `denied`; one the owner or
+`{"answer": "approve"}`, `{"answer": "refuse"}`, or the same with
+`"by_person": true`; every other question stays with the owner unless the
+Session opted in. On an opted-in Session an answer to a check rule's ask needs
+`by_person: true`. A request a check rule denied reads `denied`; one the owner or
 the client refused at a check rule's ask, or whose question the owner
 canceled, reads `rejected`. A refused `policy_decision` is the agent's deny decision, and
 the request's state follows the agent's result. A request with no run event within

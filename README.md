@@ -340,7 +340,10 @@ curl --header "Authorization: Bearer $HYBRO_TOKEN" \
 `state` goes from `working` to `completed`, and `history` holds the agent's
 `reply`. The session also appears under **Inbox** in the app. When an agent
 or a check rule needs your approval, `state` is `waiting_on_owner` and you
-answer it there. A
+answer it there. A Session a client opened with `agent_questions: "client"`
+shows `waiting_on_client` and lists the agent's questions in `questions`
+instead; the client passes each one on to you with
+`POST .../questions/<question_id>/pass-on`. A
 client you allowed to answer permission questions (**Can answer** under
 **Access**, **Clients**) also gets the question in `question`, and answers it
 with `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and

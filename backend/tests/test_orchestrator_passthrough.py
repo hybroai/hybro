@@ -17,6 +17,7 @@ from execution.orchestrator.a2a_runtime.catalog_assembler import (
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import (
     SURFACE_AGENT_QUESTIONS_TOOL_NAME,
+    KernelConflict,
     OrchestratorKernel,
 )
 from execution.orchestrator.lifecycle import SessionEvent
@@ -32,12 +33,16 @@ from execution.orchestrator.models import (
     ToolResult,
     ToolSuspension,
 )
-from execution.orchestrator.ports import ParkedInteractionCloseout
+from execution.orchestrator.ports import (
+    ParkedInteractionCloseout,
+    PendingCallInteraction,
+)
 from execution.orchestrator.profiles import (
     ProfileConfiguration,
     resolve_profile_snapshot,
 )
 from execution.orchestrator.public_projection import PublicProjectionTranslator
+from execution.orchestrator.run_state import client_question_action_observation
 from execution.orchestrator.session import DefaultRunFactory, RoomAgentSessionConfig
 from tests.orchestrator_harness.fake_tools import (
     RecordingFakeToolRuntime,
@@ -123,6 +128,13 @@ class AgentRuntime(RecordingFakeToolRuntime):
         self.tasks: list[str] = []
         self.parked: dict[str, tuple[str, str]] = {}
         self.crash_once = False
+        # Client question records, deduplicated by their stable identity.
+        self.client_questions: list[dict] = []
+        self._client_question_keys: set[tuple] = set()
+        self._published_interactions: set[str] = set()
+        # Every call, including a replayed publication.
+        self.publish_calls: list[tuple[str, str]] = []
+        self.publish_error: Exception | None = None
 
     async def execute(self, invocation, acceptance, *, signal):
         if self.crash_once:
@@ -140,6 +152,13 @@ class AgentRuntime(RecordingFakeToolRuntime):
                     invocation.invocation_id,
                     invocation.tool.definition.name,
                 )
+                if outcome.interaction_id is not None:
+                    self.pending_interactions[outcome.call_record_id] = (
+                        PendingCallInteraction(
+                            interaction_id=outcome.interaction_id,
+                            revision=1,
+                        )
+                    )
             return outcome.model_copy(
                 update={"invocation_id": invocation.invocation_id}
             )
@@ -151,8 +170,27 @@ class AgentRuntime(RecordingFakeToolRuntime):
             }
         )
 
+    async def record_client_question(self, **values):
+        key = (
+            values["interaction_id"],
+            values["action"],
+        )
+        if key in self._client_question_keys:
+            return
+        self._client_question_keys.add(key)
+        self.client_questions.append(values)
+
+    async def is_interaction_published(self, interaction_id: str) -> bool:
+        return interaction_id in self._published_interactions
+
     async def publish_parked_interaction(self, *, call_record_id, interaction_id):
+        if self.publish_error is not None:
+            raise self.publish_error
+        self.publish_calls.append((call_record_id, interaction_id))
+        if interaction_id in self._published_interactions:
+            return
         self.published.append((call_record_id, interaction_id))
+        self._published_interactions.add(interaction_id)
 
     async def abandon_parked_interaction(self, *, call_record_id, interaction_id):
         self.abandoned.append((call_record_id, interaction_id))
@@ -187,20 +225,27 @@ def answer(text: str, *, status: str = "completed", error_code=None) -> ToolResu
 
 
 def question(
-    *, call_record_id="parent-1", interaction_id="interaction-1", fingerprint="fp-1"
+    *,
+    call_record_id="parent-1",
+    interaction_id="interaction-1",
+    fingerprint="fp-1",
+    status="input_required",
+    kinds=("questionnaire",),
 ) -> ToolSuspension:
     return ToolSuspension(
         invocation_id="placeholder",
-        status="input_required",
+        status=status,  # type: ignore[arg-type]
         call_record_id=call_record_id,
         interaction_id=interaction_id,
         interaction_fingerprint=fingerprint,
         questions=[
             ToolInteractionQuestion(
-                question_id="q1",
+                question_id=f"q{index}",
                 prompt="May I ask the seller for the call for funds?",
                 answer_kind="text",
+                interaction_kind=kind,
             )
+            for index, kind in enumerate(kinds, start=1)
         ],
     )
 
@@ -1283,3 +1328,578 @@ async def test_a_restart_after_the_reserve_past_the_deadline_still_stops(
     assert recovered.run.status == "budget_exhausted"
     assert runtime.accept_log == []
     assert runtime.execute_log == []
+
+
+# -- Client-held questions ----------------------------------------------------
+
+
+def _opted_in_run(kinds: tuple[str, ...] = ("questionnaire",)):
+    run = make_passthrough_run()
+    return run.model_copy(
+        update={
+            "request": run.request.model_copy(
+                update={"client_question_kinds": list(kinds)}
+            )
+        }
+    )
+
+
+async def test_a_held_question_is_recorded_and_not_surfaced():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "waiting_external"
+    assert result.run.status == "waiting_external"
+    assert runtime.published == []
+    [record] = runtime.client_questions
+    assert record["action"] == "held"
+    assert record["interaction_id"] == "interaction-1"
+    assert record["request_ids"] == ["q1"]
+    assert record["client_request_id"] == "request-1"
+    entry = _agent_entry(result.run)
+    assert entry.state == "input_required"
+    assert entry.held_interaction_id == "interaction-1"
+
+
+async def test_an_opted_in_question_that_is_not_held_kind_still_surfaces():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question(kinds=("auth_challenge",))]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert runtime.client_questions == []
+
+
+async def test_a_mixed_kind_question_surfaces_even_when_every_kind_is_held():
+    run = _opted_in_run(("questionnaire", "auth_challenge"))
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question(kinds=("questionnaire", "auth_challenge"))]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert runtime.client_questions == []
+
+
+async def test_a_session_that_did_not_opt_in_surfaces_as_today():
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    runtime.answers[AGENT] = [question()]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert runtime.client_questions == []
+
+
+async def test_an_held_auth_challenge_passes_on_through_the_same_path():
+    run = _opted_in_run(("auth_challenge",))
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [
+        question(status="auth_required", kinds=("auth_challenge",))
+    ]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    result = await kernel.observe_tool(
+        run_id,
+        client_question_action_observation(
+            call_id=_agent_entry(held.run).call_id,
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert [record["action"] for record in runtime.client_questions] == [
+        "held",
+        "passed_on",
+    ]
+
+
+async def test_a_pass_on_records_passed_on_then_surfaces():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    assert held.outcome == "waiting_external"
+
+    result = await kernel.observe_tool(
+        run_id,
+        client_question_action_observation(
+            call_id=_agent_entry(held.run).call_id,
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert [record["action"] for record in runtime.client_questions] == [
+        "held",
+        "passed_on",
+    ]
+    assert _agent_entry(result.run).held_interaction_id is None
+
+
+async def test_a_crash_between_the_hold_record_and_checkpoint_records_once():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    real_checkpoint = kernel._checkpoint
+    crashed = False
+
+    async def checkpoint(run, *args, **kwargs):
+        nonlocal crashed
+        if not crashed and kwargs["command_id"].startswith("passthrough-hold:"):
+            crashed = True
+            raise ProcessDied
+        return await real_checkpoint(run, *args, **kwargs)
+
+    kernel._checkpoint = checkpoint
+    with pytest.raises(ProcessDied):
+        await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    kernel._checkpoint = real_checkpoint
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "waiting_external"
+    assert [record["action"] for record in runtime.client_questions] == ["held"]
+
+
+async def test_a_conflict_at_the_pass_on_checkpoint_records_no_passed_on():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    async def conflicting(*_args, **_kwargs):
+        raise KernelConflict("conflict")
+
+    kernel._checkpoint_observation = conflicting
+    with pytest.raises(KernelConflict):
+        await kernel.observe_tool(
+            run_id,
+            client_question_action_observation(
+                call_id=_agent_entry(held.run).call_id,
+                interaction_id="interaction-1",
+                interaction_revision=1,
+                observed_at=NOW,
+            ),
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+
+    assert [record["action"] for record in runtime.client_questions] == ["held"]
+    assert runtime.published == []
+
+
+async def test_a_crash_after_the_pass_on_checkpoint_recovers_to_one_surface():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    real_surface = kernel._passthrough_surface
+    crashed = False
+
+    async def surface(*args, **kwargs):
+        nonlocal crashed
+        if not crashed:
+            crashed = True
+            raise ProcessDied
+        return await real_surface(*args, **kwargs)
+
+    kernel._passthrough_surface = surface
+    with pytest.raises(ProcessDied):
+        await kernel.observe_tool(
+            run_id,
+            client_question_action_observation(
+                call_id=_agent_entry(held.run).call_id,
+                interaction_id="interaction-1",
+                interaction_revision=1,
+                observed_at=NOW,
+            ),
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+    kernel._passthrough_surface = real_surface
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert [record["action"] for record in runtime.client_questions] == [
+        "held",
+        "passed_on",
+    ]
+
+
+async def test_a_refused_publication_whose_call_moved_on_takes_the_calls_state():
+    from execution.orchestrator.ports import InvalidParkedInteractionTarget
+
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    assert held.outcome == "waiting_external"
+    runtime.publish_error = InvalidParkedInteractionTarget("the call moved on")
+    # The Agent's call ended or asked again before the surface ran.
+    runtime.pending_interactions.pop("parent-1", None)
+
+    result = await kernel.observe_tool(
+        run_id,
+        client_question_action_observation(
+            call_id=_agent_entry(held.run).call_id,
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert result.outcome == "waiting_external"
+    assert result.run.status == "waiting_external"
+    assert runtime.published == []
+
+
+async def test_a_refused_publication_with_the_call_still_parked_ends_the_step():
+    from execution.orchestrator.ports import InvalidParkedInteractionTarget
+
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    runtime.publish_error = InvalidParkedInteractionTarget("refused")
+
+    result = await kernel.observe_tool(
+        run_id,
+        client_question_action_observation(
+            call_id=_agent_entry(held.run).call_id,
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert result.outcome == "failed"
+    assert result.run.terminal_reason == "passthrough_call_rejected"
+
+
+# -- Ending a held question without publishing it ----------------------------
+
+
+async def test_cancel_while_held_abandons_it_without_a_passed_on_record():
+    run = _opted_in_run()
+    kernel, store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    assert held.outcome == "waiting_external"
+    canceling = await store.request_cancellation(
+        run_id,
+        expected_state_version=held.run.state_version,
+        command_id="cancel:user",
+        cause="user_requested",
+        requested_at=NOW,
+    )
+    assert canceling.run.status == "canceling"
+
+    result = await kernel.terminalize(
+        run_id,
+        status="canceled",
+        reason="user:user-1",
+        cancellation_cause="user_requested",
+        lifecycle=history.lifecycle,
+    )
+
+    assert result.outcome == "aborted"
+    assert ("parent-1", "interaction-1") in runtime.abandoned
+    assert runtime.published == []
+    assert [record["action"] for record in runtime.client_questions] == ["held"]
+    assert history.fold(result.run)["state"] == "canceled"
+
+
+async def test_cancel_after_a_pass_on_abandons_it_without_another_record():
+    run = _opted_in_run()
+    kernel, store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    surfaced = await kernel.observe_tool(
+        run_id,
+        client_question_action_observation(
+            call_id=_agent_entry(held.run).call_id,
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+    assert surfaced.outcome == "awaiting_user"
+    canceling = await store.request_cancellation(
+        run_id,
+        expected_state_version=surfaced.run.state_version,
+        command_id="cancel:user",
+        cause="user_requested",
+        requested_at=NOW,
+    )
+    assert canceling.run.status == "canceling"
+
+    result = await kernel.terminalize(
+        run_id,
+        status="canceled",
+        reason="user:user-1",
+        cancellation_cause="user_requested",
+        lifecycle=history.lifecycle,
+    )
+
+    assert result.outcome == "aborted"
+    assert ("parent-1", "interaction-1") in runtime.abandoned
+    assert [record["action"] for record in runtime.client_questions] == [
+        "held",
+        "passed_on",
+    ]
+
+
+async def test_a_failed_terminal_while_held_ends_the_run():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+
+    result = await kernel.terminalize(
+        run_id, status="failed", reason="agent_failed", lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "failed"
+    assert runtime.published == []
+    assert [record["action"] for record in runtime.client_questions] == ["held"]
+
+
+async def test_a_re_ask_after_a_pass_on_is_held_again_with_a_new_record():
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    await kernel.observe_tool(
+        run_id,
+        client_question_action_observation(
+            call_id=_agent_entry(held.run).call_id,
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+    entry = _agent_entry(held.run)
+    runtime.pending_interactions["parent-1"] = PendingCallInteraction(
+        interaction_id="interaction-2", revision=1
+    )
+
+    again = await kernel.observe_tool(
+        run_id,
+        ToolObservation(
+            observation_id="obs-2",
+            invocation_id=entry.invocation.invocation_id,
+            outcome=question(
+                interaction_id="interaction-2", fingerprint="fp-2"
+            ).model_copy(update={"invocation_id": entry.invocation.invocation_id}),
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert again.outcome == "waiting_external"
+    assert runtime.published == [("parent-1", "interaction-1")]
+    assert [record["interaction_id"] for record in runtime.client_questions] == [
+        "interaction-1",
+        "interaction-1",
+        "interaction-2",
+    ]
+    assert [record["action"] for record in runtime.client_questions][-1] == "held"
+
+
+async def test_a_crash_between_mark_published_and_hitl_request_recovers_to_answerable():
+    import asyncio
+    from types import SimpleNamespace
+
+    from execution.orchestrator_routing import DualRuntimeRouter
+
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    real_update = kernel._update_entry
+
+    async def crash(*args, **kwargs):
+        if str(kwargs.get("command", "")).startswith("surface-questions:"):
+            raise ProcessDied
+        return await real_update(*args, **kwargs)
+
+    kernel._update_entry = crash
+    with pytest.raises(ProcessDied):
+        await kernel.observe_tool(
+            run_id,
+            client_question_action_observation(
+                call_id=_agent_entry(held.run).call_id,
+                interaction_id="interaction-1",
+                interaction_revision=1,
+                observed_at=NOW,
+            ),
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+    kernel._update_entry = real_update
+    assert "interaction-1" in runtime._published_interactions
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "awaiting_user"
+    assert _agent_entry(result.run).state == "input_required"
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            hitl_port=SimpleNamespace(
+                is_published=lambda interaction_id: asyncio.sleep(
+                    0, result=interaction_id in runtime._published_interactions
+                )
+            )
+        )
+    )
+    assert await router._refuse_unpublished(result.run, "interaction-1") is None
+
+
+async def test_a_recovery_run_during_publication_surfaces_once():
+    import asyncio
+
+    run = _opted_in_run()
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    real_publish = runtime.publish_parked_interaction
+
+    async def paused_publish(*, call_record_id, interaction_id):
+        await real_publish(call_record_id=call_record_id, interaction_id=interaction_id)
+        entered.set()
+        await release.wait()
+
+    runtime.publish_parked_interaction = paused_publish
+    observation = client_question_action_observation(
+        call_id=_agent_entry(held.run).call_id,
+        interaction_id="interaction-1",
+        interaction_revision=1,
+        observed_at=NOW,
+    )
+    first = asyncio.create_task(
+        kernel.observe_tool(
+            run_id,
+            observation,
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+    )
+    await entered.wait()
+    recovery = asyncio.create_task(
+        kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    )
+    await asyncio.sleep(0)
+    release.set()
+    await first
+    await recovery
+
+    # The fake publication is idempotent, and recovery retries it. Two calls
+    # surface one question: one log record and one Inbox row.
+    assert runtime.publish_calls == [
+        ("parent-1", "interaction-1"),
+        ("parent-1", "interaction-1"),
+    ]
+    assert runtime.published == [("parent-1", "interaction-1")]
+    current = await kernel.run_store.load(run_id)
+    assert current is not None
+    assert _agent_entry(current).state == "input_required"

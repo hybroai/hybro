@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from common.dto import (
+    ClientQuestionEvent,
     DeliveryEmitStatus,
     HITLRequestEvent,
     HITLResolvedEvent,
@@ -780,3 +781,28 @@ async def test_explicit_event_trace_is_used_for_cross_instance_publish():
 
     assert bus.sse_trace_ids == ["trace-from-event"]
     assert bus.sse[0][1]["data"]["trace_id"] == "trace-from-event"
+
+
+def test_client_question_identity_is_scoped_to_room_interaction_revision_and_action():
+    publisher = make_publisher()
+    event = ClientQuestionEvent(
+        conversation_id="room-a",
+        run_id="run-1",
+        interaction_id="interaction-a",
+        interaction_revision=2,
+        request_ids=["q-1"],
+        action="held",
+        client_request_id="cr-1",
+    )
+
+    key = publisher._idempotency_key(event, {})
+    passed_on = event.model_copy(update={"action": "passed_on"})
+    other_room = event.model_copy(update={"conversation_id": "room-b"})
+
+    assert key == "client_question:room-a:interaction-a:2:held"
+    assert publisher._persisted_event_id(event) == "interaction-a:2:held"
+    assert publisher._idempotency_key(passed_on, {}) != key
+    assert publisher._idempotency_key(other_room, {}) != key
+    assert publisher._persisted_event_id(passed_on) != publisher._persisted_event_id(
+        event
+    )

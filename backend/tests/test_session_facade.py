@@ -22,6 +22,7 @@ from common.dto import (
     ExecutionAck,
     ExecutionRequest,
     HITLRequest,
+    HITLResponse,
     MembershipUpdateRequest,
     RoomInfo,
     RoomMessageInfo,
@@ -469,12 +470,33 @@ class FakeEngine:
 @dataclass
 class FakeApprovals:
     pending: list[HITLRequest] = field(default_factory=list)
+    client_questions: list[object] = field(default_factory=list)
+    client_questions_error: Exception | None = None
+    run_questions: list[object] = field(default_factory=list)
+    run_questions_error: Exception | None = None
+    forward_result: str = "passed_on"
+    forward_calls: list[tuple[str, str]] = field(default_factory=list)
+    resolved: list[tuple[str, str, list[dict[str, str]]]] = field(default_factory=list)
     canceled: list[tuple[str, str, int]] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
     cancel_error: Exception | None = None
 
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]:
         return [p for p in self.pending if p.conversation_id == conversation_id]
+
+    async def get_client_questions(self, conversation_id, run_ids):
+        if self.client_questions_error is not None:
+            raise self.client_questions_error
+        return list(self.client_questions)
+
+    async def get_run_questions(self, conversation_id, run_ids):
+        if self.run_questions_error is not None:
+            raise self.run_questions_error
+        return list(self.run_questions)
+
+    async def forward_agent_question(self, conversation_id, interaction_id):
+        self.forward_calls.append((conversation_id, interaction_id))
+        return self.forward_result
 
     async def cancel_hitl_interaction(
         self, conversation_id, interaction_id, expected_version, *, cause
@@ -485,8 +507,11 @@ class FakeApprovals:
             raise self.cancel_error
         return expected_version + 1
 
-    async def resolve_hitl_batch(self, *args, **kwargs):
-        raise AssertionError("session never answers approvals")
+    async def resolve_hitl_batch(
+        self, conversation_id, interaction_id, answers, responder_id, **kwargs
+    ):
+        self.resolved.append((conversation_id, interaction_id, answers))
+        return HITLResponse(request_id=interaction_id, status="ok")
 
 
 class FakeClients:

@@ -103,6 +103,7 @@ SESSION_STATES = (
     "completed",
     "working",
     "waiting_on_owner",
+    "waiting_on_client",
     "rejected",
     "denied",
     "failed",
@@ -113,6 +114,7 @@ SessionState = Literal[
     "completed",
     "working",
     "waiting_on_owner",
+    "waiting_on_client",
     "rejected",
     "denied",
     "failed",
@@ -136,6 +138,10 @@ NEXT_ACTIONS = {
     "working": f"The agent is still working. {CHECK_LATER}",
     "waiting_on_owner": (
         "The agent is waiting for the owner's decision in Hybro. " + CHECK_LATER
+    ),
+    "waiting_on_client": (
+        "The agent asked this client a question; answer it through Hybro's "
+        "HTTP API, or cancel the step with cancel_step. " + CHECK_LATER
     ),
     "rejected": f"The owner rejected the request. {NEW_SESSION}",
     "closed": f"The session is closed. {NEW_SESSION}",

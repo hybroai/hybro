@@ -100,6 +100,11 @@ HITL_INTERACTION_INDEXES = (
     MongoIndexDefinition(
         "hitl_interaction_id_unique", (("interaction_id", 1),), unique=True
     ),
+    # A Step's client reads its Runs' interactions, newest first.
+    MongoIndexDefinition(
+        "hitl_run_interactions",
+        (("route.orchestration_run_id", 1), ("_id", -1)),
+    ),
 )
 A2A_RUNTIME_COLLECTIONS = (
     MongoCollectionDefinition(

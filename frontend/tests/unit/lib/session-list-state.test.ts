@@ -57,6 +57,19 @@ describe('session list URL state', () => {
       .toEqual({ ...DEFAULT_SESSION_LIST_STATE, status: ['closed'] })
   })
 
+  it('filters a waiting on client session and keeps it out of needs you', () => {
+    const list = [
+      session('owner', { state: 'waiting_on_owner' }),
+      session('client', { state: 'waiting_on_client' }),
+    ]
+    const filtered = applySessionListState(list, {
+      ...DEFAULT_SESSION_LIST_STATE,
+      status: ['waiting_on_client'],
+    })
+
+    expect(ids(filtered)).toEqual(['client'])
+  })
+
   it('reports whether any filter is active', () => {
     expect(hasActiveFilters(DEFAULT_SESSION_LIST_STATE)).toBe(false)
     expect(hasActiveFilters({ ...DEFAULT_SESSION_LIST_STATE, client: ['x'] })).toBe(true)

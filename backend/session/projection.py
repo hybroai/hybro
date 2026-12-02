@@ -40,6 +40,8 @@ def resolve_state(
         summary = settlement.get("error_summary")
         code = settlement.get("failure_code")
         return "failed", summary if isinstance(summary, str) else code
+    if outcome.held:
+        return "waiting_on_client", None
     if outcome.waiting_input:
         return "waiting_on_owner", None
     return "working", None

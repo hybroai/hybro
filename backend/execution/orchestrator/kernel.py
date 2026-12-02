@@ -12,6 +12,7 @@ from typing import Literal, Protocol
 
 from jsonschema import Draft202012Validator
 
+from common.dto.hitl import held_for_client
 from common.observability import events as E
 from common.observability import get_logger, log_id, log_ids
 
@@ -19,6 +20,7 @@ from .budget import BudgetExceeded, BudgetPolicy, apply_suspension_clock
 from .control import ClientCancellationRequested
 from .models import (
     AssistantMessage,
+    ClientQuestionAction,
     HeldCallAnswer,
     OrchestratorRunState,
     PendingTermination,
@@ -435,6 +437,9 @@ class OrchestratorKernel:
                 )
                 if recovered == "retry" and run.profile.profile_id == "passthrough":
                     # Restart inside a refused passthrough batch.
+                    current = _not_ended(await self._load(run_id))
+                    if await self._passthrough_publication_moved_on(current):
+                        continue
                     return await self._passthrough_rejected(run_id)
                 if recovered == "decide" or recovered == "retry":
                     # A refused declaration was flushed for the model to read;
@@ -602,6 +607,15 @@ class OrchestratorKernel:
             # as any terminal result does.
             observation = decided
             held_refusal = True
+        if isinstance(observation.outcome, ClientQuestionAction):
+            return await self._observe_client_question_action(
+                run,
+                batch_index,
+                entry_index,
+                observation,
+                signal=signal,
+                lifecycle=lifecycle,
+            )
         if isinstance(observation.outcome, ToolResult):
             if (
                 observation.outcome.call_id != entry.call_id
@@ -662,6 +676,9 @@ class OrchestratorKernel:
                 # answered questionnaire.
                 "presented": False if new_interaction else entry.presented,
                 "presentation_id": None if new_interaction else entry.presentation_id,
+                "held_interaction_id": (
+                    None if new_interaction else entry.held_interaction_id
+                ),
             }
         entries[entry_index] = entry.model_copy(
             update={
@@ -941,6 +958,74 @@ class OrchestratorKernel:
             command_id=f"public-turn-end:{internal_turn_id}",
         )
         return await self.run(run_id, signal=signal, lifecycle=lifecycle)
+
+    async def _observe_client_question_action(
+        self,
+        run: OrchestratorRunState,
+        batch_index: int,
+        entry_index: int,
+        observation: ToolObservation,
+        *,
+        signal: CancellationSignal,
+        lifecycle: KernelLifecycle | None,
+    ) -> KernelRunResult:
+        """Accept a client's pass on for the question its entry holds.
+
+        The entry keeps its suspended state; the checkpoint only records the
+        observation and sets the Run running, so the passthrough step can
+        surface the question on this same call.
+        """
+        entry = run.tool_batches[batch_index].entries[entry_index]
+        action = observation.outcome
+        assert isinstance(action, ClientQuestionAction)
+        if entry.interaction_id != action.interaction_id or entry.state not in {
+            "input_required",
+            "auth_required",
+        }:
+            raise KernelConflict(
+                "client question action targets a question the Run does not hold"
+            )
+        if observation.observation_id in entry.processed_observation_ids:
+            # A replayed pass on: the action is durable. A running Run is
+            # driven by its own pass or recovery, never from here.
+            if run.status in TERMINAL_RUN_STATUSES:
+                return KernelRunResult(_outcome_for_status(run.status), run)
+            if run.status in SUSPENDED_RUN_STATUSES:
+                return KernelRunResult(
+                    "waiting_external"
+                    if run.status == "waiting_external"
+                    else "awaiting_user",
+                    run,
+                )
+            raise KernelConflict(
+                "a replayed client question action does not drive a running Run"
+            )
+        if entry.held_interaction_id != action.interaction_id:
+            raise KernelConflict(
+                "client question action targets a question the Run does not hold"
+            )
+        if run.status in TERMINAL_RUN_STATUSES:
+            raise KernelConflict("terminal Run cannot accept a new tool observation")
+        if run.status not in SUSPENDED_RUN_STATUSES:
+            raise KernelConflict("client question actions require a suspended Run")
+        batches = list(run.tool_batches)
+        batch = batches[batch_index]
+        entries = list(batch.entries)
+        entries[entry_index] = entry.model_copy(
+            update={
+                "processed_observation_ids": [
+                    *entry.processed_observation_ids,
+                    observation.observation_id,
+                ]
+            }
+        )
+        batches[batch_index] = batch.model_copy(update={"entries": entries})
+        run = await self._checkpoint_observation(
+            run,
+            observation,
+            updates={"tool_batches": batches, "status": "running"},
+        )
+        return await self.run(run.run_id, signal=signal, lifecycle=lifecycle)
 
     async def _observe_held_call(
         self,
@@ -3509,6 +3594,11 @@ class OrchestratorKernel:
         forwarded = _forwarded_presentation_ids(run)
         unanswered = [target for target in presented if target[0] not in forwarded]
         if unanswered:
+            run, held = await self._passthrough_hold(
+                run, unanswered, signal, lifecycle=lifecycle
+            )
+            if held is not None:
+                return held
             return await self._passthrough_surface(
                 run, unanswered, signal, lifecycle=lifecycle
             )
@@ -3663,6 +3753,126 @@ class OrchestratorKernel:
         return await self._passthrough_execute(
             run, assistant, turn_id, signal, lifecycle=lifecycle
         )
+
+    async def _passthrough_hold(
+        self,
+        run: OrchestratorRunState,
+        presented: list[tuple[str, int, int, ToolBatchEntry]],
+        signal: CancellationSignal,
+        *,
+        lifecycle: KernelLifecycle | None,
+    ) -> tuple[OrchestratorRunState, KernelRunResult | None]:
+        """Hold a client's question instead of surfacing it, or let a pass on through.
+
+        Returns the Run, and the result when the question waits for its
+        client. A pass on already recorded writes ``passed_on`` and returns
+        no result, so the caller surfaces it on this same pass.
+        """
+        for _presentation, batch_index, entry_index, entry in presented:
+            if not held_for_client(
+                (question.interaction_kind for question in entry.interaction_questions),
+                run.request.client_question_kinds,
+            ):
+                continue
+            call_record_id = entry.suspended_call_record_id
+            if call_record_id is None:
+                return run, None
+            # The current question is the parent call's pending interaction,
+            # never whichever presented entry happens to be first.
+            pending = await self.tool_runtime.read_pending_interaction(call_record_id)
+            if pending is None:
+                return run, None
+            interaction_id = pending.interaction_id
+            request_ids = [
+                question.question_id for question in entry.interaction_questions
+            ]
+            if _pass_on_recorded(entry, interaction_id):
+                await self.tool_runtime.record_client_question(
+                    conversation_id=run.conversation_id,
+                    run_id=run.run_id,
+                    client_request_id=run.client_request_id,
+                    interaction_id=interaction_id,
+                    action="passed_on",
+                    request_ids=request_ids,
+                )
+                batches = list(run.tool_batches)
+                batch = batches[batch_index]
+                entries = list(batch.entries)
+                entries[entry_index] = entry.model_copy(
+                    update={"held_interaction_id": None}
+                )
+                batches[batch_index] = batch.model_copy(update={"entries": entries})
+                run = await self._checkpoint(
+                    run,
+                    updates={"tool_batches": batches},
+                    command_id=f"passthrough-passed-on:{entry.call_id}:{interaction_id}",
+                )
+                return run, None
+            if entry.held_interaction_id != interaction_id:
+                await self.tool_runtime.record_client_question(
+                    conversation_id=run.conversation_id,
+                    run_id=run.run_id,
+                    client_request_id=run.client_request_id,
+                    interaction_id=interaction_id,
+                    action="held",
+                    request_ids=request_ids,
+                )
+                batches = list(run.tool_batches)
+                batch = batches[batch_index]
+                entries = list(batch.entries)
+                entries[entry_index] = entry.model_copy(
+                    update={"held_interaction_id": interaction_id}
+                )
+                batches[batch_index] = batch.model_copy(update={"entries": entries})
+                run = await self._checkpoint(
+                    run,
+                    updates={"tool_batches": batches},
+                    command_id=f"passthrough-hold:{entry.call_id}:{interaction_id}",
+                )
+                entry = run.tool_batches[batch_index].entries[entry_index]
+            if run.status != "waiting_external":
+                run = await self._checkpoint(
+                    run,
+                    updates={"status": "waiting_external"},
+                    command_id=(
+                        f"passthrough-wait-client:{entry.call_id}:{interaction_id}"
+                    ),
+                )
+            return run, KernelRunResult("waiting_external", run)
+        return run, None
+
+    async def _passthrough_publication_moved_on(
+        self, run: OrchestratorRunState
+    ) -> bool:
+        """Whether a refused surface publication's call already moved on.
+
+        A refusal is not always a call that moved: it is also raised with the
+        call still parked. Reading the parent call tells them apart, so a held
+        question whose call went terminal or asked again is taken over by the
+        call's new state instead of ending the Step.
+        """
+        surface_entries = [
+            entry
+            for batch in run.tool_batches
+            for entry in batch.entries
+            if entry.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+        ]
+        if not surface_entries:
+            return False
+        # An earlier round's refusal cannot speak for the current one.
+        entry = surface_entries[-1]
+        result = entry.buffered_terminal_result
+        if (
+            result is None
+            or result.error_code != "surface_publication_failed"
+            or entry.suspended_call_record_id is None
+            or entry.interaction_id is None
+        ):
+            return False
+        pending = await self.tool_runtime.read_pending_interaction(
+            entry.suspended_call_record_id
+        )
+        return pending is None or pending.interaction_id != entry.interaction_id
 
     async def _passthrough_surface(
         self,
@@ -3832,6 +4042,9 @@ class OrchestratorKernel:
                 ) from None
             raise
         if result == "retry":
+            current = _not_ended(await self._load(run.run_id))
+            if await self._passthrough_publication_moved_on(current):
+                return None
             return await self._passthrough_rejected(run.run_id)
         if result == "decide":
             return None
@@ -4502,6 +4715,15 @@ class OrchestratorKernel:
     def _stable_id(self, run: OrchestratorRunState, *parts: object) -> str:
         raw = ":".join([run.run_id, *(str(part) for part in parts)])
         return sha256(raw.encode()).hexdigest()
+
+
+def _pass_on_recorded(entry: ToolBatchEntry, interaction_id: str) -> bool:
+    """Whether this entry's recorded observations include a pass on."""
+    prefix = f"pass_on:{interaction_id}:"
+    return any(
+        observation_id.startswith(prefix)
+        for observation_id in entry.processed_observation_ids
+    )
 
 
 def _same_cancel(run: OrchestratorRunState, status: str, cause: str | None) -> bool:

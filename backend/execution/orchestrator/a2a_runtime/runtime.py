@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal
 
+from common.dto.delivery import ClientQuestionEvent, DeliveryEmitStatus
 from common.dto.hitl import A2AInteractionSpec, HITLQuestionSpec
 
 from ..control import ClientCancellationRequested
@@ -30,6 +32,7 @@ from ..ports import (
     InvalidParkedInteractionTarget,
     InvocationCheckpointReader,
     ParkedInteractionCloseout,
+    PendingCallInteraction,
 )
 from .cancellation import PARKED_CLOSEOUT_REASON, persist_local_cancellation
 from .errors import (
@@ -1188,6 +1191,69 @@ class A2AAgentToolRuntime:
             run_store=self.run_store,
             canonical_control=self.canonical_hitl_control,
             public_secret_values=self.public_secret_values,
+        )
+
+    async def record_client_question(
+        self,
+        *,
+        conversation_id: str,
+        run_id: str,
+        client_request_id: str | None,
+        interaction_id: str,
+        action: Literal["held", "passed_on"],
+        request_ids: list[str],
+    ) -> None:
+        """Log one client question record through the durable publisher.
+
+        A question the HITL store no longer holds (abandoned, or ended with
+        its Run) writes nothing.
+        """
+        if self.hitl is None or self.hitl_delivery is None or not client_request_id:
+            return
+        parked = await self.hitl.read_interaction(interaction_id)
+        if parked is None:
+            return
+        _interaction, route, _fingerprint = parked
+        event = ClientQuestionEvent(
+            conversation_id=conversation_id,
+            run_id=run_id,
+            interaction_id=interaction_id,
+            interaction_revision=route.interaction_revision,
+            request_ids=list(request_ids),
+            action=action,
+            client_request_id=client_request_id,
+        )
+        checked = getattr(self.hitl_delivery, "emit_checked", None)
+        status = checked(event) if callable(checked) else self.hitl_delivery.emit(event)
+        if inspect.isawaitable(status):
+            status = await status
+        if status not in {
+            DeliveryEmitStatus.DELIVERED,
+            DeliveryEmitStatus.ALREADY_DELIVERED,
+        }:
+            raise RecoverableCheckpointError(
+                "canonical client question was not durably delivered"
+            )
+
+    async def is_interaction_published(self, interaction_id: str) -> bool:
+        if self.hitl is None:
+            return False
+        return await self.hitl.is_published(interaction_id)
+
+    async def read_pending_interaction(
+        self, call_record_id: str
+    ) -> PendingCallInteraction | None:
+        """The parent call's pending interaction, read from the ledger."""
+        call = await self.ledger.load_by_record_id(call_record_id)
+        if (
+            call is None
+            or call.pending_interaction_id is None
+            or call.state not in {"input_required", "auth_required"}
+        ):
+            return None
+        return PendingCallInteraction(
+            interaction_id=call.pending_interaction_id,
+            revision=call.interaction_revision,
         )
 
     async def publish_parked_interaction(

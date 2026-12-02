@@ -1807,6 +1807,14 @@ async def test_the_ci_image_check_lists_exactly_the_servers_tools():
     assert listed == tools
 
 
+def test_waiting_on_client_names_the_http_and_cancel_actions():
+    from server import NEXT_ACTIONS
+
+    action = NEXT_ACTIONS["waiting_on_client"]
+    assert "HTTP" in action
+    assert "cancel_step" in action
+
+
 def test_the_session_states_match_the_backend_list():
     from models.session import SessionState as BackendSessionState
 

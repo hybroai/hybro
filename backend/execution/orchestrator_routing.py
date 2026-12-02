@@ -17,11 +17,12 @@ orchestrator-import-free.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -38,6 +39,7 @@ from common.dto.execution import (
 )
 from common.dto.hitl import (
     A2AInteractionSpec,
+    ClientQuestion,
     HITLAnswerKind,
     HITLConfirmationAnswer,
     HITLMultiChoiceAnswer,
@@ -49,9 +51,15 @@ from common.dto.hitl import (
     HITLTextAnswer,
 )
 from common.observability import events as E
+from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
+from common.utils.time import ensure_utc
 from context_memory.translators import normalize_room_memory
+from execution.adapters.session_host import (
+    CLIENT_QUESTION_SURFACE_EMITS,
+    LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS,
+)
 from execution.orchestrator.a2a_runtime.hitl_prompt import (
     prompt_type_for_question,
     public_question_fields,
@@ -74,10 +82,12 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
+from execution.orchestrator.run_state import client_question_action_observation
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RunFactory,
     SessionConflict,
+    schedule_run_recovery,
 )
 from execution.orchestrator.transcript import resolved_user_answers
 from models.response import OrchestrationResponse
@@ -99,6 +109,12 @@ _MAX_EARLIER_RESOURCES = 20
 _MAX_EARLIER_RESOURCE_TURNS = 50
 
 RoomMemoryReader = Callable[[str], Awaitable[dict[str, Any] | None]]
+
+# A recorded pass on is left to its own pass inside this window; a retry after
+# it writes a recovery wake. Two settlement timeouts per awaited surface emit.
+CLIENT_QUESTION_WAKE_GRACE_SECONDS = (
+    2 * LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS * CLIENT_QUESTION_SURFACE_EMITS
+)
 
 
 async def request_run_cancellation(
@@ -681,6 +697,134 @@ def _answer_for_question(question: HITLQuestionSpec, user_input: str) -> Any:
     )
 
 
+def _sanitized_question(
+    row: ClientQuestion, secrets: tuple[str, ...]
+) -> ClientQuestion:
+    """The client reads the question in full, with secrets redacted."""
+    if not secrets:
+        return row
+    items = [
+        item.model_copy(
+            update={
+                "text": sanitize_public_text(item.text, secret_values=secrets),
+                "label": (
+                    sanitize_public_text(item.label, secret_values=secrets)
+                    if item.label is not None
+                    else None
+                ),
+                "choices": (
+                    [
+                        sanitize_public_text(choice, secret_values=secrets)
+                        for choice in item.choices
+                    ]
+                    if item.choices is not None
+                    else None
+                ),
+                "choice_options": (
+                    [
+                        option.model_copy(
+                            update={
+                                "value": sanitize_public_text(
+                                    option.value, secret_values=secrets
+                                ),
+                                "label": (
+                                    sanitize_public_text(
+                                        option.label, secret_values=secrets
+                                    )
+                                    if option.label is not None
+                                    else None
+                                ),
+                                "description": (
+                                    sanitize_public_text(
+                                        option.description, secret_values=secrets
+                                    )
+                                    if option.description is not None
+                                    else None
+                                ),
+                            }
+                        )
+                        for option in item.choice_options
+                    ]
+                    if item.choice_options is not None
+                    else None
+                ),
+            }
+        )
+        for item in row.items
+    ]
+    return row.model_copy(update={"items": items})
+
+
+def _pass_on_recorded(run: Any, interaction_id: str) -> bool:
+    prefix = f"pass_on:{interaction_id}:"
+    return any(
+        item.startswith(prefix)
+        for batch in run.tool_batches
+        for entry in batch.entries
+        for item in entry.processed_observation_ids
+    )
+
+
+def _publication_refused(run: Any, interaction_id: str) -> bool:
+    return any(
+        entry.tool_name == "surface_agent_questions"
+        and entry.interaction_id == interaction_id
+        and entry.state == "terminal"
+        and entry.buffered_terminal_result is not None
+        and entry.buffered_terminal_result.error_code == "surface_publication_failed"
+        for batch in run.tool_batches
+        for entry in batch.entries
+    )
+
+
+def _past_wake_grace(run: Any) -> bool:
+    updated_at = getattr(run, "updated_at", None)
+    if updated_at is None:
+        return False
+    now = datetime.now(UTC)
+    return now - ensure_utc(updated_at) >= timedelta(
+        seconds=CLIENT_QUESTION_WAKE_GRACE_SECONDS
+    )
+
+
+def _held_entry(run: Any, interaction_id: str) -> Any | None:
+    for batch in run.tool_batches:
+        for entry in batch.entries:
+            if (
+                entry.held_interaction_id == interaction_id
+                or entry.interaction_id == interaction_id
+            ) and entry.state in {"input_required", "auth_required"}:
+                return entry
+    return None
+
+
+def _publication_visible(run: Any, published: bool, interaction_id: str) -> bool:
+    """Whether the owner may act on an interaction of this Run.
+
+    A Run with held kinds keeps its questions out of the owner's Inbox until
+    a pass on publishes them. The flag alone is set before the events and the
+    surface entry's checkpoint, so the entry must also have left ``pending``.
+    """
+    request = getattr(run, "request", None)
+    if request is None or not getattr(request, "client_question_kinds", None):
+        return True
+    if not published:
+        return False
+    return not any(
+        entry.interaction_id == interaction_id
+        and (
+            entry.state == "pending"
+            or (
+                entry.tool_name == "surface_agent_questions"
+                and entry.state == "terminal"
+                and getattr(entry, "opaque_public_call_id", None) is None
+            )
+        )
+        for batch in run.tool_batches
+        for entry in batch.entries
+    )
+
+
 class _PreparedRunFactory:
     """Run factory that pins the Run id the catalog was prepared against."""
 
@@ -828,6 +972,7 @@ class DualRuntimeRouter:
         if route.conversation_id != conversation_id:
             raise HITLRoomMismatchError("Room mismatch")
         run = await self._runtime.run_store.load(route.orchestration_run_id)
+        await self._refuse_unpublished(run, interaction_id)
         if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             if answered_by_client_id is not None:
                 # The answer is not recorded; a client is told so. An owner's
@@ -915,6 +1060,7 @@ class DualRuntimeRouter:
         run = await self._runtime.run_store.load(route.orchestration_run_id)
         if run is None:
             raise KeyError(route.orchestration_run_id)
+        await self._refuse_unpublished(run, interaction_id)
         run = await self._request_run_cancellation(run, cause=cause)
         command_id = f"cancel:{run.run_id}:{cause}"
         if run.status == "canceled" and run.cancellation_command_id == command_id:
@@ -950,6 +1096,21 @@ class DualRuntimeRouter:
         await self._runtime.session_host.reconcile_cancellation(run)
         await self._runtime.session_host.signal_run_cancellation(run, command_id)
         return expected_version
+
+    async def _refuse_unpublished(self, run: Any, interaction_id: str) -> None:
+        """409 an owner action on a question its client has not released."""
+        assert self._runtime is not None
+        if run is None:
+            return
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return
+        if not _publication_visible(
+            run,
+            await self._runtime.hitl_port.is_published(interaction_id),
+            interaction_id,
+        ):
+            raise HITLConflictError("The question is not waiting for the owner yet")
 
     async def _cancel_owned_hitl_for_run(self, run: Any, *, reason: str) -> None:
         hitl_port = getattr(self._runtime, "hitl_port", None)
@@ -1075,6 +1236,317 @@ class DualRuntimeRouter:
             ),
         )
 
+    async def get_client_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        """The interactions of these Runs a client may read.
+
+        Only those whose call still waits on the interaction and which are
+        either held for the client or published; answered ones are dropped.
+        """
+        if self._runtime is None or not run_ids:
+            return []
+        runs = {}
+        for run_id in run_ids:
+            run = await self._runtime.run_store.load(run_id)
+            if run is not None:
+                runs[run_id] = run
+        rows = await self._runtime.hitl_port.list_by_run_ids(
+            run_ids,
+            {run_id: run.request.user_message_id for run_id, run in runs.items()},
+        )
+        questions: list[ClientQuestion] = []
+        for row in rows:
+            run = runs.get(row.run_id)
+            if run is None or run.conversation_id != conversation_id:
+                continue
+            call = await self._runtime.call_ledger.load_by_record_id(row.call_record_id)
+            if (
+                call is None
+                or call.state not in {"input_required", "auth_required"}
+                or call.pending_interaction_id != row.interaction_id
+                or call.interaction_revision != row.interaction_revision
+            ):
+                continue
+            answer = await self._runtime.hitl_port.read_answer_record(
+                row.interaction_id, row.interaction_revision
+            )
+            if answer is not None:
+                continue
+            held = any(
+                entry.held_interaction_id == row.interaction_id
+                for batch in run.tool_batches
+                for entry in batch.entries
+            )
+            published = _publication_visible(run, row.published, row.interaction_id)
+            questions.append(
+                _sanitized_question(
+                    row.model_copy(
+                        update={
+                            "run_client_question_kinds": list(
+                                run.request.client_question_kinds
+                            ),
+                            "user_message_id": run.request.user_message_id,
+                            "client_request_id": run.client_request_id,
+                            "held": held,
+                            "published": published,
+                            "agent_label": public_agent_label(
+                                call,
+                                run,
+                                secret_values=tuple(
+                                    getattr(self._runtime, "public_secret_values", ())
+                                    or ()
+                                ),
+                            ),
+                        }
+                    ),
+                    tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
+                )
+            )
+        return questions
+
+    async def forward_agent_question(  # noqa: C901
+        self, conversation_id: str, interaction_id: str
+    ) -> str:
+        """Release a held question to the owner by delivering a pass on.
+
+        Returns ``passed_on``, ``pending``, ``busy``, ``unavailable``,
+        ``failed`` or ``not_pending``; the Session maps them to HTTP.
+        """
+        if self._runtime is None:
+            return "not_pending"
+        read = await self._runtime.hitl_port.read_interaction(interaction_id)
+        if read is None:
+            read = await self._runtime.hitl_port.read_stored_interaction(interaction_id)
+        if read is None:
+            return "not_pending"
+        _spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_pending"
+        run = await self._runtime.run_store.load(route.orchestration_run_id)
+        if run is None:
+            return "not_pending"
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return "not_held"
+        # The pre-check runs before the busy check and delivery, from the Run
+        # and the stored published flag.
+        if _pass_on_recorded(run, interaction_id) or _publication_refused(
+            run, interaction_id
+        ):
+            return await self._client_action_outcome(run, interaction_id)
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if getattr(run.recovery_claim, "owner_id", None) is not None:
+            return "busy"
+        if (
+            run.status == "running"
+            and getattr(run.recovery_claim, "owner_id", None) is None
+            and _past_wake_grace(run)
+        ):
+            # A lease-less pass stopped after its ``held`` record and before
+            # its hold checkpoint.
+            await self._wake_recorded(run.run_id, interaction_id, allow_unrecorded=True)
+            return "busy"
+        entry = _held_entry(run, interaction_id)
+        if entry is None:
+            return "not_pending"
+        observation = client_question_action_observation(
+            call_id=entry.call_id,
+            interaction_id=interaction_id,
+            interaction_revision=route.interaction_revision,
+            observed_at=datetime.now(UTC),
+        )
+        if observation.observation_id in entry.processed_observation_ids:
+            return await self._client_action_outcome(run, interaction_id)
+
+        from container import ClientQuestionActionBusy, deliver_client_question_action
+        from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
+        from execution.orchestrator.kernel import KernelConflict
+        from execution.orchestrator.run_state import KernelCancellationPending
+
+        try:
+            await deliver_client_question_action(self._runtime, run, observation)
+        except asyncio.CancelledError:
+            # The request went away; the shielded pass, or shutdown's cancel,
+            # left a recorded action. Wake recovery due now.
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            raise
+        except KernelCancellationPending:
+            return "not_pending"
+        except SessionShuttingDown:
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            return "unavailable"
+        except ClientQuestionActionBusy:
+            return "busy"
+        except (SessionConflict, KernelConflict):
+            await self._wake_recorded(run.run_id, interaction_id)
+        except Exception as exc:
+            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            latest = await self._runtime.run_store.load(run.run_id)
+            if latest is not None and _pass_on_recorded(latest, interaction_id):
+                # The action is durable; recovery, or the next retry, carries
+                # it. Answer from the pre-check instead of 502.
+                logger.emit(
+                    E.SESSION_QUESTION_PASS_ON_FAILED,
+                    exc=exc,
+                    run_id=log_id(run.run_id),
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                )
+                return await self._client_action_outcome(latest, interaction_id)
+            # The ids only: an exception's text never reaches the log here.
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
+                run_id=log_id(run.run_id),
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "failed"
+        # Every return, including a normal one, answers from the pre-check.
+        latest = await self._runtime.run_store.load(run.run_id)
+        if latest is None:
+            return "not_pending"
+        return await self._client_action_outcome(latest, interaction_id)
+
+    async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
+        if _publication_refused(run, interaction_id):
+            return "not_pending"
+        recorded = _pass_on_recorded(run, interaction_id)
+        if not recorded:
+            if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+                return "not_pending"
+            if (
+                run.status == "running"
+                and getattr(run.recovery_claim, "owner_id", None) is None
+                and _past_wake_grace(run)
+            ):
+                await self._wake_recorded(
+                    run.run_id, interaction_id, allow_unrecorded=True
+                )
+            return "busy"
+        assert self._runtime is not None
+        published = await self._runtime.hitl_port.is_published(interaction_id)
+        if _publication_visible(run, published, interaction_id):
+            if run.status == "running" and _past_wake_grace(run):
+                await self._wake_recorded(run.run_id, interaction_id)
+            return "passed_on"
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if _past_wake_grace(run):
+            await self._wake_recorded(run.run_id, interaction_id)
+        return "pending"
+
+    async def _wake_recorded(
+        self,
+        run_id: str,
+        interaction_id: str,
+        *,
+        due_now: bool = False,
+        allow_unrecorded: bool = False,
+    ) -> None:
+        """Schedule recovery for a pass on that has not published.
+
+        A lease-less running Run may stop between the ``held`` record and its
+        checkpoint, so its wake is written even before the pass is recorded.
+        """
+        if self._runtime is None:
+            return
+        conversation_id = None
+        try:
+            run = await self._runtime.run_store.load(run_id)
+            if run is not None:
+                conversation_id = run.conversation_id
+            recorded = run is not None and _pass_on_recorded(run, interaction_id)
+            if (
+                run is None
+                or run.status in {"canceling", *TERMINAL_RUN_STATUSES}
+                or (not due_now and not _past_wake_grace(run))
+                or (
+                    not recorded
+                    and (
+                        not allow_unrecorded
+                        or run.status != "running"
+                        or getattr(run.recovery_claim, "owner_id", None) is not None
+                    )
+                )
+            ):
+                return
+            await schedule_run_recovery(
+                self._runtime.run_store,
+                run_id,
+                next_attempt_at=datetime.now(UTC),
+            )
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
+                run_id=log_id(run_id),
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+
+    async def get_run_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        """Every interaction of these Runs, abandoned and answered included."""
+        if self._runtime is None or not run_ids:
+            return []
+        runs = {}
+        for run_id in run_ids:
+            run = await self._runtime.run_store.load(run_id)
+            if run is not None:
+                runs[run_id] = run
+        rows = await self._runtime.hitl_port.list_by_run_ids(
+            run_ids,
+            {run_id: run.request.user_message_id for run_id, run in runs.items()},
+        )
+        questions: list[ClientQuestion] = []
+        for row in rows:
+            run = runs.get(row.run_id)
+            if run is None or run.conversation_id != conversation_id:
+                continue
+            call = await self._runtime.call_ledger.load_by_record_id(row.call_record_id)
+            held = any(
+                entry.held_interaction_id == row.interaction_id
+                for batch in run.tool_batches
+                for entry in batch.entries
+            )
+            questions.append(
+                _sanitized_question(
+                    row.model_copy(
+                        update={
+                            "run_client_question_kinds": list(
+                                run.request.client_question_kinds
+                            ),
+                            "user_message_id": run.request.user_message_id,
+                            "client_request_id": run.client_request_id,
+                            "held": held,
+                            "published": _publication_visible(
+                                run, row.published, row.interaction_id
+                            ),
+                            "agent_label": (
+                                public_agent_label(
+                                    call,
+                                    run,
+                                    secret_values=tuple(
+                                        getattr(
+                                            self._runtime, "public_secret_values", ()
+                                        )
+                                        or ()
+                                    ),
+                                )
+                                if call is not None
+                                else None
+                            ),
+                        }
+                    ),
+                    tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
+                )
+            )
+        return questions
+
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]:
         if self._runtime is None:
             return []
@@ -1087,6 +1559,14 @@ class DualRuntimeRouter:
             run = await self._runtime.run_store.load(route.orchestration_run_id)
             if run is None:
                 continue
+            request = getattr(run, "request", None)
+            if request is not None and getattr(request, "client_question_kinds", None):
+                if not _publication_visible(
+                    run,
+                    await self._runtime.hitl_port.is_published(spec.interaction_id),
+                    spec.interaction_id,
+                ):
+                    continue
 
             call = await self._runtime.call_ledger.load_by_record_id(
                 route.call_record_id
@@ -1269,6 +1749,7 @@ class DualRuntimeRouter:
             frozen_catalog=prepared.snapshot,
             resource_manifest=resource_manifest,
             conversation_history=room_context.history,
+            client_question_kinds=tuple(request.client_question_kinds),
             run_factory=_PreparedRunFactory(run_id, self._run_factory),
             session_key=run_id if passthrough else None,
         )
@@ -1401,6 +1882,18 @@ class DualRuntimeRouter:
         return run
 
 
+def is_retriable_pass_on_failure(exc: BaseException) -> bool:
+    """Whether a retry can clear this failure: a transient store outage."""
+    from pymongo.errors import PyMongoError
+
+    from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
+    from execution.repository.orchestrator.stores import _is_transient_mongo_error
+
+    if isinstance(exc, RecoverableAdapterError):
+        return True
+    return isinstance(exc, PyMongoError) and _is_transient_mongo_error(exc)
+
+
 __all__ = [
     "AttachmentEnvelope",
     "DualRuntimeRouter",
@@ -1410,5 +1903,6 @@ __all__ = [
     "RoomMessageEnvelope",
     "RoomMessageEnvelopeResolver",
     "UnsupportedEnvelopeError",
+    "is_retriable_pass_on_failure",
     "map_mode_to_profile",
 ]

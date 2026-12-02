@@ -826,3 +826,22 @@ async def test_a_deleting_session_gets_no_container_and_is_not_listed():
 
     assert current is not None and current.conversation_id is None
     assert listed == []
+
+
+def test_a_session_stored_without_agent_questions_reads_owner():
+    doc = _record().model_dump()
+    del doc["agent_questions"]
+
+    record = SessionRecord.model_validate(doc)
+
+    assert record.agent_questions == "owner"
+
+
+@pytest.mark.asyncio
+async def test_reserve_stores_the_agent_questions_value():
+    repository, collection = _repository()
+
+    await repository.reserve(_record(agent_questions="client"))
+
+    inserted = collection.insert_one.await_args.args[0]
+    assert inserted["agent_questions"] == "client"

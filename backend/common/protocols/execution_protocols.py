@@ -9,6 +9,7 @@ from common.dto import (
     RunInfo,
 )
 from common.dto.execution import OwnerCancelCause
+from common.dto.hitl import ClientQuestion
 
 
 @runtime_checkable
@@ -60,6 +61,15 @@ class HITLManager(Protocol):
     ) -> HITLResponse: ...
 
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]: ...
+    async def get_client_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]: ...
+    async def get_run_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]: ...
+    async def forward_agent_question(
+        self, conversation_id: str, interaction_id: str
+    ) -> str: ...
     async def cancel_hitl_interaction(
         self,
         conversation_id: str,
@@ -82,6 +92,7 @@ class RoomDistributedLock(Protocol):
 
 
 __all__ = [
+    "ClientQuestion",
     "ExecutionEngine",
     "HITLManager",
     "RoomDistributedLock",

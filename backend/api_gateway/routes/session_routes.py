@@ -42,6 +42,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -49,6 +50,7 @@ from models.session import (
 from session.protocols import (
     RETRY_MS,
     ClientFrame,
+    SessionAnswerInvalid,
     SessionEventStream,
     StreamSlot,
     StreamSlots,
@@ -72,12 +74,19 @@ _ERROR_STATUS = {
     "request_conflict": 409,
     "agent_unavailable": 409,
     "question_not_pending": 409,
+    "question_busy": 409,
+    "questions_not_held": 409,
+    "question_not_held": 409,
+    "question_not_found": 404,
     "invalid_request": 422,
     "stream_limit": 429,
     "answer_failed": 502,
+    "pass_on_failed": 502,
     "clients_unavailable": 503,
     "questions_unavailable": 503,
     "answer_unconfirmed": 503,
+    "pass_on_pending": 503,
+    "pass_on_unavailable": 503,
     "session_delete_incomplete": 503,
 }
 _ERRORS = {
@@ -146,6 +155,11 @@ async def send_session_message(
     Send the client token as `Authorization: Bearer <token>`. The session
     belongs to the client that opened it. `client_label` is required to open
     a session without a token, and deprecated with one.
+
+    `agent_questions` is `owner` (default) or `client`: on `client`, the
+    agent's questions are held for this client instead of the owner. It is
+    read only when this message opens the session and is fixed for the
+    session's life; a follow-up with another value is `request_rejected`.
     """
     try:
         return await sessions.send(request)
@@ -179,6 +193,11 @@ async def open_session(
 
     Send the client token as `Authorization: Bearer <token>`. `client_label`
     is required without a token, and deprecated with one.
+
+    `agent_questions` is `owner` (default) or `client`: on `client`, the
+    agent's questions are held for this client instead of the owner. It is
+    fixed for the session's life; a retry with another value is
+    `request_conflict`.
     """
     try:
         return await sessions.open(request)
@@ -308,6 +327,7 @@ async def cancel_session_step(
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
 _ANSWER_FIELD_HINTS = {
     "answer": "answer, approve or refuse, and the only field",
+    "by_person": "by_person, true when a person gave the answer",
 }
 
 
@@ -346,6 +366,8 @@ class _AnswerRoute(APIRoute):
         async def handle(request: Request) -> Response:
             try:
                 return await original(request)
+            except SessionAnswerInvalid as exc:
+                return _invalid_request(exc.fields, _ANSWER_FIELD_HINTS)
             except RequestValidationError as exc:
                 return _invalid_request(_answer_fields(exc), _ANSWER_FIELD_HINTS)
 
@@ -407,6 +429,53 @@ router.add_api_route(
         },
     },
     route_class_override=_AnswerRoute,
+)
+
+
+async def pass_on_session_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+) -> SessionQuestionPassedOn:
+    """Pass a question its client holds on to the owner.
+
+    The Step's state becomes `waiting_on_owner` once the question is
+    published. A repeat returns the same receipt. A question that is not held
+    for this client, or no longer pending that way, is refused with
+    `question_not_held` or `question_not_pending`; while the Step's Run is
+    still processing the pass on it answers `question_busy`, and the client
+    retries shortly.
+    """
+    try:
+        return await sessions.pass_on(session_id, question_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/questions/{question_id}/pass-on",
+    pass_on_session_question,
+    methods=["POST"],
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        403: {
+            "model": SessionErrorResponse,
+            "description": "A token-less request from another website",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The question is not held for this client, is not "
+            "pending, or the step is still being processed (question_busy)",
+        },
+        502: {"model": SessionErrorResponse, "description": "Not applied"},
+        503: {
+            "model": SessionErrorResponse,
+            "description": "The question is being published, Hybro is shutting "
+            "down, the client store is unavailable, or the session is "
+            "unavailable",
+        },
+    },
 )
 
 
@@ -556,6 +625,8 @@ async def follow_session_events(
     - `step_state` (`SessionStepEvent`): a Step is `working` or
       `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
       the agent, the reply and the times, as `GET` of the Step reads.
+    - `question` (`SessionClientQuestion`), without an id: an opted-in
+      Session's client is shown a question, before its `step_state`.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
       closed; the Steps the close cancels follow.
     - `stream_end` (`SessionStreamEnd`), without an id, the last event:

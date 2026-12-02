@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -17,17 +18,25 @@ class RequestBodyLimitMiddleware:
         path: str,
         max_bytes: int,
         method: str | None = None,
+        path_pattern: str | None = None,
     ) -> None:
         self.app = app
         self.path = path.rstrip("/")
+        self.path_pattern = re.compile(path_pattern) if path_pattern else None
         self.max_bytes = max_bytes
         self.method = method
+
+    def _matches(self, route_path: str) -> bool:
+        route_path = route_path.rstrip("/")
+        if self.path_pattern is not None:
+            return bool(self.path_pattern.fullmatch(route_path))
+        return route_path == self.path
 
     async def __call__(self, scope, receive, send) -> None:
         if (
             scope["type"] != "http"
             or (self.method is not None and scope.get("method") != self.method)
-            or get_route_path(scope).rstrip("/") != self.path
+            or not self._matches(get_route_path(scope))
         ):
             await self.app(scope, receive, send)
             return

@@ -248,13 +248,20 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   open: boolean
 }) {
   const askedBy = question.asked_by === 'system' ? 'Your check rules' : agent
+  const askedClient = question.outcome === 'with_client' || question.outcome === 'dropped'
   const entries: ReactNode[] = [
     <Entry
       key="asked"
       actor={question.asked_by === 'system' ? 'owner' : 'agent'}
       agentId={agentId}
       name={askedBy}
-      action={open ? 'needs your answer below' : 'asked you'}
+      action={
+        open
+          ? 'needs your answer below'
+          : askedClient
+            ? 'asked the client'
+            : 'asked you'
+      }
       at={question.asked_at}
     >
       {!open && question.items.length ? <Items items={question.items} /> : null}
@@ -276,6 +283,14 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
     )
   } else if (question.outcome === 'canceled' && step.state === 'rejected') {
     entries.push(<Entry key="rejected" actor="owner" name="You" action="rejected the request" at={question.resolved_at} />)
+  } else if (question.outcome === 'with_client') {
+    entries.push(
+      <Entry key="with-client" actor="client" name={client} action="has the question" at={question.resolved_at} />,
+    )
+  } else if (question.outcome === 'dropped') {
+    entries.push(
+      <Entry key="dropped" actor="client" name={client} action="dropped the question" at={question.resolved_at} />,
+    )
   } else if (QUESTION_END[question.outcome]) {
     entries.push(
       <Entry key="ended" actor="agent" agentId={agentId} name={agent} action="got no answer" at={question.resolved_at}>
@@ -447,12 +462,12 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     queryFn: ({ signal }) => getSessionRecord(sessionId, getToken, signal),
     refetchInterval: query => {
       const state = query.state.data?.state
-      return state === 'working' || state === 'waiting_on_owner' ? ACTIVE_POLL_MS : IDLE_POLL_MS
+      return state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client' ? ACTIVE_POLL_MS : IDLE_POLL_MS
     },
     retry: false,
   })
   const conversationId = record.data?.conversation_id ?? null
-  const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner'
+  const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
   const pollMs = active ? ACTIVE_POLL_MS : IDLE_POLL_MS
 
   const steps = useQuery({

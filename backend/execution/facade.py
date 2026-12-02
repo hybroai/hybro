@@ -20,8 +20,9 @@ from common.dto import (
     RunInfo,
 )
 from common.dto.execution import OwnerCancelCause
+from common.dto.hitl import ClientQuestion
 from common.errors import NotFoundError
-from common.observability import bind_log_context, traced_create_task
+from common.observability import bind_log_context, log_id, traced_create_task
 from common.observability import events as E
 from common.protocols import EventPublisher
 from common.utils.logger import get_logger
@@ -34,6 +35,7 @@ from execution.idempotency import (
 from execution.orchestrator_routing import (
     OrchestratorHITLNotOwnedError,
     OrchestratorRoutingError,
+    is_retriable_pass_on_failure,
 )
 from execution.ports import (
     ClientRequestIdResolver,
@@ -962,6 +964,65 @@ class ExecutionFacade:
             return list(merged.values())
 
         return public_requests
+
+    async def get_client_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        router = self._orchestrator_router
+        if router is None:
+            return []
+        return await router.get_client_questions(conversation_id, run_ids)
+
+    async def get_run_questions(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[ClientQuestion]:
+        router = self._orchestrator_router
+        if router is None:
+            return []
+        return await router.get_run_questions(conversation_id, run_ids)
+
+    async def forward_agent_question(
+        self, conversation_id: str, interaction_id: str
+    ) -> str:
+        """Run the pass on shielded and tracked, so a disconnect cannot stop it."""
+        router = self._orchestrator_router
+        if router is None:
+            return "not_pending"
+        task = self._task_factory(
+            router.forward_agent_question(conversation_id, interaction_id),
+            name=f"execution-client-question-{interaction_id}",
+        )
+        self._inflight.add(task)
+        logged = False
+
+        def _log_once(exc: BaseException) -> None:
+            nonlocal logged
+            if logged:
+                return
+            logged = True
+            logger.emit(
+                E.SESSION_QUESTION_PASS_ON_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+
+        def _on_done(done: asyncio.Task) -> None:
+            self._inflight.discard(done)
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                _log_once(exc)
+
+        task.add_done_callback(_on_done)
+        try:
+            return await asyncio.shield(task)
+        except Exception as exc:
+            _log_once(exc)
+            if is_retriable_pass_on_failure(exc):
+                return "store_unavailable"
+            return "failed"
 
     async def cancel_hitl_interaction(
         self,

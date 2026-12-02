@@ -358,3 +358,189 @@ async def test_an_open_racing_a_first_send_on_one_request_id_lets_one_win():
     assert len(errors) == 1
     assert errors[0].code == "request_conflict"
     assert list(h.store.records) == ["sess-1"]
+
+
+# -- The agent_questions opt-in ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_open_without_the_opt_in_stores_owner():
+    h = make_harness()
+
+    opened = await _open(h)
+
+    assert opened.agent_questions == "owner"
+    assert h.store.records["sess-1"].agent_questions == "owner"
+
+
+@pytest.mark.asyncio
+async def test_an_open_stores_the_client_opt_in_and_its_retry_returns_it():
+    h = make_harness()
+
+    opened = await _open(h, agent_questions="client")
+    retried = await _open(h)
+
+    assert opened.agent_questions == "client"
+    assert retried.agent_questions == "client"
+    assert h.store.records["sess-1"].agent_questions == "client"
+
+
+@pytest.mark.asyncio
+async def test_a_retried_open_with_another_opt_in_is_a_conflict():
+    h = make_harness()
+    await _open(h, agent_questions="client")
+
+    with pytest.raises(AppError) as error:
+        await _open(h, agent_questions="owner")
+
+    assert error.value.code == "request_conflict"
+    assert h.store.records["sess-1"].agent_questions == "client"
+
+
+@pytest.mark.asyncio
+async def test_a_first_send_stores_the_opt_in_and_a_retry_returns_it():
+    h = make_harness()
+
+    receipt = await h.send(client=CI, agent_questions="client")
+    retried = await h.send(client=CI, agent_questions="client")
+
+    assert h.store.records["sess-1"].agent_questions == "client"
+    assert retried.session_id == receipt.session_id
+    assert retried.step_id == receipt.step_id == "cr-1"
+
+
+@pytest.mark.asyncio
+async def test_a_retried_opening_send_with_another_opt_in_is_a_conflict():
+    h = make_harness()
+    await h.send(client=CI, agent_questions="client")
+
+    with pytest.raises(AppError) as error:
+        await h.send(client=CI, agent_questions="owner")
+
+    assert error.value.code == "request_conflict"
+    assert h.store.records["sess-1"].agent_questions == "client"
+
+
+@pytest.mark.asyncio
+async def test_a_retried_opening_send_without_the_field_keeps_the_stored_opt_in():
+    h = make_harness()
+    await h.send(client=CI, agent_questions="client")
+
+    retried = await h.send(client=CI)
+
+    assert retried.step_id == "cr-1"
+    assert h.store.records["sess-1"].agent_questions == "client"
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_send_with_another_opt_in_is_rejected():
+    h = make_harness()
+    await h.send(client=CI)
+
+    with pytest.raises(AppError) as error:
+        await h.send(
+            client=CI,
+            session_id="sess-1",
+            client_label=None,
+            client_request_id="cr-2",
+            agent_questions="client",
+        )
+
+    assert error.value.code == "request_rejected"
+    assert h.store.records["sess-1"].agent_questions == "owner"
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_send_without_the_field_keeps_the_opt_in():
+    h = make_harness()
+    await h.send(client=CI, agent_questions="client")
+
+    receipt = await h.send(
+        client=CI,
+        session_id="sess-1",
+        client_label=None,
+        client_request_id="cr-2",
+    )
+
+    assert receipt.step_id == "cr-2"
+    assert h.store.records["sess-1"].agent_questions == "client"
+
+
+@pytest.mark.asyncio
+async def test_the_client_and_owner_views_show_the_opt_in():
+    h = make_harness()
+    await _open(h, client=CI, agent_questions="client")
+
+    status = await h.check(client=CI)
+    record = await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+    assert status.agent_questions == "client"
+    assert record.agent_questions == "client"
+
+
+# -- The client's held question kinds ------------------------------------------
+
+
+class RecordingGrants:
+    def __init__(self, granted: bool, *, error: Exception | None = None) -> None:
+        self.granted = granted
+        self.error = error
+        self.reads = 0
+
+    async def may_answer_permission_questions(self, client: ClientIdentity) -> bool:
+        self.reads += 1
+        if self.error is not None:
+            raise self.error
+        return self.granted
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_did_not_opt_in_reads_no_grant_and_holds_nothing():
+    grants = RecordingGrants(True)
+    h = make_harness(grants=grants)
+
+    await h.send(client=CI)
+
+    assert h.engine.executed[0].client_question_kinds == []
+    assert grants.reads == 0
+
+
+@pytest.mark.asyncio
+async def test_an_opted_in_session_holds_questionnaires_without_the_grant():
+    grants = RecordingGrants(False)
+    h = make_harness(grants=grants)
+
+    await h.send(client=CI, agent_questions="client")
+
+    assert h.engine.executed[0].client_question_kinds == ["questionnaire"]
+    assert grants.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_an_opted_in_session_with_the_grant_holds_every_kind():
+    grants = RecordingGrants(True)
+    h = make_harness(grants=grants)
+
+    await h.send(client=CI, agent_questions="client")
+
+    assert h.engine.executed[0].client_question_kinds == [
+        "auth_challenge",
+        "policy_decision",
+        "questionnaire",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_read_refuses_an_opted_in_send():
+    grants = RecordingGrants(True, error=RuntimeError("down"))
+    h = make_harness(grants=grants)
+
+    with pytest.raises(AppError) as error:
+        await h.send(client=CI, agent_questions="client")
+
+    assert error.value.code == "clients_unavailable"
+    assert h.engine.executed == []
+    assert h.store.records == {}
+    grants.error = None
+    retried = await h.send(client=CI, agent_questions="client")
+    assert retried.session_id == "sess-1"

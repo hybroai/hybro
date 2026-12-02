@@ -8,6 +8,7 @@ from typing import Any
 
 from common.dto import (
     AgentMessageFinal,
+    ClientQuestionEvent,
     DeliveryEmitStatus,
     DeliveryEvent,
     HITLRequestEvent,
@@ -349,6 +350,8 @@ class EventPublisherImpl:
             return f"{event.request_id}:{event.question_index}"
         if isinstance(event, HITLResolvedEvent):
             return f"{event.request_id}:{event.status}"
+        if isinstance(event, ClientQuestionEvent):
+            return f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
         message_id = getattr(event, "message_id", None)
         if message_id:
             return str(message_id)
@@ -382,6 +385,12 @@ class EventPublisherImpl:
                 f"hitl_response:{event.conversation_id}:{interaction}:"
                 f"{event.request_id}:{event.status}"
             )
+        if isinstance(event, ClientQuestionEvent):
+            return (
+                f"client_question:{event.conversation_id}:"
+                f"{event.interaction_id}:{event.interaction_revision}:"
+                f"{event.action}"
+            )
         stable = self._persisted_event_id(event)
         if stable is not None and isinstance(
             event,
@@ -405,6 +414,8 @@ class EventPublisherImpl:
 
         if isinstance(event, HITLResolvedEvent):
             return f"{event.request_id}:{event.status}"
+        if isinstance(event, ClientQuestionEvent):
+            return f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
         message_id = getattr(event, "message_id", None)
         if message_id:
             return str(message_id)

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
 
-from common.dto.hitl import A2AInteractionSpec, HITLQuestionAnswer
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    ClientQuestion,
+    HITLQuestionAnswer,
+)
 
 from ..models import ToolInvocation, ToolObservation
 from .models import (
@@ -294,6 +299,10 @@ class HITLApplicationPort(Protocol):
         self, interaction_id: str
     ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None: ...
 
+    async def read_stored_interaction(
+        self, interaction_id: str
+    ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None: ...
+
     async def get_eligible_interactions(
         self, conversation_id: str
     ) -> list[tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str]]: ...
@@ -301,6 +310,12 @@ class HITLApplicationPort(Protocol):
     async def get_published_interactions(
         self, conversation_id: str
     ) -> list[tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str]]: ...
+
+    async def list_by_run_ids(
+        self, run_ids: list[str], user_message_ids: Mapping[str, str]
+    ) -> list[ClientQuestion]: ...
+
+    async def is_published(self, interaction_id: str) -> bool: ...
 
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str: ...
 

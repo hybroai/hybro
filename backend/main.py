@@ -1,5 +1,6 @@
 # ruff: noqa: I001
 
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
@@ -38,6 +39,13 @@ from container import (
 # default), so four concurrent sends also cap session throughput.
 SESSION_MESSAGE_MAX_BYTES = 64 * 1024
 SESSION_MESSAGE_MAX_CONCURRENT = 4
+# A pass on holds its request for a pass; it gets its own pool so a send is
+# never refused because of it.
+SESSION_PASS_ON_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
+# The answer route's largest valid body: 100 items of 100 choice ids of up to
+# 256 characters plus 1,000 characters of Other, at 12 bytes per character,
+# plus framing.
+SESSION_ANSWER_MAX_BYTES = 32 * 1024 * 1024
 # A Session's event streams belong to its one client: a fifth ends the oldest.
 # The instance's streams belong to many Sessions: past the limit, refuse.
 SESSION_EVENTS_MAX_PER_SESSION = 4
@@ -179,11 +187,40 @@ def create_app(
         method="POST",
         max_bytes=SESSION_MESSAGE_MAX_BYTES,
     )
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=(
+            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
+            r"[^/]+/pass-on$"
+        ),
+        method="POST",
+        max_bytes=SESSION_MESSAGE_MAX_BYTES,
+    )
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=(
+            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
+            r"[^/]+/answer$"
+        ),
+        method="POST",
+        max_bytes=SESSION_ANSWER_MAX_BYTES,
+    )
     # Added last so admission also bounds requests still receiving their body.
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions/messages",
         max_concurrent=SESSION_MESSAGE_MAX_CONCURRENT,
+    )
+    app.add_middleware(
+        RequestConcurrencyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=(
+            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
+            r"[^/]+/pass-on$"
+        ),
+        max_concurrent=SESSION_PASS_ON_MAX_CONCURRENT,
     )
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,

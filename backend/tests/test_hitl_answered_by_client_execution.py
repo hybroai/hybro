@@ -118,7 +118,8 @@ def _router_with(read, run_status="awaiting_user"):
     spec, route = read
     runtime = SimpleNamespace(
         hitl_port=SimpleNamespace(
-            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint"))
+            is_published=AsyncMock(return_value=True),
+            read_interaction=AsyncMock(return_value=(spec, route, "fingerprint")),
         ),
         run_store=SimpleNamespace(
             load=AsyncMock(return_value=SimpleNamespace(status=run_status))

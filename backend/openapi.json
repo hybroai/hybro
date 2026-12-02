@@ -1192,7 +1192,7 @@
           "session"
         ],
         "summary": "Send Session Message",
-        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. Retrying with the same `client_request_id`\nreturns the same receipt.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.",
+        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. Retrying with the same `client_request_id`\nreturns the same receipt.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.\n\n`agent_questions` is `owner` (default) or `client`: on `client`, the\nagent's questions are held for this client instead of the owner. It is\nread only when this message opens the session and is fixed for the\nsession's life; a follow-up with another value is `request_rejected`.",
         "operationId": "send_session_message_api_v1_sessions_messages_post",
         "requestBody": {
           "content": {
@@ -1315,7 +1315,7 @@
           "session"
         ],
         "summary": "Open Session",
-        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a\nsession through `POST /sessions/messages` is `request_conflict`.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
+        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a\nsession through `POST /sessions/messages` is `request_conflict`.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.\n\n`agent_questions` is `owner` (default) or `client`: on `client`, the\nagent's questions are held for this client instead of the owner. It is\nfixed for the session's life; a retry with another value is\n`request_conflict`.",
         "operationId": "open_session_api_v1_sessions_post",
         "requestBody": {
           "content": {
@@ -5630,7 +5630,7 @@
           "session"
         ],
         "summary": "Follow Session Events",
-        "description": "Follow the session's events: each Step's state as it changes.\n\nA stream of server-sent events. Each Step event carries an `id`, its\nplace in the session's log: reconnect with `Last-Event-ID` (or `after`)\nset to the last one received to get only what came after it; `after=0`\nreplays the session from its start. Events:\n\n- `step_state` (`SessionStepEvent`): a Step is `working` or\n  `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,\n  the agent, the reply and the times, as `GET` of the Step reads.\n- `session_closed` (`SessionClosedEvent`), without an id: the session is\n  closed; the Steps the close cancels follow.\n- `stream_end` (`SessionStreamEnd`), without an id, the last event:\n  `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.\n\nOnly what the other Client API routes show is sent: never the owner's\nquestions, answers or the agents' interim output. A comment line keeps\nthe connection open every 15 s. At most four streams of one session are\nopen; a fifth ends the oldest with `replaced`.\n\nAn ended event can differ from a later `GET` of the Step in two cases,\nboth `failed`: a cancel recorded after its agent call ended reads\n`canceled:user_requested` here and `canceled:client_canceled` in `GET`;\nand a Step that never started is reported when the log records it, up\nto ten minutes after `GET` reads it `failed`.",
+        "description": "Follow the session's events: each Step's state as it changes.\n\nA stream of server-sent events. Each Step event carries an `id`, its\nplace in the session's log: reconnect with `Last-Event-ID` (or `after`)\nset to the last one received to get only what came after it; `after=0`\nreplays the session from its start. Events:\n\n- `step_state` (`SessionStepEvent`): a Step is `working` or\n  `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,\n  the agent, the reply and the times, as `GET` of the Step reads.\n- `question` (`SessionClientQuestion`), without an id: an opted-in\n  Session's client is shown a question, before its `step_state`.\n- `session_closed` (`SessionClosedEvent`), without an id: the session is\n  closed; the Steps the close cancels follow.\n- `stream_end` (`SessionStreamEnd`), without an id, the last event:\n  `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.\n\nOnly what the other Client API routes show is sent: never the owner's\nquestions, answers or the agents' interim output. A comment line keeps\nthe connection open every 15 s. At most four streams of one session are\nopen; a fifth ends the oldest with `replaced`.\n\nAn ended event can differ from a later `GET` of the Step in two cases,\nboth `failed`: a cancel recorded after its agent call ended reads\n`canceled:user_requested` here and `canceled:client_canceled` in `GET`;\nand a Step that never started is reported when the log records it, up\nto ten minutes after `GET` reads it `failed`.",
         "operationId": "follow_session_events_api_v1_sessions__session_id__events_get",
         "parameters": [
           {
@@ -5747,6 +5747,125 @@
           },
           "429": {
             "description": "Too many open event streams on this Hybro (stream_limit); retry after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Pass On Session Question",
+        "description": "Pass a question its client holds on to the owner.\n\nThe Step's state becomes `waiting_on_owner` once the question is\npublished. A repeat returns the same receipt. A question that is not held\nfor this client, or no longer pending that way, is refused with\n`question_not_held` or `question_not_pending`; while the Step's Run is\nstill processing the pass on it answers `question_busy`, and the client\nretries shortly.",
+        "operationId": "pass_on_session_question_api_v1_sessions__session_id__questions__question_id__pass_on_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Question Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionQuestionPassedOn"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "A token-less request from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "The question is not held for this client, is not pending, or the step is still being processed (question_busy)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "The question is being published, Hybro is shutting down, the client store is unavailable, or the session is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Not applied",
             "content": {
               "application/json": {
                 "schema": {
@@ -8245,6 +8364,22 @@
             "minLength": 1,
             "title": "Client Request Id"
           },
+          "agent_questions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "owner",
+                  "client"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Questions",
+            "description": "Only when this message opens the session: whether its agent questions wait for the owner (default) or are held for this client, fixed for the session's life. On a follow-up it must match the session's value."
+          },
           "client_label": {
             "anyOf": [
               {
@@ -8283,6 +8418,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8347,21 +8483,10 @@
             "type": "string",
             "title": "Session Id"
           },
-          "state": {
-            "type": "string",
-            "enum": [
-              "open",
-              "completed",
-              "working",
-              "waiting_on_owner",
-              "rejected",
-              "denied",
-              "failed",
-              "closed"
-            ],
-            "title": "State"
+          "client": {
+            "$ref": "#/components/schemas/SessionClient"
           },
-          "paused_agent_id": {
+          "client_label": {
             "anyOf": [
               {
                 "type": "string"
@@ -8370,7 +8495,33 @@
                 "type": "null"
               }
             ],
-            "title": "Paused Agent Id"
+            "title": "Client Label"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "working",
+              "waiting_on_owner",
+              "waiting_on_client",
+              "rejected",
+              "denied",
+              "failed",
+              "closed"
+            ],
+            "title": "State"
           },
           "reason": {
             "anyOf": [
@@ -8383,35 +8534,16 @@
             ],
             "title": "Reason"
           },
-          "agents": {
-            "items": {
-              "$ref": "#/components/schemas/SessionAgent"
-            },
-            "type": "array",
-            "title": "Agents"
-          },
-          "opened_at": {
+          "agent_questions": {
             "type": "string",
-            "format": "date-time",
-            "title": "Opened At"
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "default": "owner"
           },
-          "last_activity_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Last Activity At"
-          },
-          "client_label": {
-            "title": "Client Label",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "title": {
+          "paused_agent_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -8420,7 +8552,14 @@
                 "type": "null"
               }
             ],
-            "title": "Title"
+            "title": "Paused Agent Id"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgent"
+            },
+            "type": "array",
+            "title": "Agents"
           },
           "status": {
             "type": "string",
@@ -8441,6 +8580,16 @@
             ],
             "title": "Conversation Id"
           },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opened At"
+          },
+          "last_activity_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Activity At"
+          },
           "closed_at": {
             "anyOf": [
               {
@@ -8452,9 +8601,6 @@
               }
             ],
             "title": "Closed At"
-          },
-          "client": {
-            "$ref": "#/components/schemas/SessionClient"
           }
         },
         "type": "object",
@@ -8482,6 +8628,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8499,6 +8646,15 @@
               }
             ],
             "title": "Reason"
+          },
+          "agent_questions": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "default": "owner"
           },
           "agents": {
             "items": {
@@ -8534,6 +8690,14 @@
               }
             ],
             "description": "The permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientQuestion"
+            },
+            "type": "array",
+            "title": "Questions",
+            "description": "The Step questions of an opted-in Session; absent when empty."
           }
         },
         "type": "object",
@@ -8613,6 +8777,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -8782,7 +8947,9 @@
               "canceled",
               "expired",
               "error",
-              "unanswered"
+              "unanswered",
+              "with_client",
+              "dropped"
             ],
             "title": "Outcome"
           },
@@ -8905,6 +9072,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -9442,6 +9610,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -12366,6 +12535,17 @@
               "refuse"
             ],
             "title": "Answer"
+          },
+          "by_person": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Person"
           }
         },
         "additionalProperties": false,
@@ -12374,7 +12554,7 @@
           "answer"
         ],
         "title": "SessionQuestionAnswer",
-        "description": "A client's answer to a permission question of its session."
+        "description": "A client's answer to a permission question of its session.\n\n``by_person`` says a person gave the answer; an opted-in Session requires\nit for a check rule's ask."
       },
       "SessionQuestionAnswered": {
         "properties": {
@@ -12490,6 +12670,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -12546,6 +12727,14 @@
               }
             ],
             "description": "The Step's permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientQuestion"
+            },
+            "type": "array",
+            "title": "Questions",
+            "description": "The Step's questions on an opted-in Session; absent when empty."
           }
         },
         "type": "object",
@@ -12579,6 +12768,16 @@
             ],
             "title": "Client Label",
             "description": "The name the client gives itself. Required without a client token; deprecated with a token, where the client's name is used."
+          },
+          "agent_questions": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "description": "Whether this session's agent questions wait for the owner (default) or are held for this client. Fixed for the session's life; a retry with another value is request_conflict.",
+            "default": "owner"
           },
           "title": {
             "anyOf": [
@@ -12618,6 +12817,15 @@
             "title": "Status",
             "default": "created"
           },
+          "agent_questions": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "client"
+            ],
+            "title": "Agent Questions",
+            "default": "owner"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -12625,6 +12833,7 @@
               "completed",
               "working",
               "waiting_on_owner",
+              "waiting_on_client",
               "rejected",
               "denied",
               "failed",
@@ -12672,6 +12881,222 @@
           "session_id"
         ],
         "title": "SessionDeleted"
+      },
+      "SessionClientQuestion": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "asked_by": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "system"
+            ],
+            "title": "Asked By"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "information",
+              "permission",
+              "sign_in"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "held",
+              "passed_on",
+              "with_owner"
+            ],
+            "title": "Status"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "pass_on",
+                "answer"
+              ]
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_id",
+          "step_id",
+          "client_request_id",
+          "asked_by",
+          "kind",
+          "status"
+        ],
+        "title": "SessionClientQuestion",
+        "description": "One question of an opted-in Session, as its client reads it."
+      },
+      "SessionClientItem": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "answer_kind": {
+            "type": "string",
+            "title": "Answer Kind"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/SessionClientChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "allow_other": {
+            "type": "boolean",
+            "title": "Allow Other",
+            "default": false
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "item_id",
+          "text",
+          "answer_kind"
+        ],
+        "title": "SessionClientItem",
+        "description": "One item of a client question; answer it with ``item_id``."
+      },
+      "SessionClientChoice": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "SessionClientChoice",
+        "description": "One choice of a client question item."
+      },
+      "SessionQuestionPassedOn": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "passed_on",
+            "title": "Status",
+            "default": "passed_on"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "step_id",
+          "question_id",
+          "client_request_id"
+        ],
+        "title": "SessionQuestionPassedOn",
+        "description": "A held question was released to the owner."
       }
     },
     "securitySchemes": {

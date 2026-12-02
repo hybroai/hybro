@@ -29,11 +29,14 @@ SessionState = Literal[
     "completed",
     "working",
     "waiting_on_owner",
+    "waiting_on_client",
     "rejected",
     "denied",
     "failed",
     "closed",
 ]
+
+AgentQuestions = Literal["owner", "client"]
 
 SessionIdentifier = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
@@ -60,6 +63,15 @@ class SessionMessageRequest(BaseModel):
     text: SessionText
     subnet_id: SessionIdentifier | None = None
     client_request_id: ClientRequestId
+    agent_questions: AgentQuestions | None = Field(
+        default=None,
+        description=(
+            "Only when this message opens the session: whether its agent "
+            "questions wait for the owner (default) or are held for this "
+            "client, fixed for the session's life. On a follow-up it must "
+            "match the session's value."
+        ),
+    )
     client_label: ClientLabel | None = Field(
         default=None,
         description=(
@@ -92,6 +104,14 @@ class SessionOpenRequest(BaseModel):
         description=(
             "The name the client gives itself. Required without a client "
             "token; deprecated with a token, where the client's name is used."
+        ),
+    )
+    agent_questions: AgentQuestions = Field(
+        default="owner",
+        description=(
+            "Whether this session's agent questions wait for the owner "
+            "(default) or are held for this client. Fixed for the session's "
+            "life; a retry with another value is request_conflict."
         ),
     )
     title: SessionText | None = Field(
@@ -161,6 +181,7 @@ class SessionOpened(BaseModel):
     session_id: str
     client_request_id: str
     status: Literal["created"] = "created"
+    agent_questions: AgentQuestions = "owner"
     state: SessionState
     created_at: datetime
     updated_at: datetime
@@ -214,12 +235,52 @@ class SessionQuestion(BaseModel):
     answers: list[SessionAnswer] = Field(default_factory=_answers)
 
 
+class SessionClientChoice(BaseModel):
+    """One choice of a client question item."""
+
+    value: str
+    label: str | None = None
+    description: str | None = None
+
+
+class SessionClientItem(BaseModel):
+    """One item of a client question; answer it with ``item_id``."""
+
+    item_id: str
+    label: str | None = None
+    text: str
+    answer_kind: str
+    choices: list[SessionClientChoice] = Field(default_factory=list)
+    allow_other: bool = False
+    required: bool = True
+
+
+SessionClientQuestionStatus = Literal["held", "passed_on", "with_owner"]
+SessionClientAction = Literal["pass_on", "answer"]
+
+
+class SessionClientQuestion(BaseModel):
+    """One question of an opted-in Session, as its client reads it."""
+
+    question_id: str
+    step_id: str
+    client_request_id: str
+    asked_by: Literal["agent", "system"]
+    kind: Literal["information", "permission", "sign_in"]
+    status: SessionClientQuestionStatus
+    agent_id: str | None = None
+    agent_name: str | None = None
+    items: list[SessionClientItem] = Field(default_factory=list)
+    actions: list[SessionClientAction] = Field(default_factory=list)
+
+
 class SessionStatus(BaseModel):
     """The client's view of a session. It never carries the container id."""
 
     session_id: str
     state: SessionState
     reason: str | None = None
+    agent_questions: AgentQuestions = "owner"
     agents: list[SessionAgent] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -230,6 +291,11 @@ class SessionStatus(BaseModel):
         "only for a client the owner allowed to answer permission questions; "
         "absent otherwise.",
         exclude_if=lambda value: value is None,
+    )
+    questions: list[SessionClientQuestion] = Field(
+        default_factory=list,
+        description="The Step questions of an opted-in Session; absent when empty.",
+        exclude_if=lambda value: not value,
     )
 
     _utc_times = field_validator("created_at", "updated_at")(_utc)
@@ -257,6 +323,11 @@ class SessionStepStatus(BaseModel):
         "Present only for a client the owner allowed to answer permission "
         "questions; absent otherwise.",
         exclude_if=lambda value: value is None,
+    )
+    questions: list[SessionClientQuestion] = Field(
+        default_factory=list,
+        description="The Step's questions on an opted-in Session; absent when empty.",
+        exclude_if=lambda value: not value,
     )
 
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
@@ -322,11 +393,26 @@ class SessionStreamEnd(BaseModel):
 
 
 class SessionQuestionAnswer(BaseModel):
-    """A client's answer to a permission question of its session."""
+    """A client's answer to a permission question of its session.
+
+    ``by_person`` says a person gave the answer; an opted-in Session requires
+    it for a check rule's ask.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     answer: SessionAnswer
+    by_person: bool | None = None
+
+
+class SessionQuestionPassedOn(BaseModel):
+    """A held question was released to the owner."""
+
+    session_id: str
+    step_id: str
+    question_id: str
+    client_request_id: str
+    status: Literal["passed_on"] = "passed_on"
 
 
 class SessionQuestionAnswered(BaseModel):
@@ -377,6 +463,7 @@ class SessionOwnerRecord(BaseModel):
     title: str | None = None
     state: SessionState
     reason: str | None = None
+    agent_questions: AgentQuestions = "owner"
     paused_agent_id: str | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     status: Literal["open", "closed"]
@@ -393,6 +480,8 @@ QuestionOutcome = Literal[
     "expired",
     "error",
     "unanswered",
+    "with_client",
+    "dropped",
 ]
 
 
@@ -501,6 +590,7 @@ class SessionInvalidRequest(BaseModel):
 
 __all__ = [
     "RECEIPT_TIP",
+    "AgentQuestions",
     "SessionAgent",
     "SessionClosed",
     "SessionDeleted",
@@ -519,6 +609,7 @@ __all__ = [
     "SessionQuestion",
     "SessionQuestionAnswer",
     "SessionQuestionAnswered",
+    "SessionQuestionPassedOn",
     "SessionReceiptStatus",
     "QuestionOutcome",
     "SessionStep",
@@ -529,6 +620,11 @@ __all__ = [
     "SessionStepStatus",
     "SessionSteps",
     "SessionClient",
+    "SessionClientAction",
+    "SessionClientChoice",
+    "SessionClientItem",
+    "SessionClientQuestion",
+    "SessionClientQuestionStatus",
     "SessionClosedEvent",
     "SessionState",
     "SessionStreamEnd",

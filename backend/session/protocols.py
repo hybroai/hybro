@@ -29,6 +29,7 @@ from common.dto import (
     SavedUserMessage,
     UserMessageInput,
 )
+from common.errors import AppError
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
@@ -41,6 +42,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -53,6 +55,17 @@ from session.events import (
     StreamSlots,
 )
 from session.models import RecordedStep, SessionRecord, SessionStepRecord
+
+
+class SessionAnswerInvalid(AppError):
+    """A 422 the facade decides after loading the Session, with its fields."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__(
+            f"Invalid request; check: {', '.join(fields)}.",
+            code="invalid_request",
+        )
+        self.fields = fields
 
 
 class CallerCheck(Protocol):
@@ -116,6 +129,9 @@ class SessionAccess(Protocol):
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
     ) -> SessionQuestionAnswered: ...
+    async def pass_on(
+        self, session_id: str, question_id: str
+    ) -> SessionQuestionPassedOn: ...
     async def follow(
         self,
         session_id: str,
@@ -207,6 +223,14 @@ class SessionService(Protocol):
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered: ...
+    async def pass_on(
+        self,
+        session_id: str,
+        question_id: str,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionPassedOn: ...
     async def follow(
         self,
         session_id: str,
@@ -314,6 +338,7 @@ class ConversationWakeups(Protocol):
 
 __all__ = [
     "RETRY_MS",
+    "SessionAnswerInvalid",
     "AnswerGrants",
     "CallerCheck",
     "ClientFrame",

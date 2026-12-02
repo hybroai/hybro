@@ -32,6 +32,7 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionPassedOn,
     SessionStatus,
     SessionStep,
     SessionStepItem,
@@ -101,6 +102,8 @@ class AccessStub:
     def __init__(self) -> None:
         self.sent: list[SessionMessageRequest] = []
         self.answered: list[tuple[str, str, str]] = []
+        self.passed_on: list[tuple[str, str]] = []
+        self.answer_bodies: list[SessionQuestionAnswer] = []
         self.canceled: list[tuple[str, str]] = []
         self.opened: list[SessionOpenRequest] = []
         self.deleted: list[str] = []
@@ -212,6 +215,16 @@ class AccessStub:
         self.followed.append((session_id, after, still_current))
         return FakeStream(self.frames)
 
+    async def pass_on(self, session_id: str, question_id: str):
+        self._raise()
+        self.passed_on.append((session_id, question_id))
+        return SessionQuestionPassedOn(
+            session_id=session_id,
+            step_id="cr-1",
+            question_id=question_id,
+            client_request_id="cr-1",
+        )
+
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
         self.canceled.append((session_id, step_id))
@@ -222,6 +235,7 @@ class AccessStub:
     ) -> SessionQuestionAnswered:
         self._raise()
         self.answered.append((session_id, question_id, request.answer))
+        self.answer_bodies.append(request)
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=request.answer
         )
@@ -397,6 +411,7 @@ async def test_check_close_list_and_record():
         "session_id",
         "state",
         "reason",
+        "agent_questions",
         "agents",
         "created_at",
         "updated_at",
@@ -611,6 +626,7 @@ async def test_open_returns_the_opened_session():
         "session_id": "sess-1",
         "client_request_id": "open-1",
         "status": "created",
+        "agent_questions": "owner",
         "state": "open",
         "created_at": "2026-10-14T00:00:00Z",
         "updated_at": "2026-10-14T00:00:00Z",
@@ -631,6 +647,7 @@ async def test_open_returns_the_opened_session():
         {"client_request_id": "open-1", "agent_id": "agent-1"},
         {"client_request_id": "open-1", "title": "x" * 10_001},
         {"client_request_id": "open-1", "client_label": "x" * 121},
+        {"client_request_id": "open-1", "agent_questions": "both"},
     ],
 )
 async def test_open_rejects_invalid_requests_with_422(payload):
@@ -639,6 +656,19 @@ async def test_open_rejects_invalid_requests_with_422(payload):
         response = await client.post(OPEN, json=payload)
 
     assert response.status_code == 422
+    assert access.opened == []
+
+
+async def test_a_bad_opt_in_names_the_field():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            OPEN, json={"client_request_id": "open-1", "agent_questions": "both"}
+        )
+
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["body", "agent_questions"]
     assert access.opened == []
 
 
@@ -1053,3 +1083,163 @@ async def test_the_route_refuses_another_clients_session_and_a_cursor_ahead():
     assert ahead.status_code == 409
     assert ahead.json()["detail"]["code"] == "cursor_ahead"
     assert app.state.session_event_slots.open_streams == 0
+
+
+# -- Pass on ------------------------------------------------------------------
+
+
+async def test_pass_on_returns_the_receipt():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "session_id": "sess-1",
+        "step_id": "cr-1",
+        "question_id": "inter-1",
+        "client_request_id": "cr-1",
+        "status": "passed_on",
+    }
+    assert access.passed_on == [("sess-1", "inter-1")]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("question_not_found", 404),
+        ("questions_not_held", 409),
+        ("question_not_held", 409),
+        ("question_not_pending", 409),
+        ("question_busy", 409),
+        ("pass_on_pending", 503),
+        ("pass_on_unavailable", 503),
+        ("clients_unavailable", 503),
+        ("pass_on_failed", 502),
+    ],
+)
+async def test_pass_on_maps_session_errors(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "session_id": "sess-1",
+        "question_id": "inter-1",
+    }
+
+
+async def test_pass_on_body_limit_is_64_kib():
+    from main import SESSION_MESSAGE_MAX_BYTES
+
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on",
+            content=b"x" * (SESSION_MESSAGE_MAX_BYTES + 1),
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 413
+    assert access.passed_on == []
+
+
+async def test_answer_body_limit_is_32_mib():
+    from main import SESSION_ANSWER_MAX_BYTES
+
+    assert SESSION_ANSWER_MAX_BYTES == 32 * 1024 * 1024
+
+
+async def test_answer_accepts_the_person_mark():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/answer",
+            json={"answer": "approve", "by_person": True},
+        )
+
+    assert response.status_code == 200
+    assert access.answer_bodies[0].by_person is True
+
+
+async def test_a_second_pass_on_while_the_first_is_running_reads_busy():
+    import asyncio
+
+    class BusyAccess(AccessStub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.first_started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.calls = 0
+
+        async def pass_on(self, session_id: str, question_id: str):
+            self.calls += 1
+            if self.calls == 1:
+                self.first_started.set()
+                await self.release.wait()
+            else:
+                raise AppError("executing", code="question_busy")
+            return SessionQuestionPassedOn(
+                session_id=session_id,
+                step_id="cr-1",
+                question_id=question_id,
+                client_request_id="cr-1",
+            )
+
+    app, _access = make_app()
+    access = BusyAccess()
+    app.dependency_overrides[get_session_access] = lambda: access
+    async with client_for(app) as client:
+        first = asyncio.create_task(
+            client.post("/api/v1/sessions/sess-1/questions/inter-1/pass-on")
+        )
+        await access.first_started.wait()
+        second = await client.post("/api/v1/sessions/sess-1/questions/inter-1/pass-on")
+        access.release.set()
+        first_response = await first
+
+    assert first_response.status_code == 200
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "question_busy"
+
+
+async def test_a_pass_on_store_outage_maps_to_503():
+    app, access = make_app()
+    access.error = AppError("store down", code="pass_on_unavailable")
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "pass_on_unavailable"
+
+
+async def test_pass_on_pending_maps_to_503():
+    app, access = make_app()
+    access.error = AppError("still publishing", code="pass_on_pending")
+    async with client_for(app) as client:
+        response = await client.post(
+            "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "pass_on_pending"
+
+
+def test_the_pass_on_503_documents_the_client_store():
+    app, _access = make_app()
+
+    description = app.openapi()["paths"][
+        "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on"
+    ]["post"]["responses"]["503"]["description"]
+
+    assert "client store" in description

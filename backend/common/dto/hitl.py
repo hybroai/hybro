@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection, Iterable
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 
@@ -66,6 +67,20 @@ class HITLInteractionKind(StrEnum):
     QUESTIONNAIRE = "questionnaire"
     AUTH_CHALLENGE = "auth_challenge"
     POLICY_DECISION = "policy_decision"
+
+
+# The interaction kinds a session may hold for its client.
+ClientQuestionKind = Literal["questionnaire", "policy_decision", "auth_challenge"]
+
+
+def held_for_client(member_kinds: Iterable[str], held_kinds: Collection[str]) -> bool:
+    """Whether every member of one interaction shares a kind held for a client.
+
+    A mixed-kind interaction surfaces to the owner as it does today, so a
+    client always reads one kind.
+    """
+    kinds = set(member_kinds)
+    return len(kinds) == 1 and kinds <= set(held_kinds)
 
 
 class HITLApplicationRoute(StrEnum):
@@ -352,6 +367,41 @@ class HITLCancelCommand(_HITLContract):
     reason: _ShortReason | None = None
 
 
+class ClientQuestionItem(FrozenDTO):
+    """One question of an interaction, as a client reads it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    item_id: _NonBlankId
+    label: str | None = None
+    text: str
+    answer_kind: HITLAnswerKind
+    choices: list[str] | None = None
+    choice_options: list[HITLChoiceOption] | None = None
+    allow_other: bool = False
+    required: bool = True
+
+
+class ClientQuestion(FrozenDTO):
+    """One interaction a Session's client may read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    interaction_id: _NonBlankId
+    interaction_revision: _StrictVersion
+    call_record_id: _NonBlankId
+    member_kinds: list[str]
+    items: list[ClientQuestionItem]
+    run_id: _NonBlankId
+    user_message_id: _NonBlankId
+    client_request_id: str | None = None
+    run_client_question_kinds: list[str] = Field(default_factory=list)
+    held: bool = False
+    published: bool = False
+    abandoned: bool = False
+    agent_label: str | None = None
+
+
 class HITLRouteSnapshot(_HITLContract):
     """Immutable application target captured when an interaction is created."""
 
@@ -410,6 +460,9 @@ class HITLRouteSnapshot(_HITLContract):
 
 __all__ = [
     "A2AInteractionSpec",
+    "ClientQuestion",
+    "ClientQuestionItem",
+    "ClientQuestionKind",
     "HITLAnswer",
     "HITLAnswerKind",
     "HITLApplicationRoute",
@@ -428,4 +481,5 @@ __all__ = [
     "HITLRouteSnapshot",
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
+    "held_for_client",
 ]

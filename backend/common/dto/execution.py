@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from common.dto.base import FrozenDTO
-from common.dto.hitl import HITLChoiceOption
+from common.dto.hitl import ClientQuestionKind, HITLChoiceOption
 
 
 class RunState(str, Enum):
@@ -59,6 +59,9 @@ class ExecutionRequest(FrozenDTO):
     agent_scope: AgentScopeInput = Field(
         default_factory=lambda: RoomDefaultAgentScope(source="room_default")
     )
+    # The question kinds a Session holds for its client on this Step's Run.
+    # Not part of the request fingerprint: a retry may compute them again.
+    client_question_kinds: list[ClientQuestionKind] = Field(default_factory=list)
 
 
 class ExecutionAck(FrozenDTO):

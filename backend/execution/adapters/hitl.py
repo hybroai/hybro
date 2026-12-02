@@ -17,12 +17,18 @@ to construct and inject it.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Protocol
 
-from common.dto.hitl import A2AInteractionSpec, HITLQuestionAnswer
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    ClientQuestion,
+    ClientQuestionItem,
+    HITLQuestionAnswer,
+)
 from execution.orchestrator.a2a_runtime.models import (
     AgentCallLedgerRecord,
     DurableHITLAnswerRecord,
@@ -51,6 +57,10 @@ class HITLApplicationStore(Protocol):
 
     async def get_published_interactions(
         self, conversation_id: str
+    ) -> list[StoredHITLInteraction]: ...
+
+    async def list_by_run_ids(
+        self, run_ids: list[str]
     ) -> list[StoredHITLInteraction]: ...
 
     async def mark_eligible(self, interaction_id: str) -> str: ...
@@ -177,6 +187,65 @@ class DurableHITLApplicationPort:
             for doc in actionable
         ]
 
+    async def list_by_run_ids(
+        self, run_ids: list[str], user_message_ids: Mapping[str, str]
+    ) -> list[ClientQuestion]:
+        """Every interaction of the given Runs, newest first by store order.
+
+        Abandoned and ineligible interactions are included: the Session decides
+        which it shows. The read is bounded by its caller's run ids. The
+        caller supplies each Run's user message id, so a Question carries the
+        id of the Step that asked it.
+        """
+        if not run_ids:
+            return []
+        stored = await self._hitl_store.list_by_run_ids(run_ids)
+        questions: list[ClientQuestion] = []
+        for row in stored:
+            run_id = row.route.orchestration_run_id
+            user_message_id = user_message_ids.get(run_id) if run_id else None
+            if not user_message_id:
+                continue
+            questions.append(
+                ClientQuestion(
+                    interaction_id=row.interaction_id,
+                    interaction_revision=row.route.interaction_revision,
+                    call_record_id=row.route.call_record_id,
+                    member_kinds=[
+                        question.interaction_kind.value
+                        for question in row.spec.questions
+                    ],
+                    items=[
+                        ClientQuestionItem(
+                            item_id=question.question_id,
+                            label=question.header,
+                            text=question.prompt,
+                            answer_kind=question.answer_kind,
+                            choices=list(question.choices)
+                            if question.choices is not None
+                            else None,
+                            choice_options=list(question.choice_options)
+                            if question.choice_options is not None
+                            else None,
+                            allow_other=question.allow_other,
+                            required=question.required,
+                        )
+                        for question in row.spec.questions
+                    ],
+                    run_id=run_id or "",
+                    user_message_id=user_message_id,
+                    held=False,
+                    published=row.published,
+                    abandoned=row.abandoned is not None,
+                )
+            )
+        return questions
+
+    async def is_published(self, interaction_id: str) -> bool:
+        """The stored published flag, also for abandoned or ineligible rows."""
+        stored = await self._hitl_store.load_interaction(interaction_id)
+        return stored is not None and stored.published
+
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str:
         stored = await self._hitl_store.load_interaction(interaction_id)
         if stored is None:
@@ -206,6 +275,18 @@ class DurableHITLApplicationPort:
     ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None:
         stored = await self._hitl_store.load_interaction(interaction_id)
         if stored is None or not stored.eligible or stored.abandoned is not None:
+            return None
+        return _clone_spec(stored.spec), _clone_route(stored.route), stored.fingerprint
+
+    async def read_stored_interaction(
+        self, interaction_id: str
+    ) -> tuple[A2AInteractionSpec, HITLRouteSnapshotV2, str] | None:
+        """The stored interaction even when abandoned or ineligible.
+
+        A repeat pass on still needs its route after the Run ends (Q12).
+        """
+        stored = await self._hitl_store.load_interaction(interaction_id)
+        if stored is None:
             return None
         return _clone_spec(stored.spec), _clone_route(stored.route), stored.fingerprint
 

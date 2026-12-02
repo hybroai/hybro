@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
+from common.dto.hitl import ClientQuestionKind
 from common.observability import events as E
 from common.observability import get_logger
 
@@ -92,6 +93,8 @@ class RoomAgentSessionConfig:
     frozen_tool_catalog: FrozenToolCatalogSnapshot | None = None
     resource_manifest: RunResourceManifestSnapshot | None = None
     conversation_history: tuple[ModelMessage, ...] = ()
+    # The question kinds this Session's client receives on this Step's Run.
+    client_question_kinds: tuple[ClientQuestionKind, ...] = ()
 
 
 class RunFactory(Protocol):
@@ -141,6 +144,7 @@ class DefaultRunFactory:
                 room_epoch=config.room_epoch,
                 requesting_subject_id=config.requesting_subject_id,
                 user_message_id=message.message_id,
+                client_question_kinds=list(config.client_question_kinds),
             ),
             profile=config.profile,
             candidate_scope=config.candidate_scope,
