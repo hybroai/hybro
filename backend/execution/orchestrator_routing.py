@@ -715,6 +715,9 @@ def _client_typed_answers(
                         answer=_typed_item_answer(by_id[question_id], raw.value),
                     )
                 )
+            # An items body has no client-visible order. Sorting makes a retry
+            # in another order match the stored record and digest.
+            typed.sort(key=lambda answer: answer.question_id)
         else:
             raise _ClientAnswerInvalid("items")
         spec.validate_answers(typed)

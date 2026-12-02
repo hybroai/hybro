@@ -170,6 +170,32 @@ class Continuation:
         return self.result
 
 
+class RecordingContinuation(Continuation):
+    """Write the answer through the HITL port, as the real resume does."""
+
+    def __init__(self, hitl):
+        super().__init__()
+        self.hitl = hitl
+
+    async def resume(self, **kwargs):
+        self.calls.append(kwargs)
+        stored = await self.hitl.read_stored_interaction(INTERACTION_ID)
+        assert stored is not None
+        _spec, route, _fingerprint = stored
+        await self.hitl.answer(
+            interaction_id=INTERACTION_ID,
+            interaction_revision=kwargs["interaction_revision"],
+            route_fingerprint=kwargs["route_fingerprint"],
+            answers=kwargs["answers"],
+            authenticated_answerer_id=kwargs["authenticated_answerer_id"],
+            answered_by_client_id=kwargs["answered_by_client_id"],
+            answered_by_person=kwargs["answered_by_person"],
+            verified_auth_reference_digests=[],
+            verified_auth_references=[],
+        )
+        return "working"
+
+
 async def _router(
     run,
     spec: A2AInteractionSpec,
@@ -759,26 +785,7 @@ async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_re
     run = _held()
     router, _store, hitl, sink, continuation = await _router(run, _text_spec())
 
-    class AnsweringContinuation(Continuation):
-        async def resume(self, **kwargs):
-            self.calls.append(kwargs)
-            stored = await hitl.read_stored_interaction(INTERACTION_ID)
-            assert stored is not None
-            _spec, route, _fingerprint = stored
-            await hitl.answer(
-                interaction_id=INTERACTION_ID,
-                interaction_revision=kwargs["interaction_revision"],
-                route_fingerprint=kwargs["route_fingerprint"],
-                answers=kwargs["answers"],
-                authenticated_answerer_id=kwargs["authenticated_answerer_id"],
-                answered_by_client_id=kwargs["answered_by_client_id"],
-                answered_by_person=kwargs["answered_by_person"],
-                verified_auth_reference_digests=[],
-                verified_auth_references=[],
-            )
-            return "working"
-
-    router._runtime.continuation = AnsweringContinuation()
+    router._runtime.continuation = RecordingContinuation(hitl)
     continuation = router._runtime.continuation
 
     first = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
@@ -786,6 +793,39 @@ async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_re
     third = await _answer(router, items=[{"item_id": "q-1", "value": "x"}], mark=False)
 
     assert (first, second, third) == ("answered", "answered", "not_pending")
+    assert len(continuation.calls) == 1
+    assert sink.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reordered_item_retry_replays_the_same_answer():
+    run = _held()
+    spec = _spec(
+        HITLQuestionSpec(
+            question_id="q-1",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which date?",
+            answer_kind=HITLAnswerKind.TEXT,
+        ),
+        HITLQuestionSpec(
+            question_id="q-2",
+            interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+            prompt="Which hotel?",
+            answer_kind=HITLAnswerKind.TEXT,
+        ),
+    )
+    router, _store, hitl, sink, _continuation = await _router(run, spec)
+    continuation = RecordingContinuation(hitl)
+    router._runtime.continuation = continuation
+    items = [
+        {"item_id": "q-2", "value": "B"},
+        {"item_id": "q-1", "value": "A"},
+    ]
+
+    first = await _answer(router, items=items)
+    second = await _answer(router, items=list(reversed(items)))
+
+    assert (first, second) == ("answered", "answered")
     assert len(continuation.calls) == 1
     assert sink.calls == 1
 
