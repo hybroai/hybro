@@ -1236,3 +1236,36 @@ async def test_a_held_question_can_still_be_passed_on_without_the_grant_read():
 
     assert receipt.status == "passed_on"
     assert h.approvals.forward_calls == [("conv-1", "inter-1")]
+
+
+@pytest.mark.asyncio
+async def test_client_questions_carry_the_steps_agent():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+    step = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name == "Travel Planner"
+    [step_question] = step.questions
+    assert step_question.agent_id == "agent-travel"
+    assert step_question.agent_name == "Travel Planner"
+
+
+@pytest.mark.asyncio
+async def test_a_rule_ask_carries_the_steps_agent():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.pending = [_rule_ask_row()]
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.kind == "permission"
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name == "Travel Planner"

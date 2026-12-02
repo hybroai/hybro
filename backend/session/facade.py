@@ -431,6 +431,7 @@ class SessionFacade:
                 client=client,
                 run_ids=run_ids,
                 held_seen=await self._held_question_ids(record, steps),
+                step_agents=await self._question_agents(record, steps),
             )
             return status.model_copy(update={"questions": questions})
         if status.state != "waiting_on_owner":
@@ -768,6 +769,7 @@ class SessionFacade:
             client=client,
             run_ids=run_ids,
             held_seen=await self._held_question_ids(record, steps),
+            step_agents=await self._question_agents(record, steps),
         )
         found = next(
             (
@@ -826,6 +828,7 @@ class SessionFacade:
             client=client,
             run_ids=run_ids,
             held_seen=await self._held_question_ids(record, steps),
+            step_agents=await self._question_agents(record, steps),
         )
         found = next(
             (
@@ -1050,6 +1053,7 @@ class SessionFacade:
                 client=client,
                 run_ids=await self._active_run_ids(current),
                 held_seen=await self._held_question_ids(current, [step]),
+                step_agents=await self._question_agents(current, [step]),
             )
 
         async def idle(conversation_id: str) -> bool:
@@ -2209,6 +2213,7 @@ class SessionFacade:
                 client=client,
                 run_ids=await self._active_run_ids(record),
                 held_seen=await self._held_question_ids(record, [step]),
+                step_agents=await self._question_agents(record, [step]),
             )
         elif state == "waiting_on_owner" and await self._questions.shown_to(client):
             question = await self._question(record, [step], names)
@@ -2263,6 +2268,20 @@ class SessionFacade:
             return False
         row = next((item for item in rows if item.interaction_id == question_id), None)
         return bool(row is not None and row.published)
+
+    async def _question_agents(
+        self, record: SessionRecord, steps: list[SessionStepRecord]
+    ) -> dict[str, tuple[str | None, str | None]]:
+        """The Step's agent and its room name, for its client questions."""
+        if not record.conversation_id or not steps:
+            return {}
+        names = {agent.agent_id: agent.name for agent in await self._agents(record)}
+        runs = await self._engine.get_runs_for_room(record.conversation_id)
+        agents: dict[str, tuple[str | None, str | None]] = {}
+        for step in steps:
+            agent_id = await self._step_agent_id(step, runs) or step.agent_id
+            agents[step.step_id] = (agent_id, names.get(agent_id))
+        return agents
 
     async def _held_question_ids(
         self, record: SessionRecord, steps: list[SessionStepRecord]

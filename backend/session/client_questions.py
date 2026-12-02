@@ -9,7 +9,7 @@ permission question published without being held.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from common.dto import HITLRequest
@@ -64,6 +64,7 @@ class ClientQuestions:
         client,
         run_ids: list[str],
         held_seen: Collection[str] = (),
+        step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> list[SessionClientQuestion]:
         """Every question of these steps this client may read, in step order."""
         result = await self.read_with_grant(
@@ -72,6 +73,7 @@ class ClientQuestions:
             client=client,
             run_ids=run_ids,
             held_seen=held_seen,
+            step_agents=step_agents,
         )
         return result.questions
 
@@ -83,6 +85,7 @@ class ClientQuestions:
         client,
         run_ids: list[str],
         held_seen: Collection[str] = (),
+        step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> ClientQuestionRead:
         """The read, and whether the grant itself could not be read."""
         if record.agent_questions != "client" or not record.conversation_id:
@@ -98,10 +101,15 @@ class ClientQuestions:
                 continue
             if not row.held and row.interaction_id in held_seen:
                 row = row.model_copy(update={"held": True})
-            question = _agent_question(row, step, granted)
+            agent_id, agent_name = (step_agents or {}).get(step.step_id, (None, None))
+            question = _agent_question(
+                row, step, granted, agent_id=agent_id, agent_name=agent_name
+            )
             if question is not None:
                 questions.append(question)
-        questions.extend(await self._rule_questions(record, steps, granted))
+        questions.extend(
+            await self._rule_questions(record, steps, granted, step_agents=step_agents)
+        )
         questions.sort(key=lambda item: order.get(item.step_id, 0))
         return ClientQuestionRead(questions, grant_unknown=grant_unknown)
 
@@ -140,6 +148,8 @@ class ClientQuestions:
         record: SessionRecord,
         steps: list[SessionStepRecord],
         granted: bool,
+        *,
+        step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> list[SessionClientQuestion]:
         if not granted:
             return []
@@ -171,6 +181,8 @@ class ClientQuestions:
                     asked_by="system",
                     kind="permission",
                     status="with_owner",
+                    agent_id=(step_agents or {}).get(step.step_id, (None, None))[0],
+                    agent_name=(step_agents or {}).get(step.step_id, (None, None))[1],
                     items=[
                         SessionClientItem(
                             item_id=row.request_id,
@@ -203,7 +215,12 @@ def _choices(row) -> list[SessionClientChoice]:
 
 
 def _agent_question(
-    row: ClientQuestion, step: SessionStepRecord, granted: bool
+    row: ClientQuestion,
+    step: SessionStepRecord,
+    granted: bool,
+    *,
+    agent_id: str | None = None,
+    agent_name: str | None = None,
 ) -> SessionClientQuestion | None:
     kinds = set(row.member_kinds)
     if len(kinds) != 1:
@@ -236,7 +253,8 @@ def _agent_question(
         asked_by="agent",
         kind=kind,
         status=status,
-        agent_name=row.agent_label,
+        agent_id=agent_id,
+        agent_name=agent_name or row.agent_label,
         items=[
             SessionClientItem(
                 item_id=item.item_id,

@@ -1185,6 +1185,8 @@ async def test_a_held_question_sends_question_then_waiting_on_client():
     assert events[1].id is None
     assert events[1].data["question_id"] == "inter-1"
     assert events[1].data["status"] == "held"
+    assert events[1].data["agent_id"] == "agent-travel"
+    assert events[1].data["agent_name"] == "Travel Planner"
     assert events[2].id == seq
     assert events[2].data["state"] == "waiting_on_client"
 
