@@ -369,7 +369,7 @@ async def _invalid_before_pass(*, spec, items=None, answer=None):
 
     outcome = await _answer(router, items=items, answer=answer)
 
-    assert outcome == "invalid_items" if items is not None else "invalid_answer"
+    assert outcome == ("invalid_items" if items is not None else "invalid_answer")
     assert sink.calls == 0
     assert continuation.calls == []
 
