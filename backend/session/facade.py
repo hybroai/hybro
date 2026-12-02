@@ -424,14 +424,15 @@ class SessionFacade:
         status = await self._client_status(record)
         if record.agent_questions == "client":
             steps = await self._store.steps(record.session_id)
-            run_ids = await self._active_run_ids(record)
+            runs = await self._active_runs(record)
+            run_ids = [run.run_id for run in runs]
             questions = await self._client_questions.read(
                 record,
                 steps,
                 client=client,
                 run_ids=run_ids,
                 held_seen=await self._held_question_ids(record, steps),
-                step_agents=await self._question_agents(record, steps),
+                step_agents=await self._question_agents(record, steps, runs=runs),
             )
             return status.model_copy(update={"questions": questions})
         if status.state != "waiting_on_owner":
@@ -755,7 +756,6 @@ class SessionFacade:
             client=client,
             run_ids=run_ids,
             held_seen=await self._held_question_ids(record, steps),
-            step_agents=await self._question_agents(record, steps),
         )
         found = next(
             (
@@ -857,7 +857,6 @@ class SessionFacade:
             client=client,
             run_ids=run_ids,
             held_seen=await self._held_question_ids(record, steps),
-            step_agents=await self._question_agents(record, steps),
         )
         found = next(
             (
@@ -1088,13 +1087,14 @@ class SessionFacade:
             step = await self._store.step(record.session_id, request_id)
             if current is None or step is None or current.agent_questions != "client":
                 return None
+            runs = await self._active_runs(current)
             return await self._client_questions.read(
                 current,
                 [step],
                 client=client,
-                run_ids=await self._active_run_ids(current),
+                run_ids=[run.run_id for run in runs],
                 held_seen=await self._held_question_ids(current, [step]),
-                step_agents=await self._question_agents(current, [step]),
+                step_agents=await self._question_agents(current, [step], runs=runs),
             )
 
         async def idle(conversation_id: str) -> bool:
@@ -2259,13 +2259,14 @@ class SessionFacade:
                 "waiting_on_client",
             )
         ):
+            runs = await self._active_runs(record)
             questions = await self._client_questions.read(
                 record,
                 [step],
                 client=client,
-                run_ids=await self._active_run_ids(record),
+                run_ids=[run.run_id for run in runs],
                 held_seen=await self._held_question_ids(record, [step]),
-                step_agents=await self._question_agents(record, [step]),
+                step_agents=await self._question_agents(record, [step], runs=runs),
             )
         elif state == "waiting_on_owner" and await self._questions.shown_to(client):
             question = await self._question(record, [step], names)
@@ -2327,16 +2328,35 @@ class SessionFacade:
         return bool(row is not None and row.published)
 
     async def _question_agents(
-        self, record: SessionRecord, steps: list[SessionStepRecord]
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        *,
+        runs: list[RunInfo],
     ) -> dict[str, tuple[str | None, str | None]]:
         """The Step's agent and its room name, for its client questions."""
         if not record.conversation_id or not steps:
             return {}
-        names = {agent.agent_id: agent.name for agent in await self._agents(record)}
-        runs = await self._engine.get_runs_for_room(record.conversation_id)
+        try:
+            names = {agent.agent_id: agent.name for agent in await self._agents(record)}
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            names = {}
         agents: dict[str, tuple[str | None, str | None]] = {}
         for step in steps:
-            agent_id = await self._step_agent_id(step, runs) or step.agent_id
+            try:
+                agent_id = await self._step_agent_id(step, runs) or step.agent_id
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTIONS_READ_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+                agent_id = step.agent_id
             agents[step.step_id] = (agent_id, names.get(agent_id))
         return agents
 
@@ -2358,11 +2378,11 @@ class SessionFacade:
             if action == "held"
         }
 
-    async def _active_run_ids(self, record: SessionRecord) -> list[str]:
+    async def _active_runs(self, record: SessionRecord) -> list[RunInfo]:
         if not record.conversation_id:
             return []
         try:
-            runs = await self._engine.get_runs_for_room(record.conversation_id)
+            return await self._engine.get_runs_for_room(record.conversation_id)
         except Exception as exc:
             logger.emit(
                 E.SESSION_QUESTIONS_READ_FAILED,
@@ -2373,7 +2393,9 @@ class SessionFacade:
                 "questions_unavailable",
                 "The session's questions cannot be read right now; try again.",
             ) from exc
-        return [run.run_id for run in runs]
+
+    async def _active_run_ids(self, record: SessionRecord) -> list[str]:
+        return [run.run_id for run in await self._active_runs(record)]
 
     async def _question(
         self,
@@ -2414,7 +2436,15 @@ class SessionFacade:
     async def _agents(self, record: SessionRecord) -> list[SessionAgent]:
         if not record.conversation_id:
             return []
-        room = await self._registry.get_room(record.conversation_id)
+        try:
+            room = await self._registry.get_room(record.conversation_id)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            return []
         if room is None:
             return []
         return [

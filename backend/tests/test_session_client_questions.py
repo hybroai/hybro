@@ -1347,3 +1347,42 @@ async def test_a_pass_on_of_an_owner_answered_permission_question_stays_404():
         await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
     assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_does_not_break_a_held_pass_on(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_keeps_the_question_on_status(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.status == "held"
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name is None

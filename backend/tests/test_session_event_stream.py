@@ -1561,3 +1561,34 @@ async def test_a_replay_sends_only_the_waitings_question():
         if frame.event == "question"
     ]
     assert questions == ["inter-1", "inter-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_keeps_the_question_on_the_stream(monkeypatch):
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.approvals.client_questions = [_held_question()]
+    h.engine.runs = [_run_info()]
+    await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+    )
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    frames = await read((await follow(h)).frames(), events=3)
+
+    questions = [frame.data for frame in _events(frames) if frame.event == "question"]
+    assert questions[0]["agent_id"] == "agent-travel"
+    assert questions[0]["agent_name"] is None
