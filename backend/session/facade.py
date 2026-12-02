@@ -271,14 +271,20 @@ class SessionFacade:
         client_request_id = _validated_request_id(request.client_request_id)
         text = _validated_text(request.text)
         await _resolve_agent(resolver, request.agent_id, request.subnet_id)
+        opening_granted: bool | None = None
+        if (
+            request.session_id is None
+            and (request.agent_questions or "owner") == "client"
+        ):
+            # Read before any write: a failed grant read creates nothing.
+            opening_granted = await self._questions.granted(client)
         record = await self._session_for_send(
             request, owner, client, client_request_id, text
         )
-        # Read before any write: a failed grant read refuses the send with
-        # nothing created, and a replay computes the kinds again while the
-        # existing Run keeps its own.
+        # A replay computes the kinds again while the existing Run keeps its
+        # own; an opening send reuses the grant read before its write.
         client_question_kinds = await self._questions.client_question_kinds(
-            record, client
+            record, client, granted=opening_granted
         )
         record = await self._ensure_container(record, owner, client, text)
         conversation_id = record.conversation_id
