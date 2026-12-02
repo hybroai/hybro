@@ -540,3 +540,7 @@ async def test_a_failed_grant_read_refuses_an_opted_in_send():
 
     assert error.value.code == "clients_unavailable"
     assert h.engine.executed == []
+    assert h.store.records == {}
+    grants.error = None
+    retried = await h.send(client=CI, agent_questions="client")
+    assert retried.session_id == "sess-1"

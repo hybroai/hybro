@@ -4172,11 +4172,12 @@ and `step_id`. The answer route accepts up to 32 MiB and holds no concurrency
 limit; the pass-on route accepts up to 64 KiB and has its own pool of four
 concurrent requests, so a send is never refused because of it. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
-`pass_on_pending` 503, `pass_on_unavailable` 503 and `pass_on_failed` 502. An
-answer on a held question has the same pass-on errors; a transient store
-failure before delivery is 503 `pass_on_unavailable`, any other failure before
-delivery is 502 `answer_failed`, and only a possibly delivered answer is 503
-`answer_unconfirmed`; a sign-in answer is 403 `question_owner_only`. `question_busy` right after a `question` event is
+`pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
+`pass_on_failed` 502. An answer on a held question has the same pass-on errors;
+a transient store failure before delivery is 503 `pass_on_unavailable`, any
+other failure before delivery is 502 `answer_failed`, and only a possibly
+delivered answer is 503 `answer_unconfirmed`; a sign-in answer is 403
+`question_owner_only`. `question_busy` right after a `question` event is
 expected while the first driver still holds the Run's lease; the client
 retries shortly.
 

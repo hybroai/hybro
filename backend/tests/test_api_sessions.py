@@ -1139,6 +1139,7 @@ async def test_pass_on_returns_the_receipt():
         ("question_busy", 409),
         ("pass_on_pending", 503),
         ("pass_on_unavailable", 503),
+        ("clients_unavailable", 503),
         ("pass_on_failed", 502),
     ],
 )
@@ -1255,3 +1256,13 @@ async def test_pass_on_pending_maps_to_503():
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "pass_on_pending"
+
+
+def test_the_pass_on_503_documents_the_client_store():
+    app, _access = make_app()
+
+    description = app.openapi()["paths"][
+        "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on"
+    ]["post"]["responses"]["503"]["description"]
+
+    assert "client store" in description

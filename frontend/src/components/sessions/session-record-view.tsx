@@ -206,8 +206,6 @@ const QUESTION_END: Partial<Record<SessionStepQuestion['outcome'], string>> = {
   expired: 'The question expired before anyone answered.',
   error: 'The question could not be completed.',
   unanswered: 'The request ended before anyone answered.',
-  with_client: 'Held for the client.',
-  dropped: 'The client canceled the step.',
 }
 
 // A run's failure code, as the owner reads it. A reason that is not a code is
@@ -250,13 +248,20 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   open: boolean
 }) {
   const askedBy = question.asked_by === 'system' ? 'Your check rules' : agent
+  const askedClient = question.outcome === 'with_client' || question.outcome === 'dropped'
   const entries: ReactNode[] = [
     <Entry
       key="asked"
       actor={question.asked_by === 'system' ? 'owner' : 'agent'}
       agentId={agentId}
       name={askedBy}
-      action={open ? 'needs your answer below' : 'asked you'}
+      action={
+        open
+          ? 'needs your answer below'
+          : askedClient
+            ? 'asked the client'
+            : 'asked you'
+      }
       at={question.asked_at}
     >
       {!open && question.items.length ? <Items items={question.items} /> : null}
@@ -279,6 +284,14 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
     )
   } else if (question.outcome === 'canceled' && step.state === 'rejected') {
     entries.push(<Entry key="rejected" actor="owner" name="You" action="rejected the request" at={question.resolved_at} />)
+  } else if (question.outcome === 'with_client') {
+    entries.push(
+      <Entry key="with-client" actor="client" name={client} action="has the question" at={question.resolved_at} />,
+    )
+  } else if (question.outcome === 'dropped') {
+    entries.push(
+      <Entry key="dropped" actor="client" name={client} action="dropped the question" at={question.resolved_at} />,
+    )
   } else if (QUESTION_END[question.outcome]) {
     entries.push(
       <Entry key="ended" actor="agent" agentId={agentId} name={agent} action="got no answer" at={question.resolved_at}>

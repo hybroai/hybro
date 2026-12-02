@@ -654,13 +654,19 @@ class SessionEventStream:
                 )
             return frames
         if kind == _RUN_EVENT and payload.get("type") == "run_waiting_input":
+            nested = payload.get("payload")
+            interaction_id = payload.get("interaction_id") or (
+                nested.get("interaction_id") if isinstance(nested, dict) else None
+            )
+            if not isinstance(interaction_id, str) or not interaction_id:
+                return []
             questions = await self._questions(request_id)
             if questions is None:
                 return []
             return [
                 ClientFrame(QUESTION, item.model_dump(mode="json"))
                 for item in questions
-                if item.status == "with_owner"
+                if item.status == "with_owner" and item.question_id == interaction_id
             ]
         return []
 

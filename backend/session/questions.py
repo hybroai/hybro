@@ -156,16 +156,21 @@ class PermissionQuestions:
             raise _error(CLIENTS_UNAVAILABLE) from exc
 
     async def client_question_kinds(
-        self, record: SessionRecord, client: ClientIdentity
+        self,
+        record: SessionRecord,
+        client: ClientIdentity,
+        *,
+        granted: bool | None = None,
     ) -> list[ClientQuestionKind]:
         """The kinds this send's Step Run holds; a failed grant read refuses.
 
-        A Session that did not opt in reads no grant and holds nothing.
+        A Session that did not opt in reads no grant and holds nothing. An
+        opening send passes the grant it read before its first write.
         """
         if record.agent_questions != "client":
             return []
         kinds: set[ClientQuestionKind] = {"questionnaire"}
-        if await self.granted(client):
+        if granted if granted is not None else await self.granted(client):
             kinds.update({"policy_decision", "auth_challenge"})
         return sorted(kinds)
 

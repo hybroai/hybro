@@ -82,7 +82,7 @@ from models.session import (
     SessionStepStatus,
     SessionSummary,
 )
-from session.client_questions import ClientQuestions
+from session.client_questions import QUESTIONS_UNAVAILABLE, ClientQuestions
 from session.events import (
     SessionEventStream,
     Waiter,
@@ -159,6 +159,12 @@ _DELETE_INCOMPLETE = (
 
 def _error(code: str, message: str) -> AppError:
     return AppError(message, code=code)
+
+
+PASS_ON_UNAVAILABLE = (
+    "pass_on_unavailable",
+    "Hybro cannot read the question; retry shortly.",
+)
 
 
 def _state_value(run: RunInfo) -> str:
@@ -276,14 +282,14 @@ class SessionFacade:
         client_request_id = _validated_request_id(request.client_request_id)
         text = _validated_text(request.text)
         await _resolve_agent(resolver, request.agent_id, request.subnet_id)
+        opening_granted = await self._opening_grant(request, client)
         record = await self._session_for_send(
             request, owner, client, client_request_id, text
         )
-        # Read before any write: a failed grant read refuses the send with
-        # nothing created, and a replay computes the kinds again while the
-        # existing Run keeps its own.
+        # A replay computes the kinds again while the existing Run keeps its
+        # own; an opening send reuses the grant read before its write.
         client_question_kinds = await self._questions.client_question_kinds(
-            record, client
+            record, client, granted=opening_granted
         )
         record = await self._ensure_container(record, owner, client, text)
         conversation_id = record.conversation_id
@@ -423,13 +429,15 @@ class SessionFacade:
         status = await self._client_status(record)
         if record.agent_questions == "client":
             steps = await self._store.steps(record.session_id)
-            run_ids = await self._active_run_ids(record)
+            runs = await self._active_runs(record)
+            run_ids = [run.run_id for run in runs]
             questions = await self._client_questions.read(
                 record,
                 steps,
                 client=client,
                 run_ids=run_ids,
                 held_seen=await self._held_question_ids(record, steps),
+                step_agents=await self._question_agents(record, steps, runs=runs),
             )
             return status.model_copy(update={"questions": questions})
         if status.state != "waiting_on_owner":
@@ -734,6 +742,60 @@ class SessionFacade:
             client=client,
         )
 
+    async def _answer_question_lookup(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        question_id: str,
+        *,
+        client: ClientIdentity,
+    ) -> tuple[
+        SessionClientQuestion | None,
+        SessionStepRecord | None,
+        str | None,
+        bool | None,
+    ]:
+        """The client's read, then the log and grant when the read drops it."""
+        run_ids = await self._active_run_ids(record)
+        read = await self._client_questions.read_with_grant(
+            record,
+            steps,
+            client=client,
+            run_ids=run_ids,
+            held_seen=await self._held_question_ids(record, steps),
+        )
+        found = next(
+            (
+                question
+                for question in read.questions
+                if question.question_id == question_id
+            ),
+            None,
+        )
+        if found is None and read.grant_unknown:
+            raise _error(*CLIENTS_UNAVAILABLE)
+        if found is not None:
+            return found, None, None, None
+        granted = await self._questions.granted(client)
+        step, outcome = await self._question_record(
+            record,
+            steps,
+            question_id,
+            unavailable=QUESTIONS_UNAVAILABLE,
+            allow_owner_answered=True,
+        )
+        if step is None:
+            if outcome == "not_pending":
+                if not granted:
+                    raise _error(*NOT_GRANTED)
+                raise _error(*NOT_PENDING)
+            raise _error("question_not_found", "Question not found")
+        if outcome not in {"held", "passed_on"}:
+            if not granted:
+                raise _error(*NOT_GRANTED)
+            raise _error(*NOT_PENDING)
+        return None, step, outcome, granted
+
     async def _answer_opted_in(  # noqa: C901
         self,
         record: SessionRecord,
@@ -767,33 +829,15 @@ class SessionFacade:
                 client=client,
                 answered_by_person=True,
             )
-        run_ids = await self._active_run_ids(record)
-        questions = await self._client_questions.read(
-            record,
-            steps,
-            client=client,
-            run_ids=run_ids,
-            held_seen=await self._held_question_ids(record, steps),
+        found, _step, _outcome, granted = await self._answer_question_lookup(
+            record, steps, question_id, client=client
         )
-        found = next(
-            (question for question in questions if question.question_id == question_id),
-            None,
-        )
-        if found is None:
-            step, outcome = await self._question_record(record, steps, question_id)
-            if step is None:
-                if outcome == "not_pending":
-                    # A permission question the read omits because the grant
-                    # is gone or unreadable is not an ended one.
-                    if not await self._questions.granted(client):
-                        raise _error(*NOT_GRANTED)
-                    raise _error(*NOT_PENDING)
-                raise _error("question_not_found", "Question not found")
-            if outcome not in {"held", "passed_on"}:
-                raise _error(*NOT_PENDING)
-        elif found.kind == "permission" and not await self._questions.granted(client):
+        if found is not None and found.kind == "permission":
             # A permission question needs the grant now; a failed read is 503.
-            raise _error(*NOT_GRANTED)
+            if granted is None:
+                granted = await self._questions.granted(client)
+            if not granted:
+                raise _error(*NOT_GRANTED)
         return await self._answer_with_execution(
             record,
             question_id,
@@ -910,7 +954,7 @@ class SessionFacade:
             )
         steps = await self._store.steps(record.session_id)
         run_ids = await self._active_run_ids(record)
-        questions = await self._client_questions.read(
+        read = await self._client_questions.read_with_grant(
             record,
             steps,
             client=client,
@@ -918,9 +962,15 @@ class SessionFacade:
             held_seen=await self._held_question_ids(record, steps),
         )
         found = next(
-            (question for question in questions if question.question_id == question_id),
+            (
+                question
+                for question in read.questions
+                if question.question_id == question_id
+            ),
             None,
         )
+        if found is None and read.grant_unknown:
+            raise _error(*CLIENTS_UNAVAILABLE)
         step: SessionStepRecord | None = None
         if found is not None:
             if found.status == "with_owner":
@@ -941,9 +991,14 @@ class SessionFacade:
             step = next((item for item in steps if item.step_id == found.step_id), None)
             outcome = "held"
         else:
-            step, outcome = await self._question_record(record, steps, question_id)
+            step, outcome = await self._question_record(
+                record,
+                steps,
+                question_id,
+                unavailable=PASS_ON_UNAVAILABLE,
+            )
         if record.status == "closed" and not await self._question_published(
-            record, steps, question_id
+            record, steps, question_id, unavailable=PASS_ON_UNAVAILABLE
         ):
             raise _error("session_closed", "The session is closed")
         if step is None:
@@ -962,6 +1017,9 @@ class SessionFacade:
         record: SessionRecord,
         steps: list[SessionStepRecord],
         question_id: str,
+        *,
+        unavailable: tuple[str, str],
+        allow_owner_answered: bool = False,
     ) -> tuple[SessionStepRecord | None, str]:
         """The Step whose ``client_question`` records name this question."""
         if not record.conversation_id or not steps:
@@ -1002,15 +1060,19 @@ class SessionFacade:
                 exc=exc,
                 session_id=log_id(record.session_id),
             )
-            rows = []
+            raise _error(*unavailable) from exc
         row = next((item for item in rows if item.interaction_id == question_id), None)
-        if row is not None and (
-            len(set(row.member_kinds)) > 1
-            or not held_for_client(row.member_kinds, row.run_client_question_kinds)
-        ):
-            # A mixed-kind, or a kind not held for this client, interaction
-            # surfaces to the owner; the client never reads or acts on it.
+        if row is not None and len(set(row.member_kinds)) > 1:
+            # A mixed-kind interaction surfaces to the owner; the client never
+            # reads or acts on it.
             return None, "not_found"
+        if row is not None and not held_for_client(
+            row.member_kinds, row.run_client_question_kinds
+        ):
+            if not (
+                allow_owner_answered and set(row.member_kinds) == {"policy_decision"}
+            ):
+                return None, "not_found"
         if asked_question is not None and (
             asked_question.prompt_type == "approval"
             and asked_question.source in {"system", "agent"}
@@ -1128,12 +1190,14 @@ class SessionFacade:
             step = await self._store.step(record.session_id, request_id)
             if current is None or step is None or current.agent_questions != "client":
                 return None
+            runs = await self._active_runs(current)
             return await self._client_questions.read(
                 current,
                 [step],
                 client=client,
-                run_ids=await self._active_run_ids(current),
+                run_ids=[run.run_id for run in runs],
                 held_seen=await self._held_question_ids(current, [step]),
+                step_agents=await self._question_agents(current, [step], runs=runs),
             )
 
         async def idle(conversation_id: str) -> bool:
@@ -1702,6 +1766,17 @@ class SessionFacade:
             for record in found
             if record is not None and record.deleting_at is None
         ] + records
+
+    async def _opening_grant(
+        self, request: SessionMessageRequest, client: ClientIdentity
+    ) -> bool | None:
+        """The grant an opening opted-in send reads before any write."""
+        if (
+            request.session_id is None
+            and (request.agent_questions or "owner") == "client"
+        ):
+            return await self._questions.granted(client)
+        return None
 
     async def _session_for_send(
         self,
@@ -2287,12 +2362,14 @@ class SessionFacade:
                 "waiting_on_client",
             )
         ):
+            runs = await self._active_runs(record)
             questions = await self._client_questions.read(
                 record,
                 [step],
                 client=client,
-                run_ids=await self._active_run_ids(record),
+                run_ids=[run.run_id for run in runs],
                 held_seen=await self._held_question_ids(record, [step]),
+                step_agents=await self._question_agents(record, [step], runs=runs),
             )
         elif state == "waiting_on_owner" and await self._questions.shown_to(client):
             question = await self._question(record, [step], names)
@@ -2317,7 +2394,12 @@ class SessionFacade:
         return status, outcome
 
     async def _question_published(
-        self, record: SessionRecord, steps: list[SessionStepRecord], question_id: str
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        question_id: str,
+        *,
+        unavailable: tuple[str, str],
     ) -> bool:
         """Whether Execution has fully published this question's pass on."""
         if not record.conversation_id or not steps:
@@ -2344,9 +2426,43 @@ class SessionFacade:
                 exc=exc,
                 session_id=log_id(record.session_id),
             )
-            return False
+            raise _error(*unavailable) from exc
         row = next((item for item in rows if item.interaction_id == question_id), None)
         return bool(row is not None and row.published)
+
+    async def _question_agents(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        *,
+        runs: list[RunInfo],
+    ) -> dict[str, tuple[str | None, str | None]]:
+        """The Step's agent and its room name, for its client questions."""
+        if not record.conversation_id or not steps:
+            return {}
+        try:
+            names = {agent.agent_id: agent.name for agent in await self._agents(record)}
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            names = {}
+        agents: dict[str, tuple[str | None, str | None]] = {}
+        for step in steps:
+            try:
+                agent_id = await self._step_agent_id(step, runs) or step.agent_id
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTIONS_READ_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+                agents[step.step_id] = (step.agent_id, None)
+                continue
+            agents[step.step_id] = (agent_id, names.get(agent_id))
+        return agents
 
     async def _held_question_ids(
         self, record: SessionRecord, steps: list[SessionStepRecord]
@@ -2366,11 +2482,11 @@ class SessionFacade:
             if action == "held"
         }
 
-    async def _active_run_ids(self, record: SessionRecord) -> list[str]:
+    async def _active_runs(self, record: SessionRecord) -> list[RunInfo]:
         if not record.conversation_id:
             return []
         try:
-            runs = await self._engine.get_runs_for_room(record.conversation_id)
+            return await self._engine.get_runs_for_room(record.conversation_id)
         except Exception as exc:
             logger.emit(
                 E.SESSION_QUESTIONS_READ_FAILED,
@@ -2381,7 +2497,9 @@ class SessionFacade:
                 "questions_unavailable",
                 "The session's questions cannot be read right now; try again.",
             ) from exc
-        return [run.run_id for run in runs]
+
+    async def _active_run_ids(self, record: SessionRecord) -> list[str]:
+        return [run.run_id for run in await self._active_runs(record)]
 
     async def _question(
         self,

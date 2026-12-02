@@ -1185,6 +1185,8 @@ async def test_a_held_question_sends_question_then_waiting_on_client():
     assert events[1].id is None
     assert events[1].data["question_id"] == "inter-1"
     assert events[1].data["status"] == "held"
+    assert events[1].data["agent_id"] == "agent-travel"
+    assert events[1].data["agent_name"] == "Travel Planner"
     assert events[2].id == seq
     assert events[2].data["state"] == "waiting_on_client"
 
@@ -1266,7 +1268,7 @@ async def test_a_rule_ask_sends_question_before_run_waiting_input():
             "type": "run_waiting_input",
             "run_id": "run-cr-1",
             "correlation_id": "cr-1",
-            "payload": {},
+            "payload": {"interaction_id": "inter-1"},
         },
     )
 
@@ -1279,6 +1281,8 @@ async def test_a_rule_ask_sends_question_before_run_waiting_input():
         "step_state",
     ]
     assert events[1].data["status"] == "with_owner"
+    assert events[1].data["agent_id"] == "agent-travel"
+    assert events[1].data["agent_name"] == "Travel Planner"
     assert events[2].data["state"] == "waiting_on_owner"
 
 
@@ -1503,3 +1507,90 @@ async def test_a_held_record_before_the_hold_checkpoint_sends_the_question():
     frames = await read((await follow(h, after=started)).frames(), events=2)
 
     assert [frame.event for frame in _events(frames)] == ["question", "step_state"]
+
+
+@pytest.mark.asyncio
+async def test_a_replay_sends_only_the_waitings_question():
+    from common.dto import HITLRequest
+
+    h = make_harness(grants=_Granted())
+    await h.send(agent_questions="client")
+    h.approvals.pending = [
+        HITLRequest(
+            request_id="req-1",
+            conversation_id=CONV,
+            user_message_id="msg-1",
+            source="system",
+            prompt="Allow this call?",
+            prompt_type="approval",
+            interaction_id="inter-1",
+            question_count=1,
+            question_index=0,
+        ),
+        HITLRequest(
+            request_id="req-2",
+            conversation_id=CONV,
+            user_message_id="msg-1",
+            source="system",
+            prompt="Allow that call?",
+            prompt_type="approval",
+            interaction_id="inter-2",
+            question_count=1,
+            question_index=0,
+        ),
+    ]
+    h.engine.runs = [_run_info()]
+    started = await run(h, STARTED)
+    for interaction_id in ("inter-1", "inter-2"):
+        await h.events.append(
+            conversation_id=CONV,
+            kind="run_event",
+            payload_public={
+                "type": "run_waiting_input",
+                "run_id": "run-cr-1",
+                "correlation_id": "cr-1",
+                "payload": {"interaction_id": interaction_id},
+            },
+        )
+
+    frames = await read((await follow(h, after=started)).frames(), events=4)
+
+    questions = [
+        frame.data["question_id"]
+        for frame in _events(frames)
+        if frame.event == "question"
+    ]
+    assert questions == ["inter-1", "inter-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_failure_keeps_the_question_on_the_stream(monkeypatch, caplog):
+    h = make_harness()
+    await h.send(agent_questions="client")
+    h.approvals.client_questions = [_held_question()]
+    h.engine.runs = [_run_info()]
+    await run(h, STARTED)
+    await h.events.append(
+        conversation_id=CONV,
+        kind="client_question",
+        payload_public={
+            "client_request_id": "cr-1",
+            "run_id": "run-cr-1",
+            "interaction_id": "inter-1",
+            "request_ids": ["q1"],
+            "action": "held",
+        },
+    )
+
+    async def fail(_message_id):
+        raise RuntimeError("message down")
+
+    monkeypatch.setattr(h.messages, "get_message", fail)
+
+    with caplog.at_level("WARNING"):
+        frames = await read((await follow(h)).frames(), events=3)
+
+    questions = [frame.data for frame in _events(frames) if frame.event == "question"]
+    assert questions[0]["agent_id"] == "agent-travel"
+    assert questions[0]["agent_name"] is None
+    assert "session_questions_read_failed" in caplog.text

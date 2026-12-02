@@ -998,7 +998,7 @@ async def test_a_failed_question_lookup_read_is_logged(caplog):
     with pytest.raises(AppError) as error:
         await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
 
-    assert error.value.code == "question_not_found"
+    assert error.value.code == "pass_on_unavailable"
     assert "session_questions_read_failed" in caplog.text
 
 
@@ -1168,7 +1168,7 @@ async def test_a_failed_published_read_on_a_closed_session_is_logged(caplog):
     finally:
         events.CATALOG.strict = False
 
-    assert error.value.code == "session_closed"
+    assert error.value.code == "pass_on_unavailable"
     assert (
         sum(
             "session_questions_read_failed" in record.getMessage()
@@ -1176,3 +1176,279 @@ async def test_a_failed_published_read_on_a_closed_session_is_logged(caplog):
         )
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_an_answer_needs_the_grant_read_when_the_question_is_absent():
+    from models.session import SessionQuestionAnswer
+
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "clients_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_needs_the_grant_read_when_the_question_is_absent():
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "clients_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_held_question_can_still_be_passed_on_without_the_grant_read():
+    grants = FailingGrants()
+    h = make_harness(grants=grants)
+    await _session(h)
+    grants.fail = True
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+    assert h.approvals.forward_calls == [("conv-1", "inter-1")]
+
+
+@pytest.mark.asyncio
+async def test_client_questions_carry_the_steps_agent():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+    step = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name == "Travel Planner"
+    [step_question] = step.questions
+    assert step_question.agent_id == "agent-travel"
+    assert step_question.agent_name == "Travel Planner"
+
+
+@pytest.mark.asyncio
+async def test_a_rule_ask_carries_the_steps_agent():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.pending = [_rule_ask_row()]
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    step = await h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CI)
+    [question] = status.questions
+    assert question.kind == "permission"
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name == "Travel Planner"
+    [step_question] = step.questions
+    assert step_question.agent_id == "agent-travel"
+    assert step_question.agent_name == "Travel Planner"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_question_lookup_on_answer_is_questions_unavailable(caplog):
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions_error = RuntimeError("down")
+    await _started(h)
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "questions_unavailable"
+    assert "session_questions_read_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_answer_after_the_owner_answered_a_permission_question_is_409():
+    from models.session import SessionQuestionAnswer
+
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "question_not_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_of_an_owner_answered_permission_question_stays_404():
+    h = make_harness(grants=Grants(True))
+    await _session(h)
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["questionnaire"],
+            held=False,
+            published=True,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _started(h)
+    await _hitl_records(h, "inter-1")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert error.value.code == "question_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_does_not_break_a_held_pass_on(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    receipt = await h.facade.pass_on("sess-1", "inter-1", owner=OWNER, client=CI)
+
+    assert receipt.status == "passed_on"
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_the_session_status(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_the_owner_record_read(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.record_for_owner("sess-1", owner=OWNER)
+
+
+@pytest.mark.asyncio
+async def test_a_message_failure_keeps_the_question_on_status(monkeypatch, caplog):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = [_question()]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+
+    async def fail(_message_id):
+        raise RuntimeError("message down")
+
+    monkeypatch.setattr(h.messages, "get_message", fail)
+
+    with caplog.at_level("WARNING"):
+        status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.status == "held"
+    assert question.agent_id == "agent-travel"
+    assert question.agent_name is None
+    assert "session_questions_read_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_steps_for_owner(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+
+@pytest.mark.asyncio
+async def test_a_registry_failure_still_fails_a_non_opted_session_read(monkeypatch):
+    h = make_harness(grants=Grants(False))
+    await _session(h, agent_questions="owner")
+
+    async def fail(_conversation_id):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(h.facade._registry, "get_room", fail)
+
+    with pytest.raises(RuntimeError):
+        await h.facade.check("sess-1", owner=OWNER, client=CI)

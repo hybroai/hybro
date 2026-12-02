@@ -496,7 +496,8 @@ router.add_api_route(
         503: {
             "model": SessionErrorResponse,
             "description": "The question is being published, Hybro is shutting "
-            "down, or the session is unavailable",
+            "down, the client store is unavailable, or the session is "
+            "unavailable",
         },
     },
 )
