@@ -327,6 +327,7 @@ async def cancel_session_step(
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
 _ANSWER_FIELD_HINTS = {
     "answer": "answer, approve or refuse, and the only field",
+    "items": "items, one {item_id, value} per question item",
     "by_person": "by_person, true when a person gave the answer",
 }
 
@@ -380,19 +381,28 @@ async def answer_session_question(
     body: SessionQuestionAnswer,
     sessions: SessionAccessDependency,
 ) -> SessionQuestionAnswered:
-    """Answer the session's permission question: `approve` or `refuse`.
+    """Answer the session's question: approve or refuse, or item by item.
 
-    Only a client the owner allowed to answer permission questions may call
-    it, in its own session; every other client is refused. The question is
-    the `question` that `GET /sessions/{session_id}` shows, a check rule's
-    ask or an agent's own approval question. Other questions stay with the
-    owner. The answer applies as the owner's Approve or Reject in the Panel,
-    and the session records which client gave it. A question that is no
-    longer waiting, also because the owner answered it first, is refused
-    with `question_not_pending`.
+    A permission question takes `{"answer": "approve" | "refuse"}`. A
+    question an opted-in session holds or has passed on takes
+    `{"items": [{"item_id", "value"}], "by_person": bool}`; `value` is typed
+    by the item: text, a choice, choices plus other, or a boolean for a
+    confirmation. A held question is passed to the owner first, then
+    answered, in this one request. `by_person` records that a person gave the
+    answer; an opted-in session requires it for a check rule's ask. A sign-in
+    request is never answered by a client: `question_owner_only`.
+
+    A permission question needs a client the owner allowed to answer
+    permission questions, in its own session. Other questions stay with the
+    owner. The session records which client gave the answer. A question that
+    is no longer waiting, also because the owner answered it first, is
+    refused with `question_not_pending`.
     """
     try:
         return await sessions.answer(session_id, question_id, body)
+    except SessionAnswerInvalid:
+        # The route class maps this to its field-naming 422.
+        raise
     except AppError as exc:
         raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
 
@@ -407,25 +417,39 @@ router.add_api_route(
         **_CLIENT_AUTH,
         403: {
             "model": SessionErrorResponse,
-            "description": "Not allowed to answer permission questions, a "
-            "question only the owner answers, or a token-less request from "
-            "another website",
+            "description": "Not allowed to answer permission questions "
+            "(answer_not_granted), a question only the owner answers "
+            "(question_owner_only), or a token-less request from another "
+            "website",
+        },
+        404: {
+            "model": SessionErrorResponse,
+            "description": "The session or the question is unknown "
+            "(session_not_found, question_not_found)",
         },
         409: {
             "model": SessionErrorResponse,
-            "description": "The session is closed, or the question is no "
-            "longer pending",
+            "description": "The session is closed (session_closed), the "
+            "question is no longer pending (question_not_pending), or the "
+            "step is still being processed (question_busy; retry shortly)",
         },
         422: {
             "model": SessionInvalidRequest,
-            "description": 'The body is not {"answer": "approve" or "refuse"}, '
-            "or a path parameter is invalid",
+            "description": 'The body is not {"answer": "approve" or "refuse"} '
+            'or {"items": [{"item_id", "value"}], "by_person": bool}, or a path '
+            "parameter is invalid",
         },
-        502: {"model": SessionErrorResponse, "description": "Not applied"},
+        502: {
+            "model": SessionErrorResponse,
+            "description": "The answer was not applied (answer_failed, pass_on_failed)",
+        },
         503: {
             "model": SessionErrorResponse,
-            "description": "Clients, the questions or the owner are "
-            "unavailable, or the delivery is not confirmed",
+            "description": "Clients or the questions are unavailable "
+            "(clients_unavailable, questions_unavailable), the question is "
+            "being published (pass_on_pending), Hybro is shutting down or its "
+            "store is unreachable (pass_on_unavailable), or the delivery is "
+            "not confirmed (answer_unconfirmed)",
         },
     },
     route_class_override=_AnswerRoute,

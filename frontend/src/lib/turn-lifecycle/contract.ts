@@ -301,6 +301,7 @@ const RESPONSE_OPTIONAL = [
   'answer_text',
   'answered_by',
   'answered_by_client_id',
+  'answered_by_person',
 ] as const
 
 function choiceOption(value: unknown): boolean {
@@ -367,6 +368,7 @@ export function isCanonicalHITLResponseData(value: unknown): value is CanonicalH
     && (value.answer_text === undefined || value.answer_text === null || text(value.answer_text, 1_000))
     && (value.answered_by === undefined || value.answered_by === null || oneOf(value.answered_by, ['owner', 'client']))
     && (value.answered_by_client_id === undefined || value.answered_by_client_id === null || id(value.answered_by_client_id))
+    && (value.answered_by_person === undefined || value.answered_by_person === null || typeof value.answered_by_person === 'boolean')
     && (value.room_event_id === undefined || id(value.room_event_id))
     && (value.parent_event_id === undefined || id(value.parent_event_id))
     && (value.delivery_id === undefined || id(value.delivery_id))

@@ -209,7 +209,7 @@ bundled orchestrator has no private path.
 | Open a session | Starts one piece of work. | `POST /sessions` opens one before its first step; `POST /sessions/messages` without a `session_id` opens one with its first step. |
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
 | Follow events | Reads what happened to the session's steps, live. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
-| Answer a question | Answers an information question that an agent asked, or passes it on to the owner. | `POST /sessions/{session_id}/questions/{question_id}/answer` and `POST .../pass-on`. A Session opts in with `agent_questions: "client"` when it opens; without it questions go to the owner as today. |
+| Answer a question | Answers an information question that an agent asked, item by item with the person mark, approves or refuses a permission question when allowed, or passes the question on to the owner. | `POST /sessions/{session_id}/questions/{question_id}/answer` and `POST .../pass-on`. A Session opts in with `agent_questions: "client"` when it opens; without it questions go to the owner as today. |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
 | Delete a session | Removes the session and all its data, permanently. | `DELETE /sessions/{session_id}` closes the session, then deletes it. |
 
@@ -530,9 +530,14 @@ Its Step then holds the agent's question for it: the owner does not see it
 until the client passes it on. A client that did not opt in keeps today's
 behaviour: permission questions go to the owner, a questionnaire and a
 sign-in request too. A passed-on question reaches the owner's Inbox as today.
-A client's answer is applied as the owner's, the client that gave it is
-recorded, and on an opted-in Session an answer to a check rule's ask must
-carry the client's claim that a person gave it. The client's reply to an
+A client answers each item with the type the item asks for; a held question is
+passed on and then answered in the same request. A client's answer is applied
+as the owner's, the client that gave it is recorded, and on an opted-in Session
+an answer to a check rule's ask must carry the client's claim that a person
+gave it. The answer waits for the agent as the owner's does: past the
+transport timeout it reads 503 `answer_unconfirmed`; the answer may or may
+not have reached the agent. Check the Session or Step before retrying; a retry
+never applies it twice and returns the same receipt or 409. The client's reply to an
 agent, in its own words, is the later change before stage B.
 
 ## Evaluation

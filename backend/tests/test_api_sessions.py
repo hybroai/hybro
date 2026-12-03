@@ -237,7 +237,10 @@ class AccessStub:
         self.answered.append((session_id, question_id, request.answer))
         self.answer_bodies.append(request)
         return SessionQuestionAnswered(
-            session_id=session_id, question_id=question_id, answer=request.answer
+            session_id=session_id,
+            question_id=question_id,
+            answer=request.answer,
+            items_answered=(len(request.items) if request.items is not None else None),
         )
 
     async def list_sessions(self) -> SessionListResponse:
@@ -307,6 +310,26 @@ def client_for(app):
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://hybro.test",
     )
+
+
+async def make_real_app(agent_questions: str = "client"):
+    """The route over the real Session facade and its in-memory stores."""
+    from session.access import BoundSessionAccess
+    from tests.test_session_client_questions import Grants
+    from tests.test_session_facade import CI, OWNER, make_harness
+
+    harness = make_harness(grants=Grants(True))
+    await harness.send(client=CI, agent_questions=agent_questions)
+    access = BoundSessionAccess(
+        harness.facade, owner=OWNER, client=CI, resolver=harness.resolver
+    )
+    app = create_app()
+    app.dependency_overrides[get_session_access] = lambda: access
+    app.dependency_overrides[get_caller_check] = lambda: _always_current
+    app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+        user_id="owner", session_id="s", claims={}
+    )
+    return app, harness
 
 
 def test_stub_satisfies_both_session_surfaces():

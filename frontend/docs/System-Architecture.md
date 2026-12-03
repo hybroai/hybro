@@ -742,8 +742,8 @@ Canonical `hitl_request` and `hitl_response` require exact `run_id`,
 ID, and durable interaction/request/question identities. They also accept
 the public presentation fields the translator always sends (`header`,
 `required`, `allow_other`, `choice_options`) and, on a response, the sanitized
-`answer_text`, `answered_by` (`owner` or `client`), and
-`answered_by_client_id`; any other key is a protocol
+`answer_text`, `answered_by` (`owner` or `client`), `answered_by_client_id`,
+and `answered_by_person` (a boolean); any other key is a protocol
 violation. The ordered
 `run_waiting_input` and `run_resumed` controls make the interaction and Turn
 state change explicit; they reconstruct Turn-owned HITL history without recency
@@ -1093,7 +1093,9 @@ segment.
   `answered_by`: you answered (your answer text), the client answered for
   you (named as the session's client when `answered_by_client_id` matches
   the Step's `client_id`, otherwise "A client"), or "Someone" with "Who
-  answered was not recorded." for an answer recorded before the field;
+  answered was not recorded." for an answer recorded before the field; an
+  answer whose `answered_by_person` is true adds "A person gave this
+  answer.";
   a Question that ended without an answer says so (`canceled`, `expired`,
   `error`, or `unanswered` when the Step ended first),
   the agent replied after its duration (long replies fold behind Show full

@@ -69,8 +69,9 @@ QUESTIONS_UNAVAILABLE = (
 )
 UNCONFIRMED = (
     "answer_unconfirmed",
-    "The answer was recorded, but its delivery to the agent is not confirmed "
-    "yet. Check the session for its state.",
+    "The answer may or may not have reached the agent. Check the Session or "
+    "Step before retrying; a retry never applies an answer twice and returns "
+    "the same receipt or 409.",
 )
 FAILED = (
     "answer_failed",
@@ -224,6 +225,7 @@ class PermissionQuestions:
         message_ids: frozenset[str],
         owner: SessionOwner,
         client: ClientIdentity,
+        answered_by_person: bool = False,
     ) -> SessionQuestionAnswered:
         """Apply the answer as the owner; the caller checked the grant."""
         assert record.conversation_id is not None
@@ -250,6 +252,7 @@ class PermissionQuestions:
                 owner.user_id,
                 client_request_id=current.rows[0].client_request_id,
                 answered_by_client_id=client.client_id,
+                answered_by_person=answered_by_person,
             )
         except _LOST as exc:
             raise _error(NOT_PENDING) from exc

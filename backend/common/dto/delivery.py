@@ -333,6 +333,8 @@ class HITLResolvedEvent(DeliveryEventBase):
     # the owner's grant, named by ``answered_by_client_id``.
     answered_by: Literal["owner", "client"] | None = None
     answered_by_client_id: str | None = None
+    # The answering client's claim that a person gave the answer.
+    answered_by_person: bool | None = None
     related_message_id: str | None = None
     related_user_message_id: str | None = None
     client_request_id: str | None = None

@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from pydantic import TypeAdapter, ValidationError
+
 from client.protocols import NO_TOKEN_CLIENT_ID, ClientIdentity
 from common.dto import (
     CancellationAck,
@@ -33,7 +35,7 @@ from common.dto import (
     RoomMessageInfo,
     RunInfo,
 )
-from common.dto.hitl import ClientQuestion, held_for_client
+from common.dto.hitl import ClientAnswerItem, ClientQuestion, held_for_client
 from common.errors import AppError, NotFoundError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
@@ -68,6 +70,7 @@ from models.session import (
     SessionQuestion,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
+    SessionQuestionItemAnswer,
     SessionQuestionPassedOn,
     SessionReceiptStatus,
     SessionState,
@@ -107,9 +110,11 @@ from session.protocols import (
 )
 from session.questions import (
     CLIENTS_UNAVAILABLE,
+    FAILED,
     NOT_GRANTED,
     NOT_PENDING,
     OWNER_ONLY,
+    UNCONFIRMED,
     PermissionQuestions,
 )
 from session.steps import (
@@ -668,11 +673,11 @@ class SessionFacade:
     ) -> SessionRecord:
         """Load the Session an answer names, before the grant where it may.
 
-        A body that names a person needs the opted-in kind first. Otherwise
-        the grant is read first, except that a failed read still loads the
-        Session so an opted-in answer can decide per question.
+        An items body or a body that names a person needs the opted-in kind
+        first. Otherwise the grant is read first, except that a failed read
+        still loads the Session so an opted-in answer can decide per question.
         """
-        if request.by_person is not None:
+        if request.items is not None or request.by_person is not None:
             try:
                 record = await self._reachable(session_id, owner, client)
             except AppError:
@@ -708,12 +713,14 @@ class SessionFacade:
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
-        """Answer the session's permission question as the owner.
+        """Answer the session's question.
 
-        On a Session that did not opt in the grant is read first, so a client
-        without it learns nothing about the session. On an opted-in Session a
-        body that names a person is refused on any other Session before the
-        grant, and a check rule's ask needs that mark.
+        On a Session that did not opt in the grant is read first and the body
+        is today's approve/refuse, so a client without the grant learns nothing
+        about the session. On an opted-in Session an items or person-mark body
+        is refused on any other Session before the grant, a held question is
+        passed on and answered by Execution, and a check rule's ask needs the
+        mark.
         """
         record = await self._answer_record(
             session_id, request, owner=owner, client=client
@@ -776,22 +783,28 @@ class SessionFacade:
         if found is not None:
             return found, None, None, None
         granted = await self._questions.granted(client)
-        step, outcome = await self._question_record(
+        step, outcome, needs_grant = await self._question_record(
             record,
             steps,
             question_id,
             unavailable=QUESTIONS_UNAVAILABLE,
-            allow_owner_answered=granted,
+            allow_owner_answered=True,
         )
-        if step is None and outcome == "not_found":
+        if step is None:
+            if outcome == "not_pending":
+                if not granted:
+                    raise _error(*NOT_GRANTED)
+                raise _error(*NOT_PENDING)
             raise _error("question_not_found", "Question not found")
-        if step is not None and outcome in {"held", "passed_on"}:
-            # A held question is not answered in PR 1; one that ended has no
-            # answer to replay either. Both are no longer pending.
+        if outcome not in {"held", "passed_on"}:
+            if not granted:
+                raise _error(*NOT_GRANTED)
             raise _error(*NOT_PENDING)
+        if needs_grant and not granted:
+            raise _error(*NOT_GRANTED)
         return None, step, outcome, granted
 
-    async def _answer_opted_in(
+    async def _answer_opted_in(  # noqa: C901
         self,
         record: SessionRecord,
         question_id: str,
@@ -801,13 +814,17 @@ class SessionFacade:
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
-        """An answer on an opted-in Session; a held question is not answered."""
+        """An answer on an opted-in Session, resolved in the client's read."""
+        items = _typed_answer_items(request.items)
+        by_person = _person_mark(request.by_person)
         message_ids = _message_ids(steps)
         is_rule = await self._questions.is_rule_ask(
             record, question_id, message_ids=message_ids
         )
         if is_rule:
-            if request.by_person is not True:
+            if items is not None:
+                raise SessionAnswerInvalid(["items"])
+            if by_person is not True:
                 raise SessionAnswerInvalid(["by_person"])
             if not await self._questions.granted(client):
                 raise _error(*NOT_GRANTED)
@@ -818,27 +835,122 @@ class SessionFacade:
                 message_ids=message_ids,
                 owner=owner,
                 client=client,
+                answered_by_person=True,
             )
         found, _step, _outcome, granted = await self._answer_question_lookup(
             record, steps, question_id, client=client
         )
-        if found is not None and found.status == "held":
-            raise _error(*OWNER_ONLY)
-        if found is not None and found.kind != "permission":
-            raise _error(*OWNER_ONLY)
-        # A passed-on permission question is answered with the grant read now.
-        if granted is None:
-            granted = await self._questions.granted(client)
-        if not granted:
-            raise _error(*NOT_GRANTED)
-        return await self._questions.answer(
+        if found is not None and found.kind == "permission":
+            # A permission question needs the grant now; a failed read is 503.
+            if granted is None:
+                granted = await self._questions.granted(client)
+            if not granted:
+                raise _error(*NOT_GRANTED)
+        return await self._answer_with_execution(
             record,
             question_id,
-            request.answer,
-            message_ids=message_ids,
+            request,
+            items,
+            by_person,
+            granted=granted,
             owner=owner,
             client=client,
         )
+
+    async def _answer_with_execution(  # noqa: C901
+        self,
+        record: SessionRecord,
+        question_id: str,
+        request: SessionQuestionAnswer,
+        items: list[SessionQuestionItemAnswer] | None,
+        by_person: bool,
+        *,
+        granted: bool | None,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionAnswered:
+        """Hand the typed answer to Execution, which passes on then answers."""
+        assert record.conversation_id is not None
+        session_ref = log_id(record.session_id)
+        question_ref = log_id(question_id)
+        client_ref = log_id(client.client_id)
+        outcome = await self._approvals.answer_client_question(
+            record.conversation_id,
+            question_id,
+            items=(
+                None
+                if items is None
+                else [
+                    ClientAnswerItem(item_id=item.item_id, value=item.value)
+                    for item in items
+                ]
+            ),
+            answer=request.answer,
+            responder_id=owner.user_id,
+            answered_by_client_id=client.client_id,
+            answered_by_person=by_person,
+            granted=granted,
+        )
+        if outcome == "answered":
+            logger.emit(
+                E.SESSION_QUESTION_ANSWERED,
+                session_id=session_ref,
+                question_id=question_ref,
+                client_id=client_ref,
+                **(
+                    {"items_answered": len(items)}
+                    if items is not None
+                    else {"answer": request.answer}
+                ),
+            )
+            return SessionQuestionAnswered(
+                session_id=record.session_id,
+                question_id=question_id,
+                answer=request.answer,
+                items_answered=len(items) if items is not None else None,
+            )
+        if outcome == "owner_only":
+            raise _error(*OWNER_ONLY)
+        if outcome == "not_granted":
+            raise _error(*NOT_GRANTED)
+        if outcome == "grant_unavailable":
+            raise _error(*CLIENTS_UNAVAILABLE)
+        if outcome == "not_pending":
+            raise _error(*NOT_PENDING)
+        if outcome == "not_found":
+            raise _error("question_not_found", "Question not found")
+        if outcome == "invalid_items":
+            raise SessionAnswerInvalid(["items"])
+        if outcome == "invalid_answer":
+            raise SessionAnswerInvalid(["answer"])
+        if outcome == "busy":
+            raise _error(
+                "question_busy",
+                "The step is still being processed; retry shortly.",
+            )
+        if outcome == "pass_on_pending":
+            raise _error(
+                "pass_on_pending",
+                "Hybro is publishing the question; check the step and retry.",
+            )
+        if outcome == "pass_on_unavailable":
+            raise _error(
+                "pass_on_unavailable",
+                "Hybro is shutting down; retry shortly.",
+            )
+        if outcome == "pass_on_failed":
+            raise _error(
+                "pass_on_failed",
+                "The pass on may not have been applied. Check the step.",
+            )
+        if outcome == "store_unavailable":
+            raise _error(
+                "pass_on_unavailable",
+                "Hybro cannot reach its store; retry shortly.",
+            )
+        if outcome == "unconfirmed":
+            raise _error(*UNCONFIRMED)
+        raise _error(*FAILED)
 
     async def pass_on(
         self,
@@ -894,7 +1006,7 @@ class SessionFacade:
             step = next((item for item in steps if item.step_id == found.step_id), None)
             outcome = "held"
         else:
-            step, outcome = await self._question_record(
+            step, outcome, _needs_grant = await self._question_record(
                 record,
                 steps,
                 question_id,
@@ -915,7 +1027,7 @@ class SessionFacade:
         )
         return await self._passed_on_outcome(record, step, question_id, result)
 
-    async def _question_record(
+    async def _question_record(  # noqa: C901
         self,
         record: SessionRecord,
         steps: list[SessionStepRecord],
@@ -923,15 +1035,45 @@ class SessionFacade:
         *,
         unavailable: tuple[str, str],
         allow_owner_answered: bool = False,
-    ) -> tuple[SessionStepRecord | None, str]:
-        """The Step whose ``client_question`` records name this question."""
+    ) -> tuple[SessionStepRecord | None, str, bool]:
+        """The Step whose ``client_question`` records name this question,
+        and whether the question needs the permission grant."""
         if not record.conversation_id or not steps:
-            return None, "not_found"
+            return None, "not_found", False
         outcomes = await self._waiter.outcomes(
             record.conversation_id,
             [step.step_id for step in steps],
             after=min(step.event_seq for step in steps),
         )
+
+        async def question_row():
+            run_ids = list(
+                dict.fromkeys(
+                    [
+                        *await self._active_run_ids(record),
+                        *[
+                            outcome.run_id
+                            for outcome in outcomes.values()
+                            if outcome.run_id is not None
+                        ],
+                    ]
+                )
+            )
+            try:
+                rows = await self._approvals.get_run_questions(
+                    record.conversation_id, run_ids
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTIONS_READ_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+                raise _error(*unavailable) from exc
+            return next(
+                (item for item in rows if item.interaction_id == question_id), None
+            )
+
         asked_question = None
         for step in steps:
             outcome = outcomes.get(step.step_id)
@@ -940,48 +1082,29 @@ class SessionFacade:
             asked_question = asked_question or outcome.questions.get(question_id)
             if question_id not in outcome.client_questions:
                 continue
-            return step, outcome.client_questions[question_id]
-        run_ids = list(
-            dict.fromkeys(
-                [
-                    *await self._active_run_ids(record),
-                    *[
-                        outcome.run_id
-                        for outcome in outcomes.values()
-                        if outcome.run_id is not None
-                    ],
-                ]
+            return (
+                step,
+                outcome.client_questions[question_id],
+                asked_question is not None and asked_question.prompt_type == "approval",
             )
-        )
-        try:
-            rows = await self._approvals.get_run_questions(
-                record.conversation_id, run_ids
-            )
-        except Exception as exc:
-            logger.emit(
-                E.SESSION_QUESTIONS_READ_FAILED,
-                exc=exc,
-                session_id=log_id(record.session_id),
-            )
-            raise _error(*unavailable) from exc
-        row = next((item for item in rows if item.interaction_id == question_id), None)
+        row = await question_row()
         if row is not None and len(set(row.member_kinds)) > 1:
             # A mixed-kind interaction surfaces to the owner; the client never
             # reads or acts on it.
-            return None, "not_found"
+            return None, "not_found", False
         if row is not None and not held_for_client(
             row.member_kinds, row.run_client_question_kinds
         ):
             if not (
                 allow_owner_answered and set(row.member_kinds) == {"policy_decision"}
             ):
-                return None, "not_found"
+                return None, "not_found", False
         if asked_question is not None and (
             asked_question.prompt_type == "approval"
             and asked_question.source in {"system", "agent"}
         ):
-            return None, "not_pending"
-        return None, "not_found"
+            return None, "not_pending", False
+        return None, "not_found", False
 
     def _passed_on(
         self, record: SessionRecord, step_id: str, question_id: str
@@ -2696,6 +2819,30 @@ def _room_name(client_label: str, text: str) -> str:
     words = " ".join(text.split()[:_ROOM_NAME_WORDS])
     name = f"{client_label}: {words}" if words else client_label
     return name if len(name) <= _ROOM_NAME_MAX else name[: _ROOM_NAME_MAX - 3] + "..."
+
+
+_ANSWER_ITEMS = TypeAdapter(list[SessionQuestionItemAnswer])
+
+
+def _typed_answer_items(value: object) -> list[SessionQuestionItemAnswer] | None:
+    """The typed item list, or a 422 the Session decides after its opt-in."""
+    if value is None:
+        return None
+    try:
+        items = _ANSWER_ITEMS.validate_python(value)
+    except ValidationError as exc:
+        raise SessionAnswerInvalid(["items"]) from exc
+    if len(items) > 100:
+        raise SessionAnswerInvalid(["items"])
+    return items
+
+
+def _person_mark(value: object) -> bool:
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise SessionAnswerInvalid(["by_person"])
+    return value
 
 
 __all__ = ["FINGERPRINT_CONFLICT_ERROR", "SessionFacade", "SessionOwner"]

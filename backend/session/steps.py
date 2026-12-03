@@ -86,6 +86,7 @@ def _question(question: AskedQuestion, *, ended: bool) -> SessionStepQuestion:
             else None
         ),
         answered_by_client_id=question.answered_by_client_id,
+        answered_by_person=question.answered_by_person,
         answers=[
             SessionStepItem(label=labels.get(request_id), text=answer)
             for request_id, answer in sorted(

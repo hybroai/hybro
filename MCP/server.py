@@ -210,8 +210,9 @@ HTTP_NEXT_ACTIONS = {
         "again."
     ),
     "answer_unconfirmed": (
-        "The answer was recorded, but its delivery is not confirmed yet. Call "
-        "check_session later with this session_id; do not answer again."
+        "The answer may or may not have reached the agent. Call check_session "
+        "with this session_id before answering again; a retry never applies it "
+        "twice and returns the same receipt or 409."
     ),
     "answer_failed": (
         "The answer may not have been applied. Call check_session with this "

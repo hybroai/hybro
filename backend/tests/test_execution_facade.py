@@ -17,11 +17,18 @@ from common.dto import (
 from conversation import ConversationRuntime
 from execution.facade import (
     ExecutionFacade,
+    HITLServicePort,
     RoomCenterPort,
 )
 from execution.shutdown import GRACEFUL_SHUTDOWN_CANCEL_REASON
 from execution.translators import room_response_to_execution_ack
 from models.response import RoomCenterUserMessageResponse
+
+
+def test_hitl_service_port_accepts_answered_by_person():
+    parameters = inspect.signature(HITLServicePort.handle_batch_response).parameters
+    assert "answered_by_person" in parameters
+    assert parameters["answered_by_person"].default is False
 
 
 class RecordingTaskFactory:
@@ -1463,5 +1470,6 @@ async def test_supervisor_hitl_answer_falls_back_to_unified_manager():
         user_id="user-1",
         client_request_id=None,
         answered_by_client_id=None,
+        answered_by_person=False,
     )
     assert response.status == "applied"

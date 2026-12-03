@@ -62,6 +62,7 @@ function question(overrides: Record<string, unknown> = {}) {
     answers: [],
     answered_by: null,
     answered_by_client_id: null,
+    answered_by_person: null,
     ...overrides,
   }
 }
@@ -290,6 +291,26 @@ describe('SessionRecordView', () => {
     const answered = within(record).getByText('answered for you').closest('li') as HTMLElement
     expect(within(answered).getByText(name)).toBeInTheDocument()
     expect(within(answered).getByText('Kyoto')).toBeInTheDocument()
+  })
+
+  it('says when a person gave the answer', async () => {
+    api.pending = []
+    api.record = { ...api.record, state: 'completed' }
+    api.steps = [settledAt({
+      state: 'completed',
+      questions: [question({
+        outcome: 'answered',
+        resolved_at: '2026-10-14T09:01:00Z',
+        answers: [{ label: 'Destination', text: 'Kyoto' }],
+        answered_by: 'client',
+        answered_by_client_id: 'no_token',
+        answered_by_person: true,
+      })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(await within(record).findByText('A person gave this answer.')).toBeInTheDocument()
   })
 
   it('says when the record does not say who answered', async () => {

@@ -9,7 +9,7 @@ from common.dto import (
     RunInfo,
 )
 from common.dto.execution import OwnerCancelCause
-from common.dto.hitl import ClientQuestion
+from common.dto.hitl import ClientAnswerItem, ClientQuestion
 
 
 @runtime_checkable
@@ -58,7 +58,21 @@ class HITLManager(Protocol):
         responder_id: str,
         client_request_id: str | None = None,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> HITLResponse: ...
+
+    async def answer_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        items: list[ClientAnswerItem] | None,
+        answer: str | None,
+        responder_id: str,
+        answered_by_client_id: str,
+        answered_by_person: bool = False,
+        granted: bool | None = None,
+    ) -> str: ...
 
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]: ...
     async def get_client_questions(

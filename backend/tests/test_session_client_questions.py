@@ -137,7 +137,7 @@ async def test_a_held_question_reads_waiting_on_client_with_its_items():
     assert question.status == "held"
     assert question.kind == "information"
     assert question.asked_by == "agent"
-    assert question.actions == ["pass_on"]
+    assert question.actions == ["pass_on", "answer"]
     assert question.items[0].item_id == "inter-1-q1"
     assert [choice.value for choice in question.items[0].choices] == [
         "2026-12-07",
@@ -160,7 +160,7 @@ async def test_a_passed_on_question_reads_waiting_on_owner():
     assert status.state == "waiting_on_owner"
     [question] = status.questions
     assert question.status == "passed_on"
-    assert question.actions == []
+    assert question.actions == ["answer"]
 
 
 @pytest.mark.asyncio
@@ -455,7 +455,7 @@ async def test_a_rule_ask_needs_the_person_mark_on_an_opted_in_session():
 
 
 @pytest.mark.asyncio
-async def test_an_answer_to_a_held_question_is_owner_only():
+async def test_an_answer_to_a_held_question_goes_to_execution():
     from models.session import SessionQuestionAnswer
 
     h = make_harness(grants=Grants(True))
@@ -464,16 +464,18 @@ async def test_an_answer_to_a_held_question_is_owner_only():
     h.engine.runs = [_run()]
     await _held_events(h)
 
-    with pytest.raises(AppError) as error:
-        await h.facade.answer(
-            "sess-1",
-            "inter-1",
-            SessionQuestionAnswer(answer="approve", by_person=True),
-            owner=OWNER,
-            client=CI,
-        )
+    answered = await h.facade.answer(
+        "sess-1",
+        "inter-1",
+        SessionQuestionAnswer(
+            items=[{"item_id": "inter-1-q1", "value": {"choice": "2026-12-07"}}]
+        ),
+        owner=OWNER,
+        client=CI,
+    )
 
-    assert error.value.code == "question_owner_only"
+    assert answered.items_answered == 1
+    assert [call["interaction_id"] for call in h.approvals.answer_calls] == ["inter-1"]
     assert h.approvals.resolved == []
 
 
@@ -711,27 +713,29 @@ class FailingGrants:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_grant_read_does_not_block_a_held_question_answer():
+async def test_a_failed_grant_read_refuses_a_permission_answer():
     grants = FailingGrants()
     h = make_harness(grants=grants)
     await _session(h)
     grants.fail = True
-    h.approvals.client_questions = [_question()]
+    h.approvals.client_questions = [
+        _question(kinds=["policy_decision"], kinds_held=["policy_decision"])
+    ]
     h.engine.runs = [_run()]
     await _held_events(h)
+
+    from models.session import SessionQuestionAnswer
 
     with pytest.raises(AppError) as error:
         await h.facade.answer(
             "sess-1",
             "inter-1",
-            __import__(
-                "models.session", fromlist=["SessionQuestionAnswer"]
-            ).SessionQuestionAnswer(answer="approve"),
+            SessionQuestionAnswer(answer="approve"),
             owner=OWNER,
             client=CI,
         )
 
-    assert error.value.code == "question_owner_only"
+    assert error.value.code == "clients_unavailable"
 
 
 @pytest.mark.asyncio
@@ -776,6 +780,7 @@ async def test_an_ended_held_question_is_409():
     )
     # The live read drops an answered or ended interaction.
     h.approvals.client_questions = []
+    h.approvals.answer_result = "not_pending"
 
     with pytest.raises(AppError) as error:
         await h.facade.answer(
@@ -829,7 +834,10 @@ async def test_a_granted_client_answers_a_passed_on_permission_question():
         client=CI,
     )
 
-    assert h.approvals.resolved
+    [call] = h.approvals.answer_calls
+    assert call["interaction_id"] == "inter-1"
+    assert call["answer"] == "approve"
+    assert h.approvals.resolved == []
 
 
 @pytest.mark.asyncio

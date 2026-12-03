@@ -47,6 +47,35 @@ async def test_the_answer_record_keeps_the_answering_client():
     assert record.answered_by_client_id == "client_ci"
 
 
+async def _resume_with_mark(coordinator, call, route, *, mark):
+    return await coordinator.resume(
+        call_record_id=call.call_record_id,
+        interaction_id="interaction-1",
+        interaction_revision=1,
+        route_fingerprint=route.fingerprint,
+        answers=questionnaire_answers(),
+        authenticated_answerer_id="user-1",
+        answered_by_client_id="client_ci",
+        answered_by_person=mark,
+    )
+
+
+async def test_the_person_mark_is_stored_and_part_of_the_answer_identity():
+    coordinator, _ledger, hitl, _refs, _dispatch, call, route = await setup_waiting()
+
+    assert await _resume_with_mark(coordinator, call, route, mark=True) == "working"
+    record = await hitl.read_answer_record("interaction-1", 1)
+    assert record.answered_by_person is True
+
+    assert await _resume_with_mark(coordinator, call, route, mark=True) == "working"
+    with pytest.raises(PermissionError, match="changed challenge identity"):
+        await _resume_with_mark(coordinator, call, route, mark=False)
+
+    assert not answers_identical(
+        record, record.model_copy(update={"answered_by_person": False})
+    )
+
+
 @pytest.mark.parametrize(
     ("winner", "loser"),
     [(None, "client_ci"), ("client_ci", None), ("client_ci", "client_other")],

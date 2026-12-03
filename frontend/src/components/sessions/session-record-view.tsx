@@ -278,6 +278,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
         at={question.resolved_at}
       >
         {by.recorded ? null : <p className="text-xs text-muted-foreground">Who answered was not recorded.</p>}
+        {question.answered_by_person ? <p className="text-xs text-muted-foreground">A person gave this answer.</p> : null}
         {question.answers.length ? <Items items={question.answers} /> : null}
       </Entry>,
     )

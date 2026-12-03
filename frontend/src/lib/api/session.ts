@@ -95,6 +95,8 @@ export interface SessionStepQuestion {
   answered_by: 'owner' | 'client' | null
   // The client that answered, when answered_by is 'client'.
   answered_by_client_id: string | null
+  // The answering client's claim that a person gave the answer.
+  answered_by_person: boolean | null
 }
 
 /** One prompt from a client for one agent, with its result. */

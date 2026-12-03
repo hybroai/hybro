@@ -190,9 +190,10 @@ continuation coordinator stays in Execution.
   `hitl_interactions` and `hitl_resume_commands`
   (`approval.repository.HITLLifecycleStore`). Agent-message HITL projection
   goes through `ConversationMessageWriter`. An answer row keeps
-  `responded_by_user_id` (the owner it was applied as) and
+  `responded_by_user_id` (the owner it was applied as),
   `answered_by_client_id` (the client with the owner's grant that gave it;
-  absent when the owner answered in the Panel).
+  absent when the owner answered in the Panel) and `answered_by_person` (the
+  client's claim that a person gave it).
 - Exposes: implements Execution's `HITLServicePort` and `room_files`'s
   `RoomStateOwner`. Its own dependency ports are in `approval.protocols`;
   `HITLPersistencePort` is bound in `container.py`.
@@ -4109,8 +4110,9 @@ any other answer through the approval service, such as a reply to the
 orchestrator's `ask_user`, carries none. Skipped questions and cancellations
 carry none. A
 `responded` frame also carries `answered_by` (`owner`, or `client` for a client
-with the owner's grant) and, for a client, `answered_by_client_id`; both are
-absent on every other status. The bundled Travel Planner asks one question per
+with the owner's grant), and for a client `answered_by_client_id` and
+`answered_by_person` (true when the client said a person gave the answer);
+all are absent on every other status. The bundled Travel Planner asks one question per
 missing detail with a header, two to four described choices,
 and `allow_other`.
 
@@ -4146,7 +4148,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
-| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body `{"answer": "approve" \| "refuse"}` with optional `by_person`; returns `session_id`, `question_id`, `answer`, `status` (`accepted`) |
+| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body either `{"answer": "approve" \| "refuse"}` or `{"items": [{"item_id", "value"}], "by_person": bool}`; returns `session_id`, `question_id`, `answer` or `items_answered` (0 for an empty items list), `status` (`accepted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/pass-on` | releases a question an opted-in Session holds for its client to the owner; returns `session_id`, `step_id`, `question_id`, `client_request_id`, `status` (`passed_on`) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
@@ -4166,11 +4168,20 @@ concurrency limit. `GET /sessions` stays the owner's list. Errors use
 conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
 `session_events_unavailable` 503 (the event stream's slots are not set up),
 `execution_error` 500. The step routes' errors carry `session_id`
-and `step_id`. The answer route accepts up to 32 MiB and the pass-on route up
-to 64 KiB; pass on has its own pool of four concurrent requests, so a send is
-never refused because of it. Pass on errors add `question_busy` 409,
-`questions_not_held`/`question_not_held` 409, `pass_on_pending` 503,
-`pass_on_unavailable` 503, `clients_unavailable` 503 and `pass_on_failed` 502.
+and `step_id`. The answer route accepts up to 32 MiB and holds no concurrency
+limit; the pass-on route accepts up to 64 KiB and has its own pool of four
+concurrent requests, so a send is never refused because of it. Pass on errors
+add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
+`pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
+`pass_on_failed` 502. An answer on a held question has the same pass-on errors;
+a transient store failure before dispatch is 503 `pass_on_unavailable`, any
+other failure before dispatch is 502 `answer_failed`, and a transient error
+after dispatch is 503 `answer_unconfirmed`; a sign-in answer is 403
+`question_owner_only`. A 503 does not say whether the
+answer reached the agent; check the Session or Step before retrying. A retry
+never applies an answer twice and returns the same receipt or 409.
+`question_busy` right after a `question` event is expected while the first
+driver still holds the Run's lease; the client retries shortly.
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
 for the calling client (`session_not_found` otherwise), then the Step by
@@ -4305,9 +4316,37 @@ publishing it, writes a `client_question` `held` record and leaves the Step
 (`agent` or `system`), `kind` (`information`, `permission`, `sign_in`),
 `status` (`held`, `passed_on`, `with_owner`), the agent, `items` (each
 `item_id`, `label`, `text`, `answer_kind`, choices with labels and
-descriptions, `allow_other`, `required`) and `actions`. Until item answers
-ship, a held agent question lists only `pass_on`. A mixed-kind interaction
-surfaces to the owner as before.
+descriptions, `allow_other`, `required`) and `actions`. A held information
+question lists `pass_on` and `answer`; a held permission question `pass_on`
+and `answer` while the grant reads true; a held sign-in request `pass_on`
+only. A passed-on information question lists `answer`; a passed-on permission
+question `answer` while the grant reads true; a passed-on sign-in request
+none. A `with_owner` permission question lists `answer` while the grant reads
+true. A mixed-kind interaction surfaces to the owner as before.
+
+An item answer is `{"items": [{"item_id", "value"}], "by_person": bool}`;
+`value` is typed by the item: text a string, `single_choice` `{"choice"}` or,
+when `allow_other`, `{"other"}`, `multi_choice` `{"choices": [...], "other"?}`
+and `confirmation` a boolean. A `policy_decision` question is answered with
+`{"answer": "approve" | "refuse"}`. Execution's one
+`HITLManager.answer_client_question` takes the Session's grant decision as
+`granted` and validates against the stored spec (not the owner's cut read).
+Before validating or writing, a spec with any `policy_decision` question is
+403 `answer_not_granted` unless `granted` is true, and 503
+`clients_unavailable` when `granted` is None; a questionnaire ignores the
+decision. A choice beyond the owner's first 20 is accepted, and a bad choice,
+a missing required item, an unknown item or a wrong value shape is 422 with
+nothing published. A sign-in request is refused first with 403
+`question_owner_only`, and a held one is not passed on. A held question is
+passed on and then answered in the same request (D5); the pass on reuses the
+pass-on identity, so a pass on and an answer can never pass one question on
+twice. The answer then waits on the Agent's continuation as the owner's does,
+up to the transport timeout; past it the route is 503 `answer_unconfirmed`;
+the text says to check the Session or Step before retrying.
+The pass and the answer run shielded in `ExecutionFacade._inflight`, so a
+disconnect does not stop them and shutdown cancels them. `by_person` is a
+claim, not proof; it is part of the answer's identity, stored on the answer
+record and carried by `hitl_response`.
 
 `POST .../pass-on` releases a held question: Execution delivers a
 `ClientQuestionAction` observation to the Run through the run-addressed sink,
@@ -4355,12 +4394,40 @@ body that names a person on any other Session is 422 `invalid_request` with
   pending, is 409 `question_not_pending`; one with a member that is not a
   permission question is 403 `question_owner_only`. A failed pending read is
   503 `questions_unavailable`. The body is strict; any other shape is 422
-  `invalid_request` with `fields: ["answer"]` (a path parameter over its
-  limit names `session_id` or `question_id`), never echoing the input.
+  `invalid_request` with `fields: ["answer"]` or `["items"]` (a path parameter
+  over its limit names `session_id` or `question_id`), never echoing the
+  input.
+- On this client's opted-in Session an `items` or `by_person` body on any
+  other Session is 422 before the grant's 403 and any 503. A granted client
+  keeps today's order for a permission question. A failed grant read is
+  tolerated for a questionnaire answer (it needs no grant); it is 503
+  `clients_unavailable` for a permission question. When the client's read does
+  not list the question, a failed grant read is 503 `clients_unavailable` for
+  any kind. On the opted-in Session the question resolves in the client's read
+  first; else a `client_question` record under one of its Steps: a held or
+  passed-on one goes to `answer_client_question`, and a permission question
+  needs the grant on this record path too. The Session refuses it early only
+  when its log already carries the question's `hitl_request` kind; otherwise
+  Execution enforces the same from the stored spec, so the refusal never
+  depends on the publication event. Without the grant a held, passed-on or
+  replayed permission question is 403 `answer_not_granted`; an information
+  question on the record path still needs no grant and does not read the Run's
+  question rows. A permission-shaped `hitl_request` for an ended one is 409
+  with the grant and 403 without it.
+  Anything else is 404. A repeated answer with the same client, digest and
+  person mark resumes the continuation while the Run is active, so the answer
+  is delivered and the parked Run wakes. It returns without resume only when
+  the call ledger proves it was applied: a terminal call whose applied marker
+  matches this interaction and revision, or a call moved to a later
+  interaction or revision. A Run that ended without applying it is 409; another
+  mark is refused, not replayed.
 - `approve` and `refuse` map to what the Panel's Approve and Reject send,
-  `Approve` and `Reject`, for every member, and go through
-  `HITLManager.resolve_hitl_batch` as the owner (`responder_id` is the acting
-  owner) with `answered_by_client_id` and the stored `client_request_id`. A
+  `Approve` and `Reject`, for every member. For a check rule's ask they go
+  through `HITLManager.resolve_hitl_batch` as the owner (`responder_id` is the
+  acting owner) with `answered_by_client_id`, the stored `client_request_id`
+  and the person mark (`answered_by_person`). On an opted-in Session an
+  Agent's permission question, held or already published, goes through
+  `HITLManager.answer_client_question` like every other client answer. A
   refused check rule's ask ends the step `rejected`; a refused
   `policy_decision` is the Agent's deny decision, and the state follows the
   Agent's result, as with the Panel's Reject.
@@ -4376,11 +4443,20 @@ body that names a person on any other Session is 422 `invalid_request` with
   was applied is refused the same way. An owner's answer in the Panel is not refused
   this way. An
   answer that was delivered stays accepted, whatever the call's own state
-  after it. An unconfirmed delivery is 503
-  `answer_unconfirmed`, any other failure 502 `answer_failed`, both with fixed
-  text; the cause goes to `session_question_answer_failed`. A recorded answer
-  logs `session_question_answered` (`session_id`, `question_id`, `client_id`
-  through `log_id`, `answer`). Errors carry `session_id` and `question_id`.
+  after it. A failure before dispatch, including a read in
+  `_refuse_unpublished`, is classified once with the pass on's retriable test:
+  a transient store outage is 503 `pass_on_unavailable`, anything else is 502
+  `answer_failed`. A transient error after dispatch is 503
+  `answer_unconfirmed`; a non-retriable one is 502 `answer_failed`. The 503 texts do not say whether the answer reached
+  the agent; check the Session or Step before retrying. A retry never applies
+  an answer twice and returns the same receipt or 409. The pass
+  on keeps its own `pass_on_pending` 503 and `pass_on_failed` 502. A
+  recorded answer logs `session_question_answered` (`session_id`,
+  `question_id`, `client_id` through `log_id`, and `answer` or
+  `items_answered`). Execution's swallowed answer failures log
+  `session_client_answer_failed` with `conversation_id` and `interaction_id`
+  through `log_id`; no answer, prompt or choice text is logged. Errors carry
+  `session_id` and `question_id`.
 
 `SessionFacade` invariants:
 
@@ -4655,8 +4731,9 @@ interaction id), `asked_by` (the frame's `source`: `agent`, or `system` for a
 check rule's question), `prompt_type`, `asked_at`, `items` (each member's
 `header` and `prompt`, in `question_index` order), `outcome`, `resolved_at`,
 `answers` (each `responded` member's public `answer_text`, with its header),
-`answered_by` and `answered_by_client_id` (the first response's, on an
-answered question; `answered_by` is null when the event predates the field).
+`answered_by`, `answered_by_client_id` and `answered_by_person` (the first
+response's, on an answered question; `answered_by` is null when the event
+predates the field).
 `outcome` is the first response's status (`responded` is `answered`, also for
 a Reject; `canceled`, `expired`, `error`; any other status is `error` and logs
 `session_question_status_unknown`); with no response it is

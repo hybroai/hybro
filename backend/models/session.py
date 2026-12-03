@@ -15,10 +15,12 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     StringConstraints,
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from common.idempotency import MAX_CLIENT_REQUEST_ID_LENGTH
 from common.utils.time import ensure_utc
@@ -392,17 +394,43 @@ class SessionStreamEnd(BaseModel):
     reason: SessionStreamEndReason
 
 
-class SessionQuestionAnswer(BaseModel):
-    """A client's answer to a permission question of its session.
+class SessionQuestionItemAnswer(BaseModel):
+    """One item's answer; ``value`` is typed by the item's ``answer_kind``."""
 
-    ``by_person`` says a person gave the answer; an opted-in Session requires
-    it for a check rule's ask.
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    item_id: SessionIdentifier
+    value: JsonValue = Field(
+        description="Typed by the item: text, a choice, choices and other, or "
+        "a boolean for a confirmation."
+    )
+
+
+class SessionQuestionAnswer(BaseModel):
+    """A client's answer to a question of its session.
+
+    Either ``answer`` (approve or refuse) or ``items``, one entry per question
+    item. ``by_person`` says a person gave the answer; an opted-in Session
+    requires it for a check rule's ask.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    answer: SessionAnswer
-    by_person: bool | None = None
+    answer: SessionAnswer | None = None
+    # The typed list is the valid shape; the raw JSON alternative lets the
+    # Session decide the 422 for a Session that did not opt in.
+    items: (
+        Annotated[list[SessionQuestionItemAnswer], Field(max_length=100)]
+        | SkipJsonSchema[JsonValue]
+        | None
+    ) = None
+    by_person: bool | SkipJsonSchema[JsonValue] | None = None
+
+    @model_validator(mode="after")
+    def _one_body(self) -> Self:
+        if (self.answer is None) == (self.items is None):
+            raise ValueError("send exactly one of answer or items")
+        return self
 
 
 class SessionQuestionPassedOn(BaseModel):
@@ -416,11 +444,18 @@ class SessionQuestionPassedOn(BaseModel):
 
 
 class SessionQuestionAnswered(BaseModel):
-    """The answer was accepted; the session's state shows what follows."""
+    """The answer was accepted; the session's state shows what follows.
+
+    ``answer`` is set for an approve/refuse body; ``items_answered`` for an
+    item-by-item body.
+    """
 
     session_id: str
     question_id: str
-    answer: SessionAnswer
+    answer: SessionAnswer | None = Field(default=None, exclude_if=lambda v: v is None)
+    items_answered: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     status: Literal["accepted"] = "accepted"
 
 
@@ -526,6 +561,10 @@ class SessionStepQuestion(BaseModel):
         default=None,
         description="The client that answered, when ``answered_by`` is ``client``.",
     )
+    answered_by_person: bool | None = Field(
+        default=None,
+        description="Whether the answering client said a person gave the answer.",
+    )
 
     _utc_times = field_validator("asked_at", "resolved_at")(_utc)
 
@@ -609,6 +648,7 @@ __all__ = [
     "SessionQuestion",
     "SessionQuestionAnswer",
     "SessionQuestionAnswered",
+    "SessionQuestionItemAnswer",
     "SessionQuestionPassedOn",
     "SessionReceiptStatus",
     "QuestionOutcome",

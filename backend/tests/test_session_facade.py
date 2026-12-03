@@ -476,7 +476,10 @@ class FakeApprovals:
     run_questions_error: Exception | None = None
     forward_result: str = "passed_on"
     forward_calls: list[tuple[str, str]] = field(default_factory=list)
+    answer_result: str = "answered"
+    answer_calls: list[dict[str, object]] = field(default_factory=list)
     resolved: list[tuple[str, str, list[dict[str, str]]]] = field(default_factory=list)
+    resolved_kwargs: list[dict[str, object]] = field(default_factory=list)
     canceled: list[tuple[str, str, int]] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
     cancel_error: Exception | None = None
@@ -498,6 +501,32 @@ class FakeApprovals:
         self.forward_calls.append((conversation_id, interaction_id))
         return self.forward_result
 
+    async def answer_client_question(
+        self,
+        conversation_id,
+        interaction_id,
+        *,
+        items,
+        answer,
+        responder_id,
+        answered_by_client_id,
+        answered_by_person,
+        granted=None,
+    ):
+        self.answer_calls.append(
+            {
+                "conversation_id": conversation_id,
+                "interaction_id": interaction_id,
+                "items": items,
+                "answer": answer,
+                "responder_id": responder_id,
+                "answered_by_client_id": answered_by_client_id,
+                "answered_by_person": answered_by_person,
+                "granted": granted,
+            }
+        )
+        return self.answer_result
+
     async def cancel_hitl_interaction(
         self, conversation_id, interaction_id, expected_version, *, cause
     ):
@@ -511,6 +540,7 @@ class FakeApprovals:
         self, conversation_id, interaction_id, answers, responder_id, **kwargs
     ):
         self.resolved.append((conversation_id, interaction_id, answers))
+        self.resolved_kwargs.append(dict(kwargs))
         return HITLResponse(request_id=interaction_id, status="ok")
 
 

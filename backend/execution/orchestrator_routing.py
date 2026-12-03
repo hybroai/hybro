@@ -39,9 +39,11 @@ from common.dto.execution import (
 )
 from common.dto.hitl import (
     A2AInteractionSpec,
+    ClientAnswerItem,
     ClientQuestion,
     HITLAnswerKind,
     HITLConfirmationAnswer,
+    HITLInteractionKind,
     HITLMultiChoiceAnswer,
     HITLPolicyDecision,
     HITLPolicyDecisionAnswer,
@@ -49,6 +51,7 @@ from common.dto.hitl import (
     HITLQuestionSpec,
     HITLSingleChoiceAnswer,
     HITLTextAnswer,
+    held_for_client,
 )
 from common.observability import events as E
 from common.observability import log_id
@@ -658,6 +661,144 @@ def _map_interaction_answers(
     return mapped
 
 
+class _ClientAnswerInvalid(Exception):
+    """A client body that does not fit the stored question; names the field."""
+
+    def __init__(self, field: str) -> None:
+        super().__init__(field)
+        self.field = field
+
+
+def _client_typed_answers(
+    spec: A2AInteractionSpec,
+    *,
+    items: list[ClientAnswerItem] | None,
+    answer: str | None,
+) -> list[HITLQuestionAnswer]:
+    """Typed answers built against the stored spec, before anything is sent."""
+    try:
+        if answer is not None:
+            if answer not in {"approve", "refuse"} or any(
+                question.answer_kind != HITLAnswerKind.POLICY_DECISION
+                for question in spec.questions
+            ):
+                raise _ClientAnswerInvalid("answer")
+            decision = (
+                HITLPolicyDecision.APPROVE
+                if answer == "approve"
+                else HITLPolicyDecision.DENY
+            )
+            typed = [
+                HITLQuestionAnswer(
+                    question_id=question.question_id,
+                    answer=HITLPolicyDecisionAnswer(decision=decision),
+                )
+                for question in spec.questions
+            ]
+        elif items is not None:
+            by_id = {question.question_id: question for question in spec.questions}
+            typed = []
+            seen: set[str] = set()
+            for raw in items:
+                question_id = raw.item_id
+                if (
+                    not isinstance(question_id, str)
+                    or not question_id
+                    or question_id in seen
+                    or question_id not in by_id
+                ):
+                    raise _ClientAnswerInvalid("items")
+                seen.add(question_id)
+                typed.append(
+                    HITLQuestionAnswer(
+                        question_id=question_id,
+                        answer=_typed_item_answer(by_id[question_id], raw.value),
+                    )
+                )
+            # An items body has no client-visible order. Sorting makes a retry
+            # in another order match the stored record and digest.
+            typed.sort(key=lambda answer: answer.question_id)
+        else:
+            raise _ClientAnswerInvalid("items")
+        spec.validate_answers(typed)
+    except _ClientAnswerInvalid:
+        raise
+    except ValueError as exc:
+        # Pydantic's ValidationError is a ValueError: a shape or length error.
+        raise _ClientAnswerInvalid("answer" if answer is not None else "items") from exc
+    return typed
+
+
+def _typed_item_answer(  # noqa: C901
+    question: HITLQuestionSpec, value: Any
+) -> Any:
+    kind = question.answer_kind
+    if kind == HITLAnswerKind.TEXT:
+        if not isinstance(value, str):
+            raise _ClientAnswerInvalid("items")
+        return HITLTextAnswer(text=value)
+    if kind == HITLAnswerKind.SINGLE_CHOICE:
+        if not isinstance(value, dict) or len(value) != 1:
+            raise _ClientAnswerInvalid("items")
+        if "choice" in value:
+            if not isinstance(value["choice"], str):
+                raise _ClientAnswerInvalid("items")
+            return HITLSingleChoiceAnswer(choice=value["choice"])
+        if "other" in value:
+            if not isinstance(value["other"], str):
+                raise _ClientAnswerInvalid("items")
+            return HITLSingleChoiceAnswer(other=value["other"])
+        raise _ClientAnswerInvalid("items")
+    if kind == HITLAnswerKind.MULTI_CHOICE:
+        if not isinstance(value, dict) or not set(value) <= {"choices", "other"}:
+            raise _ClientAnswerInvalid("items")
+        choices = value.get("choices", [])
+        other = value.get("other")
+        if not isinstance(choices, list) or not all(
+            isinstance(choice, str) for choice in choices
+        ):
+            raise _ClientAnswerInvalid("items")
+        if other is not None and not isinstance(other, str):
+            raise _ClientAnswerInvalid("items")
+        return HITLMultiChoiceAnswer(choices=choices, other=other)
+    if kind == HITLAnswerKind.CONFIRMATION:
+        if type(value) is not bool:
+            raise _ClientAnswerInvalid("items")
+        return HITLConfirmationAnswer(confirmed=value)
+    raise _ClientAnswerInvalid("items")
+
+
+def _client_answer_matches(
+    record: Any,
+    answers: list[HITLQuestionAnswer],
+    *,
+    answered_by_client_id: str,
+    answered_by_person: bool,
+) -> bool:
+    return (
+        record.answered_by_client_id == answered_by_client_id
+        and getattr(record, "answered_by_person", False) == answered_by_person
+        and list(record.answers) == answers
+        and record.answer_digest
+        == _digest_json([answer.model_dump(mode="json") for answer in answers])
+    )
+
+
+def _run_holds_for_client(run: Any, spec: A2AInteractionSpec) -> bool:
+    request = getattr(run, "request", None)
+    kinds = getattr(request, "client_question_kinds", None) or ()
+    return held_for_client(
+        [question.interaction_kind.value for question in spec.questions], kinds
+    )
+
+
+def _digest_json(value: object) -> str:
+    canonical = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def _answer_for_question(question: HITLQuestionSpec, user_input: str) -> Any:
     """Typed answer for the UI's text: a listed choice, or Other when allowed."""
 
@@ -962,6 +1103,7 @@ class DualRuntimeRouter:
         responder_id: str,
         conversation_id: str,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> str:
         if self._runtime is None:
             raise OrchestratorRoutingError("orchestrator HITL ingress is not bound")
@@ -973,22 +1115,51 @@ class DualRuntimeRouter:
             raise HITLRoomMismatchError("Room mismatch")
         run = await self._runtime.run_store.load(route.orchestration_run_id)
         await self._refuse_unpublished(run, interaction_id)
+        mapped = _map_interaction_answers(spec, answers)
+        return await self._resume_hitl_answer(
+            interaction_id=interaction_id,
+            answers=mapped,
+            responder_id=responder_id,
+            route=route,
+            run=run,
+            answered_by_client_id=answered_by_client_id,
+            answered_by_person=answered_by_person,
+        )
+
+    async def _resume_hitl_answer(
+        self,
+        *,
+        interaction_id: str,
+        answers: list[HITLQuestionAnswer],
+        responder_id: str,
+        route: Any,
+        run: Any,
+        answered_by_client_id: str | None,
+        answered_by_person: bool = False,
+    ) -> str:
+        """The shared tail of owner and client answers.
+
+        Refuses an ended Run for a client, resumes the continuation, wakes the
+        parked Run so the Agent's result reaches the Step in this request, and
+        reclassifies an uncertain receipt from the ledger.
+        """
+        assert self._runtime is not None
         if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             if answered_by_client_id is not None:
                 # The answer is not recorded; a client is told so. An owner's
                 # answer in the Panel is not refused this way.
                 raise HITLConflictError("The question is no longer pending")
             return "canceled"
-        mapped = _map_interaction_answers(spec, answers)
         try:
             state = await self._runtime.continuation.resume(
                 call_record_id=route.call_record_id,
                 interaction_id=interaction_id,
                 interaction_revision=route.interaction_revision,
                 route_fingerprint=route.fingerprint,
-                answers=mapped,
+                answers=answers,
                 authenticated_answerer_id=responder_id,
                 answered_by_client_id=answered_by_client_id,
+                answered_by_person=answered_by_person,
             )
         except (PermissionError, ValueError) as exc:
             # Durable answer identity/inventory/owner conflicts are stale
@@ -1486,6 +1657,183 @@ class DualRuntimeRouter:
                 conversation_id=log_id(conversation_id),
                 interaction_id=log_id(interaction_id),
             )
+
+    async def answer_client_question(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        items: list[ClientAnswerItem] | None,
+        answer: str | None,
+        responder_id: str,
+        answered_by_client_id: str,
+        answered_by_person: bool = False,
+        granted: bool | None = None,
+    ) -> str:
+        """Answer one question of an opted-in Session as its client.
+
+        Returns ``answered``, ``owner_only``, ``not_granted``,
+        ``grant_unavailable``, ``not_pending``, ``not_found``, ``invalid_items``,
+        ``invalid_answer``, ``busy``, ``pass_on_pending``,
+        ``pass_on_unavailable``, ``pass_on_failed``, ``unconfirmed`` or
+        ``failed``; the Session maps them to HTTP.
+        """
+        if self._runtime is None:
+            return "not_found"
+        read = await self._runtime.hitl_port.read_stored_interaction(interaction_id)
+        if read is None:
+            return "not_found"
+        spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_found"
+        if any(
+            question.interaction_kind == HITLInteractionKind.AUTH_CHALLENGE
+            for question in spec.questions
+        ):
+            # D4: a client never answers a sign-in request; nothing is sent.
+            return "owner_only"
+        if any(
+            question.interaction_kind == HITLInteractionKind.POLICY_DECISION
+            for question in spec.questions
+        ):
+            if granted is None:
+                return "grant_unavailable"
+            if not granted:
+                return "not_granted"
+        try:
+            answers = _client_typed_answers(spec, items=items, answer=answer)
+        except _ClientAnswerInvalid as exc:
+            return f"invalid_{exc.field}"
+        existing = await self._runtime.hitl_port.read_answer_record(
+            interaction_id, route.interaction_revision
+        )
+        if existing is not None:
+            if not _client_answer_matches(
+                existing,
+                answers,
+                answered_by_client_id=answered_by_client_id,
+                answered_by_person=answered_by_person,
+            ):
+                return "not_pending"
+            call = await self._runtime.call_ledger.load_by_record_id(
+                route.call_record_id
+            )
+            if call is None:
+                return "not_pending"
+            marker = getattr(call, "answer_applied", None)
+            if (
+                call.state in TERMINAL_AGENT_CALL_STATES
+                and marker is not None
+                and marker.interaction_id == interaction_id
+                and marker.interaction_revision == route.interaction_revision
+            ):
+                return "answered"
+            pending_interaction_id = getattr(call, "pending_interaction_id", None)
+            interaction_revision = getattr(call, "interaction_revision", None)
+            moved_on = getattr(call, "state", None) in {
+                "input_required",
+                "auth_required",
+            } and (
+                (
+                    pending_interaction_id is not None
+                    and pending_interaction_id != interaction_id
+                )
+                or (
+                    interaction_revision is not None
+                    and interaction_revision != route.interaction_revision
+                )
+            )
+            if moved_on:
+                return "answered"
+            if call.state in TERMINAL_AGENT_CALL_STATES:
+                return "not_pending"
+        run = await self._runtime.run_store.load(route.orchestration_run_id)
+        if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if existing is None and _run_holds_for_client(run, spec):
+            published = await self._runtime.hitl_port.is_published(interaction_id)
+            if not _publication_visible(run, published, interaction_id):
+                outcome = await self.forward_agent_question(
+                    conversation_id, interaction_id
+                )
+                if outcome != "passed_on":
+                    return {
+                        "busy": "busy",
+                        "pending": "pass_on_pending",
+                        "unavailable": "pass_on_unavailable",
+                        "store_unavailable": "pass_on_unavailable",
+                        "failed": "pass_on_failed",
+                    }.get(outcome, "not_pending")
+                latest = await self._runtime.run_store.load(route.orchestration_run_id)
+                if latest is None or latest.status in {
+                    "canceling",
+                    *TERMINAL_RUN_STATUSES,
+                }:
+                    return "not_pending"
+                run = latest
+        read = await self._runtime.hitl_port.read_interaction(interaction_id)
+        if read is None:
+            return "not_pending"
+        spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_found"
+        try:
+            await self._refuse_unpublished(run, interaction_id)
+        except HITLConflictError as exc:
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "not_pending"
+        try:
+            state = await self._resume_hitl_answer(
+                interaction_id=interaction_id,
+                answers=answers,
+                responder_id=responder_id,
+                route=route,
+                run=run,
+                answered_by_client_id=answered_by_client_id,
+                answered_by_person=answered_by_person,
+            )
+        except HITLConflictError as exc:
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "not_pending"
+        except HITLRoomMismatchError as exc:
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "not_found"
+        except HITLDeliveryUncertainError as exc:
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "unconfirmed"
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_CLIENT_ANSWER_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            if is_retriable_pass_on_failure(exc):
+                return "unconfirmed"
+            return "failed"
+        if state == "delivery_uncertain":
+            return "unconfirmed"
+        return "answered"
 
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]

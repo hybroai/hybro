@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import (
     ConfigDict,
     Field,
+    JsonValue,
     SerializerFunctionWrapHandler,
     StrictBool,
     StringConstraints,
@@ -367,6 +368,15 @@ class HITLCancelCommand(_HITLContract):
     reason: _ShortReason | None = None
 
 
+class ClientAnswerItem(FrozenDTO):
+    """One item's raw answer from a client; Execution validates against the spec."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    item_id: _NonBlankId
+    value: JsonValue
+
+
 class ClientQuestionItem(FrozenDTO):
     """One question of an interaction, as a client reads it."""
 
@@ -461,6 +471,7 @@ class HITLRouteSnapshot(_HITLContract):
 __all__ = [
     "A2AInteractionSpec",
     "ClientQuestion",
+    "ClientAnswerItem",
     "ClientQuestionItem",
     "ClientQuestionKind",
     "HITLAnswer",

@@ -852,6 +852,7 @@ class HITLService:
         user_id: str,
         client_request_id: str | None = None,
         answered_by_client_id: str | None = None,
+        answered_by_person: bool = False,
     ) -> dict:
         """Record a complete questionnaire and resume its interaction once."""
         if self._application is None:
@@ -866,6 +867,7 @@ class HITLService:
             user_id=user_id,
             client_request_id=client_request_id,
             answered_by_client_id=answered_by_client_id,
+            answered_by_person=answered_by_person,
         )
 
     async def _project_completed_hitl_display(
@@ -1647,6 +1649,11 @@ class HITLService:
                     ("client" if answered_by_client else "owner") if responded else None
                 ),
                 answered_by_client_id=answered_by_client,
+                answered_by_person=(
+                    request.answered_by_person
+                    if responded and answered_by_client
+                    else None
+                ),
                 interaction_id=request.interaction_id,
                 interaction_status=(
                     None

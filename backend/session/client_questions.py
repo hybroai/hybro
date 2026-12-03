@@ -240,9 +240,11 @@ def _agent_question(
     actions: list[SessionClientAction]
     if status == "held":
         actions = ["pass_on"]
+        if kind == "information" or (kind == "permission" and granted):
+            actions.append("answer")
     elif status == "with_owner":
         actions = ["answer"]
-    elif kind == "permission" and granted:
+    elif kind == "information" or (kind == "permission" and granted):
         actions = ["answer"]
     else:
         actions = []
