@@ -37,28 +37,17 @@ class InMemoryCollection:
         for doc in self.docs:
             if not _matches(doc, query):
                 continue
-            for key, value in update.get("$set", {}).items():
-                if key == "reference_claims.$[claim].state":
-                    claim_filter = (array_filters or [{}])[0]
-                    for claim in doc.get("reference_claims", []):
-                        if _matches(
-                            claim,
-                            {
-                                filter_key.removeprefix("claim."): filter_value
-                                for filter_key, filter_value in claim_filter.items()
-                            },
-                        ):
-                            claim["state"] = value
-                else:
-                    doc[key] = value
-            for key, value in update.get("$pull", {}).items():
-                doc[key] = [
-                    item for item in doc.get(key, []) if not _matches(item, value)
-                ]
-            for key, value in update.get("$inc", {}).items():
-                doc[key] = doc.get(key, 0) + value
+            _apply_update(doc, update, array_filters=array_filters)
             return SimpleNamespace(modified_count=1)
         return SimpleNamespace(modified_count=0)
+
+    async def update_many(self, query, update):
+        modified = 0
+        for doc in self.docs:
+            if _matches(doc, query):
+                _apply_update(doc, update)
+                modified += 1
+        return modified
 
     async def delete_one(self, query):
         before = len(self.docs)
@@ -114,21 +103,58 @@ class AsyncCursor:
             raise StopAsyncIteration from exc
 
 
+def _apply_update(doc, update, *, array_filters=None):
+    for key, value in update.get("$set", {}).items():
+        if key == "reference_claims.$[claim].state":
+            claim_filter = (array_filters or [{}])[0]
+            for claim in doc.get("reference_claims", []):
+                if _matches(
+                    claim,
+                    {
+                        filter_key.removeprefix("claim."): filter_value
+                        for filter_key, filter_value in claim_filter.items()
+                    },
+                ):
+                    claim["state"] = value
+        else:
+            doc[key] = value
+    for key, value in update.get("$push", {}).items():
+        doc[key] = [*doc.get(key, []), deepcopy(value)]
+    for key, value in update.get("$pull", {}).items():
+        doc[key] = [item for item in doc.get(key, []) if not _matches(item, value)]
+    for key, value in update.get("$inc", {}).items():
+        doc[key] = doc.get(key, 0) + value
+
+
+def _values(doc, key):
+    """The values at ``key``; a dotted key reaches into an array of documents."""
+    if "." not in key or key in doc:
+        return [doc.get(key)]
+    head, rest = key.split(".", 1)
+    return [item.get(rest) for item in doc.get(head) or [] if isinstance(item, dict)]
+
+
 def _matches(doc, query):
-    for key, value in query.items():
-        actual = doc.get(key)
-        if isinstance(value, dict) and "$lt" in value:
-            if actual is None or _as_utc(actual) >= _as_utc(value["$lt"]):
-                return False
-        elif isinstance(value, dict) and "$elemMatch" in value:
-            if not any(_matches(item, value["$elemMatch"]) for item in actual or []):
-                return False
-        elif isinstance(value, dict) and "$size" in value:
-            if actual is None or len(actual) != value["$size"]:
-                return False
-        elif actual != value:
-            return False
-    return True
+    return all(_matches_field(doc, key, value) for key, value in query.items())
+
+
+def _matches_field(doc, key, value):
+    actual = doc.get(key)
+    if not isinstance(value, dict) or not any(name.startswith("$") for name in value):
+        return value in _values(doc, key)
+    if "$lt" in value:
+        return actual is not None and _as_utc(actual) < _as_utc(value["$lt"])
+    if "$elemMatch" in value:
+        return any(_matches(item, value["$elemMatch"]) for item in actual or [])
+    if "$not" in value:
+        return not _matches_field(doc, key, value["$not"])
+    if "$size" in value:
+        return actual is not None and len(actual) == value["$size"]
+    if "$in" in value:
+        return actual in value["$in"]
+    if "$ne" in value:
+        return value["$ne"] not in _values(doc, key)
+    return actual == value
 
 
 def _as_utc(value):
@@ -695,3 +721,274 @@ async def test_recovery_removes_crash_orphaned_agent_artifact():
     assert recovered == 1
     assert collection.docs == []
     assert await content_store.read(orphan_file_id, max_bytes=6) is None
+
+
+def _agent_artifact_doc(file_id, *, now, room_id="room-1", claims=None, **extra):
+    return {
+        "file_id": file_id,
+        "room_id": room_id,
+        "owner_id": "user-1",
+        "source": "agent_artifact",
+        "source_message_id": "command-1",
+        "origin_key": f"origin-{file_id}",
+        "file_name": "chart-data.csv",
+        "mime_type": "text/csv",
+        "size_bytes": 6,
+        "sha256": "sha",
+        "status": "ready",
+        "version": 2,
+        "reference_claims": list(claims or []),
+        "created_at": now - timedelta(hours=25),
+        "updated_at": now - timedelta(hours=25),
+    } | extra
+
+
+async def test_recovery_keeps_agent_artifact_with_committed_claim():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    kept_file_id = "c" * 32
+    collection = InMemoryCollection()
+    collection.docs.append(
+        _agent_artifact_doc(
+            kept_file_id,
+            now=now,
+            claims=[
+                {
+                    "message_id": "final-1",
+                    "state": "committed",
+                    "claimed_at": now - timedelta(hours=25),
+                }
+            ],
+        )
+    )
+    content_store = MemoryFileContentStore()
+    await content_store.write(kept_file_id, b"kept!!", "text/csv")
+    agent_messages = SimpleNamespace(find_one=AsyncMock(return_value=None))
+    files = RoomFiles(
+        metadata=collection,
+        content=content_store,
+        agent_messages=agent_messages,
+        now=lambda: now,
+    )
+
+    assert await files.recover() == 0
+
+    # The sweep's read leaves the kept file out; it never looks up its message.
+    agent_messages.find_one.assert_not_awaited()
+    assert [doc["file_id"] for doc in collection.docs] == [kept_file_id]
+    assert collection.docs[0]["status"] == "ready"
+    assert await content_store.read(kept_file_id, max_bytes=6) == b"kept!!"
+
+
+async def test_sweep_still_removes_agent_artifact_with_only_a_pending_claim():
+    # Only a committed claim keeps an agent artifact out of the sweep.
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    file_id = "d" * 32
+    collection = InMemoryCollection()
+    collection.docs.append(
+        _agent_artifact_doc(
+            file_id,
+            now=now,
+            claims=[
+                {
+                    "message_id": "lost-message",
+                    "state": "pending",
+                    "claimed_at": now - timedelta(hours=25),
+                }
+            ],
+        )
+    )
+    content_store = MemoryFileContentStore()
+    await content_store.write(file_id, b"orphan", "text/csv")
+    files = RoomFiles(
+        metadata=collection,
+        content=content_store,
+        agent_messages=SimpleNamespace(find_one=AsyncMock(return_value=None)),
+        now=lambda: now,
+    )
+
+    recovered = await files._recover_superseded_agent_artifacts(
+        now - timedelta(hours=24)
+    )
+
+    assert recovered == 1
+    assert collection.docs == []
+    assert await content_store.read(file_id, max_bytes=6) is None
+
+
+async def test_keep_for_message_adds_one_committed_claim_per_file():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    first, second = "a" * 32, "b" * 32
+    collection = InMemoryCollection()
+    collection.docs.extend(
+        [
+            _agent_artifact_doc(first, now=now),
+            _agent_artifact_doc(
+                second,
+                now=now,
+                claims=[
+                    {
+                        "message_id": "step-message",
+                        "state": "committed",
+                        "claimed_at": now - timedelta(hours=1),
+                    }
+                ],
+            ),
+        ]
+    )
+    files = RoomFiles(
+        metadata=collection, content=MemoryFileContentStore(), now=lambda: now
+    )
+
+    await files.keep_for_message("room-1", "final-1", [first, second])
+
+    for doc in collection.docs:
+        assert [
+            claim
+            for claim in doc["reference_claims"]
+            if claim["message_id"] == "final-1"
+        ] == [{"message_id": "final-1", "state": "committed", "claimed_at": now}]
+        assert doc["version"] == 3
+        assert doc["updated_at"] == now
+    # The step's own claim on the second file is left as it was.
+    assert collection.docs[1]["reference_claims"][0]["message_id"] == "step-message"
+
+
+async def test_keep_for_message_is_idempotent():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    file_id = "a" * 32
+    collection = InMemoryCollection()
+    collection.docs.append(_agent_artifact_doc(file_id, now=now))
+    later = now + timedelta(minutes=5)
+    clock = iter([now, later])
+    files = RoomFiles(
+        metadata=collection,
+        content=MemoryFileContentStore(),
+        now=lambda: next(clock),
+    )
+
+    await files.keep_for_message("room-1", "final-1", [file_id])
+    await files.keep_for_message("room-1", "final-1", [file_id])
+
+    [doc] = collection.docs
+    assert doc["reference_claims"] == [
+        {"message_id": "final-1", "state": "committed", "claimed_at": now}
+    ]
+    # The second call matched nothing, so it neither bumped nor touched it.
+    assert doc["version"] == 3
+    assert doc["updated_at"] == now
+
+
+async def test_keep_for_message_ignores_files_that_are_not_ready_in_the_room():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    ready, pending, other_room = "a" * 32, "b" * 32, "c" * 32
+    collection = InMemoryCollection()
+    collection.docs.extend(
+        [
+            _agent_artifact_doc(ready, now=now),
+            _agent_artifact_doc(pending, now=now, status="pending"),
+            _agent_artifact_doc(other_room, now=now, room_id="room-2"),
+        ]
+    )
+    before = deepcopy(collection.docs[1:])
+    files = RoomFiles(
+        metadata=collection, content=MemoryFileContentStore(), now=lambda: now
+    )
+
+    await files.keep_for_message(
+        "room-1", "final-1", [ready, pending, other_room, "f" * 32]
+    )
+
+    assert [
+        claim["message_id"] for claim in collection.docs[0]["reference_claims"]
+    ] == ["final-1"]
+    assert collection.docs[1:] == before
+
+
+async def test_keep_for_message_with_no_ids_writes_nothing():
+    collection = SimpleNamespace(update_many=AsyncMock(return_value=0))
+    files = RoomFiles(metadata=collection, content=MemoryFileContentStore())
+
+    await files.keep_for_message("room-1", "final-1", [])
+
+    collection.update_many.assert_not_awaited()
+
+
+class _KeepDuringSweepCollection(InMemoryCollection):
+    """Keeps the file right before the sweep's delete CAS lands."""
+
+    def __init__(self, files_factory):
+        super().__init__()
+        self._files_factory = files_factory
+        self.kept = False
+
+    async def update_one(self, query, update, *, array_filters=None):
+        if (
+            not self.kept
+            and update.get("$set", {}).get("delete_reason") == "orphan"
+            and query.get("source") == "agent_artifact"
+        ):
+            self.kept = True
+            await self._files_factory().keep_for_message(
+                query["room_id"], "final-1", [query["file_id"]]
+            )
+        return await super().update_one(query, update, array_filters=array_filters)
+
+
+async def test_keep_between_sweep_read_and_delete_leaves_the_file():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    file_id = "c" * 32
+    files: RoomFiles | None = None
+    collection = _KeepDuringSweepCollection(lambda: files)
+    collection.docs.append(_agent_artifact_doc(file_id, now=now))
+    content_store = MemoryFileContentStore()
+    await content_store.write(file_id, b"result", "text/csv")
+    files = RoomFiles(
+        metadata=collection,
+        content=content_store,
+        agent_messages=SimpleNamespace(find_one=AsyncMock(return_value=None)),
+        now=lambda: now,
+    )
+
+    recovered = await files._recover_superseded_agent_artifacts(
+        now - timedelta(hours=24)
+    )
+
+    assert collection.kept is True
+    assert recovered == 0
+    [doc] = collection.docs
+    assert doc["status"] == "ready"
+    assert [claim["state"] for claim in doc["reference_claims"]] == ["committed"]
+    assert await content_store.read(file_id, max_bytes=6) == b"result"
+
+
+async def test_keep_before_the_sweep_rereads_the_file_leaves_it():
+    # The keep lands after the sweep's cursor read but before its re-read, so
+    # the delete compares the new version; only the claim condition stops it.
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    file_id = "c" * 32
+    collection = InMemoryCollection()
+    collection.docs.append(_agent_artifact_doc(file_id, now=now))
+    content_store = MemoryFileContentStore()
+    await content_store.write(file_id, b"result", "text/csv")
+    files: RoomFiles | None = None
+
+    async def keep_while_checking_messages(_query, **_kwargs):
+        await files.keep_for_message("room-1", "final-1", [file_id])
+        return None
+
+    files = RoomFiles(
+        metadata=collection,
+        content=content_store,
+        agent_messages=SimpleNamespace(find_one=keep_while_checking_messages),
+        now=lambda: now,
+    )
+
+    recovered = await files._recover_superseded_agent_artifacts(
+        now - timedelta(hours=24)
+    )
+
+    assert recovered == 0
+    [doc] = collection.docs
+    assert doc["status"] == "ready"
+    assert doc["version"] == 3
+    assert await content_store.read(file_id, max_bytes=6) == b"result"

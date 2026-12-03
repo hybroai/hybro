@@ -887,8 +887,8 @@ Owns orchestration after a user message is accepted.
 - Consumes: `RoomCenterPort` (Conversation), `HITLServicePort` (Approval),
   `ConversationMessageWriter`, `ClientRequestIdResolver`, `AgentRegistry`,
   `AgentExclusionReader`, `AgentNetworkTargetResolver`, `AgentCallCounter`
-  (Agent), `RoomFileReader` and `RoomFileArtifactOwner` (`room_files`),
-  `DirectA2AClient` (`a2a_adapter`), `LLMTurnGateway` (`llm_gateway`),
+  (Agent), `RoomFileReader`, `RoomFileArtifactOwner` and
+  `ReturnedFilesKeeper` (`room_files`), `DirectA2AClient` (`a2a_adapter`), `LLMTurnGateway` (`llm_gateway`),
   `DeliveryEventPublisher`, `RoomOwnershipReader`, and `MongoDAL`.
 
 ### `instance_settings`
@@ -984,7 +984,8 @@ the `room_files` deletion lifecycle through a narrow port.
   (`room_files.leases.RoomWriteLeases`), deletion fencing and phases, the active
   room owner, and stale-deletion recovery go through `RoomLifecycleStore`.
 - Exposes: implements `FileStorage` and `PreparedFileStream`, and Execution's
-  `RoomFileReader` and `RoomFileArtifactOwner`; declares `RoomStateOwner`,
+  `RoomFileReader`, `RoomFileArtifactOwner` and `ReturnedFilesKeeper`;
+  declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (Approval,
   Context Memory, and Conversation stores), and `RoomLifecycleStore`
   (`room_files.ports`), implemented by Conversation's `RoomMongoRepository`.
@@ -1700,6 +1701,7 @@ port, or facade port, update the exact method inventory in
 | `TaskFactory` | `execution.ports` | callable shape (functions or callables) | internal to `execution` |
 | `EpochFencedRoomArtifactOwner` | `execution.repository.orchestrator.artifacts` | `execution.repository.orchestrator.artifacts.RoomFilesEpochFencedArtifactOwner` | internal to `execution` |
 | `RoomFileArtifactOwner` | `execution.repository.orchestrator.artifacts` | `room_files.service.RoomFiles` | crosses to `room_files` |
+| `ReturnedFilesKeeper` | `execution.repository.orchestrator.projection` | `room_files.service.RoomFiles` | crosses to `room_files`; composition root |
 | `AsyncMongoCollection` | `execution.repository.orchestrator.stores` | the raw Motor collection (`MongoCollectionAdapter.raw_collection`, third-party) | crosses to `dal` |
 | `AcceptedSendLog` | `execution.unstarted_sends` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `UserMessageRuns` | `execution.unstarted_sends` | `execution.repository.user_message_runs.UserMessageRunReader` | internal to `execution` |
@@ -3729,7 +3731,15 @@ The terminal outbox step `deliver_final_message` is complete only after the fina
 `system:hybro` message is in Mongo and an idempotent `agent_response` has entered
 `room_events`. The projector writes through
 `ConversationMessageWriter.persist_final_agent_message`, which returns
-`accepted`, `replayed` (same room), or `conflict` (another room). That event
+`accepted`, `replayed` (same room), or `conflict` (another room). Right after
+that write, before the room delivery and the memory projection, it keeps the
+completed Run's returned files: the file ids of the owned content URLs
+(`/api/v1/files/<file_id>/content`) in every call result's `artifact_refs`,
+across every tool batch, in order and without repeats, go to
+`ReturnedFilesKeeper.keep_for_message` (`RoomFiles`) for the final message.
+The keep is best-effort: a failure logs `run_files_keep_failed` (`run_id`) and
+the projection goes on, so a file-store fault never blocks settlement; those
+files may then be swept a day later. A replay adds no second claim. That event
 parents to the exact final `message_end` by durable readback, and `run_settled`
 parents to the durable final response. If an `orchestrator_run_events` insert
 wins but the outbox completion CAS is lost, the retry compares the event at BSON
@@ -4924,6 +4934,25 @@ writes, finishes pending deletions, deletes ready uploads that nothing
 references, deletes superseded agent artifacts, and removes local content that
 has no metadata. It never tombstones ready metadata only because the current
 process cannot see the file.
+
+An agent artifact not updated for 24 hours is superseded, and deleted, unless
+its source message in `room_agent_messages` lists it or it has a committed
+reference claim. An orchestrator call's artifacts are never listed in a
+message, so a committed claim is what keeps them:
+`RoomFiles.keep_for_message(conversation_id, message_id, file_ids)` adds one
+committed claim for the message to each ready file of the room among the ids
+that has none for it yet (one `update_many`; `$push` the claim, `$inc`
+`version`, set `updated_at`; ids no longer there are ignored). The final
+message projection calls it for a completed Run's returned files (see
+[Recovery, settlement, and shutdown](#recovery-settlement-and-shutdown)), and
+a user message's attachment claim, committed with the message, keeps a file it
+points at. The sweep's delete is a version compare-and-set that also
+requires no committed claim, so a keep that lands before that compare-and-set
+leaves the file in place; one that lands after it finds the file already being
+deleted. A kept file lives until its room is deleted. The
+keep covers every call of a completed Run that reached a result, a failed or
+canceled call's files included; the files of a Run that did not complete, and
+of a call that never reached a result, are still swept.
 
 ## Background Jobs
 

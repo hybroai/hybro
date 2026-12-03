@@ -398,6 +398,9 @@ CONSUMER_PORT_METHODS = {
     ("execution.orchestrator.a2a_runtime.call_counting", "AgentCallCounter"): {
         "increment_agent_call_count"
     },
+    ("execution.repository.orchestrator.projection", "ReturnedFilesKeeper"): {
+        "keep_for_message"
+    },
     ("llm_gateway.gateway", "LLMProviderAdapter"): {
         "embed",
         "embed_batch",
