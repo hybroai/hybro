@@ -13454,7 +13454,7 @@
           "code"
         ],
         "title": "SessionStepError",
-        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, or another of\nHybro's codes when Hybro could not complete the call. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning.\nOne exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's\nown code in ``code``, with Hybro's fixed message and no ``agent_code``."
+        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, or another of\nHybro's codes when Hybro could not complete the call. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning.\nOne exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's\nown code in ``code``, with Hybro's fixed message and no ``agent_code``."
       }
     },
     "securitySchemes": {

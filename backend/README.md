@@ -288,7 +288,8 @@ ended step carries the same fields.
 `file_id`. A returned file the store no longer has is left out. `error` is
 null unless the call to the agent did not succeed. Then `code` and
 `message` are Hybro's, and `agent_code` and `agent_message` the agent's own
-(the message sanitized and cut to 500 characters), or null. `code` is
+(the message sanitized and cut to 500 characters; a message over 32,000
+characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call (with no `message`), `file_not_accepted` when the
 agent does not take one of the step's files, or another of Hybro's codes

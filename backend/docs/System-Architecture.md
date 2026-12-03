@@ -4876,11 +4876,8 @@ empty, so a record without an agent error serializes and digests as before).
 it is stored, the message is made public by the `agent_error_text` callable
 that `create_orchestrator_runtime` builds from the instance's secret values and
 injects into `OrchestratorDirectA2AClient` (the adapter never holds the
-values): bounded at 32,000 characters (a longer message loses what the cut
-may have split: an ending that begins a secret value before sanitizing, then
-its last token and again such an ending, so no part of a secret the bound
-cuts reaches the stored text), sanitized
-whole with the one-shot
+values): a message over 32,000 characters once stripped is dropped (the
+agent's code is still stored); any other is sanitized whole with the one-shot
 `sanitize_public_text`, then cut once to 500 characters
 (`public_text.public_agent_error_text`). They reach the model transcript
 (`[agent error code: …]`, reading `agent_error_code or error_code`) and the

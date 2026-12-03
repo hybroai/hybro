@@ -163,7 +163,7 @@ class SessionStepError(BaseModel):
 
     ``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``
     are the agent's own, as it sent them (the message sanitized and cut to
-    500 characters), or null. ``code`` is ``agent_<status>`` (for example
+    500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
     when the agent does not take one of the Step's files, or another of

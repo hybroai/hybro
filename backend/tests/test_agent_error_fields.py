@@ -3,7 +3,7 @@
 The adapter reads the agent's error from the documented status metadata key
 and stores it in ``agent_error_code`` and ``agent_error_message``, sanitized
 whole and then cut to 500 characters by the callable the composition root
-injects. ``error_code`` and ``error_message`` keep Hybro's codes only. Chat
+injects; a message over 32,000 characters is dropped. ``error_code`` and ``error_message`` keep Hybro's codes only. Chat
 still shows the agent's code and message, in the model's transcript and in
 the public ``tool_execution_completed`` frame.
 """
@@ -199,47 +199,19 @@ def test_an_ordinary_ending_is_stored_whole(message):
     assert _keep(f"  {message}  ") == message
 
 
-def test_the_raw_message_is_bounded_before_sanitizing(monkeypatch):
-    from execution.orchestrator import public_text
+def test_a_message_over_the_input_bound_is_dropped_and_the_code_kept():
+    over = "word " * (MAX_AGENT_ERROR_INPUT_CHARS // 5) + "x"
+    assert len(over.strip()) > MAX_AGENT_ERROR_INPUT_CHARS
+    at_bound = "y" * MAX_AGENT_ERROR_INPUT_CHARS
 
-    sanitized: list[int] = []
-    real = public_text.sanitize_public_text
-
-    def recording(text, **kwargs):
-        sanitized.append(len(text))
-        return real(text, **kwargs)
-
-    monkeypatch.setattr(public_text, "sanitize_public_text", recording)
-
-    text = _keep("word " * MAX_AGENT_ERROR_INPUT_CHARS)
-
-    assert text == ("word " * 100).strip()
-    [length] = sanitized
-    assert MAX_AGENT_ERROR_INPUT_CHARS - 5 <= length <= MAX_AGENT_ERROR_INPUT_CHARS
+    assert _keep(over) == ""
+    assert _keep(f"  {at_bound}  ") == "y" * MAX_AGENT_ERROR_MESSAGE_CHARS
+    kwargs = _kwargs(_failed_task("quota", over))
+    assert (kwargs["agent_error_code"], kwargs["agent_error_message"]) == (
+        "quota",
+        None,
+    )
     assert MAX_AGENT_ERROR_INPUT_CHARS == 32_000
-
-
-def test_a_secret_straddling_the_bound_is_dropped_whole():
-    # One long redaction shrinks the text, which pulls whatever sits at the
-    # bound into the first 500 characters: a configured secret cut by the
-    # bound is not recognised, so the straddling token is dropped before
-    # sanitizing.
-    secret = "plainsecretvalue0123456789"
-    token = "aB3" * ((MAX_AGENT_ERROR_INPUT_CHARS - 60) // 3)
-    prefix = f"token={token} "
-    filler = "x" * (MAX_AGENT_ERROR_INPUT_CHARS - 10 - len(prefix) - 1)
-    text = f"{prefix}{filler} {secret} tail"
-    at = text.index(secret)
-    assert at < MAX_AGENT_ERROR_INPUT_CHARS < at + len(secret)
-
-    stored = public_agent_error_text(text, secret_values=(secret,))
-
-    assert stored.startswith("token[REDACTED]")
-    assert secret[:10] not in stored
-
-
-def test_one_unbroken_token_over_the_bound_is_dropped():
-    assert _keep("y" * (MAX_AGENT_ERROR_INPUT_CHARS + 1)) == ""
 
 
 def test_the_composition_callable_holds_the_secret_values():
@@ -715,66 +687,3 @@ async def test_a_join_lost_to_an_agent_failure_keeps_the_agents_fields():
         "No quota.",
     )
     assert result.error_code is None
-
-
-def test_a_long_run_of_spaces_at_the_bound_is_cut_quickly():
-    import time
-
-    text = "word" + " " * MAX_AGENT_ERROR_INPUT_CHARS + "end"
-    started = time.monotonic()
-
-    assert _keep(text) == "word"
-    assert time.monotonic() - started < 1
-
-
-def test_a_secret_with_spaces_straddling_the_bound_is_dropped():
-    secret = "correct horse battery staple"
-    token = "aB3" * ((MAX_AGENT_ERROR_INPUT_CHARS - 120) // 3)
-    prefix = f"token={token} "
-    filler = "x" * (MAX_AGENT_ERROR_INPUT_CHARS - 15 - len(prefix) - 1)
-    text = f"{prefix}{filler} {secret} tail"
-    at = text.index(secret)
-    assert at < MAX_AGENT_ERROR_INPUT_CHARS < at + len(secret)
-    assert " " in text[at:MAX_AGENT_ERROR_INPUT_CHARS]
-
-    stored = public_agent_error_text(text, secret_values=(secret,))
-
-    assert stored.startswith("token[REDACTED]")
-    assert "correct" not in stored
-
-
-@pytest.mark.parametrize(
-    ("secret_end", "after"),
-    [
-        # The cut keeps the whole secret: dropping the cut token splits it.
-        (MAX_AGENT_ERROR_INPUT_CHARS, " more"),
-        # The cut splits a token joined to the secret.
-        (MAX_AGENT_ERROR_INPUT_CHARS - 2, "/abc|def"),
-    ],
-)
-def test_a_secret_with_spaces_ending_near_the_bound_is_dropped(secret_end, after):
-    secret = "correct horse"
-    long_secret = "K" * 31_800
-    head = f"{long_secret} "
-    filler = "y" * (secret_end - len(secret) - 1 - len(head))
-    text = f"{head}{filler} {secret}{after}"
-    assert text.index(secret) + len(secret) == secret_end
-    assert len(text) > MAX_AGENT_ERROR_INPUT_CHARS
-
-    stored = public_agent_error_text(text, secret_values=(secret, long_secret))
-
-    assert stored.startswith("[REDACTED]")
-    assert "correct" not in stored
-
-
-def test_an_ending_that_keeps_matching_a_secrets_first_letter_is_cut_quickly():
-    import time
-
-    secret = "s" + "k" * 299
-    text = "s " * MAX_AGENT_ERROR_INPUT_CHARS
-    started = time.monotonic()
-
-    stored = public_agent_error_text(text, secret_values=(secret,))
-
-    assert time.monotonic() - started < 1
-    assert stored == ("s " * 250).strip()
