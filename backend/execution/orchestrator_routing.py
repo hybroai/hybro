@@ -267,7 +267,13 @@ class RoomMessageEnvelopeResolver:
         )
 
         attachments = _attachments_from_message(content)
-        attachment_texts = await self._resolve_attachment_texts(attachments)
+        # A passthrough Run sends the step's prompt as written; its agent gets
+        # each file itself, so no file's text is read into the prompt.
+        attachment_texts = (
+            []
+            if mode == "passthrough"
+            else await self._resolve_attachment_texts(attachments)
+        )
         requesting_subject_id = request.sender_id
         model_text, mentions = split_agent_mentions(message_text)
         # Only a mention that survived scope resolution names an Agent this Run

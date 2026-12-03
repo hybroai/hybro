@@ -1132,6 +1132,31 @@ def _user_request_text(run: OrchestratorRunState) -> str:
     ).strip()
 
 
+def _passthrough_attachment_refs(run: OrchestratorRunState) -> list[str]:
+    """The files of the Run's own user message, in manifest order."""
+    manifest = run.resource_manifest
+    if manifest is None:
+        return []
+    return [
+        ref.ref_id
+        for ref in manifest.refs
+        if ref.kind == "attachment"
+        and ref.source_message_id == run.request.user_message_id
+    ]
+
+
+def _schema_ref_enum(schema: dict[str, object], field: str) -> frozenset[str]:
+    """The ref ids a tool's input schema allows in ``field``; none when the
+    schema has no such field."""
+    properties = schema.get("properties")
+    spec = properties.get(field) if isinstance(properties, dict) else None
+    items = spec.get("items") if isinstance(spec, dict) else None
+    allowed = items.get("enum") if isinstance(items, dict) else None
+    if not isinstance(allowed, list):
+        return frozenset()
+    return frozenset(value for value in allowed if isinstance(value, str))
+
+
 def _passthrough_answer_text(result: ToolResult) -> str:
     """The Agent's complete answer, as the passthrough final message text."""
     parts: list[str] = []

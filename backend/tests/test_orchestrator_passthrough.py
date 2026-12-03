@@ -26,6 +26,8 @@ from execution.orchestrator.models import (
     AuthorizationBasis,
     CandidateScopeSnapshot,
     OrchestratorProfile,
+    PreparedResourceRef,
+    RunResourceManifestSnapshot,
     TextPart,
     ToolDefinition,
     ToolInteractionQuestion,
@@ -96,7 +98,44 @@ def agent_tool(name: str, label: str) -> ToolDefinition:
     )
 
 
-def make_passthrough_run(*, agent_ids=("agent-1",), source="mention", text="hello"):
+def attachment_manifest(
+    *refs: tuple[str, str], message_id: str = "user-1"
+) -> RunResourceManifestSnapshot:
+    """A Run manifest of its user message's text and these attachments."""
+    return RunResourceManifestSnapshot(
+        manifest_id="manifest-1",
+        refs=[
+            PreparedResourceRef(
+                ref_id="ctx:message:user-1",
+                kind="context",
+                source_message_id="user-1",
+                mime_type="text/plain",
+                size_bytes=5,
+                content_digest="text-digest",
+            ),
+            *[
+                PreparedResourceRef(
+                    ref_id=file_id,
+                    kind="attachment",
+                    source_message_id=message_id,
+                    mime_type=mime_type,
+                    size_bytes=10,
+                    content_digest=f"digest-{file_id}",
+                )
+                for file_id, mime_type in refs
+            ],
+        ],
+        content_digest="manifest-digest",
+    )
+
+
+def make_passthrough_run(
+    *,
+    agent_ids=("agent-1",),
+    source="mention",
+    text="hello",
+    resource_manifest: RunResourceManifestSnapshot | None = None,
+):
     config = RoomAgentSessionConfig(
         session_id="session-1",
         conversation_id="room-1",
@@ -111,6 +150,7 @@ def make_passthrough_run(*, agent_ids=("agent-1",), source="mention", text="hell
         room_epoch=1,
         requesting_subject_id="user-1",
         tool_catalog=StaticFakeToolCatalog(),
+        resource_manifest=resource_manifest,
     )
     return DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()).create_run(
         config=config, message=user_message(text), client_request_id="request-1"
@@ -544,6 +584,180 @@ async def test_passthrough_without_request_text_fails_without_dispatch():
     assert result.run.terminal_reason == "passthrough_requires_text"
     assert runtime.execute_log == []
     assert history.fold(result.run)["state"] == "failed"
+
+
+# -- A step's files ---------------------------------------------------------
+
+PDF_ID = "a" * 32
+PNG_ID = "b" * 32
+
+
+def file_tool(*accepted: str) -> ToolDefinition:
+    """The Agent's tool as the catalog freezes it: its schema lists the
+    attachments its input modes accept."""
+    return ToolDefinition(
+        name=AGENT,
+        label="Travel",
+        description="Travel Agent",
+        input_schema=agent_tool_input_schema([], [], list(accepted)),
+        execution_mode="parallel",
+        side_effect_level="external",
+    )
+
+
+def _dispatched_arguments(run) -> dict:
+    [call] = next(
+        item.tool_calls
+        for item in run.transcript
+        if isinstance(item, AssistantMessage) and item.tool_calls
+    )
+    return call.arguments
+
+
+async def test_a_steps_files_are_dispatched_as_attachment_refs_in_order():
+    run = make_passthrough_run(
+        resource_manifest=attachment_manifest(
+            (PNG_ID, "image/png"), (PDF_ID, "application/pdf")
+        )
+    )
+    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[file_tool(PDF_ID, PNG_ID)]
+    )
+    runtime.answers[AGENT] = [answer("Read both.")]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    assert _dispatched_arguments(result.run) == {
+        "task": "hello",
+        "attachment_refs": [PNG_ID, PDF_ID],
+    }
+    assert _agent_entry(result.run).invocation.arguments == {
+        "task": "hello",
+        "attachment_refs": [PNG_ID, PDF_ID],
+    }
+    assert model.requests == []
+
+
+async def test_a_step_without_files_dispatches_only_its_task():
+    run = make_passthrough_run(resource_manifest=attachment_manifest())
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [answer("ok")]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    assert _dispatched_arguments(result.run) == {"task": "hello"}
+
+
+async def test_only_the_runs_own_message_files_are_dispatched():
+    manifest = attachment_manifest((PDF_ID, "application/pdf"))
+    earlier = manifest.refs[-1].model_copy(
+        update={"ref_id": PNG_ID, "source_message_id": "earlier-message"}
+    )
+    manifest = manifest.model_copy(update={"refs": [*manifest.refs, earlier]})
+    run = make_passthrough_run(resource_manifest=manifest)
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[file_tool(PDF_ID, PNG_ID)]
+    )
+    runtime.answers[AGENT] = [answer("ok")]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert _dispatched_arguments(result.run) == {
+        "task": "hello",
+        "attachment_refs": [PDF_ID],
+    }
+
+
+async def test_a_file_the_agent_does_not_accept_fails_the_run_before_any_call():
+    run = make_passthrough_run(
+        resource_manifest=attachment_manifest(
+            (PDF_ID, "application/pdf"), (PNG_ID, "image/png")
+        )
+    )
+    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[file_tool(PDF_ID)]
+    )
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "failed"
+    assert result.run.status == "failed"
+    assert result.run.terminal_reason == "passthrough_file_not_accepted"
+    assert result.run.tool_batches == []
+    assert runtime.accept_log == []
+    assert runtime.execute_log == []
+    assert model.requests == []
+    assert history.fold(result.run)["state"] == "failed"
+
+
+async def test_a_restart_before_dispatch_builds_the_same_call(monkeypatch):
+    run = make_passthrough_run(
+        resource_manifest=attachment_manifest((PDF_ID, "application/pdf"))
+    )
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[file_tool(PDF_ID)]
+    )
+    runtime.answers[AGENT] = [answer("ok")]
+    real_open = kernel._open_passthrough_message
+    opened = []
+
+    async def crash_once(run, assistant, *, turn_id, lifecycle):
+        # The same open also writes the final message, which has no call.
+        if assistant.tool_calls:
+            opened.append(assistant.tool_calls[0])
+            if len(opened) == 1:
+                raise ProcessDied
+        return await real_open(run, assistant, turn_id=turn_id, lifecycle=lifecycle)
+
+    monkeypatch.setattr(kernel, "_open_passthrough_message", crash_once)
+    with pytest.raises(ProcessDied):
+        await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    first, second = opened
+    assert (first.call_id, first.arguments) == (second.call_id, second.arguments)
+    assert second.arguments == {"task": "hello", "attachment_refs": [PDF_ID]}
+    assert len(runtime.accept_log) == 1
+    assert _agent_entry(result.run).call_id == second.call_id
+
+
+async def test_an_accepted_call_with_files_replays_its_stored_invocation():
+    run = make_passthrough_run(
+        resource_manifest=attachment_manifest((PDF_ID, "application/pdf"))
+    )
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[file_tool(PDF_ID)]
+    )
+    runtime.answers[AGENT] = [answer("ok")]
+    runtime.crash_once = True
+
+    with pytest.raises(ProcessDied):
+        await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    assert len(runtime.accept_log) == 1
+    assert _agent_entry(result.run).invocation.arguments == {
+        "task": "hello",
+        "attachment_refs": [PDF_ID],
+    }
 
 
 @pytest.mark.parametrize("status", ["failed", "rejected", "canceled", "expired"])
