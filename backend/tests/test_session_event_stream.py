@@ -1594,3 +1594,76 @@ async def test_a_message_failure_keeps_the_question_on_the_stream(monkeypatch, c
     assert questions[0]["agent_id"] == "agent-travel"
     assert questions[0]["agent_name"] is None
     assert "session_questions_read_failed" in caplog.text
+
+
+# -- A step's result on the ended event ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_ended_event_carries_reply_files_and_error():
+    from common.dto import StepResult, StepResultError
+    from tests.test_session_files import FakeFiles
+
+    files = FakeFiles()
+    files.add(CONV, "1" * 32, 7)
+    h = make_harness(files=files)
+    await h.send()
+    h.engine.step_result_map["run-cr-1"] = StepResult(
+        run_id="run-cr-1",
+        file_ids=["1" * 32],
+        error=StepResultError(code="agent_failed", agent_code="quota"),
+    )
+    await run(h, STARTED)
+    await run(h, settled("failed", failure_code="internal_error"))
+
+    frames = await read((await follow(h)).frames(), events=2)
+
+    ended = frames[-1].data
+    assert ended["state"] == "failed"
+    assert ended["reply_files"] == [
+        {
+            "file_id": "1" * 32,
+            "name": "report.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 7,
+        }
+    ]
+    assert ended["error"] == {
+        "code": "agent_failed",
+        "message": None,
+        "agent_code": "quota",
+        "agent_message": None,
+    }
+    working = frames[0].data
+    assert "reply_files" not in working
+
+
+@pytest.mark.asyncio
+async def test_a_failed_results_read_ends_the_stream_and_a_resume_delivers_it(
+    caplog,
+):
+    from common.dto import StepResult
+
+    h = await opened()
+    h.engine.step_result_map["run-cr-1"] = StepResult(run_id="run-cr-1")
+    started_seq = await run(h, STARTED)
+    settled_seq = await run(h, settled("completed"))
+    h.engine.step_results_error = RuntimeError("mongo down")
+
+    with caplog.at_level(logging.INFO):
+        frames = await read((await follow(h)).frames())
+
+    assert _states(frames) == [("cr-1", "working")]
+    assert frames[-1].event != "stream_end"
+    ended = next(
+        r for r in caplog.records if r.getMessage() == "session_events_stream_ended"
+    )
+    assert ended.reason == "failed"
+
+    h.engine.step_results_error = None
+    resumed = await read((await follow(h, after=started_seq)).frames(), events=1)
+
+    [event] = _events(resumed)
+    assert event.id == settled_seq
+    assert event.data["state"] == "completed"
+    assert (event.data["reply_files"], event.data["error"]) == ([], None)

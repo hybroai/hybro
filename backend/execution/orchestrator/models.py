@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -165,14 +165,32 @@ TOOL_RESULT_STATUSES = frozenset(
 ToolResultStatus = Literal["completed", "failed", "canceled", "rejected", "expired"]
 
 
+def _omitted_when_none(value: object) -> bool:
+    return value is None
+
+
+def agent_error_field() -> Any:
+    """An optional field left out of the dump when empty.
+
+    The agent's own error code and message: a stored record without them
+    dumps exactly as before they existed, so its digest does not change.
+    """
+    return Field(default=None, exclude_if=_omitted_when_none)
+
+
 class ToolResult(ContractModel):
     call_id: str
     tool_name: str
     status: ToolResultStatus
     content: list[ContentPart]
     artifact_refs: list[str]
+    # Hybro's own code and message; never an agent's.
     error_code: str | None = None
     error_message: str | None = None
+    # The agent's own code and message, read from its status metadata, the
+    # message already sanitized and bounded by the adapter.
+    agent_error_code: str | None = agent_error_field()
+    agent_error_message: str | None = agent_error_field()
 
 
 class ToolBindingRef(ContractModel):
@@ -444,6 +462,8 @@ class ToolResultMessage(ContractModel):
     is_error: bool
     error_code: str | None = None
     error_message: str | None = None
+    agent_error_code: str | None = agent_error_field()
+    agent_error_message: str | None = agent_error_field()
     interaction_answers: list[ToolInteractionAnswers] = Field(default_factory=list)
     created_at: datetime
 
@@ -964,6 +984,24 @@ class OrchestratorRunState(ContractModel):
                     "terminal canonical Runs require every Tool batch flushed"
                 )
         return self
+
+
+class StoredStepResult(ContractModel):
+    """What a settled passthrough Run returned, as the Run store projects it.
+
+    The ``result_*`` fields and the error fields are the first batch's first
+    entry's buffered result (the passthrough dispatch). Neither the agent's
+    answer (``content``) nor Hybro's ``error_message`` is projected.
+    """
+
+    run_id: str
+    status: RunStatus
+    terminal_reason: str | None = None
+    result_status: ToolResultStatus | None = None
+    artifact_refs: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+    agent_error_code: str | None = None
+    agent_error_message: str | None = None
 
 
 EVENT_TYPES = frozenset(

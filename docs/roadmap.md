@@ -485,10 +485,12 @@ the deprecation rule.
      later change before stage B.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
-     files and the agent's error detail. In progress (A4): a client adds a
-     file (`POST /sessions/{session_id}/files`) and a step points at its
-     Session's files, the client's and those an earlier step's agent
-     returned (`files`); the step's result is next. Not built in this phase:
+     files and the agent's error detail. Done (A4): a client adds a file
+     (`POST /sessions/{session_id}/files`), a step points at its Session's
+     files, the client's and those an earlier step's agent returned
+     (`files`), and a step's result carries the files its agent returned
+     (`reply_files`) and why the call failed (`error`, with Hybro's code
+     apart from the agent's own code and message). Not built in this phase:
      a pointer to an earlier reply's text, and a pointer to a data artifact,
      so the stage-B orchestrator passes an earlier data result as text.
    - **Smaller additions.** A step can name a skill, or none. A step can set

@@ -67,6 +67,7 @@ from execution.orchestrator.a2a_runtime.models import (
     NormalizedA2AObservation,
 )
 from execution.orchestrator.models import ToolResult
+from execution.orchestrator.public_text import public_agent_error_text
 from tests._a2a_task_builders import (
     build_completed_text_task,
     build_failed_text_task,
@@ -218,7 +219,12 @@ class FakeSdk:
         return self.stream(card, message, kwargs)
 
 
+def _agent_error_text(text: str) -> str:
+    return public_agent_error_text(text, secret_values=())
+
+
 def _client(sdk: FakeSdk, **kwargs) -> OrchestratorDirectA2AClient:
+    kwargs.setdefault("agent_error_text", _agent_error_text)
     return OrchestratorDirectA2AClient(
         send_message=sdk.send_message,
         stream_message=sdk.stream_message,
@@ -1506,4 +1512,4 @@ def test_agent_error_reads_only_bounded_documented_fields(raw, expected):
         metadata={HYBRO_A2A_ERROR_METADATA_KEY: raw},
     )
 
-    assert _agent_error(task) == expected
+    assert _agent_error(task, _agent_error_text) == expected

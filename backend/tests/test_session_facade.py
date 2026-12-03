@@ -28,6 +28,7 @@ from common.dto import (
     RoomMessageInfo,
     RunInfo,
     RunState,
+    StepResult,
 )
 from common.errors import AppError, ConflictError, NotFoundError
 from models.session import SessionMessageRequest
@@ -380,6 +381,10 @@ class FakeEngine:
     run_id: str = "run-1"
     # Message ids whose orchestration task has not ended.
     pending_messages: set[str] = field(default_factory=set)
+    # What each settled Run returned, by run id, and the reads of it.
+    step_result_map: dict[str, StepResult] = field(default_factory=dict)
+    step_results_error: Exception | None = None
+    step_result_reads: list[tuple[str, list[str]]] = field(default_factory=list)
     _message_counter: int = 0
 
     async def execute(self, request: ExecutionRequest) -> ExecutionAck:
@@ -465,6 +470,18 @@ class FakeEngine:
 
     async def cancel_inflight_tasks(self) -> int:
         return 0
+
+    async def step_results(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> dict[str, StepResult]:
+        self.step_result_reads.append((conversation_id, list(run_ids)))
+        if self.step_results_error is not None:
+            raise self.step_results_error
+        return {
+            run_id: self.step_result_map[run_id]
+            for run_id in run_ids
+            if run_id in self.step_result_map
+        }
 
 
 @dataclass
@@ -612,6 +629,9 @@ class NoFiles:
 
     async def get_for_room_file(self, conversation_id: str, file_id: str):
         return None
+
+    async def get_for_room_files(self, conversation_id: str, file_ids: list[str]):
+        return []
 
 
 class FakeResolver:

@@ -995,3 +995,50 @@ async def test_keep_before_the_sweep_rereads_the_file_leaves_it():
     assert doc["status"] == "ready"
     assert doc["version"] == 3
     assert await content_store.read(file_id, max_bytes=6) == b"result"
+
+
+async def test_get_for_room_files_returns_only_ready_files_of_the_room():
+    ids = iter(["a" * 32, "b" * 32, "c" * 32, "d" * 32])
+    collection = InMemoryCollection()
+    files = RoomFiles(
+        metadata=collection,
+        content=MemoryFileContentStore(),
+        file_id_factory=lambda: next(ids),
+    )
+    mine = await files.upload(
+        file_bytes=b"one",
+        filename="one.csv",
+        owner_id="user-1",
+        conversation_id="room-1",
+        content_type="text/csv",
+    )
+    second = await files.upload(
+        file_bytes=b"two!",
+        filename="two.txt",
+        owner_id="user-1",
+        conversation_id="room-1",
+        content_type="text/plain",
+    )
+    pending = await files.upload(
+        file_bytes=b"three",
+        filename="three.txt",
+        owner_id="user-1",
+        conversation_id="room-1",
+        content_type="text/plain",
+    )
+    collection.docs[2]["status"] = "pending"
+    other_room = await files.upload(
+        file_bytes=b"four",
+        filename="four.txt",
+        owner_id="user-1",
+        conversation_id="room-2",
+        content_type="text/plain",
+    )
+
+    found = await files.get_for_room_files(
+        "room-1",
+        [second.file_id, pending.file_id, other_room.file_id, mine.file_id, "e" * 32],
+    )
+
+    assert sorted(found, key=lambda info: info.file_id) == [mine, second]
+    assert await files.get_for_room_files("room-1", []) == []

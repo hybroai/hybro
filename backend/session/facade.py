@@ -77,6 +77,7 @@ from models.session import (
     SessionState,
     SessionStatus,
     SessionStep,
+    SessionStepError,
     SessionStepItem,
     SessionStepQuestion,
     SessionSteps,
@@ -169,6 +170,13 @@ _FILE_STORE_UNAVAILABLE = (
     "file_store_unavailable",
     "The file could not be stored; retry shortly.",
 )
+_RESULTS_UNAVAILABLE = (
+    "results_unavailable",
+    "The step results could not be read; retry shortly.",
+)
+# The settlement statuses whose Run's result a step reads; a budget_exhausted
+# Run publishes "failed".
+_RESULT_SETTLEMENTS = frozenset({"completed", "failed"})
 
 
 def _error(code: str, message: str) -> AppError:
@@ -2412,6 +2420,7 @@ class SessionFacade:
         )
         names = {agent.agent_id: agent.name for agent in agents}
         messages = await self._request_messages(steps, outcomes)
+        results = await self._step_results(record, outcomes)
         closed = record.status == "closed"
         entries: list[SessionHistoryEntry] = []
         for request in steps:
@@ -2425,6 +2434,7 @@ class SessionFacade:
                 closed=closed and _ended_by_close(outcome),
             )
             agent_id = _target_agent(user)
+            reply_files, error = results.get(request.step_id, ([], None))
             entries.append(
                 SessionHistoryEntry(
                     client_request_id=request.step_id,
@@ -2442,9 +2452,90 @@ class SessionFacade:
                     reason=reason,
                     reply=_message_text(reply) or None,
                     replied_at=reply.created_at if reply is not None else None,
+                    reply_files=reply_files,
+                    error=error,
                 )
             )
         return entries
+
+    async def _step_results(
+        self, record: SessionRecord, outcomes: dict[str, CorrelatedOutcome]
+    ) -> dict[str, tuple[list[SessionFile], SessionStepError | None]]:
+        """The returned files and the error of each step whose Run settled
+        ``completed`` or ``failed``, by step id, in one results read and one
+        file read. Any other step is left out and reads empty fields.
+
+        A returned file the store no longer has is left out and logged. A
+        failed read raises ``results_unavailable``.
+        """
+        settled = {
+            step_id: outcome.run_id
+            for step_id, outcome in outcomes.items()
+            if outcome.run_id is not None
+            and outcome.settlement is not None
+            and outcome.settlement.get("status") in _RESULT_SETTLEMENTS
+        }
+        if not settled or not record.conversation_id:
+            return {}
+        try:
+            results = await self._engine.step_results(
+                record.conversation_id, list(dict.fromkeys(settled.values()))
+            )
+            file_ids = list(
+                dict.fromkeys(
+                    file_id
+                    for result in results.values()
+                    for file_id in result.file_ids
+                )
+            )
+            files = (
+                {
+                    info.file_id: info
+                    for info in await self._files.get_for_room_files(
+                        record.conversation_id, file_ids
+                    )
+                }
+                if file_ids
+                else {}
+            )
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_RESULTS_READ_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+            )
+            raise _error(*_RESULTS_UNAVAILABLE) from exc
+        read: dict[str, tuple[list[SessionFile], SessionStepError | None]] = {}
+        for step_id, run_id in settled.items():
+            result = results.get(run_id)
+            if result is None:
+                continue
+            reply_files: list[SessionFile] = []
+            for file_id in result.file_ids:
+                info = files.get(file_id)
+                if info is None:
+                    logger.emit(
+                        E.SESSION_REPLY_FILE_MISSING,
+                        session_id=log_id(record.session_id),
+                        step_id=log_id(step_id),
+                        file_id=log_id(file_id),
+                    )
+                    continue
+                reply_files.append(
+                    SessionFile(
+                        file_id=info.file_id,
+                        name=info.file_name,
+                        mime_type=info.mime_type,
+                        size_bytes=info.size_bytes,
+                    )
+                )
+            error = (
+                SessionStepError(**result.error.model_dump())
+                if result.error is not None
+                else None
+            )
+            read[step_id] = (reply_files, error)
+        return read
 
     async def _session_step(
         self, record: SessionRecord, step_id: str
@@ -2487,6 +2578,9 @@ class SessionFacade:
         messages = await self._request_messages([step], {step.step_id: outcome})
         user = messages.get(step.user_message_id)
         reply = messages.get(final_message_id(outcome) or "")
+        reply_files, error = (
+            await self._step_results(record, {step.step_id: outcome})
+        ).get(step.step_id, ([], None))
         agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
         agent_id = _target_agent(user) or step.agent_id
@@ -2532,6 +2626,8 @@ class SessionFacade:
                 else step.sent_at
             ),
             replied_at=reply.created_at if reply is not None else None,
+            reply_files=reply_files,
+            error=error,
             question=question,
             questions=questions,
         )

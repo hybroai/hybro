@@ -1406,7 +1406,7 @@
           "session"
         ],
         "summary": "Check Session",
-        "description": "Return the session state and its history: each client message and the\nagents' final replies. The owner's decisions are never included.\n\nFor a client the owner allowed to answer permission questions, a waiting\nsession also carries `question`: its id, text, the agent it concerns, and\nthe answers `approve` and `refuse`.",
+        "description": "Return the session state and its history: each client message and the\nagents' final replies. The owner's decisions are never included.\n\nFor a client the owner allowed to answer permission questions, a waiting\nsession also carries `question`: its id, text, the agent it concerns, and\nthe answers `approve` and `refuse`.\n\nEach history entry carries `reply_files`, the files the agent returned,\nand `error`, why the call to the agent did not succeed.",
         "operationId": "check_session_api_v1_sessions__session_id__get",
         "parameters": [
           {
@@ -1486,7 +1486,14 @@
             "description": "Unprocessable Entity"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients or the owner are unavailable, or a Step's result could not be read (results_unavailable); retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
           }
         }
       },
@@ -5416,7 +5423,7 @@
           "session"
         ],
         "summary": "Check Session Step",
-        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. A Step its client\ncanceled reads `failed` with reason `canceled:client_canceled`. For a\nclient the owner allowed to answer permission questions, a waiting Step\nalso carries its `question`.",
+        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. A Step its client\ncanceled reads `failed` with reason `canceled:client_canceled`. For a\nclient the owner allowed to answer permission questions, a waiting Step\nalso carries its `question`. `reply_files` are the files the agent\nreturned; `error` says why the call to the agent did not succeed.",
         "operationId": "check_session_step_api_v1_sessions__session_id__steps__step_id__get",
         "parameters": [
           {
@@ -5507,7 +5514,14 @@
             "description": "Unknown, revoked or missing client token"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients or the owner are unavailable, or a Step's result could not be read (results_unavailable); retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -5518,7 +5532,7 @@
           "session"
         ],
         "summary": "Cancel Session Step",
-        "description": "Cancel one Step of the session and return it.\n\nA working or waiting Step is canceled and reads `failed` with reason\n`canceled:client_canceled`. A Step that has ended, or whose question the\nowner already answered with a rejection, is returned as it reads; cancel\nis idempotent. While the agent call's cancel is still going, the Step may\nread `working` for a moment. The other Steps of the session keep running.",
+        "description": "Cancel one Step of the session and return it.\n\nA working or waiting Step is canceled and reads `failed` with reason\n`canceled:client_canceled`. A Step that has ended, or whose question the\nowner already answered with a rejection, is returned as it reads; cancel\nis idempotent. While the agent call's cancel is still going, the Step may\nread `working` for a moment. The other Steps of the session keep running.\nA 503 `results_unavailable` can follow a cancel that was applied; a retry\nis safe, since a repeated cancel of a Step is accepted.",
         "operationId": "cancel_session_step_api_v1_sessions__session_id__steps__step_id__cancel_post",
         "parameters": [
           {
@@ -5609,7 +5623,14 @@
             "description": "Unknown, revoked or missing client token"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients or the owner are unavailable, or a Step's result could not be read (results_unavailable); retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
           },
           "500": {
             "description": "Not canceled",
@@ -9806,6 +9827,25 @@
             "type": "string",
             "title": "Step Id",
             "description": "The Step: its client_request_id."
+          },
+          "reply_files": {
+            "items": {
+              "$ref": "#/components/schemas/SessionFile"
+            },
+            "type": "array",
+            "title": "Reply Files",
+            "description": "The files the agent returned for the Step; empty when none."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionStepError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the Step's call to its agent did not succeed; null otherwise."
           }
         },
         "type": "object",
@@ -12922,6 +12962,25 @@
             "type": "array",
             "title": "Questions",
             "description": "The Step's questions on an opted-in Session; absent when empty."
+          },
+          "reply_files": {
+            "items": {
+              "$ref": "#/components/schemas/SessionFile"
+            },
+            "type": "array",
+            "title": "Reply Files",
+            "description": "The files the agent returned for the Step; empty when none."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionStepError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the Step's call to its agent did not succeed; null otherwise."
           }
         },
         "type": "object",
@@ -13349,6 +13408,53 @@
         ],
         "title": "SessionFile",
         "description": "A file of a session; a step points at it by ``file_id``."
+      },
+      "SessionStepError": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "agent_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Code"
+          },
+          "agent_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "SessionStepError",
+        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, or another of\nHybro's codes when Hybro could not complete the call. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning.\nOne exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's\nown code in ``code``, with Hybro's fixed message and no ``agent_code``."
       }
     },
     "securitySchemes": {

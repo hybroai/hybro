@@ -19,6 +19,7 @@ from ..models import (
     ToolAcceptance,
     ToolDefinition,
     ToolResult,
+    agent_error_field,
 )
 
 
@@ -267,6 +268,8 @@ class AgentCallLedgerRecord(A2ADurableModel):
     cancellation_attempts: int = Field(default=0, ge=0)
     error_code: str | None = None
     error_message: str | None = None
+    agent_error_code: str | None = agent_error_field()
+    agent_error_message: str | None = agent_error_field()
     claim_owner: str | None = None
     claim_expires_at: datetime | None = None
     next_attempt_at: datetime | None = None
@@ -439,8 +442,13 @@ class NormalizedA2AObservation(A2ADurableModel):
     )
     artifact_refs: list[str] = Field(default_factory=list)
     interaction_spec: dict[str, object] | None = None
+    # Hybro's own code and message (an artifact that could not be stored).
     error_code: str | None = None
     error_message: str | None = None
+    # The agent's own code and message from its status metadata; the adapter
+    # has already sanitized and bounded the message.
+    agent_error_code: str | None = agent_error_field()
+    agent_error_message: str | None = agent_error_field()
     cursor: str | None = None
 
     @model_validator(mode="after")

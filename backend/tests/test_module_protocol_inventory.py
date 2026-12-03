@@ -256,7 +256,7 @@ EXPECTED_METHODS = {
         "ClientDirectory": {"identities"},
         "AnswerGrants": {"may_answer_permission_questions"},
         "SessionContainerDeletion": {"delete_container"},
-        "SessionFiles": {"get_for_room_file", "upload"},
+        "SessionFiles": {"get_for_room_file", "get_for_room_files", "upload"},
     },
     "policy.protocols": {
         "RuleRegistry": {"create", "delete", "list_rules", "reorder", "update"},

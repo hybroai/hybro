@@ -408,6 +408,30 @@ def sanitize_public_text(
     return sanitized
 
 
+# An agent's own error message: the longest raw text kept (the sanitizer's
+# own buffer size; a longer one is dropped), and the stored public text.
+MAX_AGENT_ERROR_INPUT_CHARS = 32_000
+MAX_AGENT_ERROR_MESSAGE_CHARS = 500
+
+
+def public_agent_error_text(text: str, *, secret_values: Iterable[str]) -> str:
+    """An agent's error message as Hybro stores and shows it; empty when
+    there is none to keep.
+
+    A message longer than ``MAX_AGENT_ERROR_INPUT_CHARS`` once stripped is
+    dropped. Otherwise the whole stripped message is sanitized at once, and
+    only then cut to ``MAX_AGENT_ERROR_MESSAGE_CHARS``: a cut made first could
+    split a secret or a bearer token below the length the sanitizer
+    recognises. The one-shot sanitizer holds nothing back, so an ordinary
+    ending (a final "it", a trailing URL) is kept.
+    """
+    stripped = text.strip()
+    if len(stripped) > MAX_AGENT_ERROR_INPUT_CHARS:
+        return ""
+    sanitized = sanitize_public_text(stripped, secret_values=secret_values)
+    return sanitized[:MAX_AGENT_ERROR_MESSAGE_CHARS].strip()
+
+
 @dataclass(frozen=True, slots=True)
 class PublicTextDelta:
     event_id: str
@@ -528,9 +552,12 @@ __all__ = [
     "DEFAULT_COALESCE_INTERVAL_MS",
     "DEFAULT_COALESCE_MAX_UTF8_BYTES",
     "DEFAULT_SANITIZER_LOOKBEHIND_CHARS",
+    "MAX_AGENT_ERROR_INPUT_CHARS",
+    "MAX_AGENT_ERROR_MESSAGE_CHARS",
     "PublicTextCoalescer",
     "PublicTextDelta",
     "PublicTextSanitizer",
     "REDACTION",
+    "public_agent_error_text",
     "sanitize_public_text",
 ]

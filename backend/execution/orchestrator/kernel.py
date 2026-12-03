@@ -1735,8 +1735,7 @@ class OrchestratorKernel:
                     "internal_turn_id": internal_turn_id,
                     "status": result.status,
                     "result_status": result.status,
-                    "result_error_code": result.error_code,
-                    "result_error_message": result.error_message,
+                    **_result_error_payload(result),
                     "tool_name": entry.tool_name,
                     "agent_label": self._tool_label(run, entry.tool_name),
                     "duration_ms": 0,
@@ -4317,8 +4316,7 @@ class OrchestratorKernel:
                         "internal_turn_id": owner,
                         "status": result.status,
                         "result_status": result.status,
-                        "result_error_code": result.error_code,
-                        "result_error_message": result.error_message,
+                        **_result_error_payload(result),
                         "tool_name": entry.tool_name,
                         "agent_label": self._tool_label(run, entry.tool_name),
                         "duration_ms": 0,
@@ -4728,6 +4726,18 @@ class OrchestratorKernel:
     def _stable_id(self, run: OrchestratorRunState, *parts: object) -> str:
         raw = ":".join([run.run_id, *(str(part) for part in parts)])
         return sha256(raw.encode()).hexdigest()
+
+
+def _result_error_payload(result: ToolResult) -> dict[str, str | None]:
+    """The error fields of a ``tool_execution_completed`` payload.
+
+    The agent's own code and message when it sent them, otherwise Hybro's,
+    as the frame showed them before the agent's error had fields of its own.
+    """
+    return {
+        "result_error_code": result.agent_error_code or result.error_code,
+        "result_error_message": result.agent_error_message or result.error_message,
+    }
 
 
 def _pass_on_recorded(entry: ToolBatchEntry, interaction_id: str) -> bool:

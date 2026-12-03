@@ -541,3 +541,241 @@ async def test_a_step_read_bounded_at_its_settlement_equals_the_step_read():
     assert bounded.state == "completed"
     assert bounded.reply == "Here is your plan."
     assert outcome.last_seq == settled_seq
+
+
+# -- A step's result: reply_files and error ---------------------------------------
+
+FILE_X = "1" * 32
+FILE_Y = "2" * 32
+FILE_GONE = "3" * 32
+FAILED = settled(
+    "failed",
+    failure_code="internal_error",
+    error_summary="The run could not be completed.",
+)
+
+
+def _results_harness(*file_ids: str) -> Harness:
+    from tests.test_session_files import FakeFiles
+
+    files = FakeFiles()
+    for file_id in file_ids:
+        files.add("conv-1", file_id, 7)
+    return make_harness(files=files)
+
+
+def _file(file_id: str):
+    from models.session import SessionFile
+
+    return SessionFile(
+        file_id=file_id, name="report.pdf", mime_type="application/pdf", size_bytes=7
+    )
+
+
+async def _step_status(h: Harness, step_id: str = "cr-a"):
+    from tests.test_session_facade import CLIENT
+
+    return await h.facade.step_status("sess-1", step_id, owner=OWNER, client=CLIENT)
+
+
+@pytest.mark.asyncio
+async def test_a_completed_step_reads_its_reply_files_and_no_error():
+    from common.dto import StepResult
+
+    h = _results_harness(FILE_X, FILE_Y)
+    h.engine.step_result_map["run-1"] = StepResult(
+        run_id="run-1", file_ids=[FILE_Y, FILE_X]
+    )
+    await _step(h, "cr-a", [started("msg-1"), settled("completed")])
+
+    status = await _step_status(h)
+    [entry] = (await h.check()).history
+
+    assert status.state == "completed"
+    assert status.reply_files == [_file(FILE_Y), _file(FILE_X)]
+    assert status.error is None
+    assert entry.reply_files == status.reply_files
+    assert entry.error is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_reads_its_error_and_keeps_its_reason():
+    from common.dto import StepResult, StepResultError
+    from models.session import SessionStepError
+
+    h = _results_harness()
+    h.engine.step_result_map["run-1"] = StepResult(
+        run_id="run-1",
+        error=StepResultError(
+            code="agent_failed", agent_code="quota", agent_message="No quota."
+        ),
+    )
+    await _step(h, "cr-a", [started("msg-1"), FAILED])
+
+    status = await _step_status(h)
+    [entry] = (await h.check()).history
+
+    assert (status.state, status.reason) == (
+        "failed",
+        "The run could not be completed.",
+    )
+    expected = SessionStepError(
+        code="agent_failed", message=None, agent_code="quota", agent_message="No quota."
+    )
+    assert status.error == expected
+    assert entry.error == expected
+    assert status.reply_files == []
+
+
+@pytest.mark.asyncio
+async def test_a_returned_file_the_store_no_longer_has_is_left_out_and_logged(caplog):
+    import logging
+
+    from common.dto import StepResult
+
+    h = _results_harness(FILE_X)
+    h.engine.step_result_map["run-1"] = StepResult(
+        run_id="run-1", file_ids=[FILE_GONE, FILE_X]
+    )
+    await _step(h, "cr-a", [started("msg-1"), settled("completed")])
+
+    with caplog.at_level(logging.DEBUG):
+        status = await _step_status(h)
+
+    assert status.reply_files == [_file(FILE_X)]
+    [record] = [
+        r for r in caplog.records if r.getMessage() == "session_reply_file_missing"
+    ]
+    assert record.levelno == logging.DEBUG
+    assert record.session_id == "sess-1"
+    assert record.step_id == "cr-a"
+    assert record.file_id == FILE_GONE
+
+
+@pytest.mark.asyncio
+async def test_a_running_step_makes_no_results_read():
+    h = _results_harness()
+    await _step(h, "cr-a", [started("msg-1")])
+    h.engine.runs = [_run("run-1", RunState.PROCESSING, "msg-1")]
+
+    status = await _step_status(h)
+    await h.check()
+
+    assert status.state == "working"
+    assert (status.reply_files, status.error) == ([], None)
+    assert h.engine.step_result_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_step_makes_no_results_read():
+    h = _results_harness()
+    await _step(
+        h,
+        "cr-a",
+        [started("msg-1"), settled("canceled", cancellation_code="user_requested")],
+    )
+
+    await _step_status(h)
+
+    assert h.engine.step_result_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_without_a_result_reads_empty_fields():
+    h = _results_harness()
+    await _step(h, "cr-a", [started("msg-1"), settled("completed")])
+
+    status = await _step_status(h)
+
+    assert (status.reply_files, status.error) == ([], None)
+    assert h.engine.step_result_reads == [("conv-1", ["run-1"])]
+
+
+@pytest.mark.asyncio
+async def test_the_history_reads_every_settled_steps_result_at_once():
+    from common.dto import StepResult
+
+    h = _results_harness(FILE_X, FILE_Y)
+    h.engine.step_result_map["run-1"] = StepResult(run_id="run-1", file_ids=[FILE_X])
+    h.engine.step_result_map["run-2"] = StepResult(run_id="run-2", file_ids=[FILE_Y])
+    await _step(h, "cr-a", [started("msg-1"), settled("completed")])
+    await _step(h, "cr-b", [started("msg-2"), settled("completed")])
+    await _step(h, "cr-c", [started("msg-3")])
+    h.engine.runs = [_run("run-3", RunState.PROCESSING, "msg-3")]
+    h.engine.step_result_reads.clear()
+
+    history = (await h.check()).history
+
+    assert [entry.reply_files for entry in history] == [
+        [_file(FILE_X)],
+        [_file(FILE_Y)],
+        [],
+    ]
+    assert h.engine.step_result_reads == [("conv-1", ["run-1", "run-2"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["engine", "files"])
+async def test_a_failed_results_read_is_results_unavailable(failing, caplog):
+    from common.dto import StepResult
+    from tests.test_session_facade import CLIENT
+
+    h = _results_harness(FILE_X)
+    h.engine.step_result_map["run-1"] = StepResult(run_id="run-1", file_ids=[FILE_X])
+    await _step(h, "cr-a", [started("msg-1"), settled("completed")])
+    if failing == "engine":
+        h.engine.step_results_error = RuntimeError("mongo down")
+    else:
+
+        async def broken(conversation_id, file_ids):
+            raise RuntimeError("file store down")
+
+        h.facade._files.get_for_room_files = broken
+
+    for read in (
+        lambda: h.check(),
+        lambda: _step_status(h),
+        lambda: h.facade.cancel_step("sess-1", "cr-a", owner=OWNER, client=CLIENT),
+    ):
+        with pytest.raises(AppError) as raised:
+            await read()
+        assert raised.value.code == "results_unavailable"
+        assert "mongo" not in raised.value.message
+        assert "file store" not in raised.value.message
+    assert [
+        r for r in caplog.records if r.getMessage() == "session_results_read_failed"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_applied_before_a_failed_result_read_can_be_retried():
+    from common.dto import StepResult
+    from tests.test_session_facade import CLIENT, append_event
+
+    h = _results_harness()
+    h.engine.step_result_map["run-1"] = StepResult(run_id="run-1")
+    await _step(h, "cr-a", [started("msg-1")])
+    h.engine.runs = [_run("run-1", RunState.PROCESSING, "msg-1")]
+    real_cancel = h.engine.cancel
+
+    async def cancel_and_settle(conversation_id, message_id, **kwargs):
+        applied = await real_cancel(conversation_id, message_id, **kwargs)
+        # The Run settled failed while the cancel reached it.
+        kind, payload = FAILED
+        await append_event(h.events, "conv-1", kind, payload, "cr-a", "run-1")
+        h.engine.runs = []
+        return applied
+
+    h.engine.cancel = cancel_and_settle
+    h.engine.step_results_error = RuntimeError("mongo down")
+
+    with pytest.raises(AppError) as raised:
+        await h.facade.cancel_step("sess-1", "cr-a", owner=OWNER, client=CLIENT)
+    assert raised.value.code == "results_unavailable"
+    assert len(h.engine.canceled) == 1
+
+    h.engine.step_results_error = None
+    status = await h.facade.cancel_step("sess-1", "cr-a", owner=OWNER, client=CLIENT)
+
+    assert status.state == "failed"
+    assert (status.reply_files, status.error) == ([], None)

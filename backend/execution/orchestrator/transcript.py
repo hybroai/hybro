@@ -159,10 +159,13 @@ def agent_messages_to_model(
                 ref.startswith(_ROOM_FILE_REF_PREFIX) for ref in message.artifact_refs
             ):
                 text = f"{text}\n{_UNREAD_FILES_NOTE}".strip()
-            if message.error_code:
-                text = f"{text}\n[agent error code: {message.error_code}]".strip()
-            if message.error_message:
-                text = f"{text}\n{message.error_message}".strip()
+            # The agent's own error when it sent one, otherwise Hybro's.
+            error_code = message.agent_error_code or message.error_code
+            error_message = message.agent_error_message or message.error_message
+            if error_code:
+                text = f"{text}\n[agent error code: {error_code}]".strip()
+            if error_message:
+                text = f"{text}\n{error_message}".strip()
             if prepare_orchestration_context:
                 evidence = message.status == "completed" and not message.is_error
                 provenance = (

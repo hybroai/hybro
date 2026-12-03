@@ -43,6 +43,7 @@ def reply_text(task: Task) -> str:
         agent_id="travel",
         task_id="task-1",
         context_id="ctx-1",
+        agent_error_text=str,
     )
     return kwargs["content"][0]["text"]
 

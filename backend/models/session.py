@@ -158,6 +158,27 @@ class SessionFile(BaseModel):
     size_bytes: int
 
 
+class SessionStepError(BaseModel):
+    """Why a Step's call to its agent did not succeed.
+
+    ``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``
+    are the agent's own, as it sent them (the message sanitized and cut to
+    500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example
+    ``agent_failed``, ``agent_rejected``, ``agent_expired``,
+    ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
+    when the agent does not take one of the Step's files, or another of
+    Hybro's codes when Hybro could not complete the call. The list may grow:
+    treat an unknown ``code`` as a failure with no special meaning.
+    One exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's
+    own code in ``code``, with Hybro's fixed message and no ``agent_code``.
+    """
+
+    code: str
+    message: str | None = None
+    agent_code: str | None = None
+    agent_message: str | None = None
+
+
 class SessionClient(BaseModel):
     """The client that opened a session. "No token" has no token."""
 
@@ -241,6 +262,14 @@ class SessionHistoryEntry(BaseModel):
     reason: str | None = None
     reply: str | None = None
     replied_at: datetime | None = None
+    reply_files: list[SessionFile] = Field(
+        default_factory=list,
+        description="The files the agent returned for the Step; empty when none.",
+    )
+    error: SessionStepError | None = Field(
+        default=None,
+        description="Why the Step's call to its agent did not succeed; null otherwise.",
+    )
 
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
 
@@ -352,6 +381,14 @@ class SessionStepStatus(BaseModel):
     reply: str | None = None
     sent_at: datetime
     replied_at: datetime | None = None
+    reply_files: list[SessionFile] = Field(
+        default_factory=list,
+        description="The files the agent returned for the Step; empty when none.",
+    )
+    error: SessionStepError | None = Field(
+        default=None,
+        description="Why the Step's call to its agent did not succeed; null otherwise.",
+    )
     question: SessionQuestion | None = Field(
         default=None,
         description="The Step's permission question waiting for an answer. "
@@ -396,6 +433,14 @@ class SessionStepEnded(SessionStepEvent):
     reply: str | None = None
     sent_at: datetime
     replied_at: datetime | None = None
+    reply_files: list[SessionFile] = Field(
+        default_factory=list,
+        description="The files the agent returned for the Step; empty when none.",
+    )
+    error: SessionStepError | None = Field(
+        default=None,
+        description="Why the Step's call to its agent did not succeed; null otherwise.",
+    )
 
     _utc_ended_times = field_validator("sent_at", "replied_at")(_utc)
 
@@ -692,6 +737,7 @@ __all__ = [
     "SessionStepItem",
     "SessionStepQuestion",
     "SessionStepEnded",
+    "SessionStepError",
     "SessionStepEvent",
     "SessionStepStatus",
     "SessionSteps",

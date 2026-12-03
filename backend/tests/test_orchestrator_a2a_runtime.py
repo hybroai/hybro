@@ -294,6 +294,7 @@ def direct_dispatch(sdk: FlakyCardSdk) -> RecordingDirectDispatch:
         observation_factory=NormalizedA2AObservation,
         recoverable_transport_error_factory=RecoverableTransportError,
         agent_card_contract_error_factory=AgentCardContractError,
+        agent_error_text=str,
     )
     return RecordingDirectDispatch(client)
 

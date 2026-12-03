@@ -106,6 +106,29 @@ class RunInfo(FrozenDTO):
     error: str | None = None
 
 
+class StepResultError(FrozenDTO):
+    """Why a step's agent call did not complete.
+
+    ``code`` and ``message`` are Hybro's (``message`` is fixed text, never an
+    exception's); ``agent_code`` and ``agent_message`` are the agent's own,
+    already sanitized and bounded when they were stored.
+    """
+
+    code: str
+    message: str | None = None
+    agent_code: str | None = None
+    agent_message: str | None = None
+
+
+class StepResult(FrozenDTO):
+    """What a settled passthrough Run returned: the file ids its agent
+    returned, in order, and its error when the call did not complete."""
+
+    run_id: str
+    file_ids: list[str] = Field(default_factory=list)
+    error: StepResultError | None = None
+
+
 class HITLRequest(FrozenDTO):
     request_id: str
     conversation_id: str
@@ -200,4 +223,6 @@ __all__ = [
     "RunInfo",
     "RunState",
     "SavedGroupAgentScope",
+    "StepResult",
+    "StepResultError",
 ]

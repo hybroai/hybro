@@ -272,6 +272,8 @@ def apply_observation(
         terminal_result_digest=digest,
         error_code=observation.error_code,
         error_message=observation.error_message,
+        agent_error_code=observation.agent_error_code,
+        agent_error_message=observation.agent_error_message,
         **common,
     )
 
@@ -298,6 +300,8 @@ def _observation_result(
         ),
         error_code=observation.error_code,
         error_message=observation.error_message,
+        agent_error_code=observation.agent_error_code,
+        agent_error_message=observation.agent_error_message,
     )
 
 

@@ -1304,6 +1304,8 @@ def _flush_batch(
                 is_error=result.status != "completed",
                 error_code=result.error_code,
                 error_message=result.error_message,
+                agent_error_code=result.agent_error_code,
+                agent_error_message=result.agent_error_message,
                 interaction_answers=entry.interaction_answers,
                 created_at=created_at,
             )
