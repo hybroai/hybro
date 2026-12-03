@@ -104,3 +104,24 @@ def test_v2_payload_contains_only_canonical_mode_and_scope() -> None:
         "candidate_scope_group_id",
     ):
         assert legacy not in payload
+
+
+def test_a_request_without_a_skill_has_no_skill_key() -> None:
+    assert "skill_id" not in execution_request_fingerprint_payload(_request())
+    assert "skill_id" not in execution_request_fingerprint_payload(
+        _request(skill_id=None)
+    )
+    assert build_execution_request_fingerprint(
+        _request()
+    ) == build_execution_request_fingerprint(_request(skill_id=None))
+
+
+def test_a_named_skill_enters_the_fingerprint() -> None:
+    hotels = _request(skill_id="hotels")
+
+    assert execution_request_fingerprint_payload(hotels)["skill_id"] == "hotels"
+    fingerprints = {
+        build_execution_request_fingerprint(request)
+        for request in (_request(), hotels, _request(skill_id="flights"))
+    }
+    assert len(fingerprints) == 3

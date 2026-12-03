@@ -40,6 +40,7 @@ from tests.test_room_files import InMemoryCollection
 ROOM = "room-1"
 HYBRO_MESSAGE = "Hybro could not complete the call to the agent."
 FILE_NOT_ACCEPTED = "The agent does not accept one of the step's files."
+SKILL_NOT_FOUND = "The agent has no skill with this id."
 FILE_A = "f" * 32
 FILE_B = "e" * 32
 
@@ -197,6 +198,31 @@ async def test_hybros_file_not_accepted_reads_in_code_with_no_agent_code():
         code="file_not_accepted", message=FILE_NOT_ACCEPTED
     )
     assert result.file_ids == []
+
+
+async def test_hybros_skill_not_found_reads_in_code_with_no_agent_code():
+    run = await _run(run_id="run-1", run=make_passthrough_run(skill_id="cars"))
+    assert run.terminal_reason == "passthrough_skill_not_found"
+
+    [result] = (await _read(run)).values()
+
+    assert result.error == StepResultError(
+        code="skill_not_found", message=SKILL_NOT_FOUND
+    )
+    assert result.file_ids == []
+
+
+async def test_an_agent_sending_skill_not_found_reads_as_the_agents_code():
+    run = await _run(
+        _agent_failure(agent_error_code="skill_not_found", agent_error_message="No."),
+        run_id="run-1",
+    )
+
+    [result] = (await _read(run)).values()
+
+    assert result.error == StepResultError(
+        code="agent_failed", agent_code="skill_not_found", agent_message="No."
+    )
 
 
 async def test_a_refusal_before_acceptance_gives_its_code_and_the_fixed_message():

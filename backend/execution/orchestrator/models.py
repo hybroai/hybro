@@ -703,6 +703,10 @@ class RunRequestSnapshot(ContractModel):
     # Run's copy, never a recomputed set; a Run stored before this field loads
     # with none.
     client_question_kinds: list[ClientQuestionKind] = Field(default_factory=list)
+    # The skill a passthrough Step names, chosen from the frozen catalog at
+    # dispatch. Left out of the dump when None, so a Run without one stores
+    # as before; a Run stored before this field loads with None.
+    skill_id: str | None = Field(default=None, exclude_if=_omitted_when_none)
 
 
 class RecoveryClaim(ContractModel):

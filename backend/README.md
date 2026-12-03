@@ -268,6 +268,14 @@ part; a file whose type the agent's card does not accept fails the step
 before the call. A file the client added that no step points at is deleted
 by the daily sweep once it is 24 hours old.
 
+A send's optional `skill_id` (1 to 256 characters, not blank, compared as
+written) names the skill of the agent the step calls: a skill's `id` from the
+agent's card, or its `name` when its `id` is missing, blank or not a string.
+Left out, the step calls the agent's first skill, or the whole agent when its
+card lists none. A skill the card does not list when the step starts fails
+the step without calling the agent; a retry with another `skill_id` is
+`409 request_conflict`.
+
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
 `agent_id`, `status` (`created` when it opened the session, `accepted` for a
@@ -292,7 +300,8 @@ null unless the call to the agent did not succeed. Then `code` and
 characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call (with no `message`), `file_not_accepted` when the
-agent does not take one of the step's files, or another of Hybro's codes
+agent does not take one of the step's files, `skill_not_found` when the
+agent's card has no skill the step names, or another of Hybro's codes
 with the message "Hybro could not complete the call to the agent." The list
 may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with

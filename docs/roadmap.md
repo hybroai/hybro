@@ -431,7 +431,8 @@ its own:
   `unanswered` (issue #286).
 - The step view recovers a step's skill from the agent's tool label. A card
   renamed after the session opened, or a name longer than the label, gives
-  no skill. Phase 4 lets a step name its skill and records it then.
+  no skill. Phase 4 lets a step name its skill (A5); recording it on the
+  step for the step view stays a carried item of phase 4.
 
 ## Phase 4: Move out
 
@@ -493,8 +494,10 @@ the deprecation rule.
      apart from the agent's own code and message). Not built in this phase:
      a pointer to an earlier reply's text, and a pointer to a data artifact,
      so the stage-B orchestrator passes an earlier data result as text.
-   - **Smaller additions.** A step can name a skill, or none. A step can set
-     its time limit. The send route's limits leave room for an
+   - **Smaller additions.** A step can name a skill: done (A5), with
+     `skill_id` on `POST /sessions/messages`; left out, the step calls the
+     agent's first skill, or the whole agent when its card lists none. A
+     step can set its time limit. The send route's limits leave room for an
      orchestrator's traffic. Agent discovery returns the same list the core
      uses when it accepts a call.
 2. **Stage B: the bundled orchestrator becomes a client.** It receives a chat
@@ -583,8 +586,9 @@ change that builds each of these:
   Today every Run writes it, and no product feature reads it; the step view
   does not read it.
 
-**Carried from phase 3 (the step view).** A step records the skill it names,
-so the step view no longer recovers the skill from the agent's tool label.
+**Carried from phase 3 (the step view).** A step can name its skill since
+A5; a step records the skill it names, so the step view no longer recovers
+the skill from the agent's tool label.
 
 **What stays the same.** The chat pages and the rooms API. The `/sessions`
 routes keep working, and new fields are optional.

@@ -2962,7 +2962,9 @@ message/parent semantics, attachment file IDs, structured quote inputs, mode,
 target/group fields, mentions, selections, and candidate scope. Unordered Agent ID
 sets are sorted; empty mention sets normalize to absence, while an empty
 selected-Agent set stays an explicit empty selection. Candidate group ID is
-included only for effective `saved_group` scope. The runtime discards
+included only for effective `saved_group` scope. A passthrough Step's named
+`skill_id` is included only when set, so a request without one hashes as
+before. The runtime discards
 client-supplied run/claim/task fields and forces user-message identity.
 Client-supplied `extend_info` is discarded. The structured `message.quote` is
 the only way to send a quote: `materialize_quote` validates the source, persists
@@ -3093,12 +3095,19 @@ indexes before it creates this one.
 - `passthrough`: needs no model route or prompt. The kernel advances the Run
   without model turns: it sends the user's text as `{task}` to the first tool of
   the single mentioned Agent (the frozen catalog keeps each Agent's tools in
-  Agent Card skill order, so this is the card's first skill), forwards a typed
+  Agent Card skill order, so this is the card's first skill), or, when the
+  Run's request names a skill (`RunRequestSnapshot.skill_id`, frozen from the
+  Step's `skill_id` and left out of the stored document when unset), to the
+  tool `deterministic_tool_name(agent_id, skill_id)` names
+  (`execution/orchestrator/tools.py`, the rule the catalog assembler names
+  each tool with). A named skill with no such tool fails the Run before
+  dispatch (`passthrough_skill_not_found`) with no Agent call; an empty
+  catalog still fails `passthrough_agent_unavailable` first. It forwards a typed
   Agent interaction through `surface_agent_questions`, and publishes the Agent's
   completed result as the final message through normal canonical finalization.
   The Step's own files (the manifest's `attachment` refs of the Run's user
   message, in order) go in the same call as `attachment_refs`, which the
-  call's frozen manifest turns into A2A file parts; a file the tool's
+  call's frozen manifest turns into A2A file parts; a file the chosen tool's
   `attachment_refs` enum does not list (a MIME type the Agent Card does not
   accept) fails the Run before dispatch (`passthrough_file_not_accepted`) with
   no Agent call. A failed, rejected, canceled, or expired result fails the Run
@@ -4164,7 +4173,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | Method | Path | Returns |
 |---|---|---|
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`, `agent_questions` (`owner` default, or `client`); returns `session_id`, `client_request_id`, `status` (`created`), `agent_questions`, `state`, `created_at`, `updated_at` |
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below) |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files` and `error`, below), `question` for a client with the owner's grant, and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below; never `question` on an opted-in Session); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and the Step's own `question` for a client with the owner's grant |
@@ -4319,7 +4328,8 @@ does not parse is left out and logs `step_result_parse_failed` (`run_id`).
   repeats; data artifact ids are skipped.
 - `error`, for a Run that ended `passthrough_file_not_accepted`: `code`
   `file_not_accepted`, `message` "The agent does not accept one of the step's
-  files."
+  files."; for one that ended `passthrough_skill_not_found`: `code`
+  `skill_not_found`, `message` "The agent has no skill with this id."
 - `error`, for a dispatch result whose status is `failed`, `rejected`,
   `expired` or `canceled`: `code` is the result's `error_code` (Hybro's code),
   with the fixed `message` "Hybro could not complete the call to the agent."
@@ -4609,8 +4619,9 @@ body that names a person on any other Session is 422 `invalid_request` with
   a changed request with the fingerprint conflict); a retry of an earlier
   request records nothing new and returns that request's receipt.
 - The `ExecutionRequest` uses `mode="passthrough"` and
-  `agent_scope={"source": "mention", "agent_ids": [agent_id]}`; the facade never
-  accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
+  `agent_scope={"source": "mention", "agent_ids": [agent_id]}`, and carries the
+  body's `skill_id` on every send, a replay's too (it is part of the
+  fingerprint); the facade never accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
   `request_conflict`; any other 409 is `request_rejected`. An
   accepted new send records one Step in `session_steps` (below) with an upsert
   that writes only when the Step is new, and moves the session's

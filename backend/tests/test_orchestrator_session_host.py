@@ -149,6 +149,31 @@ async def test_prompt_runs_the_kernel_and_forwards_lifecycle_events(catalog):
     assert "session_idle" in events
 
 
+@pytest.mark.parametrize("skill_id", ["hotels", None])
+async def test_a_sessions_skill_reaches_its_runs_request(catalog, skill_id):
+    run_store = InMemoryOrchestratorRunStore()
+    epoch_store = InMemoryRoomEpochStore()
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    host = _host(
+        run_store=run_store,
+        epoch_store=epoch_store,
+        runtime=ScriptedModelRuntime([final_events("done")]),
+        run_factory=DefaultRunFactory(),
+    )
+    await host.create_session(
+        conversation_id="room-1",
+        profile=profile(),
+        candidate_scope=make_run().candidate_scope,
+        requesting_subject_id="user-1",
+        frozen_catalog=catalog,
+        skill_id=skill_id,
+    )
+
+    result = await host.prompt("room-1", user_message(), client_request_id="req-1")
+
+    assert result.run.request.skill_id == skill_id
+
+
 async def test_observation_sink_reenters_without_a_session_object(catalog):
     run_store = InMemoryOrchestratorRunStore()
     epoch_store = InMemoryRoomEpochStore()

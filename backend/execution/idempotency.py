@@ -62,7 +62,7 @@ def execution_request_fingerprint_payload(
     # Persisted as ``idempotency_fingerprint`` and compared on retries. Keys are
     # literals (the stored name is "room_id") so attribute renames on
     # ExecutionRequest cannot change existing fingerprints.
-    return {
+    payload: dict[str, Any] = {
         "room_id": request.conversation_id,
         "sender_id": request.sender_id,
         "message_content": semantic_content,
@@ -77,6 +77,10 @@ def execution_request_fingerprint_payload(
         "mode": request.mode,
         "agent_scope": agent_scope,
     }
+    # Only when set, so a request without a skill hashes as before.
+    if request.skill_id is not None:
+        payload["skill_id"] = request.skill_id
+    return payload
 
 
 def _semantic_quote(value: Any) -> dict[str, Any] | None:

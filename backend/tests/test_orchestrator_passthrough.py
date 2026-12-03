@@ -46,6 +46,7 @@ from execution.orchestrator.profiles import (
 from execution.orchestrator.public_projection import PublicProjectionTranslator
 from execution.orchestrator.run_state import client_question_action_observation
 from execution.orchestrator.session import DefaultRunFactory, RoomAgentSessionConfig
+from execution.orchestrator.tools import deterministic_tool_name
 from tests.orchestrator_harness.fake_tools import (
     RecordingFakeToolRuntime,
     StaticFakeToolCatalog,
@@ -135,6 +136,7 @@ def make_passthrough_run(
     source="mention",
     text="hello",
     resource_manifest: RunResourceManifestSnapshot | None = None,
+    skill_id: str | None = None,
 ):
     config = RoomAgentSessionConfig(
         session_id="session-1",
@@ -151,6 +153,7 @@ def make_passthrough_run(
         requesting_subject_id="user-1",
         tool_catalog=StaticFakeToolCatalog(),
         resource_manifest=resource_manifest,
+        skill_id=skill_id,
     )
     return DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()).create_run(
         config=config, message=user_message(text), client_request_id="request-1"
@@ -758,6 +761,170 @@ async def test_an_accepted_call_with_files_replays_its_stored_invocation():
         "task": "hello",
         "attachment_refs": [PDF_ID],
     }
+
+
+# -- A step's named skill ----------------------------------------------------
+
+# The tools as the catalog names them, so the kernel's lookup is the real one.
+FLIGHTS = deterministic_tool_name("agent-1", "flights")
+HOTELS = deterministic_tool_name("agent-1", "hotels")
+WHOLE_AGENT = deterministic_tool_name("agent-1")
+
+
+def skill_tool(name: str, *accepted: str) -> ToolDefinition:
+    return ToolDefinition(
+        name=name,
+        label=name,
+        description="Travel Agent",
+        input_schema=agent_tool_input_schema([], [], list(accepted)),
+        execution_mode="parallel",
+        side_effect_level="external",
+    )
+
+
+async def test_a_named_skill_dispatches_once_to_its_tool():
+    run = make_passthrough_run(skill_id="hotels")
+    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[skill_tool(FLIGHTS), skill_tool(HOTELS)]
+    )
+    runtime.answers[HOTELS] = [answer("hotel booked")]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    assert [entry.tool_name for entry in result.run.tool_batches[0].entries] == [HOTELS]
+    assert len(runtime.execute_log) == 1
+    assert model.requests == []
+    assert _final_text(result.run) == "hotel booked"
+
+
+async def test_no_named_skill_dispatches_to_the_first_tool():
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        tools=[skill_tool(FLIGHTS), skill_tool(HOTELS)]
+    )
+    runtime.answers[FLIGHTS] = [answer("flight")]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    assert result.run.request.skill_id is None
+    assert _agent_entry(result.run).tool_name == FLIGHTS
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        pytest.param([skill_tool(FLIGHTS), skill_tool(HOTELS)], id="other-skills"),
+        pytest.param([skill_tool(WHOLE_AGENT)], id="whole-agent-only"),
+    ],
+)
+async def test_a_named_skill_the_agent_lacks_fails_before_any_call(tools):
+    run = make_passthrough_run(skill_id="cars")
+    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=tools
+    )
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "failed"
+    assert result.run.status == "failed"
+    assert result.run.terminal_reason == "passthrough_skill_not_found"
+    assert result.run.tool_batches == []
+    assert runtime.accept_log == []
+    assert runtime.execute_log == []
+    assert model.requests == []
+    assert history.fold(result.run)["state"] == "failed"
+
+
+async def test_a_named_skill_on_an_unavailable_agent_fails_as_unavailable():
+    run = make_passthrough_run(skill_id="hotels")
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    # The catalog of an inactive, unauthorized or excluded Agent is empty.
+    kernel.tool_catalog.list_tools = lambda _run: []
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.terminal_reason == "passthrough_agent_unavailable"
+    assert runtime.accept_log == []
+
+
+async def test_files_are_checked_against_the_named_skills_tool():
+    run = make_passthrough_run(
+        skill_id="hotels",
+        resource_manifest=attachment_manifest((PDF_ID, "application/pdf")),
+    )
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[skill_tool(FLIGHTS), skill_tool(HOTELS, PDF_ID)]
+    )
+    runtime.answers[HOTELS] = [answer("ok")]
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    assert _dispatched_arguments(result.run) == {
+        "task": "hello",
+        "attachment_refs": [PDF_ID],
+    }
+
+
+async def test_a_file_the_named_skills_tool_refuses_fails_the_run():
+    run = make_passthrough_run(
+        skill_id="hotels",
+        resource_manifest=attachment_manifest((PDF_ID, "application/pdf")),
+    )
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[skill_tool(FLIGHTS, PDF_ID), skill_tool(HOTELS)]
+    )
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.terminal_reason == "passthrough_file_not_accepted"
+    assert runtime.accept_log == []
+
+
+async def test_a_restart_before_dispatch_calls_the_same_named_skill(monkeypatch):
+    run = make_passthrough_run(skill_id="hotels")
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run, tools=[skill_tool(FLIGHTS), skill_tool(HOTELS)]
+    )
+    runtime.answers[HOTELS] = [answer("ok")]
+    real_open = kernel._open_passthrough_message
+    opened = []
+
+    async def crash_once(run, assistant, *, turn_id, lifecycle):
+        if assistant.tool_calls:
+            opened.append(assistant.tool_calls[0])
+            if len(opened) == 1:
+                raise ProcessDied
+        return await real_open(run, assistant, turn_id=turn_id, lifecycle=lifecycle)
+
+    monkeypatch.setattr(kernel, "_open_passthrough_message", crash_once)
+    with pytest.raises(ProcessDied):
+        await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "completed"
+    first, second = opened
+    assert first == second
+    assert second.tool_name == HOTELS
+    assert len(runtime.accept_log) == 1
+    assert _agent_entry(result.run).tool_name == HOTELS
 
 
 @pytest.mark.parametrize("status", ["failed", "rejected", "canceled", "expired"])

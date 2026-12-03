@@ -56,6 +56,9 @@ ClientLabel = Annotated[
 SessionText = Annotated[str, StringConstraints(max_length=MAX_MESSAGE_LENGTH)]
 # A file of a Session, as the file store names it: 32 lowercase hex digits.
 FileId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+# A skill of the step's agent, compared with the catalog's identity as written:
+# not stripped. Blank is refused by the request.
+SkillId = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 # The largest file a client adds to its Session, as for a chat upload.
 MAX_SESSION_FILE_BYTES = 5 * 1024 * 1024
 
@@ -99,6 +102,27 @@ class SessionMessageRequest(BaseModel):
             "an empty list is the same as none."
         ),
     )
+
+    skill_id: SkillId | None = Field(
+        default=None,
+        description=(
+            "The skill of the agent this step calls: a skill's `id` from the "
+            "agent's card (`agent_card.skills[].id` in discovery), or its "
+            "`name` when its `id` is missing, blank or not a string. Left out, "
+            "the step calls the agent's first skill, or the whole agent when "
+            "its card lists none. A skill the card does not list when the "
+            "step starts fails the step without calling the agent "
+            "(`error.code` `skill_not_found`). A retry with another value is "
+            "`request_conflict`."
+        ),
+    )
+
+    @field_validator("skill_id")
+    @classmethod
+    def _skill_id_not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("skill_id must not be blank")
+        return value
 
     @model_validator(mode="after")
     def _require_text(self) -> Self:
@@ -166,7 +190,8 @@ class SessionStepError(BaseModel):
     500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
-    when the agent does not take one of the Step's files, or another of
+    when the agent does not take one of the Step's files, ``skill_not_found``
+    when the agent's card has no skill the Step names, or another of
     Hybro's codes when Hybro could not complete the call. The list may grow:
     treat an unknown ``code`` as a failure with no special meaning.
     One exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's

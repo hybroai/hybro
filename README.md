@@ -361,11 +361,17 @@ To give the agent a file, add it to the session with
 files of the session together at most 25 MiB; a file an earlier step's agent
 returned can be listed the same way. A file you added that no step points
 at is deleted by the daily sweep once it is 24 hours old.
+A send's optional `skill_id` names the skill of the agent the step calls,
+by its `id` in the agent's card (or its `name` when its `id` is missing,
+blank or not a string); left out, the step calls the agent's first skill, or
+the whole agent when its card lists none. A skill the card does not list
+fails the step with `error.code` `skill_not_found`.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
-call, `file_not_accepted`, or another code that may be added later), and
+call, `file_not_accepted`, `skill_not_found`, or another code that may be
+added later), and
 `agent_code` and `agent_message` are the agent's own. A step run on Hybro
 0.4.10 or earlier may carry the agent's code in `code` instead. When the
 results cannot be read, the reads return 503 `results_unavailable`; retry.

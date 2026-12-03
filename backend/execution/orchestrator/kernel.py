@@ -144,7 +144,7 @@ from .settlement import (
     commit_terminal_decision,
     commit_terminal_status,
 )
-from .tools import validate_tool_result_correlation
+from .tools import deterministic_tool_name, validate_tool_result_correlation
 from .transcript import unresolved_call_ids
 
 _kernel_logger = get_logger(__name__)
@@ -3728,6 +3728,17 @@ class OrchestratorKernel:
             return await self._terminate(
                 run, status="failed", reason="passthrough_agent_unavailable"
             )
+        tool = tools[0]
+        if run.request.skill_id is not None:
+            # The scope is one mentioned Agent (checked above). A named skill
+            # always gives a skill-qualified name, never the whole-Agent one.
+            name = deterministic_tool_name(scope.agent_ids[0], run.request.skill_id)
+            named = next((t for t in tools if t.name == name), None)
+            if named is None:
+                return await self._terminate(
+                    run, status="failed", reason="passthrough_skill_not_found"
+                )
+            tool = named
         task = _user_request_text(run)
         if not task:
             return await self._terminate(
@@ -3738,7 +3749,7 @@ class OrchestratorKernel:
         # builds the same call.
         attachment_refs = _passthrough_attachment_refs(run)
         if attachment_refs:
-            accepted = _schema_ref_enum(tools[0].input_schema, "attachment_refs")
+            accepted = _schema_ref_enum(tool.input_schema, "attachment_refs")
             if any(ref not in accepted for ref in attachment_refs):
                 return await self._terminate(
                     run, status="failed", reason="passthrough_file_not_accepted"
@@ -3751,7 +3762,7 @@ class OrchestratorKernel:
             tool_calls=[
                 ToolCall(
                     call_id=f"call-{self._stable_id(run, 'passthrough-call')[:32]}",
-                    tool_name=tools[0].name,
+                    tool_name=tool.name,
                     arguments=arguments,
                 )
             ],
