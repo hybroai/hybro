@@ -7,10 +7,19 @@ person gave the answer travels in the same call.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from client.protocols import ClientIdentity
+from common.dto.hitl import (
+    A2AInteractionSpec,
+    HITLAnswerKind,
+    HITLInteractionKind,
+    HITLQuestionSpec,
+)
 from common.errors import AppError
+from execution.orchestrator_routing import DualRuntimeRouter
 from models.session import SessionQuestionAnswer
 from session.protocols import SessionAnswerInvalid
 from tests.test_session_client_questions import (
@@ -24,6 +33,62 @@ from tests.test_session_client_questions import (
     _started,
 )
 from tests.test_session_facade import CI, OTHER, OWNER, make_harness
+
+
+class StoredPolicySpec:
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def read_stored_interaction(self, interaction_id: str):
+        self.reads += 1
+        spec = A2AInteractionSpec(
+            schema_version=1,
+            interaction_id=interaction_id,
+            questions=[
+                HITLQuestionSpec(
+                    question_id=f"{interaction_id}-q1",
+                    interaction_kind=HITLInteractionKind.POLICY_DECISION,
+                    prompt="Allow?",
+                    answer_kind=HITLAnswerKind.POLICY_DECISION,
+                )
+            ],
+        )
+        route = SimpleNamespace(
+            conversation_id="conv-1",
+            interaction_revision=1,
+            call_record_id="call-1",
+        )
+        return spec, route, "fp:inter"
+
+
+def _use_real_execution(h):
+    port = StoredPolicySpec()
+    router = DualRuntimeRouter(runtime=SimpleNamespace(hitl_port=port))
+
+    async def answer(
+        conversation_id,
+        interaction_id,
+        *,
+        items,
+        answer,
+        responder_id,
+        answered_by_client_id,
+        answered_by_person,
+        granted=None,
+    ):
+        return await router.answer_client_question(
+            conversation_id,
+            interaction_id,
+            items=items,
+            answer=answer,
+            responder_id=responder_id,
+            answered_by_client_id=answered_by_client_id,
+            answered_by_person=answered_by_person,
+            granted=granted,
+        )
+
+    h.approvals.answer_client_question = answer
+    return port
 
 
 class FailingGrants:
@@ -515,7 +580,6 @@ async def test_an_ended_held_permission_question_without_the_grant_is_403():
         event_id="ended:cr-1",
     )
     h.approvals.client_questions = []
-    h.approvals.answer_result = "not_pending"
 
     with pytest.raises(AppError) as error:
         await h.facade.answer(
@@ -528,6 +592,22 @@ async def test_an_ended_held_permission_question_without_the_grant_is_403():
 
     assert error.value.code == "answer_not_granted"
     assert h.approvals.answer_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_questionnaire_on_the_record_path_ignores_run_questions_failure():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.approvals.run_questions_error = RuntimeError("down")
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    h.approvals.answer_result = "answered"
+
+    answered = await _answer(h)
+
+    assert answered.items_answered == 1
+    assert len(h.approvals.answer_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -592,16 +672,9 @@ async def test_a_passed_on_permission_without_a_hitl_request_or_grant_is_403():
     h = make_harness(grants=Grants(False))
     await _session(h)
     h.approvals.client_questions = []
-    h.approvals.run_questions = [
-        _question(
-            kinds=["policy_decision"],
-            kinds_held=["policy_decision"],
-            held=False,
-            published=False,
-        )
-    ]
     h.engine.runs = [_run()]
     await _held_events(h, action="passed_on")
+    execution = _use_real_execution(h)
 
     with pytest.raises(AppError) as error:
         await h.facade.answer(
@@ -613,6 +686,7 @@ async def test_a_passed_on_permission_without_a_hitl_request_or_grant_is_403():
         )
 
     assert error.value.code == "answer_not_granted"
+    assert execution.reads == 1
     assert h.approvals.answer_calls == []
     assert h.approvals.resolved == []
 
@@ -622,14 +696,6 @@ async def test_an_ended_unpublished_permission_without_the_grant_is_403():
     h = make_harness(grants=Grants(False))
     await _session(h)
     h.approvals.client_questions = []
-    h.approvals.run_questions = [
-        _question(
-            kinds=["policy_decision"],
-            kinds_held=["policy_decision"],
-            held=False,
-            published=False,
-        )
-    ]
     h.engine.runs = [_run()]
     await _held_events(h)
     await h.events.append(
@@ -643,7 +709,7 @@ async def test_an_ended_unpublished_permission_without_the_grant_is_403():
         },
         event_id="ended:cr-1",
     )
-    h.approvals.answer_result = "not_pending"
+    execution = _use_real_execution(h)
 
     with pytest.raises(AppError) as error:
         await h.facade.answer(
@@ -655,6 +721,7 @@ async def test_an_ended_unpublished_permission_without_the_grant_is_403():
         )
 
     assert error.value.code == "answer_not_granted"
+    assert execution.reads == 1
     assert h.approvals.answer_calls == []
 
 

@@ -789,7 +789,6 @@ class SessionFacade:
             question_id,
             unavailable=QUESTIONS_UNAVAILABLE,
             allow_owner_answered=True,
-            resolve_kinds=True,
         )
         if step is None:
             if outcome == "not_pending":
@@ -1036,7 +1035,6 @@ class SessionFacade:
         *,
         unavailable: tuple[str, str],
         allow_owner_answered: bool = False,
-        resolve_kinds: bool = False,
     ) -> tuple[SessionStepRecord | None, str, bool]:
         """The Step whose ``client_question`` records name this question,
         and whether the question needs the permission grant."""
@@ -1084,15 +1082,11 @@ class SessionFacade:
             asked_question = asked_question or outcome.questions.get(question_id)
             if question_id not in outcome.client_questions:
                 continue
-            needs_grant = bool(
-                asked_question is not None and asked_question.prompt_type == "approval"
+            return (
+                step,
+                outcome.client_questions[question_id],
+                asked_question is not None and asked_question.prompt_type == "approval",
             )
-            if resolve_kinds and not needs_grant:
-                row = await question_row()
-                needs_grant = row is not None and "policy_decision" in set(
-                    row.member_kinds
-                )
-            return step, outcome.client_questions[question_id], needs_grant
         row = await question_row()
         if row is not None and len(set(row.member_kinds)) > 1:
             # A mixed-kind interaction surfaces to the owner; the client never

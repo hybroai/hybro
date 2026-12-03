@@ -4406,13 +4406,14 @@ body that names a person on any other Session is 422 `invalid_request` with
   any kind. On the opted-in Session the question resolves in the client's read
   first; else a `client_question` record under one of its Steps: a held or
   passed-on one goes to `answer_client_question`, and a permission question
-  needs the grant on this record path too. The Session refuses it early when
-  the Run's question row says `policy_decision`, and Execution enforces the
-  same from the stored spec, so the refusal does not depend on the publication
-  event. Without the grant a held, passed-on or replayed permission question
-  is 403 `answer_not_granted`; an information question on the record path
-  still needs no grant. A permission-shaped `hitl_request` for an ended one is
-  409 with the grant and 403 without it.
+  needs the grant on this record path too. The Session refuses it early only
+  when its log already carries the question's `hitl_request` kind; otherwise
+  Execution enforces the same from the stored spec, so the refusal never
+  depends on the publication event. Without the grant a held, passed-on or
+  replayed permission question is 403 `answer_not_granted`; an information
+  question on the record path still needs no grant and does not read the Run's
+  question rows. A permission-shaped `hitl_request` for an ended one is 409
+  with the grant and 403 without it.
   Anything else is 404. A repeated answer with the same client, digest and
   person mark resumes the continuation while the Run is active, so the answer
   is delivered and the parked Run wakes. It returns without resume only when
