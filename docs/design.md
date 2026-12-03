@@ -208,6 +208,7 @@ bundled orchestrator has no private path.
 |---|---|---|
 | Open a session | Starts one piece of work. | `POST /sessions` opens one before its first step; `POST /sessions/messages` without a `session_id` opens one with its first step. |
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
+| Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. |
 | Follow events | Reads what happened to the session's steps, live. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
 | Answer a question | Answers an information question that an agent asked, item by item with the person mark, approves or refuses a permission question when allowed, or passes the question on to the owner. | `POST /sessions/{session_id}/questions/{question_id}/answer` and `POST .../pass-on`. A Session opts in with `agent_questions: "client"` when it opens; without it questions go to the owner as today. |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |

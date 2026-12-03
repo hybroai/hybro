@@ -355,6 +355,12 @@ To continue a session, send again with its `session_id` and a new
 and the steps of one session run at once. `GET /api/v1/sessions/<session_id>/steps/<step_id>`
 reads one step, and `POST /api/v1/sessions/<session_id>/steps/<step_id>/cancel`
 cancels it while the session's other steps keep running.
+To give the agent a file, add it to the session with
+`POST /api/v1/sessions/<session_id>/files` (multipart part `file`, at most
+5 MiB), then list its `file_id` in the next send's `files`, with up to ten
+files of the session together at most 25 MiB; a file an earlier step's agent
+returned can be listed the same way. A file you added that no step points
+at is deleted by the daily sweep once it is 24 hours old.
 `POST /api/v1/sessions` with a `client_request_id` and an optional `title`
 opens a session before its first step; it reads `open` until then.
 `DELETE /api/v1/sessions/<session_id>` closes a session and permanently

@@ -120,6 +120,9 @@ def _apply_update(doc, update, *, array_filters=None):
             doc[key] = value
     for key, value in update.get("$push", {}).items():
         doc[key] = [*doc.get(key, []), deepcopy(value)]
+    for key, value in update.get("$addToSet", {}).items():
+        if value not in doc.get(key, []):
+            doc[key] = [*doc.get(key, []), deepcopy(value)]
     for key, value in update.get("$pull", {}).items():
         doc[key] = [item for item in doc.get(key, []) if not _matches(item, value)]
     for key, value in update.get("$inc", {}).items():

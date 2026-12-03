@@ -485,7 +485,12 @@ the deprecation rule.
      later change before stage B.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
-     files and the agent's error detail.
+     files and the agent's error detail. In progress (A4): a client adds a
+     file (`POST /sessions/{session_id}/files`) and a step points at its
+     Session's files, the client's and those an earlier step's agent
+     returned (`files`); the step's result is next. Not built in this phase:
+     a pointer to an earlier reply's text, and a pointer to a data artifact,
+     so the stage-B orchestrator passes an earlier data result as text.
    - **Smaller additions.** A step can name a skill, or none. A step can set
      its time limit. The send route's limits leave room for an
      orchestrator's traffic. Agent discovery returns the same list the core

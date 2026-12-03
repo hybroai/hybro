@@ -12,6 +12,7 @@ from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -76,6 +77,23 @@ class BoundSessionAccess:
     async def delete(self, session_id: str) -> SessionDeleted:
         return await self._service.delete(
             session_id, owner=self._owner, client=self._client
+        )
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        content: bytes,
+        file_name: str,
+        content_type: str | None,
+    ) -> SessionFile:
+        return await self._service.add_file(
+            session_id,
+            content=content,
+            file_name=file_name,
+            content_type=content_type,
+            owner=self._owner,
+            client=self._client,
         )
 
     async def answer(

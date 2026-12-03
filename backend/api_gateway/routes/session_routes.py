@@ -1,8 +1,8 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (open, send, check, close, delete, read and cancel one
-step, the answer to a permission question, and the event stream) take a client
-token; the owner's views (the list, the record, the steps, and the owner's
+The Client API routes (open, send, check, close, delete, add a file, read and
+cancel one step, the answer to a permission question, and the event stream)
+take a client token; the owner's views (the list, the record, the steps, and the owner's
 close) take the owner.
 """
 
@@ -11,7 +11,15 @@ from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import aclosing
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
@@ -28,10 +36,12 @@ from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
 from models.session import (
+    MAX_SESSION_FILE_BYTES,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
     SessionErrorResponse,
+    SessionFile,
     SessionIdentifier,
     SessionInvalidRequest,
     SessionListResponse,
@@ -69,6 +79,7 @@ _ERROR_STATUS = {
     "agent_not_found": 404,
     "subnet_not_found": 404,
     "not_found": 404,
+    "file_not_found": 404,
     "session_closed": 409,
     "cursor_ahead": 409,
     "request_conflict": 409,
@@ -78,6 +89,7 @@ _ERROR_STATUS = {
     "questions_not_held": 409,
     "question_not_held": 409,
     "question_not_found": 404,
+    "file_too_large": 413,
     "invalid_request": 422,
     "stream_limit": 429,
     "answer_failed": 502,
@@ -88,6 +100,7 @@ _ERROR_STATUS = {
     "pass_on_pending": 503,
     "pass_on_unavailable": 503,
     "session_delete_incomplete": 503,
+    "file_store_unavailable": 503,
 }
 _ERRORS = {
     status: {"model": SessionErrorResponse} for status in (400, 403, 404, 409, 422)
@@ -160,6 +173,18 @@ async def send_session_message(
     agent's questions are held for this client instead of the owner. It is
     read only when this message opens the session and is fixed for the
     session's life; a follow-up with another value is `request_rejected`.
+
+    `files` points the step at files of this session, in the order the agent
+    receives them as file parts: files added with
+    `POST /sessions/{session_id}/files`, and files an earlier step's agent
+    returned. The prompt is sent as written; the agent gets each file itself,
+    named by its `file_id`. At most 10, no repeats, only with `session_id`
+    (422 otherwise). A file that is not a file of this session is
+    `file_not_found`; files over 25 MiB together are `request_rejected`. A
+    retry of the same `client_request_id` with other files is
+    `request_conflict`. A file removed while the step is sent reads as
+    `not_found` or, rarely, `execution_error`. An agent whose input modes do
+    not accept one of the files fails the step without calling it.
     """
     try:
         return await sessions.send(request)
@@ -322,6 +347,67 @@ async def cancel_session_step(
         return await sessions.cancel_step(session_id, step_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/files",
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        404: {
+            "model": SessionErrorResponse,
+            "description": "The session is unknown or being deleted "
+            "(session_not_found)",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The session is closed (session_closed)",
+        },
+        413: {
+            "model": SessionErrorResponse,
+            "description": "The file is over 5 MiB (file_too_large), or the "
+            'request body is over 6 MiB: {"detail": "Payload too large"}',
+        },
+        429: {"description": "Session file add concurrency limit reached"},
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients or the owner are unavailable, or the file "
+            "could not be stored (file_store_unavailable); retry",
+        },
+    },
+)
+async def add_session_file(
+    session_id: SessionIdentifier,
+    file: UploadFile,
+    sessions: SessionAccessDependency,
+) -> SessionFile:
+    """Add one file to the session, for its steps to point at with `files`.
+
+    `multipart/form-data` with one part, `file`: at most 5 MiB, in a body of
+    at most 6 MiB. Returns the file's `file_id`, its sanitized `name`, its
+    `mime_type` and `size_bytes`. A session opened with `POST /sessions` gets
+    its container here if it has none yet. There is no idempotency key: a
+    retry stores a second copy, and a copy no step points at is removed after
+    a day. A file a step points at stays until the session is deleted.
+
+    At most four files are added at once on this Hybro; another is refused
+    with 429.
+    """
+    content = await file.read(MAX_SESSION_FILE_BYTES + 1)
+    if len(content) > MAX_SESSION_FILE_BYTES:
+        raise _http_error(
+            AppError("The file is larger than 5 MiB.", code="file_too_large"),
+            session_id=session_id,
+        )
+    try:
+        return await sessions.add_file(
+            session_id,
+            content=content,
+            file_name=file.filename or "unnamed",
+            content_type=file.content_type,
+        )
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
 
 
 _ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})

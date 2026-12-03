@@ -984,8 +984,8 @@ the `room_files` deletion lifecycle through a narrow port.
   (`room_files.leases.RoomWriteLeases`), deletion fencing and phases, the active
   room owner, and stale-deletion recovery go through `RoomLifecycleStore`.
 - Exposes: implements `FileStorage` and `PreparedFileStream`, and Execution's
-  `RoomFileReader`, `RoomFileArtifactOwner` and `ReturnedFilesKeeper`;
-  declares `RoomStateOwner`,
+  `RoomFileReader`, `RoomFileArtifactOwner` and `ReturnedFilesKeeper`, and
+  Session's `SessionFiles`; declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (Approval,
   Context Memory, and Conversation stores), and `RoomLifecycleStore`
   (`room_files.ports`), implemented by Conversation's `RoomMongoRepository`.
@@ -1001,15 +1001,17 @@ owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess
 
 - Writes: `sessions` and `session_steps`; containers are created through
   Conversation.
-- Exposes: `SessionAccess` (the client's send, check, close, answer and
-  pass on),
+- Exposes: `SessionAccess` (the client's send, check, close, answer, pass
+  on and add a file),
   `OwnerSessionAccess` (the owner's list, record, Steps and close) and
   `SessionService` to `api_gateway`; declares `RoomRegistry`,
   `RoomManagement`, `RoomMessageStore` (implemented by `ConversationFacade`),
   `ConversationEventsPort` (implemented by `MongoRoomEventStore`),
-  `ClientDirectory` and `AnswerGrants` (both implemented by `ClientService`).
+  `ClientDirectory` and `AnswerGrants` (both implemented by `ClientService`),
+  and `SessionFiles` (implemented by `RoomFiles`).
 - Consumes: `ExecutionEngine`, `HITLManager`, `AgentNetworkTargetResolver`,
-  `RoomHistoryReader`, `ClientDirectory`, `AnswerGrants`, and `MongoDAL`.
+  `RoomHistoryReader`, `ClientDirectory`, `AnswerGrants`, `SessionFiles`, and
+  `MongoDAL`.
 
 ### `client`
 
@@ -1734,6 +1736,7 @@ port, or facade port, update the exact method inventory in
 | `ClientDirectory` | `session.protocols` | `client.service.ClientService` | crosses to composition root; `client` |
 | `AnswerGrants` | `session.protocols` | `client.service.ClientService` | crosses to composition root; `client` |
 | `SessionContainerDeletion` | `session.protocols` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
+| `SessionFiles` | `session.protocols` | `room_files.service.RoomFiles` | crosses to composition root; `room_files` |
 | `ClientRegistry` | `client.protocols` | `client.service.ClientService` | crosses to `api_gateway`; `session` |
 | `ClientStore` | `client.protocols` | `client.repository.mongo.MongoClientRepository` | internal to `client` |
 | `RuleRegistry` | `policy.protocols` | `policy.service.PolicyService` | crosses to `api_gateway` |
@@ -2838,9 +2841,10 @@ from the root.
    artifacts from the current Room epoch), and Agent tool catalog, loads up to
    ten recent canonical history turns from `room_memories` (4,000 characters
    each), creates the canonical Run, and prompts the room's `RoomSessionHost`.
-   A `passthrough` Run (a Session step) loads neither the history nor the
-   earlier files, since it makes no model turn and sends only its text; its
-   manifest holds the message's own attachments. Its hosted session is keyed
+   A `passthrough` Run (a Session step) loads neither the history, the
+   earlier files nor its attachments' text, since it makes no model turn and
+   sends its text and its message's files only; its manifest holds the
+   message's own attachments. Its hosted session is keyed
    by its Run id, not the Room: the router neither reads nor replaces the
    Room's session, and the host drops the Run's session when the last pass on
    it ends, settled, suspended or raised; an answer pass that starts while the
@@ -3089,7 +3093,12 @@ indexes before it creates this one.
   Agent Card skill order, so this is the card's first skill), forwards a typed
   Agent interaction through `surface_agent_questions`, and publishes the Agent's
   completed result as the final message through normal canonical finalization.
-  A failed, rejected, canceled, or expired result fails the Run
+  The Step's own files (the manifest's `attachment` refs of the Run's user
+  message, in order) go in the same call as `attachment_refs`, which the
+  call's frozen manifest turns into A2A file parts; a file the tool's
+  `attachment_refs` enum does not list (a MIME type the Agent Card does not
+  accept) fails the Run before dispatch (`passthrough_file_not_accepted`) with
+  no Agent call. A failed, rejected, canceled, or expired result fails the Run
   (`agent_<status>`); a scope that is not one mentioned Agent fails it before
   dispatch. A declaration the Agent's schema refuses fails the Run
   (`passthrough_call_rejected`) with no Agent call; a restart reads the
@@ -4141,7 +4150,7 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first nine
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first ten
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
 owner and an owner-bound `AgentNetworkService` resolver. The last four are the
@@ -4152,7 +4161,8 @@ sees the sessions that clients opened; another signed-in user is 403.
 | Method | Path | Returns |
 |---|---|---|
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`, `agent_questions` (`owner` default, or `client`); returns `session_id`, `client_request_id`, `status` (`created`), `agent_questions`, `state`, `created_at`, `updated_at` |
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at` |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below) |
+| POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, `question` for a client with the owner's grant, and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below; never `question` on an opted-in Session); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
@@ -4178,7 +4188,9 @@ concurrency limit. `GET /sessions` stays the owner's list. Errors use
 conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
 `session_events_unavailable` 503 (the event stream's slots are not set up),
 `execution_error` 500. The step routes' errors carry `session_id`
-and `step_id`. The answer route accepts up to 32 MiB and holds no concurrency
+and `step_id`. The add-file route's errors carry `session_id` and add
+`file_too_large` 413 and `file_store_unavailable` 503; a send adds
+`file_not_found` 404. The answer route accepts up to 32 MiB and holds no concurrency
 limit; the pass-on route accepts up to 64 KiB and has its own pool of four
 concurrent requests, so a send is never refused because of it. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
@@ -4192,6 +4204,38 @@ answer reached the agent; check the Session or Step before retrying. A retry
 never applies an answer twice and returns the same receipt or 409.
 `question_busy` right after a `question` event is expected while the first
 driver still holds the Run's lease; the client retries shortly.
+
+Files (`SessionFacade.add_file`, `send`). A client adds a file to its open
+session with `POST /sessions/{session_id}/files`, then points a later Step at
+it. The facade finds the session for the calling client (`session_not_found`
+for another client's or a deleting session, `session_closed` for a closed
+one), creates its container if the open left none, and stores the file in that
+container through the `SessionFiles` port (`RoomFiles.upload`, with the
+owner's user id); the store sanitizes the name and normalizes the MIME type.
+A file is at most 5 MiB (`file_too_large` 413, from the route before the
+store is called, or from the store); the route's body is limited to 6 MiB
+(the middleware's `{"detail": "Payload too large"}` 413) and four concurrent
+requests in a pool of its own, so a send is never refused because of it. A
+failed container write or store write is 503 `file_store_unavailable` with
+fixed text and logs `session_file_add_failed` (`session_id` through `log_id`;
+never the file name); a store conflict for a session deleted meanwhile is
+`session_not_found`. There is no idempotency key: a retry stores a second
+copy, and a copy no Step points at is removed by the daily sweep once it is 24
+hours old (see [Room Files](#room-files)).
+
+A send's `files` lists up to ten file ids (32 lowercase hex characters, no
+repeats) in the order the agent gets them, and needs the `session_id` of an
+existing session (422 otherwise); an empty list is the same as none. Before
+the engine call, a new Step's files are checked: each must be a ready file of
+the session's container, one the client added or one an earlier Step's agent
+returned (`file_not_found` 404, which never names the id), and together at
+most 25 MiB (`request_rejected` 400). The ids go to the engine as
+`ExecutionRequest.inline_file_ids`, so the room send resolves and claims them
+as the user message's attachments, as it does for a Room upload. They are part
+of the request's fingerprint: a retry with the same files replays without a
+second check, and a retry with other files is `request_conflict`. The Step's
+passthrough Run hands them to the agent as file parts (see
+[Runs and profiles](#runs-and-profiles)).
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
 for the calling client (`session_not_found` otherwise), then the Step by
@@ -4946,7 +4990,11 @@ that has none for it yet (one `update_many`; `$push` the claim, `$inc`
 message projection calls it for a completed Run's returned files (see
 [Recovery, settlement, and shutdown](#recovery-settlement-and-shutdown)), and
 a user message's attachment claim, committed with the message, keeps a file it
-points at. The sweep's delete is a version compare-and-set that also
+points at. A Session's files live in its container the same way: the add-file
+route uploads one (a ready upload with no reference), and the Step that points
+at it claims it with its user message; a file no Step points at is a ready
+upload nothing references, so the sweep deletes it. A Step that points at an
+agent's returned file claims it the same way, which keeps it past 24 hours. The sweep's delete is a version compare-and-set that also
 requires no committed claim, so a keep that lands before that compare-and-set
 leaves the file in place; one that lands after it finds the file already being
 deleted. A kept file lives until its room is deleted. The

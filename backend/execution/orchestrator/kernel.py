@@ -111,6 +111,7 @@ from .run_state import (
     _parked_closeout_result,
     _parked_interaction_questions,
     _passthrough_answer_text,
+    _passthrough_attachment_refs,
     _passthrough_call_rejected,
     _passthrough_denied,
     _passthrough_refused,
@@ -119,6 +120,7 @@ from .run_state import (
     _request_user_input_choices,
     _result_text,
     _rule_hold_asked,
+    _schema_ref_enum,
     _surface_agent_questions_tool_definition,
     _terminal_closure_is_complete,
     _terminal_closure_plan,
@@ -3732,6 +3734,17 @@ class OrchestratorKernel:
             return await self._terminate(
                 run, status="failed", reason="passthrough_requires_text"
             )
+        arguments: dict[str, object] = {"task": task}
+        # The step's files, from the Run's frozen manifest, so a restart
+        # builds the same call.
+        attachment_refs = _passthrough_attachment_refs(run)
+        if attachment_refs:
+            accepted = _schema_ref_enum(tools[0].input_schema, "attachment_refs")
+            if any(ref not in accepted for ref in attachment_refs):
+                return await self._terminate(
+                    run, status="failed", reason="passthrough_file_not_accepted"
+                )
+            arguments["attachment_refs"] = attachment_refs
         turn_id = self._stable_id(run, "passthrough-turn", "dispatch")
         assistant = AssistantMessage(
             message_id=f"assistant-{self._stable_id(run, 'passthrough-dispatch')[:32]}",
@@ -3740,7 +3753,7 @@ class OrchestratorKernel:
                 ToolCall(
                     call_id=f"call-{self._stable_id(run, 'passthrough-call')[:32]}",
                     tool_name=tools[0].name,
-                    arguments={"task": task},
+                    arguments=arguments,
                 )
             ],
             finish_reason="tool_calls",

@@ -202,6 +202,7 @@ EXPECTED_METHODS = {
         "OwnerSessionAccess": {"close", "get_record", "get_steps", "list_sessions"},
         "RoomRegistry": {"get_room", "get_room_agents", "get_room_owner"},
         "SessionAccess": {
+            "add_file",
             "answer",
             "cancel_step",
             "check",
@@ -214,6 +215,7 @@ EXPECTED_METHODS = {
             "step",
         },
         "SessionService": {
+            "add_file",
             "answer",
             "cancel_step",
             "check",
@@ -254,6 +256,7 @@ EXPECTED_METHODS = {
         "ClientDirectory": {"identities"},
         "AnswerGrants": {"may_answer_permission_questions"},
         "SessionContainerDeletion": {"delete_container"},
+        "SessionFiles": {"get_for_room_file", "upload"},
     },
     "policy.protocols": {
         "RuleRegistry": {"create", "delete", "list_rules", "reorder", "update"},

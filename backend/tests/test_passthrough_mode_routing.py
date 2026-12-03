@@ -26,14 +26,16 @@ from conversation.preflight import MessagePreflight
 from conversation.runtime import ConversationRuntime
 from execution.facade import ExecutionFacade
 from execution.model_loop.profiles import OrchestratorProfileResolver
+from execution.orchestrator.models import TextPart
 from execution.orchestrator_routing import (
     MODE_PROFILE_MAP,
     DualRuntimeRouter,
     RoomMessageEnvelopeResolver,
+    _run_user_message,
     map_mode_to_profile,
 )
 from models.request import RoomCenterUserMessageRequest
-from models.room import MessageContent, Room, RoomUserMessage
+from models.room import MessageContent, Room, RoomUserMessage, UserAttachment
 from tests.test_execution_facade import _make_facade
 from tests.test_orchestrator_passthrough import passthrough_profile
 
@@ -158,6 +160,59 @@ async def test_router_resolves_passthrough_profile_for_one_agent_mention():
     assert envelope.candidate_agent_ids == ["agent-1"]
     assert resolved is profile
     assert resolved.max_model_turns == 0
+
+
+def _message_with_a_text_file() -> RoomUserMessage:
+    return RoomUserMessage(
+        conversation_id="room-1",
+        message_id="msg-1",
+        user_id="owner-1",
+        message_content=MessageContent(
+            message_text="summarize this",
+            attachments=[
+                UserAttachment(
+                    file_id="a" * 32,
+                    mime_type="text/plain",
+                    file_name="notes.txt",
+                    size_bytes=5,
+                    sha256="digest",
+                )
+            ],
+        ),
+        extend_info={},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "read"), [("passthrough", False), ("direct", True), ("supervisor", True)]
+)
+async def test_only_a_passthrough_run_skips_the_attachment_text(mode, read):
+    reader = AsyncMock(return_value="the file's own words")
+    resolver = RoomMessageEnvelopeResolver(
+        get_user_message=AsyncMock(return_value=_message_with_a_text_file()),
+        list_room_agent_ids=AsyncMock(return_value=["agent-1"]),
+        attachment_text_reader=reader,
+    )
+
+    envelope = await resolver.load_envelope(
+        _passthrough_request(mode=mode), message_id="msg-1"
+    )
+
+    # The file itself still reaches the Run's manifest.
+    assert [attachment.file_id for attachment in envelope.attachments] == ["a" * 32]
+    texts = [
+        part.text
+        for part in _run_user_message("msg-1", envelope).content
+        if isinstance(part, TextPart)
+    ]
+    if read:
+        reader.assert_awaited_once()
+        assert any("the file's own words" in text for text in texts)
+    else:
+        reader.assert_not_awaited()
+        assert envelope.attachment_texts == []
+        assert texts == ["summarize this"]
 
 
 # -- Persisted mode on the user message -------------------------------------
