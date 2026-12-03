@@ -7,6 +7,7 @@ from common.dto import (
     HITLRequest,
     HITLResponse,
     RunInfo,
+    StepResult,
 )
 from common.dto.execution import OwnerCancelCause
 from common.dto.hitl import ClientAnswerItem, ClientQuestion
@@ -46,6 +47,9 @@ class ExecutionEngine(Protocol):
         self, room_ids: list[str]
     ) -> dict[str, list[RunInfo]]: ...
     async def cancel_inflight_tasks(self) -> int: ...
+    async def step_results(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> dict[str, StepResult]: ...
 
 
 @runtime_checkable

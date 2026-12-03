@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
+from common.run_status import TERMINAL_RUN_STATUSES
 from execution.orchestrator.events import (
     canonicalize_orchestrator_event,
     evaluate_event_append,
@@ -16,6 +17,7 @@ from execution.orchestrator.models import (
     OrchestratorRunState,
     ProjectionIntent,
     RecoveryClaim,
+    StoredStepResult,
 )
 from execution.orchestrator.persistence import (
     RECOVERY_ELIGIBLE_RUN_STATUSES,
@@ -33,6 +35,28 @@ def _claim_is_due(claim: RecoveryClaim, *, due_at: datetime) -> bool:
         claim.quarantined_at is None
         and (claim.next_attempt_at is None or claim.next_attempt_at <= due_at)
         and (claim.lease_expires_at is None or claim.lease_expires_at <= due_at)
+    )
+
+
+def _stored_step_result(run: OrchestratorRunState) -> StoredStepResult:
+    """The fields the Mongo store's aggregate projects from a Run."""
+    entry = (
+        run.tool_batches[0].entries[0]
+        if run.tool_batches and run.tool_batches[0].entries
+        else None
+    )
+    result = entry.buffered_terminal_result if entry is not None else None
+    return StoredStepResult(
+        run_id=run.run_id,
+        status=run.status,
+        terminal_reason=run.terminal_reason,
+        result_status=result.status if result is not None else None,
+        artifact_refs=list(result.artifact_refs) if result is not None else [],
+        error_code=result.error_code if result is not None else None,
+        agent_error_code=result.agent_error_code if result is not None else None,
+        agent_error_message=(
+            result.agent_error_message if result is not None else None
+        ),
     )
 
 
@@ -90,6 +114,19 @@ class InMemoryOrchestratorRunStore:
             ),
             None,
         )
+
+    async def load_step_results(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[StoredStepResult]:
+        wanted = set(run_ids)
+        return [
+            _stored_step_result(run)
+            for run in self.runs.values()
+            if run.run_id in wanted
+            and run.conversation_id == conversation_id
+            and run.profile.profile_id == "passthrough"
+            and run.status in TERMINAL_RUN_STATUSES
+        ]
 
     async def cas_mutate(
         self,

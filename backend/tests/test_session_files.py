@@ -89,6 +89,21 @@ class FakeFiles:
     ) -> dict[str, Any] | None:
         return self.ready.get((conversation_id, file_id))
 
+    async def get_for_room_files(
+        self, conversation_id: str, file_ids: list[str]
+    ) -> list[FileInfo]:
+        found = [self.ready.get((conversation_id, file_id)) for file_id in file_ids]
+        return [
+            FileInfo(
+                file_id=doc["file_id"],
+                file_name=doc["file_name"],
+                mime_type=doc["mime_type"],
+                size_bytes=doc["size_bytes"],
+            )
+            for doc in found
+            if doc is not None
+        ]
+
 
 def harness() -> tuple[Harness, FakeFiles]:
     files = FakeFiles()

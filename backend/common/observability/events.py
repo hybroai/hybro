@@ -860,6 +860,11 @@ ORCHESTRATOR_PROJECTION_FAILED = define(
 # The final message projection could not keep a completed Run's returned files
 # for its message; the projection goes on, and the daily sweep may remove them.
 RUN_FILES_KEEP_FAILED = define("run_files_keep_failed", WARNING, required={"run_id"})
+# A stored passthrough Run whose projected step result does not parse; it is
+# left out of the step results read.
+STEP_RESULT_PARSE_FAILED = define(
+    "step_result_parse_failed", WARNING, required={"run_id"}
+)
 INVALID_RUN_DOCUMENT_SKIPPED = define(
     "invalid_run_document_skipped",
     ERROR,
@@ -1054,6 +1059,17 @@ SESSION_EVENTS_QUESTION_READ_FAILED = define(
 )
 SESSION_QUESTIONS_READ_FAILED = define(
     "session_questions_read_failed", WARNING, required={"session_id"}
+)
+# A step's results (its returned files and error) could not be read.
+SESSION_RESULTS_READ_FAILED = define(
+    "session_results_read_failed", WARNING, required={"session_id"}
+)
+# A file a step's agent returned is no longer in the file store (the daily
+# sweep may have removed it); debug, since every later read meets it again.
+SESSION_REPLY_FILE_MISSING = define(
+    "session_reply_file_missing",
+    DEBUG,
+    required={"session_id", "step_id", "file_id"},
 )
 SESSION_ANSWER_GRANT_READ_FAILED = define(
     "session_answer_grant_read_failed", WARNING, required={"client_id"}

@@ -70,7 +70,10 @@ _MAX_FREE_TEXT_PROMPT_CHARS = 10_000
 FREE_TEXT_INTERACTION_PREFIX = "a2a-input-required:"
 FREE_TEXT_QUESTION_ID = "agent_question"
 _AGENT_ERROR_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,63}")
-_MAX_AGENT_ERROR_MESSAGE_CHARS = 500
+# The composition root's policy for an agent's error message: it sanitizes the
+# whole message with the instance's secret values and bounds it, so this
+# module never holds the secret values.
+AgentErrorText = Callable[[str], str]
 
 # ---------------------------------------------------------------------------
 # Provider-neutral command mirrors (structural, never imported from the
@@ -315,11 +318,13 @@ def _free_text_interaction_spec(task: Any, message: Any) -> dict[str, Any] | Non
     }
 
 
-def _agent_error(task: Any) -> tuple[str | None, str | None]:
+def _agent_error(
+    task: Any, agent_error_text: AgentErrorText
+) -> tuple[str | None, str | None]:
     """Read the Agent's own failure code from the documented metadata key.
 
-    Untrusted remote data: only a short identifier code and bounded message
-    text are kept; anything else is ignored.
+    Untrusted remote data: only a short identifier code and the message made
+    public by ``agent_error_text`` are kept; anything else is ignored.
     """
     message = getattr(getattr(task, "status", None), "message", None)
     metadata = getattr(message, "metadata", None)
@@ -334,12 +339,9 @@ def _agent_error(task: Any) -> tuple[str | None, str | None]:
     if not isinstance(code, str) or not _AGENT_ERROR_CODE.fullmatch(code):
         return None, None
     text = raw.get("message")
-    error_message = (
-        text.strip()[:_MAX_AGENT_ERROR_MESSAGE_CHARS]
-        if isinstance(text, str) and text.strip()
-        else None
-    )
-    return code, error_message
+    if not isinstance(text, str) or not text.strip():
+        return code, None
+    return code, agent_error_text(text) or None
 
 
 def _is_free_text_interaction(interaction_id: str | None) -> bool:
@@ -372,10 +374,15 @@ def _task_to_observation_kwargs(  # noqa: C901
     task_id: str,
     context_id: str | None,
     observation_id: str | None = None,
+    agent_error_text: AgentErrorText,
     cursor: str | None = None,
     earlier_artifact_text: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Normalize ``task`` into observation fields.
+
+    An Agent's own failure code and message go to ``agent_error_code`` and
+    ``agent_error_message``; ``error_code`` and ``error_message`` are Hybro's
+    and stay empty here.
 
     ``earlier_artifact_text`` is artifact text the task does not carry itself:
     a stream's status update is a delta, so the text that arrived in earlier
@@ -501,8 +508,10 @@ def _task_to_observation_kwargs(  # noqa: C901
         text = f"[Generated file: {', '.join(generated_file_descriptions)}]"
     if text:
         content.append({"kind": "text", "text": text})
-    error_code, error_message = (
-        _agent_error(task) if status in {"failed", "rejected"} else (None, None)
+    agent_error_code, agent_error_message = (
+        _agent_error(task, agent_error_text)
+        if status in {"failed", "rejected"}
+        else (None, None)
     )
 
     return {
@@ -521,8 +530,10 @@ def _task_to_observation_kwargs(  # noqa: C901
         "inline_artifacts": inline_artifacts,
         "artifact_refs": list(dict.fromkeys(artifact_refs)),
         "interaction_spec": interaction_spec,
-        "error_code": error_code,
-        "error_message": error_message,
+        "error_code": None,
+        "error_message": None,
+        "agent_error_code": agent_error_code,
+        "agent_error_message": agent_error_message,
         "cursor": cursor,
     }
 
@@ -791,12 +802,14 @@ class DirectA2AStream:
         stream: AsyncIterator[dict[str, Any]],
         observation_factory: ObservationFactory,
         binding_scope: str,
+        agent_error_text: AgentErrorText,
         epoch_owner: Any | None = None,
         on_frame_identity: Callable[[str | None, str | None], None] | None = None,
     ) -> None:
         self._command = command
         self._stream = stream
         self._observation_factory = observation_factory
+        self._agent_error_text = agent_error_text
         self._binding_scope = binding_scope
         self._epoch_owner = epoch_owner
         self._on_frame_identity = on_frame_identity
@@ -889,6 +902,7 @@ class DirectA2AStream:
             agent_id=self._command.agent_id,
             task_id=task_id,
             context_id=context_id,
+            agent_error_text=self._agent_error_text,
             cursor=None if terminal else str(self._frame_counter),
             # A terminal status update is a delta without artifacts, so the
             # answer that arrived in earlier frames is added back.
@@ -935,6 +949,7 @@ class OrchestratorDirectA2AClient:
         observation_factory: ObservationFactory,
         recoverable_transport_error_factory: ExceptionFactory,
         agent_card_contract_error_factory: ExceptionFactory,
+        agent_error_text: AgentErrorText,
         epoch_owner: Any | None = None,
         call_resolver: CallResolver | None = None,
         timeout: float = 600.0,
@@ -951,6 +966,7 @@ class OrchestratorDirectA2AClient:
         self._observation = observation_factory
         self._recoverable_transport_error = recoverable_transport_error_factory
         self._agent_card_contract_error = agent_card_contract_error_factory
+        self._agent_error_text = agent_error_text
         self._epoch_owner = epoch_owner
         self._call_resolver = call_resolver
         self._timeout = timeout
@@ -1293,6 +1309,7 @@ class OrchestratorDirectA2AClient:
                     agent_id=command.agent_id,
                     task_id=task.id,
                     context_id=task.context_id,
+                    agent_error_text=self._agent_error_text,
                 )
             )
             return self._receipt(
@@ -1315,6 +1332,7 @@ class OrchestratorDirectA2AClient:
                 agent_id=command.agent_id,
                 task_id=task.id,
                 context_id=task.context_id,
+                agent_error_text=self._agent_error_text,
             )
         )
         return self._receipt(
@@ -1364,6 +1382,7 @@ class OrchestratorDirectA2AClient:
             stream=generator,
             observation_factory=self._observation,
             binding_scope=endpoint_scope_digest(command.endpoint_scope),
+            agent_error_text=self._agent_error_text,
             epoch_owner=self._epoch_owner,
             on_frame_identity=lambda task_id, context_id: self._remember(
                 command, task_id=task_id, context_id=context_id
@@ -1431,6 +1450,7 @@ class OrchestratorDirectA2AClient:
                     agent_id=address.agent_id,
                     task_id=task.id,
                     context_id=task.context_id,
+                    agent_error_text=self._agent_error_text,
                 )
             )
             return self._receipt(
@@ -1453,6 +1473,7 @@ class OrchestratorDirectA2AClient:
                 agent_id=address.agent_id,
                 task_id=task.id,
                 context_id=task.context_id,
+                agent_error_text=self._agent_error_text,
             )
         )
         return self._receipt(
@@ -1529,6 +1550,7 @@ class OrchestratorDirectA2AClient:
                     agent_id=agent_id,
                     task_id=task.id,
                     context_id=task.context_id,
+                    agent_error_text=self._agent_error_text,
                 )
             observation = self._observation(**kwargs)
         return {
@@ -1561,6 +1583,7 @@ class OrchestratorDirectA2AClient:
                     agent_id=agent_id,
                     task_id=task_id,
                     context_id=context_id,
+                    agent_error_text=self._agent_error_text,
                 )
             )
             return self._receipt(
@@ -1583,6 +1606,7 @@ class OrchestratorDirectA2AClient:
                 agent_id=agent_id,
                 task_id=task_id,
                 context_id=context_id,
+                agent_error_text=self._agent_error_text,
             )
         )
         return self._receipt(
@@ -1833,6 +1857,7 @@ class OrchestratorDirectA2AClient:
                 agent_id=address.agent_id,
                 task_id=task.id,
                 context_id=task.context_id,
+                agent_error_text=self._agent_error_text,
             )
         )
         return self._receipt(

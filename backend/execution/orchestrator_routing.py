@@ -36,6 +36,8 @@ from common.dto.execution import (
     ExecutionRequest,
     HITLRequest,
     OwnerCancelCause,
+    StepResult,
+    StepResultError,
 )
 from common.dto.hitl import (
     A2AInteractionSpec,
@@ -73,6 +75,9 @@ from execution.orchestrator.a2a_runtime.interaction_outcome import (
     public_agent_label,
 )
 from execution.orchestrator.a2a_runtime.ledger import TERMINAL_AGENT_CALL_STATES
+from execution.orchestrator.a2a_runtime.resources import (
+    _OWNED_ROOM_FILE_URL_PATTERN,
+)
 from execution.orchestrator.models import (
     AuthorizationBasis,
     CandidateScopeSnapshot,
@@ -80,6 +85,7 @@ from execution.orchestrator.models import (
     ModelTextPart,
     PreparedResourceRef,
     RunResourceManifestSnapshot,
+    StoredStepResult,
     TextPart,
     UserMessage,
 )
@@ -389,6 +395,40 @@ def _attachments_from_message(content: Any) -> list[AttachmentEnvelope]:
             )
         )
     return attachments
+
+
+_UNSUCCESSFUL_RESULT_STATUSES = frozenset({"failed", "rejected", "expired", "canceled"})
+_HYBRO_CALL_FAILED_MESSAGE = "Hybro could not complete the call to the agent."
+_FILE_NOT_ACCEPTED_MESSAGE = "The agent does not accept one of the step's files."
+
+
+def step_result_from_stored(stored: StoredStepResult) -> StepResult:
+    """What a settled passthrough step's Run returned, for a client.
+
+    ``file_ids`` are the owned room files among the dispatch result's
+    artifact refs, in order and without repeats (data artifacts are skipped).
+    ``error`` keeps Hybro's code (``code``, with fixed text, never the stored
+    message) apart from the agent's (``agent_code``, ``agent_message``, stored
+    already cut and sanitized).
+    """
+    file_ids: list[str] = []
+    for ref in stored.artifact_refs:
+        match = _OWNED_ROOM_FILE_URL_PATTERN.match(ref)
+        if match is not None and match.group(1) not in file_ids:
+            file_ids.append(match.group(1))
+    error: StepResultError | None = None
+    if stored.terminal_reason == "passthrough_file_not_accepted":
+        error = StepResultError(
+            code="file_not_accepted", message=_FILE_NOT_ACCEPTED_MESSAGE
+        )
+    elif stored.result_status in _UNSUCCESSFUL_RESULT_STATUSES:
+        error = StepResultError(
+            code=stored.error_code or f"agent_{stored.result_status}",
+            message=_HYBRO_CALL_FAILED_MESSAGE if stored.error_code else None,
+            agent_code=stored.agent_error_code,
+            agent_message=stored.agent_error_message,
+        )
+    return StepResult(run_id=stored.run_id, file_ids=file_ids, error=error)
 
 
 def map_mode_to_profile(mode: str) -> str:

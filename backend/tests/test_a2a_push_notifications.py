@@ -156,6 +156,7 @@ def _direct_client(*, fetch_remote_task=None, call_resolver=None):
         observation_factory=NormalizedA2AObservation,
         recoverable_transport_error_factory=RecoverableTransportError,
         agent_card_contract_error_factory=AgentCardContractError,
+        agent_error_text=str,
         call_resolver=call_resolver,
     )
 
@@ -333,6 +334,7 @@ def _sdk_client(sdk: _RecordingSdk) -> OrchestratorDirectA2AClient:
         observation_factory=NormalizedA2AObservation,
         recoverable_transport_error_factory=RecoverableTransportError,
         agent_card_contract_error_factory=AgentCardContractError,
+        agent_error_text=str,
     )
 
 

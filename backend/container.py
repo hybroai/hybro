@@ -2156,6 +2156,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     return latest
 
             execution_facade.bind_active_run_reader(_CanonicalActiveRunReader())
+            execution_facade.bind_run_store(_orchestrator_runtime.run_store)
             logger.emit(E.ORCHESTRATOR_INGRESS_ADAPTER_BOUND)
 
         # ── Mandatory canonical orchestrator background workers ──

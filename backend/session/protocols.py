@@ -179,7 +179,9 @@ class SessionFiles(Protocol):
 
     ``upload`` stores one file under the container and raises
     ``FileStoragePlatformError`` when the store refuses it;
-    ``get_for_room_file`` returns a ready file of that container only.
+    ``get_for_room_file`` returns a ready file of that container only;
+    ``get_for_room_files`` returns the ready files of that container among the
+    ids given, in one read.
     """
 
     async def upload(
@@ -193,6 +195,9 @@ class SessionFiles(Protocol):
     async def get_for_room_file(
         self, conversation_id: str, file_id: str
     ) -> dict[str, Any] | None: ...
+    async def get_for_room_files(
+        self, conversation_id: str, file_ids: list[str]
+    ) -> list[FileInfo]: ...
 
 
 @runtime_checkable

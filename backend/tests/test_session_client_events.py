@@ -33,6 +33,8 @@ ENDED_FIELDS = STEP_FIELDS | {
     "reply",
     "sent_at",
     "replied_at",
+    "reply_files",
+    "error",
 }
 
 # Values only the owner may see; none may reach a client event.

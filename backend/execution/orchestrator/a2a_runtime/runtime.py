@@ -865,14 +865,11 @@ class A2AAgentToolRuntime:
                     await self.terminal_finalizer.finalize(call)
                 except RecoverableCheckpointError:
                     return await self._model_reply_suspension(invocation, call)
-                return ToolResult(
-                    call_id=invocation.invocation_id,
-                    tool_name=invocation.tool.definition.name,
-                    status=call.terminal_result.status,
-                    content=call.terminal_result.content,
-                    artifact_refs=call.terminal_result.artifact_refs,
-                    error_code=call.terminal_result.error_code,
-                    error_message=call.terminal_result.error_message,
+                return call.terminal_result.model_copy(
+                    update={
+                        "call_id": invocation.invocation_id,
+                        "tool_name": invocation.tool.definition.name,
+                    }
                 )
             return await self._model_reply_suspension(invocation, call)
         if (
@@ -1006,14 +1003,11 @@ class A2AAgentToolRuntime:
                 return await self._model_reply_suspension(invocation, call)
             result = terminal.terminal_result
             await self.terminal_finalizer.finalize(terminal)
-            return ToolResult(
-                call_id=invocation.invocation_id,
-                tool_name=invocation.tool.definition.name,
-                status=result.status,
-                content=result.content,
-                artifact_refs=result.artifact_refs,
-                error_code=result.error_code,
-                error_message=result.error_message,
+            return result.model_copy(
+                update={
+                    "call_id": invocation.invocation_id,
+                    "tool_name": invocation.tool.definition.name,
+                }
             )
         if (
             receipt.outcome == "interaction"
@@ -1099,14 +1093,11 @@ class A2AAgentToolRuntime:
             return await self._model_reply_suspension(join_invocation, winner)
         result = winner.terminal_result
         assert result is not None
-        return ToolResult(
-            call_id=join_invocation.invocation_id,
-            tool_name=join_invocation.tool.definition.name,
-            status=result.status,
-            content=result.content,
-            artifact_refs=result.artifact_refs,
-            error_code=result.error_code,
-            error_message=result.error_message,
+        return result.model_copy(
+            update={
+                "call_id": join_invocation.invocation_id,
+                "tool_name": join_invocation.tool.definition.name,
+            }
         )
 
     async def _model_reply_suspension(

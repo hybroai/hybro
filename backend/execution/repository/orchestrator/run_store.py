@@ -11,6 +11,8 @@ from pydantic import ValidationError
 from pymongo.errors import DuplicateKeyError
 
 from common.observability import events as E
+from common.observability import log_id
+from common.run_status import TERMINAL_RUN_STATUSES
 from common.utils.logger import get_logger
 from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
 from execution.orchestrator.models import (
@@ -18,6 +20,7 @@ from execution.orchestrator.models import (
     OrchestratorRunState,
     ProjectionIntent,
     RecoveryClaim,
+    StoredStepResult,
 )
 from execution.orchestrator.persistence import (
     RECOVERY_ELIGIBLE_RUN_STATUSES,
@@ -249,6 +252,69 @@ class MongoOrchestratorRunStore:
             }
         )
         return await self._run_with_dedicated_claim(value) if value else None
+
+    async def load_step_results(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[StoredStepResult]:
+        """What the settled passthrough Runs among ``run_ids`` of the container
+        returned, read in one aggregate.
+
+        Only the dispatch entry's (the first batch's first entry's) result
+        status, artifact refs and error codes leave the store, never the
+        agent's answer or Hybro's error message. A document that does not
+        parse is left out and logged. The caller bounds ``run_ids``.
+        """
+        if not run_ids:
+            return []
+        result = "$entry.buffered_terminal_result"
+        cursor = self.collection.aggregate(
+            [
+                {
+                    "$match": {
+                        "room_id": conversation_id,
+                        "run_id": {"$in": list(run_ids)},
+                        "schema_version": {"$in": [5, 6]},
+                        "profile.profile_id": "passthrough",
+                        "status": {"$in": sorted(TERMINAL_RUN_STATUSES)},
+                    }
+                },
+                {
+                    "$project": {
+                        "_id": 0,
+                        "run_id": 1,
+                        "status": 1,
+                        "terminal_reason": 1,
+                        "entry": {
+                            "$arrayElemAt": [
+                                {"$arrayElemAt": ["$tool_batches.entries", 0]},
+                                0,
+                            ]
+                        },
+                    }
+                },
+                {
+                    "$project": {
+                        "run_id": 1,
+                        "status": 1,
+                        "terminal_reason": 1,
+                        "result_status": f"{result}.status",
+                        "artifact_refs": f"{result}.artifact_refs",
+                        "error_code": f"{result}.error_code",
+                        "agent_error_code": f"{result}.agent_error_code",
+                        "agent_error_message": f"{result}.agent_error_message",
+                    }
+                },
+            ]
+        )
+        results: list[StoredStepResult] = []
+        for document in await _to_list(cursor, length=len(run_ids)):
+            try:
+                results.append(StoredStepResult.model_validate(document))
+            except ValidationError:
+                logger.emit(
+                    E.STEP_RESULT_PARSE_FAILED, run_id=log_id(document.get("run_id"))
+                )
+        return results
 
     async def _load_client_request_duplicate(
         self, run: OrchestratorRunState

@@ -101,6 +101,7 @@ _ERROR_STATUS = {
     "pass_on_unavailable": 503,
     "session_delete_incomplete": 503,
     "file_store_unavailable": 503,
+    "results_unavailable": 503,
 }
 _ERRORS = {
     status: {"model": SessionErrorResponse} for status in (400, 403, 404, 409, 422)
@@ -112,6 +113,14 @@ _CLIENT_AUTH = {
         "description": "Refused, or sent without a token from another website",
     },
     503: {"description": "Clients or the owner are unavailable"},
+}
+# The client reads that carry a Step's result: one 503 entry names each cause.
+_RESULT_READ_UNAVAILABLE = {
+    503: {
+        "model": SessionErrorResponse,
+        "description": "Clients or the owner are unavailable, or a Step's "
+        "result could not be read (results_unavailable); retry",
+    },
 }
 _OWNER_AUTH = {
     401: {"description": "Authentication required"},
@@ -241,7 +250,10 @@ async def list_sessions(
     return await sessions.list_sessions()
 
 
-@router.get("/sessions/{session_id}", responses={**_ERRORS, **_CLIENT_AUTH})
+@router.get(
+    "/sessions/{session_id}",
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
+)
 async def check_session(
     session_id: SessionIdentifier, sessions: SessionAccessDependency
 ) -> SessionStatus:
@@ -250,7 +262,10 @@ async def check_session(
 
     For a client the owner allowed to answer permission questions, a waiting
     session also carries `question`: its id, text, the agent it concerns, and
-    the answers `approve` and `refuse`."""
+    the answers `approve` and `refuse`.
+
+    Each history entry carries `reply_files`, the files the agent returned,
+    and `error`, why the call to the agent did not succeed."""
     try:
         return await sessions.check(session_id)
     except AppError as exc:
@@ -303,7 +318,7 @@ async def delete_session(
 @router.get(
     # A path parameter: a client_request_id may hold "/".
     "/sessions/{session_id}/steps/{step_id:path}",
-    responses={**_ERRORS, **_CLIENT_AUTH},
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
 )
 async def check_session_step(
     session_id: SessionIdentifier,
@@ -315,7 +330,8 @@ async def check_session_step(
     `step_id` is the message's `client_request_id`. A Step its client
     canceled reads `failed` with reason `canceled:client_canceled`. For a
     client the owner allowed to answer permission questions, a waiting Step
-    also carries its `question`."""
+    also carries its `question`. `reply_files` are the files the agent
+    returned; `error` says why the call to the agent did not succeed."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
@@ -327,6 +343,7 @@ async def check_session_step(
     responses={
         **_ERRORS,
         **_CLIENT_AUTH,
+        **_RESULT_READ_UNAVAILABLE,
         500: {"model": SessionErrorResponse, "description": "Not canceled"},
     },
 )
@@ -342,6 +359,8 @@ async def cancel_session_step(
     owner already answered with a rejection, is returned as it reads; cancel
     is idempotent. While the agent call's cancel is still going, the Step may
     read `working` for a moment. The other Steps of the session keep running.
+    A 503 `results_unavailable` can follow a cancel that was applied; a retry
+    is safe, since a repeated cancel of a Step is accepted.
     """
     try:
         return await sessions.cancel_step(session_id, step_id)

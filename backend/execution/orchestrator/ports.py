@@ -19,6 +19,7 @@ from .models import (
     ProjectionIntent,
     ResolvedTool,
     SessionNotice,
+    StoredStepResult,
     ToolAcceptance,
     ToolDefinition,
     ToolExecutionOutcome,
@@ -429,6 +430,10 @@ class OrchestratorRunStore(Protocol):
     async def list_due_projection_intents(
         self, *, due_at: datetime, limit: int
     ) -> list[tuple[str, ProjectionIntent]]: ...
+
+    async def load_step_results(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> list[StoredStepResult]: ...
 
 
 class InvocationCheckpointReader(Protocol):

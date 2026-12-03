@@ -845,7 +845,8 @@ Owns orchestration after a user message is accepted.
   message and runs its preflight through `RoomCenterPort`, then
   `start_orchestration` or `schedule_orchestration` hands it to the router.
   `cancel`, HITL batch answers, pending reads, and interaction cancellation are
-  routed to the orchestrator.
+  routed to the orchestrator. `step_results` reads what settled passthrough
+  Runs returned from the bound Run store (see [Sessions](#sessions)).
 - `orchestrator_routing.DualRuntimeRouter`: `process_room_user_message`
   freezes the candidate scope, resource manifest, and Agent tool catalog,
   creates the Run, and prompts the room's `RoomSessionHost`; it also routes
@@ -985,7 +986,9 @@ the `room_files` deletion lifecycle through a narrow port.
   room owner, and stale-deletion recovery go through `RoomLifecycleStore`.
 - Exposes: implements `FileStorage` and `PreparedFileStream`, and Execution's
   `RoomFileReader`, `RoomFileArtifactOwner` and `ReturnedFilesKeeper`, and
-  Session's `SessionFiles`; declares `RoomStateOwner`,
+  Session's `SessionFiles` (`upload`, `get_for_room_file`, and
+  `get_for_room_files`, the ready files of a room among the ids given, in one
+  read); declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (Approval,
   Context Memory, and Conversation stores), and `RoomLifecycleStore`
   (`room_files.ports`), implemented by Conversation's `RoomMongoRepository`.
@@ -4163,8 +4166,8 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`, `agent_questions` (`owner` default, or `client`); returns `session_id`, `client_request_id`, `status` (`created`), `agent_questions`, `state`, `created_at`, `updated_at` |
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
-| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies, `question` for a client with the owner's grant, and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below; never `question` on an opted-in Session); never `conversation_id`, internal message ids, or owner decisions |
-| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, and the Step's own `question` for a client with the owner's grant |
+| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files` and `error`, below), `question` for a client with the owner's grant, and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below; never `question` on an opted-in Session); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and the Step's own `question` for a client with the owner's grant |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
@@ -4190,7 +4193,9 @@ conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
 `execution_error` 500. The step routes' errors carry `session_id`
 and `step_id`. The add-file route's errors carry `session_id` and add
 `file_too_large` 413 and `file_store_unavailable` 503; a send adds
-`file_not_found` 404. The answer route accepts up to 32 MiB and holds no concurrency
+`file_not_found` 404. `GET /sessions/{session_id}`, the step read and the
+step cancel add `results_unavailable` 503 (a Step's result could not be read,
+below). The answer route accepts up to 32 MiB and holds no concurrency
 limit; the pass-on route accepts up to 64 KiB and has its own pool of four
 concurrent requests, so a send is never refused because of it. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
@@ -4278,6 +4283,55 @@ was canceled, so a retry does not reach the engine), and a Step canceled
 before its Run reads `failed`, `run_not_started` after its grace. The owner rejecting and the client canceling
 the same Step at once can read `canceled:client_canceled`.
 
+A Step's result (`SessionFacade._step_results`). `history`, the Step read, the
+cancel's returned Step and the ended `step_state` event carry `reply_files`
+(`SessionFile`s, always present, empty when none) and `error`
+(`SessionStepError` or null); `reason` and `reply` do not change. Only a Step
+whose `run_settled` status is `completed` or `failed` (a `budget_exhausted`
+Run publishes `failed`) is read; any other Step, a canceled one included,
+reads empty fields without a read. One read takes every such Step's Run:
+`ExecutionEngine.step_results(conversation_id, run_ids)`, then one
+`SessionFiles.get_for_room_files` for all their returned file ids (one `find`
+with `$in`, ready files of the container only). A returned file no longer in
+the store is left out and logs `session_reply_file_missing` at debug level
+(`session_id`, `step_id`, `file_id` through `log_id`), since the sweep may
+have removed it and every later read meets it again. A failed read of either
+logs `session_results_read_failed` (`session_id`, the exception) and is 503
+`results_unavailable` with fixed text; on the event stream it ends the stream
+as any read failure does, and the client resumes with `Last-Event-ID`. A 503
+from the cancel can follow a cancel that was applied; a retry is safe.
+
+`ExecutionFacade.step_results` reads the Run store bound at composition
+(`bind_run_store`, the orchestrator's `MongoOrchestratorRunStore`), one
+`OrchestratorRunStore.load_step_results` aggregate per 500 distinct run ids.
+The aggregate matches `room_id`, the ids, `schema_version` 5 or 6, the
+`passthrough` profile and a terminal status, and projects only `run_id`,
+`status`, `terminal_reason` and, from the dispatch entry
+(`tool_batches[0].entries[0]`), its `buffered_terminal_result`'s `status`,
+`artifact_refs`, `error_code`, `agent_error_code` and `agent_error_message`
+into `StoredStepResult`: never `content` (the agent's answer) nor
+`error_message` (Hybro's text, which can hold exception text). A document that
+does not parse is left out and logs `step_result_parse_failed` (`run_id`).
+`orchestrator_routing.step_result_from_stored` turns it into a `StepResult`:
+
+- `file_ids`: the file ids of the owned content URLs
+  (`/api/v1/files/<file_id>/content`) among `artifact_refs`, in order, without
+  repeats; data artifact ids are skipped.
+- `error`, for a Run that ended `passthrough_file_not_accepted`: `code`
+  `file_not_accepted`, `message` "The agent does not accept one of the step's
+  files."
+- `error`, for a dispatch result whose status is `failed`, `rejected`,
+  `expired` or `canceled`: `code` is the result's `error_code` (Hybro's code),
+  with the fixed `message` "Hybro could not complete the call to the agent."
+  (the stored message is never read), or else `agent_<status>` with no
+  `message`; `agent_code` and `agent_message` are the stored agent error
+  fields, already sanitized and cut. Otherwise `error` is null.
+
+The codes are documented as a list that may grow. One exception: a Run stored
+before the agent error fields existed (Hybro 0.4.10 or earlier) holds an
+agent's code in `error_code`, so it reads as `code` with the fixed message and
+no `agent_code`. The `SessionStepError` OpenAPI description says so.
+
 Client event stream (`session/events.py`, `SessionFacade.follow`). The stream
 reads the Session's durable room event log (`room_events`) by `room_seq`, not
 the broadcast frames, so a slow or reconnecting client misses nothing and the
@@ -4292,7 +4346,8 @@ server holds no frames for it.
   `run_started` and `run_resumed` give `working`, `run_waiting_input` gives
   `waiting_on_owner`. `run_settled`, or a terminal `processing_status` of a
   Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
-  adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`): the
+  adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`,
+  `reply_files`, `error`): the
   Step read of `GET /sessions/{session_id}/steps/{step_id}`, its scan bounded
   at the record that ended it (`SessionWaiter.scan(until=)`), with the record
   re-read so a close's cancels read `closed`. `session_closed`
@@ -4812,10 +4867,29 @@ question); on `failed` or `rejected`, optionally put
 not proceed", sent when the Run ends or is canceled while the call is still
 open (including a completed Run's sibling calls that are still working).
 
-A failed call's `hybro.ai/a2a/error` code and message reach the model transcript
-(`[agent error code: …]`) and the public `tool_execution_end` payload and
-snapshot Tool row as optional `error_code`/`error_message` (failed outcome only;
-the message passes the public-text sanitizer). When a tool result references a
+A failed call's `hybro.ai/a2a/error` code and message are stored apart from
+Hybro's own: the adapter puts them in `agent_error_code` and
+`agent_error_message` of the observation, and the call ledger, the
+`ToolResult` and the `ToolResultMessage` copy them (each field is omitted when
+empty, so a record without an agent error serializes and digests as before).
+`error_code` and `error_message` hold only Hybro's codes and messages. Before
+it is stored, the message is made public by the `agent_error_text` callable
+that `create_orchestrator_runtime` builds from the instance's secret values and
+injects into `OrchestratorDirectA2AClient` (the adapter never holds the
+values): bounded at 32,000 characters (a longer message loses what the cut
+may have split: an ending that begins a secret value before sanitizing, then
+its last token and again such an ending, so no part of a secret the bound
+cuts reaches the stored text), sanitized
+whole with the one-shot
+`sanitize_public_text`, then cut once to 500 characters
+(`public_text.public_agent_error_text`). They reach the model transcript
+(`[agent error code: …]`, reading `agent_error_code or error_code`) and the
+public `tool_execution_end` payload and snapshot Tool row as optional
+`error_code`/`error_message` (failed outcome only; both `tool_execution_completed`
+payloads set `result_error_code` and `result_error_message` from the agent's
+fields, else Hybro's; the message passes the public-text sanitizer). A Session
+reads them as `error.agent_code` and `error.agent_message` (see
+[Sessions](#sessions)). When a tool result references a
 room file (`/api/v1/files/…`), the model transcript adds a platform note that
 Hybro has not read the file's contents, so the model describes it only from what
 the Agent reported.

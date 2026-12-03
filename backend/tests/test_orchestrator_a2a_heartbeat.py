@@ -683,6 +683,7 @@ async def test_epoch_fenced_file_with_bytes_materialization():
         agent_id="img-agent",
         task_id="task-img-1",
         context_id="ctx-1",
+        agent_error_text=str,
     )
     assert kwargs["artifact_refs"] == ["/api/v1/files/file-1/content"]
     assert (

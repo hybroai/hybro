@@ -425,6 +425,24 @@ class RoomFiles:
             return None
         return dict(doc) | {"content_url": self.content_url(file_id)}
 
+    async def get_for_room_files(
+        self, conversation_id: str, file_ids: list[str]
+    ) -> list[FileInfo]:
+        """The ready files of the room among ``file_ids``, in one read.
+
+        An id of another room, not ready, or no longer stored is left out.
+        The read is bounded by the ids given.
+        """
+        ids = list(dict.fromkeys(file_ids))
+        if not ids:
+            return []
+        cursor = self._metadata.find(
+            {"room_id": conversation_id, "file_id": {"$in": ids}, "status": "ready"}
+        )
+        if inspect.isawaitable(cursor):
+            cursor = await cursor
+        return [self._file_info(doc) async for doc in _aiter_documents(cursor)]
+
     async def validate_agent_reference(
         self,
         *,

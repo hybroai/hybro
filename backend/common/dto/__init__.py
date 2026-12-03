@@ -40,6 +40,8 @@ from common.dto.execution import (
     HITLResponse,
     RunInfo,
     RunState,
+    StepResult,
+    StepResultError,
 )
 from common.dto.hitl import (
     HITLAnswer,
@@ -184,6 +186,8 @@ __all__ = [
     "RunState",
     "RunStateChanged",
     "SavedUserMessage",
+    "StepResult",
+    "StepResultError",
     "LocalAgentUpsertResult",
     "TaskSubmittedEvent",
     "TaskUpdateEvent",

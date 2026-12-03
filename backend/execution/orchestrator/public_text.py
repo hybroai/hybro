@@ -408,6 +408,64 @@ def sanitize_public_text(
     return sanitized
 
 
+# An agent's own error message: the raw text read, at most the sanitizer's
+# own buffer size, and the stored public text.
+MAX_AGENT_ERROR_INPUT_CHARS = 32_000
+MAX_AGENT_ERROR_MESSAGE_CHARS = 500
+
+
+def _without_last_token(text: str) -> str:
+    """``text`` up to the whitespace before its last token; empty when it
+    has no whitespace."""
+    end = len(text)
+    while end and not text[end - 1].isspace():
+        end -= 1
+    return text[:end].rstrip()
+
+
+def _without_secret_ending(text: str, secret_values: tuple[str, ...]) -> str:
+    """``text`` without its longest ending that is a proper prefix of one of
+    the secrets: the leading part of a secret the text was cut inside."""
+    size = 0
+    for secret in secret_values:
+        first = secret[0]
+        for length in range(min(len(secret) - 1, len(text)), size, -1):
+            if text[-length] == first and text.endswith(secret[:length]):
+                size = length
+                break
+    return text[: len(text) - size]
+
+
+def public_agent_error_text(text: str, *, secret_values: Iterable[str]) -> str:
+    """An agent's error message as Hybro stores and shows it.
+
+    The whole stripped message (bounded to ``MAX_AGENT_ERROR_INPUT_CHARS``) is
+    sanitized at once, and only then cut to ``MAX_AGENT_ERROR_MESSAGE_CHARS``:
+    a cut made first could split a secret or a bearer token below the length
+    the sanitizer recognises. The one-shot sanitizer holds nothing back, so an
+    ordinary ending (a final "it", a trailing URL) is kept.
+
+    A message over the bound is cut there, and nothing the cut may have
+    split is kept: the leading part of a secret value is removed before
+    sanitizing (the sanitizer would not recognise it), and after sanitizing,
+    when every whole secret reads ``[REDACTED]``, the last token (a split
+    credential) and again any ending that begins a secret value. Otherwise a
+    long redaction before the bound could pull such a part into the first
+    500 characters.
+    """
+    secrets = tuple(value for value in secret_values if value)
+    bounded = text.strip()
+    if len(bounded) <= MAX_AGENT_ERROR_INPUT_CHARS:
+        sanitized = sanitize_public_text(bounded, secret_values=secrets)
+    else:
+        cut = _without_secret_ending(bounded[:MAX_AGENT_ERROR_INPUT_CHARS], secrets)
+        sanitized = _without_secret_ending(
+            _without_last_token(sanitize_public_text(cut, secret_values=secrets)),
+            secrets,
+        )
+    return sanitized[:MAX_AGENT_ERROR_MESSAGE_CHARS].strip()
+
+
 @dataclass(frozen=True, slots=True)
 class PublicTextDelta:
     event_id: str
@@ -528,9 +586,12 @@ __all__ = [
     "DEFAULT_COALESCE_INTERVAL_MS",
     "DEFAULT_COALESCE_MAX_UTF8_BYTES",
     "DEFAULT_SANITIZER_LOOKBEHIND_CHARS",
+    "MAX_AGENT_ERROR_INPUT_CHARS",
+    "MAX_AGENT_ERROR_MESSAGE_CHARS",
     "PublicTextCoalescer",
     "PublicTextDelta",
     "PublicTextSanitizer",
     "REDACTION",
+    "public_agent_error_text",
     "sanitize_public_text",
 ]

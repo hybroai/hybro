@@ -824,6 +824,7 @@ def test_protocols_are_narrow_and_explicit():
             "block_projection_intent",
             "release_projection_intent",
             "list_due_projection_intents",
+            "load_step_results",
         },
     }
     for protocol, methods in expected.items():

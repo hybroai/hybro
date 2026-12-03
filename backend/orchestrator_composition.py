@@ -117,6 +117,7 @@ from execution.orchestrator.projection import (
     ProjectionOutboxWorker,
     SettlingProjectionDriver,
 )
+from execution.orchestrator.public_text import public_agent_error_text
 from execution.orchestrator.session import (
     DefaultRunFactory,
     EventCancellationSignal,
@@ -300,6 +301,19 @@ def _handoff_tokens(settings_obj: Any) -> set[str]:
         for name in ("diagnostics_handoff_file", "machine_handoff_file")
     }
     return tokens - {""}
+
+
+def agent_error_text_policy(secret_values: tuple[str, ...]) -> Callable[[str], str]:
+    """The adapter's policy for an agent's error message.
+
+    The adapter may not import the orchestrator, where the sanitizer lives, and
+    never holds the secret values: it receives this callable instead.
+    """
+
+    def agent_error_text(text: str) -> str:
+        return public_agent_error_text(text, secret_values=secret_values)
+
+    return agent_error_text
 
 
 def configured_public_secret_values(settings_obj: Any) -> tuple[str, ...]:
@@ -587,6 +601,7 @@ def create_orchestrator_runtime(  # noqa: C901
         observation_factory=NormalizedA2AObservation,
         recoverable_transport_error_factory=RecoverableTransportError,
         agent_card_contract_error_factory=AgentCardContractError,
+        agent_error_text=agent_error_text_policy(public_secret_values),
         epoch_owner=artifact_writer.epoch_owner,
         call_resolver=resolve_call_address,
     )

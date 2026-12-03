@@ -42,6 +42,7 @@ from models.session import (
     SessionQuestionPassedOn,
     SessionStatus,
     SessionStep,
+    SessionStepError,
     SessionStepItem,
     SessionStepQuestion,
     SessionSteps,
@@ -120,6 +121,7 @@ class AccessStub:
             ClientFrame("stream_end", {"reason": "closed"})
         ]
         self.error: AppError | None = None
+        self.step_values: dict = {}
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
         self.release.set()
@@ -238,7 +240,7 @@ class AccessStub:
 
     async def step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
-        return self._step(step_id)
+        return self._step(step_id, **self.step_values)
 
     async def follow(self, session_id: str, *, after: int, still_current):
         self._raise()
@@ -510,7 +512,11 @@ async def test_check_close_list_and_record():
         "reason",
         "reply",
         "replied_at",
+        "reply_files",
+        "error",
     }
+    assert client_view["history"][0]["reply_files"] == []
+    assert client_view["history"][0]["error"] is None
     assert record.json()["conversation_id"] == "conv-1"
     assert listing.json()["sessions"][0]["conversation_id"] == "conv-1"
     assert close.json() == {"session_id": "sess-1", "status": "closed"}
@@ -562,7 +568,77 @@ async def test_a_client_reads_one_step():
         "reply": None,
         "sent_at": "2026-10-14T00:00:00Z",
         "replied_at": None,
+        "reply_files": [],
+        "error": None,
     }
+
+
+async def test_a_step_carries_its_reply_files_and_its_error():
+    app, access = make_app()
+    access.step_values = {
+        "state": "failed",
+        "reason": "The run could not be completed.",
+        "reply_files": [
+            SessionFile(
+                file_id="a" * 32,
+                name="chart-data.csv",
+                mime_type="text/csv",
+                size_bytes=12,
+            )
+        ],
+        "error": SessionStepError(
+            code="agent_failed", agent_code="quota", agent_message="No quota."
+        ),
+    }
+    async with client_for(app) as client:
+        response = await client.get("/api/v1/sessions/sess-1/steps/cr-1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reply_files"] == [
+        {
+            "file_id": "a" * 32,
+            "name": "chart-data.csv",
+            "mime_type": "text/csv",
+            "size_bytes": 12,
+        }
+    ]
+    assert body["error"] == {
+        "code": "agent_failed",
+        "message": None,
+        "agent_code": "quota",
+        "agent_message": "No quota.",
+    }
+    assert body["reason"] == "The run could not be completed."
+
+
+async def test_an_unavailable_result_read_is_503_on_the_step_reads():
+    app, access = make_app()
+    access.error = AppError(
+        "The step results could not be read; retry shortly.",
+        code="results_unavailable",
+    )
+    async with client_for(app) as client:
+        check = await client.get("/api/v1/sessions/sess-1")
+        step = await client.get("/api/v1/sessions/sess-1/steps/cr-1")
+        cancel = await client.post("/api/v1/sessions/sess-1/steps/cr-1/cancel")
+
+    assert check.status_code == step.status_code == cancel.status_code == 503
+    assert step.json()["detail"]["code"] == "results_unavailable"
+
+
+def test_the_step_reads_document_the_result_read_503():
+    app, _access = make_app()
+
+    paths = app.openapi()["paths"]
+    for path, method in (
+        ("/api/v1/sessions/{session_id}", "get"),
+        ("/api/v1/sessions/{session_id}/steps/{step_id}", "get"),
+        ("/api/v1/sessions/{session_id}/steps/{step_id}/cancel", "post"),
+    ):
+        description = paths[path][method]["responses"]["503"]["description"]
+        assert "results_unavailable" in description
+        assert "Clients or the owner are unavailable" in description
 
 
 async def test_a_client_cancels_one_step():

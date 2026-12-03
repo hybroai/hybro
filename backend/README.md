@@ -277,9 +277,27 @@ The steps of one session run at once. The agents' responses come from
 `GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with
 its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
-`reason`, and the agent's final `reply` and `replied_at`. The owner's
-decisions are never included. `GET /sessions/{session_id}/steps/{step_id}`
-reads one step the same way, with its own `question`. A Session opened with
+`reason`, the agent's final `reply` and `replied_at`, `reply_files` and
+`error`. The owner's decisions are never included.
+`GET /sessions/{session_id}/steps/{step_id}` reads one step the same way,
+with its own `question`, and the event stream's `step_state` event of an
+ended step carries the same fields.
+
+`reply_files` lists the files the step's agent returned (`file_id`, `name`,
+`mime_type`, `size_bytes`), in order; a later step points at one by its
+`file_id`. A returned file the store no longer has is left out. `error` is
+null unless the call to the agent did not succeed. Then `code` and
+`message` are Hybro's, and `agent_code` and `agent_message` the agent's own
+(the message sanitized and cut to 500 characters), or null. `code` is
+`agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
+the agent ended the call (with no `message`), `file_not_accepted` when the
+agent does not take one of the step's files, or another of Hybro's codes
+with the message "Hybro could not complete the call to the agent." The list
+may grow; treat an unknown `code` as a failure. One exception: a step run
+on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
+Hybro's message and no `agent_code`. When the results cannot be read,
+`GET /sessions/{session_id}`, the step read and the step cancel return
+`503 results_unavailable`; a retry is safe, also after a cancel. A Session opened with
 `agent_questions: "client"` instead carries `questions`: each agent question
 it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
 choices and the actions it may take. Pass one on with

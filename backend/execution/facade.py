@@ -18,6 +18,7 @@ from common.dto import (
     HITLRequest,
     HITLResponse,
     RunInfo,
+    StepResult,
 )
 from common.dto.execution import OwnerCancelCause
 from common.dto.hitl import ClientAnswerItem, ClientQuestion
@@ -36,6 +37,7 @@ from execution.orchestrator_routing import (
     OrchestratorHITLNotOwnedError,
     OrchestratorRoutingError,
     is_retriable_pass_on_failure,
+    step_result_from_stored,
 )
 from execution.ports import (
     ClientRequestIdResolver,
@@ -148,6 +150,7 @@ class HITLServicePort(Protocol):
 class ExecutionFacade:
     # How often a cancel looks for a Run the router is creating right now.
     RUN_START_POLL_SECONDS = 0.05
+    STEP_RESULT_READ_CHUNK = 500
     # An admitted send must be scheduled right after execute returns; a claim
     # whose orchestration never started is dropped after this long.
     UNSCHEDULED_CLAIM_SECONDS = 30.0
@@ -167,6 +170,7 @@ class ExecutionFacade:
         self._orchestrator_router = orchestrator_router
         self._hitl_manager = hitl_manager
         self._active_run_reader: Any | None = None
+        self._run_store: Any | None = None
         self._hitl_message_cancellation = hitl_message_cancellation
         self._event_publisher = event_publisher
         self._client_request_id_resolver = client_request_id_resolver
@@ -185,6 +189,10 @@ class ExecutionFacade:
     def bind_active_run_reader(self, run_reader: Any) -> None:
         """Use the canonical aggregate for public and send-time active Runs."""
         self._active_run_reader = run_reader
+
+    def bind_run_store(self, run_store: Any) -> None:
+        """Read step results from the orchestrator Run store."""
+        self._run_store = run_store
 
     @staticmethod
     def _prepare_request_idempotency(
@@ -867,6 +875,28 @@ class ExecutionFacade:
     async def get_runs_for_rooms(self, room_ids: list[str]) -> dict[str, list[RunInfo]]:
         """Every active Run of each room; a room without one is left out."""
         return await self._require_active_run_reader().get_runs_for_rooms(room_ids)
+
+    async def step_results(
+        self, conversation_id: str, run_ids: list[str]
+    ) -> dict[str, StepResult]:
+        """What each settled passthrough Run of the container returned.
+
+        A run id of another container, not settled, or not a passthrough Run
+        is left out. The Run store is read once per 500 ids.
+        """
+        ids = list(dict.fromkeys(run_ids))
+        if not ids:
+            return {}
+        if self._run_store is None:
+            raise RuntimeError("Execution Run store is not bound")
+        results: dict[str, StepResult] = {}
+        for start in range(0, len(ids), self.STEP_RESULT_READ_CHUNK):
+            chunk = ids[start : start + self.STEP_RESULT_READ_CHUNK]
+            for stored in await self._run_store.load_step_results(
+                conversation_id, chunk
+            ):
+                results[stored.run_id] = step_result_from_stored(stored)
+        return results
 
     async def cancel_inflight_tasks(self) -> int:
         """Interrupt local execution without terminalizing durable runs.
