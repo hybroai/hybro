@@ -588,6 +588,77 @@ async def test_an_empty_items_answer_reports_zero_items_answered():
 
 
 @pytest.mark.asyncio
+async def test_a_passed_on_permission_without_a_hitl_request_or_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["policy_decision"],
+            held=False,
+            published=False,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _held_events(h, action="passed_on")
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+    assert h.approvals.answer_calls == []
+    assert h.approvals.resolved == []
+
+
+@pytest.mark.asyncio
+async def test_an_ended_unpublished_permission_without_the_grant_is_403():
+    h = make_harness(grants=Grants(False))
+    await _session(h)
+    h.approvals.client_questions = []
+    h.approvals.run_questions = [
+        _question(
+            kinds=["policy_decision"],
+            kinds_held=["policy_decision"],
+            held=False,
+            published=False,
+        )
+    ]
+    h.engine.runs = [_run()]
+    await _held_events(h)
+    await h.events.append(
+        conversation_id="conv-1",
+        kind="run_event",
+        payload_public={
+            "type": "run_settled",
+            "run_id": "run-1",
+            "correlation_id": "cr-1",
+            "payload": {"status": "failed"},
+        },
+        event_id="ended:cr-1",
+    )
+    h.approvals.answer_result = "not_pending"
+
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            SessionQuestionAnswer(answer="approve", by_person=True),
+            owner=OWNER,
+            client=CI,
+        )
+
+    assert error.value.code == "answer_not_granted"
+    assert h.approvals.answer_calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_replayed_answer_returns_the_same_receipt():
     h = make_harness(grants=Grants(False))
     await _session(h)

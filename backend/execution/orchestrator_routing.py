@@ -1668,6 +1668,7 @@ class DualRuntimeRouter:
         responder_id: str,
         answered_by_client_id: str,
         answered_by_person: bool = False,
+        granted: bool | None = None,
     ) -> str:
         """Answer one question of an opted-in Session as its client.
 
@@ -1690,6 +1691,14 @@ class DualRuntimeRouter:
         ):
             # D4: a client never answers a sign-in request; nothing is sent.
             return "owner_only"
+        if any(
+            question.interaction_kind == HITLInteractionKind.POLICY_DECISION
+            for question in spec.questions
+        ):
+            if granted is None:
+                return "grant_unavailable"
+            if not granted:
+                return "not_granted"
         try:
             answers = _client_typed_answers(spec, items=items, answer=answer)
         except _ClientAnswerInvalid as exc:

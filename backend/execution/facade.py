@@ -1039,6 +1039,7 @@ class ExecutionFacade:
         responder_id: str,
         answered_by_client_id: str,
         answered_by_person: bool = False,
+        granted: bool | None = None,
     ) -> str:
         """Run the client's answer shielded and tracked, so a disconnect cannot stop it."""
         router = self._orchestrator_router
@@ -1053,6 +1054,7 @@ class ExecutionFacade:
                 responder_id=responder_id,
                 answered_by_client_id=answered_by_client_id,
                 answered_by_person=answered_by_person,
+                granted=granted,
             ),
             name=f"execution-client-answer-{interaction_id}",
         )

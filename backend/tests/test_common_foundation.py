@@ -777,6 +777,20 @@ def test_protocol_methods_match_design_doc():
         protocols.HITLManager.cancel_hitl_interaction,
         ["self", "conversation_id", "interaction_id", "expected_version", "cause"],
     )
+    _assert_params(
+        protocols.HITLManager.answer_client_question,
+        [
+            "self",
+            "conversation_id",
+            "interaction_id",
+            "items",
+            "answer",
+            "responder_id",
+            "answered_by_client_id",
+            "answered_by_person",
+            "granted",
+        ],
+    )
     _assert_params(protocols.SSEConnectionLike.get_message, ["self", "timeout"])
     _assert_params(
         protocols.SSERouteTransport.add_connection,

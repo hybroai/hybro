@@ -511,6 +511,7 @@ class FakeApprovals:
         responder_id,
         answered_by_client_id,
         answered_by_person,
+        granted=None,
     ):
         self.answer_calls.append(
             {
@@ -521,6 +522,7 @@ class FakeApprovals:
                 "responder_id": responder_id,
                 "answered_by_client_id": answered_by_client_id,
                 "answered_by_person": answered_by_person,
+                "granted": granted,
             }
         )
         return self.answer_result

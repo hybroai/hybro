@@ -270,7 +270,7 @@ def _applied_ledger():
     )
 
 
-async def _answer(router, *, items=None, answer=None, mark=True):
+async def _answer(router, *, items=None, answer=None, mark=True, granted=True):
     if items is not None:
         items = [
             ClientAnswerItem(**item) if isinstance(item, dict) else item
@@ -284,6 +284,7 @@ async def _answer(router, *, items=None, answer=None, mark=True):
         responder_id="user-1",
         answered_by_client_id="client_ci",
         answered_by_person=mark,
+        granted=granted,
     )
 
 
@@ -698,6 +699,7 @@ async def test_a_pre_delivery_read_failure_is_not_unconfirmed(read, error, expec
         answer=None,
         responder_id="user-1",
         answered_by_client_id="client_ci",
+        granted=True,
     )
 
     assert outcome == expected
@@ -948,6 +950,40 @@ async def test_a_retry_after_the_run_was_canceled_is_not_pending():
 
 
 @pytest.mark.parametrize(
+    ("granted", "expected"),
+    [(False, "not_granted"), (None, "grant_unavailable")],
+)
+@pytest.mark.asyncio
+async def test_a_policy_decision_requires_the_grant_before_writing(granted, expected):
+    run = _held(kinds=("policy_decision",))
+    router, _store, hitl, _sink, continuation = await _router(
+        run, _policy_spec(), publish=True
+    )
+
+    outcome = await _answer(router, answer="approve", granted=granted)
+
+    assert outcome == expected
+    assert (await hitl.read_answer_record(INTERACTION_ID, 1)) is None
+    assert continuation.calls == []
+
+
+@pytest.mark.parametrize("granted", [False, None])
+@pytest.mark.asyncio
+async def test_a_questionnaire_needs_no_grant(granted):
+    run = _held()
+    router, _store, _hitl, _sink, continuation = await _router(
+        run, _text_spec(), publish=True
+    )
+
+    outcome = await _answer(
+        router, items=[{"item_id": "q-1", "value": "x"}], granted=granted
+    )
+
+    assert outcome == "answered"
+    assert len(continuation.calls) == 1
+
+
+@pytest.mark.parametrize(
     ("error", "expected"),
     [
         (RecoverableAdapterError("store down"), "unconfirmed"),
@@ -996,6 +1032,7 @@ async def test_a_published_question_refusal_read_failure_is_classified(error, ex
         answer="approve",
         responder_id="user-1",
         answered_by_client_id="client_ci",
+        granted=True,
     )
 
     assert outcome == expected

@@ -71,6 +71,7 @@ class HITLManager(Protocol):
         responder_id: str,
         answered_by_client_id: str,
         answered_by_person: bool = False,
+        granted: bool | None = None,
     ) -> str: ...
 
     async def get_pending_hitl(self, conversation_id: str) -> list[HITLRequest]: ...

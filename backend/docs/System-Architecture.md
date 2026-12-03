@@ -4329,10 +4329,14 @@ An item answer is `{"items": [{"item_id", "value"}], "by_person": bool}`;
 when `allow_other`, `{"other"}`, `multi_choice` `{"choices": [...], "other"?}`
 and `confirmation` a boolean. A `policy_decision` question is answered with
 `{"answer": "approve" | "refuse"}`. Execution's one
-`HITLManager.answer_client_question` validates against the stored spec (not
-the owner's cut read), so a choice beyond the owner's first 20 is accepted, and
-a bad choice, a missing required item, an unknown item or a wrong value shape
-is 422 with nothing published. A sign-in request is refused first with 403
+`HITLManager.answer_client_question` takes the Session's grant decision as
+`granted` and validates against the stored spec (not the owner's cut read).
+Before validating or writing, a spec with any `policy_decision` question is
+403 `answer_not_granted` unless `granted` is true, and 503
+`clients_unavailable` when `granted` is None; a questionnaire ignores the
+decision. A choice beyond the owner's first 20 is accepted, and a bad choice,
+a missing required item, an unknown item or a wrong value shape is 422 with
+nothing published. A sign-in request is refused first with 403
 `question_owner_only`, and a held one is not passed on. A held question is
 passed on and then answered in the same request (D5); the pass on reuses the
 pass-on identity, so a pass on and an answer can never pass one question on
@@ -4402,10 +4406,13 @@ body that names a person on any other Session is 422 `invalid_request` with
   any kind. On the opted-in Session the question resolves in the client's read
   first; else a `client_question` record under one of its Steps: a held or
   passed-on one goes to `answer_client_question`, and a permission question
-  needs the grant on this record path too. Without the grant a held, passed-on
-  or replayed permission question is 403 `answer_not_granted`; an information
-  question on the record path still needs no grant. A permission-shaped
-  `hitl_request` for an ended one is 409 with the grant and 403 without it.
+  needs the grant on this record path too. The Session refuses it early when
+  the Run's question row says `policy_decision`, and Execution enforces the
+  same from the stored spec, so the refusal does not depend on the publication
+  event. Without the grant a held, passed-on or replayed permission question
+  is 403 `answer_not_granted`; an information question on the record path
+  still needs no grant. A permission-shaped `hitl_request` for an ended one is
+  409 with the grant and 403 without it.
   Anything else is 404. A repeated answer with the same client, digest and
   person mark resumes the continuation while the Run is active, so the answer
   is delivered and the parked Run wakes. It returns without resume only when

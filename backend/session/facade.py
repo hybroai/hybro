@@ -789,6 +789,7 @@ class SessionFacade:
             question_id,
             unavailable=QUESTIONS_UNAVAILABLE,
             allow_owner_answered=True,
+            resolve_kinds=True,
         )
         if step is None:
             if outcome == "not_pending":
@@ -852,6 +853,7 @@ class SessionFacade:
             request,
             items,
             by_person,
+            granted=granted,
             owner=owner,
             client=client,
         )
@@ -864,6 +866,7 @@ class SessionFacade:
         items: list[SessionQuestionItemAnswer] | None,
         by_person: bool,
         *,
+        granted: bool | None,
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionAnswered:
@@ -887,6 +890,7 @@ class SessionFacade:
             responder_id=owner.user_id,
             answered_by_client_id=client.client_id,
             answered_by_person=by_person,
+            granted=granted,
         )
         if outcome == "answered":
             logger.emit(
@@ -908,6 +912,10 @@ class SessionFacade:
             )
         if outcome == "owner_only":
             raise _error(*OWNER_ONLY)
+        if outcome == "not_granted":
+            raise _error(*NOT_GRANTED)
+        if outcome == "grant_unavailable":
+            raise _error(*CLIENTS_UNAVAILABLE)
         if outcome == "not_pending":
             raise _error(*NOT_PENDING)
         if outcome == "not_found":
@@ -1020,7 +1028,7 @@ class SessionFacade:
         )
         return await self._passed_on_outcome(record, step, question_id, result)
 
-    async def _question_record(
+    async def _question_record(  # noqa: C901
         self,
         record: SessionRecord,
         steps: list[SessionStepRecord],
@@ -1028,6 +1036,7 @@ class SessionFacade:
         *,
         unavailable: tuple[str, str],
         allow_owner_answered: bool = False,
+        resolve_kinds: bool = False,
     ) -> tuple[SessionStepRecord | None, str, bool]:
         """The Step whose ``client_question`` records name this question,
         and whether the question needs the permission grant."""
@@ -1038,6 +1047,35 @@ class SessionFacade:
             [step.step_id for step in steps],
             after=min(step.event_seq for step in steps),
         )
+
+        async def question_row():
+            run_ids = list(
+                dict.fromkeys(
+                    [
+                        *await self._active_run_ids(record),
+                        *[
+                            outcome.run_id
+                            for outcome in outcomes.values()
+                            if outcome.run_id is not None
+                        ],
+                    ]
+                )
+            )
+            try:
+                rows = await self._approvals.get_run_questions(
+                    record.conversation_id, run_ids
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTIONS_READ_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+                raise _error(*unavailable) from exc
+            return next(
+                (item for item in rows if item.interaction_id == question_id), None
+            )
+
         asked_question = None
         for step in steps:
             outcome = outcomes.get(step.step_id)
@@ -1046,35 +1084,16 @@ class SessionFacade:
             asked_question = asked_question or outcome.questions.get(question_id)
             if question_id not in outcome.client_questions:
                 continue
-            return (
-                step,
-                outcome.client_questions[question_id],
-                asked_question is not None and asked_question.prompt_type == "approval",
+            needs_grant = bool(
+                asked_question is not None and asked_question.prompt_type == "approval"
             )
-        run_ids = list(
-            dict.fromkeys(
-                [
-                    *await self._active_run_ids(record),
-                    *[
-                        outcome.run_id
-                        for outcome in outcomes.values()
-                        if outcome.run_id is not None
-                    ],
-                ]
-            )
-        )
-        try:
-            rows = await self._approvals.get_run_questions(
-                record.conversation_id, run_ids
-            )
-        except Exception as exc:
-            logger.emit(
-                E.SESSION_QUESTIONS_READ_FAILED,
-                exc=exc,
-                session_id=log_id(record.session_id),
-            )
-            raise _error(*unavailable) from exc
-        row = next((item for item in rows if item.interaction_id == question_id), None)
+            if resolve_kinds and not needs_grant:
+                row = await question_row()
+                needs_grant = row is not None and "policy_decision" in set(
+                    row.member_kinds
+                )
+            return step, outcome.client_questions[question_id], needs_grant
+        row = await question_row()
         if row is not None and len(set(row.member_kinds)) > 1:
             # A mixed-kind interaction surfaces to the owner; the client never
             # reads or acts on it.
