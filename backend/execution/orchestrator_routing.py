@@ -1672,8 +1672,9 @@ class DualRuntimeRouter:
     ) -> str:
         """Answer one question of an opted-in Session as its client.
 
-        Returns ``answered``, ``owner_only``, ``not_pending``, ``not_found``,
-        ``invalid_items``, ``invalid_answer``, ``busy``, ``pass_on_pending``,
+        Returns ``answered``, ``owner_only``, ``not_granted``,
+        ``grant_unavailable``, ``not_pending``, ``not_found``, ``invalid_items``,
+        ``invalid_answer``, ``busy``, ``pass_on_pending``,
         ``pass_on_unavailable``, ``pass_on_failed``, ``unconfirmed`` or
         ``failed``; the Session maps them to HTTP.
         """
