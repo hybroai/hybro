@@ -567,7 +567,6 @@ async def test_an_ended_held_permission_question_without_the_grant_is_403():
     ]
     h.engine.runs = [_run()]
     await _held_events(h)
-    await _hitl_records(h, "inter-1")
     await h.events.append(
         conversation_id="conv-1",
         kind="run_event",
@@ -580,6 +579,7 @@ async def test_an_ended_held_permission_question_without_the_grant_is_403():
         event_id="ended:cr-1",
     )
     h.approvals.client_questions = []
+    execution = _use_real_execution(h)
 
     with pytest.raises(AppError) as error:
         await h.facade.answer(
@@ -591,6 +591,7 @@ async def test_an_ended_held_permission_question_without_the_grant_is_403():
         )
 
     assert error.value.code == "answer_not_granted"
+    assert execution.reads == 1
     assert h.approvals.answer_calls == []
 
 
@@ -616,7 +617,7 @@ async def test_a_replayed_permission_answer_without_the_grant_is_403():
     await _session(h)
     h.approvals.client_questions = []
     h.engine.runs = [_run()]
-    await _held_events(h)
+    await _held_events(h, action="passed_on")
     await _hitl_records(h, "inter-1", response="responded")
     h.approvals.answer_result = "answered"
 
