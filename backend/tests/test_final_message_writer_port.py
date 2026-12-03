@@ -125,6 +125,23 @@ def test_projector_takes_the_writer_port():
     assert "messages" not in parameters
 
 
+def test_composition_keeps_returned_files_through_the_room_file_store():
+    import orchestrator_composition
+    from execution.repository.orchestrator.projection import (
+        MongoFinalMessageProjector,
+        ReturnedFilesKeeper,
+    )
+    from room_files import RoomFiles
+
+    parameters = inspect.signature(MongoFinalMessageProjector).parameters
+    assert "returned_files" in parameters
+    source = inspect.getsource(orchestrator_composition.create_orchestrator_runtime)
+    assert "returned_files=room_files" in source
+    keep = inspect.signature(RoomFiles.keep_for_message).parameters
+    port = inspect.signature(ReturnedFilesKeeper.keep_for_message).parameters
+    assert list(keep) == list(port)
+
+
 def test_composition_injects_the_writer():
     import orchestrator_composition
 

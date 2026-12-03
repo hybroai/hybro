@@ -857,6 +857,9 @@ ORCHESTRATOR_PROJECTION_FAILED = define(
     WARNING,
     required={"run_id", "conversation_id", "intent_id", "intent_kind"},
 )
+# The final message projection could not keep a completed Run's returned files
+# for its message; the projection goes on, and the daily sweep may remove them.
+RUN_FILES_KEEP_FAILED = define("run_files_keep_failed", WARNING, required={"run_id"})
 INVALID_RUN_DOCUMENT_SKIPPED = define(
     "invalid_run_document_skipped",
     ERROR,

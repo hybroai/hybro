@@ -685,6 +685,7 @@ def create_orchestrator_runtime(  # noqa: C901
             message_writer,
             final_message_delivery,
             final_message_memory_projection,
+            returned_files=room_files,
         ).project,
         "project_terminal_run_status": project_terminal_run_status,
     }

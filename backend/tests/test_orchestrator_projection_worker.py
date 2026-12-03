@@ -13,6 +13,9 @@ from delivery.snapshot import RoomEventFold
 from execution.orchestrator.models import (
     AssistantMessage,
     TextPart,
+    ToolBatchEntry,
+    ToolCallBatch,
+    ToolResult,
 )
 from execution.orchestrator.projection import (
     ProjectionOutboxWorker,
@@ -28,10 +31,13 @@ from execution.repository.orchestrator.projection import (
     MongoAppendEventProjector,
     MongoFinalMessageProjector,
 )
+from room_files import RoomFiles
+from tests.fakes.room_files import MemoryFileContentStore
 from tests.orchestrator_harness.in_memory import (
     InMemoryOrchestratorEventStore,
     InMemoryOrchestratorRunStore,
 )
+from tests.test_room_files import InMemoryCollection
 
 from ._orchestrator_helpers import NOW, make_run
 from .test_orchestrator_a2a_mongo_parity import FakeCollection
@@ -42,10 +48,12 @@ def _terminal_run(
     run_id: str = "run-1",
     conversation_id: str = "room-1",
     final_message_id: str = "final-1",
+    tool_batches: list[ToolCallBatch] | None = None,
 ):
     run = make_run()
     run = run.model_copy(
         update={
+            "tool_batches": list(tool_batches or []),
             "run_id": run_id,
             "session_id": conversation_id,
             "conversation_id": conversation_id,
@@ -659,3 +667,228 @@ async def test_worker_logs_a_raising_projector_without_its_message(caplog):
     assert record.intent_kind == "append_orchestrator_event"
     assert record.error_type == "RuntimeError"
     assert "secret-detail" not in caplog.text
+
+
+def _file_url(file_id: str) -> str:
+    return f"/api/v1/files/{file_id}/content"
+
+
+def _returned_files_batch(message_id: str, *refs_per_call: list[str]):
+    entries = [
+        ToolBatchEntry(
+            call_id=f"{message_id}-call-{index}",
+            assistant_message_id=message_id,
+            source_index=index,
+            tool_name="agent_charts",
+            state="terminal",
+            buffered_terminal_result=ToolResult(
+                call_id=f"{message_id}-call-{index}",
+                tool_name="agent_charts",
+                status="completed",
+                content=[],
+                artifact_refs=refs,
+            ),
+        )
+        for index, refs in enumerate(refs_per_call)
+    ]
+    return ToolCallBatch(
+        assistant_message_id=message_id, entries=entries, results_flushed=True
+    )
+
+
+_FILE_A, _FILE_B, _FILE_C = "a" * 32, "b" * 32, "c" * 32
+
+
+def _two_batches_of_returned_files():
+    return [
+        _returned_files_batch(
+            "assistant-1",
+            [_file_url(_FILE_A), "data-artifact-1"],
+            [_file_url(_FILE_B)],
+        ),
+        _returned_files_batch(
+            "assistant-2",
+            [_file_url(_FILE_C), _file_url(_FILE_A), "https://example.com/x.csv"],
+        ),
+    ]
+
+
+async def _final_message_intent(store, run):
+    stored = await store.load(run.run_id)
+    intent = next(
+        item
+        for item in stored.projection_outbox
+        if item.kind == "deliver_final_message"
+    )
+    return stored, intent
+
+
+class _RecordingKeeper:
+    def __init__(self, calls: list | None = None, *, error: Exception | None = None):
+        self.calls = [] if calls is None else calls
+        self.error = error
+
+    async def keep_for_message(self, conversation_id, message_id, file_ids):
+        self.calls.append(("keep", conversation_id, message_id, list(file_ids)))
+        if self.error is not None:
+            raise self.error
+
+
+async def test_final_message_projector_keeps_returned_files_of_every_batch():
+    store, run = await _stored_terminal_run(
+        tool_batches=_two_batches_of_returned_files()
+    )
+    stored, intent = await _final_message_intent(store, run)
+    keeper = _RecordingKeeper()
+    projector = MongoFinalMessageProjector(
+        _message_writer(_FakeMessageCollection()), returned_files=keeper
+    )
+
+    assert await projector.project(intent, stored) == "accepted"
+
+    assert keeper.calls == [
+        ("keep", "room-1", "final-1", [_FILE_A, _FILE_B, _FILE_C]),
+    ]
+
+
+async def test_final_message_projector_without_returned_files_makes_no_keep_call():
+    store, run = await _stored_terminal_run(
+        tool_batches=[_returned_files_batch("assistant-1", ["data-artifact-1"])]
+    )
+    stored, intent = await _final_message_intent(store, run)
+    keeper = _RecordingKeeper()
+    projector = MongoFinalMessageProjector(
+        _message_writer(_FakeMessageCollection()), returned_files=keeper
+    )
+
+    assert await projector.project(intent, stored) == "accepted"
+    assert keeper.calls == []
+
+
+async def test_final_message_projector_keeps_files_before_delivery():
+    store, run = await _stored_terminal_run(
+        tool_batches=_two_batches_of_returned_files()
+    )
+    stored, intent = await _final_message_intent(store, run)
+    order: list = []
+
+    async def deliver(_run, _final, _content):
+        order.append("deliver")
+        return True
+
+    async def project_memory(_conversation_id, _message_id):
+        order.append("memory")
+        return {"projected": True}
+
+    projector = MongoFinalMessageProjector(
+        _message_writer(_FakeMessageCollection()),
+        deliver,
+        project_memory,
+        returned_files=_RecordingKeeper(order),
+    )
+
+    assert await projector.project(intent, stored) == "accepted"
+    assert [step if isinstance(step, str) else step[0] for step in order] == [
+        "keep",
+        "deliver",
+        "memory",
+    ]
+
+
+async def test_failed_keep_is_logged_and_the_run_still_delivers_and_settles(caplog):
+    store, run = await _stored_terminal_run(
+        tool_batches=_two_batches_of_returned_files()
+    )
+    deliveries: list[str] = []
+
+    async def deliver(current_run, _final, _content):
+        deliveries.append(current_run.run_id)
+        return True
+
+    projector = MongoFinalMessageProjector(
+        _message_writer(_FakeMessageCollection()),
+        deliver,
+        returned_files=_RecordingKeeper(error=RuntimeError("store secret-detail")),
+    )
+    worker = ProjectionOutboxWorker(
+        run_store=store,
+        projectors={
+            "append_orchestrator_event": _noop_projector,
+            "deliver_final_message": projector.project,
+            "project_terminal_run_status": _noop_projector,
+        },
+        worker_id="worker",
+    )
+
+    with caplog.at_level(
+        logging.WARNING, logger="execution.repository.orchestrator.projection"
+    ):
+        assert await worker.run_once(due_at=NOW) == 3
+
+    assert deliveries == [run.run_id]
+    settled = await store.load(run.run_id)
+    assert {item.status for item in settled.projection_outbox} == {"completed"}
+    assert settled.projection_state == "settled"
+    [record] = [r for r in caplog.records if r.getMessage() == "run_files_keep_failed"]
+    assert record.run_id == run.run_id
+    assert record.error_type == "RuntimeError"
+    assert "secret-detail" not in caplog.text
+    assert not any(
+        r.getMessage() == "orchestrator_projection_failed" for r in caplog.records
+    )
+
+
+async def test_replayed_projection_leaves_one_claim_per_file():
+    store, run = await _stored_terminal_run(
+        tool_batches=_two_batches_of_returned_files()
+    )
+    stored, intent = await _final_message_intent(store, run)
+    metadata = InMemoryCollection()
+    for file_id in (_FILE_A, _FILE_B, _FILE_C):
+        metadata.docs.append(
+            {
+                "file_id": file_id,
+                "room_id": "room-1",
+                "owner_id": "user-1",
+                "source": "agent_artifact",
+                "source_message_id": "command-1",
+                "status": "ready",
+                "version": 2,
+                "reference_claims": [],
+                "created_at": NOW,
+                "updated_at": NOW,
+            }
+        )
+    room_files = RoomFiles(
+        metadata=metadata, content=MemoryFileContentStore(), now=lambda: NOW
+    )
+    projector = MongoFinalMessageProjector(
+        _message_writer(_FakeMessageCollection()), returned_files=room_files
+    )
+
+    assert await projector.project(intent, stored) == "accepted"
+    assert await projector.project(intent, stored) == "replayed"
+
+    for doc in metadata.docs:
+        assert doc["reference_claims"] == [
+            {"message_id": "final-1", "state": "committed", "claimed_at": NOW}
+        ]
+
+
+async def test_final_message_projector_keeps_nothing_on_a_message_conflict():
+    store, run = await _stored_terminal_run(
+        tool_batches=_two_batches_of_returned_files()
+    )
+    stored, intent = await _final_message_intent(store, run)
+    messages = _FakeMessageCollection()
+    messages.documents[intent.payload["message_id"]] = {
+        "room_id": "another-room",
+        "message_id": intent.payload["message_id"],
+    }
+    keeper = _RecordingKeeper()
+    projector = MongoFinalMessageProjector(
+        _message_writer(messages), returned_files=keeper
+    )
+
+    assert await projector.project(intent, stored) == "conflict"
+    assert keeper.calls == []

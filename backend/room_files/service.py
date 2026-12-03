@@ -33,6 +33,9 @@ class RoomStateOwner(Protocol):
 
 
 DEFAULT_CONTENT_URL_PREFIX = "/api/v1/files"
+# An agent artifact a message keeps (a committed claim) is never swept as an
+# orphan; it goes with its room.
+_NO_COMMITTED_CLAIM = {"$not": {"$elemMatch": {"state": "committed"}}}
 
 
 class RoomFiles:
@@ -622,6 +625,41 @@ class RoomFiles:
                 },
             )
 
+    async def keep_for_message(
+        self,
+        conversation_id: str,
+        message_id: str,
+        file_ids: list[str],
+    ) -> None:
+        """Give each ready file of the room a committed claim for ``message_id``.
+
+        A file that already has a claim for the message, or that is no longer a
+        ready file of the room, is left as it is. The version bump makes a sweep
+        delete that read the file before this claim miss it.
+        """
+        if not file_ids:
+            return
+        now = self._now()
+        await self._metadata.update_many(
+            {
+                "room_id": conversation_id,
+                "file_id": {"$in": list(file_ids)},
+                "status": "ready",
+                "reference_claims.message_id": {"$ne": message_id},
+            },
+            {
+                "$push": {
+                    "reference_claims": {
+                        "message_id": message_id,
+                        "state": "committed",
+                        "claimed_at": now,
+                    }
+                },
+                "$set": {"updated_at": now},
+                "$inc": {"version": 1},
+            },
+        )
+
     def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]:
         return self._content.stream(file_id, chunk_size)
 
@@ -674,6 +712,7 @@ class RoomFiles:
                     "source": "agent_artifact",
                     "status": "ready",
                     "version": version,
+                    "reference_claims": _NO_COMMITTED_CLAIM,
                 },
                 {
                     "$set": {
@@ -875,6 +914,7 @@ class RoomFiles:
                 "source": "agent_artifact",
                 "status": "ready",
                 "updated_at": {"$lt": cutoff},
+                "reference_claims": _NO_COMMITTED_CLAIM,
             }
         )
         if inspect.isawaitable(cursor):
