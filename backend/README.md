@@ -187,9 +187,10 @@ working), `POST /clients/{client_id}/revoke` and
 answer permission questions in its own sessions). Hybro stores only a SHA-256
 hash of a token and its last four characters.
 
-The Client API is the ten routes a client calls: `GET /agents/discovery`,
+The Client API is the eleven routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
-`POST /sessions/messages`, `GET /sessions/{session_id}`,
+`POST /sessions/messages`, `POST /sessions/{session_id}/files`,
+`GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close` and
@@ -232,6 +233,15 @@ curl --request POST http://localhost:8000/api/v1/sessions/messages \
   --data '{"session_id": "<session_id>", "agent_id": "<agent_id>",
            "text": "Now list the hotels.", "client_request_id": "turn-2"}'
 
+# Add a file to the session, then point a step at it by its file_id.
+curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/files \
+  --form 'file=@report.pdf;type=application/pdf'
+curl --request POST http://localhost:8000/api/v1/sessions/messages \
+  --header 'Content-Type: application/json' \
+  --data '{"session_id": "<session_id>", "agent_id": "<agent_id>",
+           "text": "Summarize the report.", "client_request_id": "turn-3",
+           "files": ["<file_id>"]}'
+
 # Check, read or cancel one step, and close, as the client that opened the
 # session.
 curl http://localhost:8000/api/v1/sessions/<session_id>
@@ -245,6 +255,18 @@ curl http://localhost:8000/api/v1/sessions
 curl http://localhost:8000/api/v1/sessions/<session_id>/record
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/close
 ```
+
+`POST /sessions/{session_id}/files` adds one file (multipart part `file`, at
+most 5 MiB, `413 file_too_large` above that) to an open session and returns
+its `file_id`, `name`, `mime_type` and `size_bytes`; it allows four requests
+at once (429 above that), apart from sends. A send's `files` lists up to ten
+file ids of the session, in the order the agent receives them: files the
+client added, and files an earlier step's agent returned. Together they are
+at most 25 MiB (`400 request_rejected`); an id that is not a file of the
+session is `404 file_not_found`. The agent receives each file as an A2A file
+part; a file whose type the agent's card does not accept fails the step
+before the call. A file the client added that no step points at is deleted
+by the daily sweep once it is 24 hours old.
 
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),

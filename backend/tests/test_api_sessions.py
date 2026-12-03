@@ -17,12 +17,19 @@ from api_gateway.owner_session import get_current_user
 from client.protocols import NO_TOKEN
 from common.auth import ClerkUser
 from common.errors import AppError
-from main import SESSION_MESSAGE_MAX_BYTES, SESSION_MESSAGE_MAX_CONCURRENT, create_app
+from main import (
+    SESSION_FILE_MAX_BODY_BYTES,
+    SESSION_FILE_MAX_CONCURRENT,
+    SESSION_MESSAGE_MAX_BYTES,
+    SESSION_MESSAGE_MAX_CONCURRENT,
+    create_app,
+)
 from models.session import (
     SessionAgent,
     SessionClient,
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionHistoryEntry,
     SessionListResponse,
     SessionMessageRequest,
@@ -107,6 +114,7 @@ class AccessStub:
         self.canceled: list[tuple[str, str]] = []
         self.opened: list[SessionOpenRequest] = []
         self.deleted: list[str] = []
+        self.added: list[tuple[str, bytes, str, str | None]] = []
         self.followed: list[tuple[str, int, object]] = []
         self.frames: list[ClientFrame] = [
             ClientFrame("stream_end", {"reason": "closed"})
@@ -115,6 +123,9 @@ class AccessStub:
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
         self.release.set()
+        # Holds adds only, so a send can run while adds are held.
+        self.release_files = asyncio.Event()
+        self.release_files.set()
 
     def _raise(self) -> None:
         if self.error is not None:
@@ -135,6 +146,25 @@ class AccessStub:
             message="Created. Use session_id to query this session.",
             created_at=NOW,
             updated_at=NOW,
+        )
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        content: bytes,
+        file_name: str,
+        content_type: str | None,
+    ) -> SessionFile:
+        self.started.put_nowait(file_name)
+        await self.release_files.wait()
+        self._raise()
+        self.added.append((session_id, content, file_name, content_type))
+        return SessionFile(
+            file_id="f" * 32,
+            name=file_name,
+            mime_type=content_type or "application/octet-stream",
+            size_bytes=len(content),
         )
 
     async def open(self, request: SessionOpenRequest) -> SessionOpened:
@@ -365,7 +395,14 @@ async def test_send_returns_a_receipt():
         body(text="x" * 10_001),
         body(text="   "),
         body(data={"a": 1}),
-        body(files=[]),
+        # files: at most 10, no repeats, the store's id form, and only on a
+        # send to an existing session.
+        body(session_id="sess-1", files=[f"{n:032x}" for n in range(11)]),
+        body(session_id="sess-1", files=["a" * 32, "a" * 32]),
+        body(session_id="sess-1", files=["A" * 32]),
+        body(session_id="sess-1", files=["a" * 31]),
+        body(session_id="sess-1", files=["../" + "a" * 29]),
+        body(files=["a" * 32]),
     ],
 )
 async def test_send_rejects_invalid_requests_with_422(payload):
@@ -375,6 +412,27 @@ async def test_send_rejects_invalid_requests_with_422(payload):
 
     assert response.status_code == 422
     assert access.sent == []
+
+
+@pytest.mark.parametrize("files", [None, [], ["b" * 32, "a" * 32]])
+async def test_a_send_carries_its_files_in_order(files):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            SEND, json=body(session_id="sess-1", client_label=None, files=files)
+        )
+
+    assert response.status_code == 200
+    assert access.sent[0].files == files
+
+
+async def test_an_opening_send_with_no_files_is_accepted():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(SEND, json=body(files=[]))
+
+    assert response.status_code == 200
+    assert access.sent[0].session_id is None
 
 
 async def test_follow_up_send_needs_no_client_label():
@@ -401,6 +459,7 @@ async def test_follow_up_send_needs_no_client_label():
         ("request_conflict", 409),
         ("agent_unavailable", 409),
         ("request_rejected", 400),
+        ("file_not_found", 404),
         ("execution_error", 500),
     ],
 )
@@ -1266,3 +1325,153 @@ def test_the_pass_on_503_documents_the_client_store():
     ]["post"]["responses"]["503"]["description"]
 
     assert "client store" in description
+
+
+# -- Adding a file --------------------------------------------------------------
+
+FILES = "/api/v1/sessions/sess-1/files"
+
+
+async def test_add_a_file_returns_it():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            FILES, files={"file": ("report.pdf", b"%PDF-1.7", "application/pdf")}
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "file_id": "f" * 32,
+        "name": "report.pdf",
+        "mime_type": "application/pdf",
+        "size_bytes": 8,
+    }
+    assert access.added == [("sess-1", b"%PDF-1.7", "report.pdf", "application/pdf")]
+
+
+async def test_a_file_without_a_part_is_422():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(FILES, files={"other": ("a.txt", b"x")})
+
+    assert response.status_code == 422
+    assert access.added == []
+
+
+async def test_a_file_over_5_mib_in_a_body_under_6_mib_is_file_too_large():
+    app, access = make_app()
+    content = b"x" * (5 * 1024 * 1024 + 1)
+    async with client_for(app) as client:
+        response = await client.post(
+            FILES, files={"file": ("big.bin", content, "application/octet-stream")}
+        )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == {
+        "code": "file_too_large",
+        "message": "The file is larger than 5 MiB.",
+        "session_id": "sess-1",
+    }
+    assert access.added == []
+    assert access.started.empty()
+
+
+async def test_a_file_of_5_mib_is_accepted():
+    app, access = make_app()
+    content = b"x" * (5 * 1024 * 1024)
+    async with client_for(app) as client:
+        response = await client.post(
+            FILES, files={"file": ("big.bin", content, "application/octet-stream")}
+        )
+
+    assert response.status_code == 200
+    assert access.added[0][1] == content
+
+
+async def test_a_body_over_6_mib_is_the_body_limit():
+    assert SESSION_FILE_MAX_BODY_BYTES == 6 * 1024 * 1024
+    app, access = make_app()
+    async with client_for(app) as client:
+        declared = await client.post(
+            FILES,
+            content=b"",
+            headers={"Content-Length": str(SESSION_FILE_MAX_BODY_BYTES + 1)},
+        )
+        streamed = await client.post(
+            FILES,
+            files={"file": ("big.bin", b"x" * (SESSION_FILE_MAX_BODY_BYTES + 1))},
+        )
+
+    assert declared.status_code == streamed.status_code == 413
+    assert streamed.json() == {"detail": "Payload too large"}
+    assert access.started.empty()
+
+
+async def test_adding_files_is_limited_to_four_at_once():
+    assert SESSION_FILE_MAX_CONCURRENT == SESSION_MESSAGE_MAX_CONCURRENT == 4
+    app, access = make_app()
+    async with client_for(app) as client:
+        access.release_files.clear()
+        tasks = [
+            asyncio.create_task(
+                client.post(FILES, files={"file": (f"{i}.txt", b"x", "text/plain")})
+            )
+            for i in range(4)
+        ]
+        try:
+            async with asyncio.timeout(5):
+                entered = {await access.started.get() for _ in tasks}
+                assert entered == {"0.txt", "1.txt", "2.txt", "3.txt"}
+                overflow = await client.post(
+                    "/api/v1/sessions/sess-2/files",
+                    files={"file": ("x.txt", b"x", "text/plain")},
+                )
+            assert overflow.status_code == 429
+            # Sends have their own pool.
+            sent = await client.post(SEND, json=body(client_request_id="s"))
+            assert sent.status_code == 200
+        finally:
+            access.release_files.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assert [task.result().status_code for task in tasks] == [200] * 4
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("session_not_found", 404),
+        ("session_closed", 409),
+        ("file_too_large", 413),
+        ("file_store_unavailable", 503),
+    ],
+)
+async def test_add_a_file_maps_session_errors(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.post(
+            FILES, files={"file": ("a.txt", b"x", "text/plain")}
+        )
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "session_id": "sess-1",
+    }
+
+
+def test_the_add_route_documents_its_limits_and_failures():
+    app, _access = make_app()
+
+    responses = app.openapi()["paths"]["/api/v1/sessions/{session_id}/files"]["post"][
+        "responses"
+    ]
+
+    assert {"200", "401", "403", "404", "409", "413", "422", "429", "503"} <= set(
+        responses
+    )
+    assert "file_too_large" in responses["413"]["description"]
+    assert "Payload too large" in responses["413"]["description"]
+    assert "file_store_unavailable" in responses["503"]["description"]
+    assert "Clients or the owner" in responses["503"]["description"]

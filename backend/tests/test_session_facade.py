@@ -604,6 +604,16 @@ class FakeWakeups:
             subscription.on_wake()
 
 
+class NoFiles:
+    """SessionFiles with no file in any container."""
+
+    async def upload(self, **values: Any):
+        raise AssertionError("no file is added")
+
+    async def get_for_room_file(self, conversation_id: str, file_id: str):
+        return None
+
+
 class FakeResolver:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
@@ -738,6 +748,7 @@ def make_harness(
     start_grace_seconds: float = 10.0,
     resolver: FakeResolver | None = None,
     grants: Any | None = None,
+    files: Any | None = None,
 ) -> Harness:
     events = InMemoryRoomEventStore()
     clock = VirtualClock()
@@ -762,6 +773,7 @@ def make_harness(
         grants=grants if grants is not None else NoGrants(),
         containers=containers,
         wakeups=wakeups,
+        files=files if files is not None else NoFiles(),
         now=lambda: NOW + timedelta(seconds=clock.now),
         monotonic=clock,
         stream_wait=clock.wait_for,

@@ -4,7 +4,8 @@
 per request; ``OwnerSessionAccess`` is the owner's surface in the Panel. Every
 parameter and return of both is a public DTO from ``models.session``.
 ``SessionService`` is the facade surface the gateway holds, ``SessionStore``
-the durable record and its steps, ``ClientDirectory`` the names of the clients
+the durable record and its steps, ``SessionFiles`` the file store a Session's
+files live in (its container's room files), ``ClientDirectory`` the names of the clients
 on the owner's payloads, ``AnswerGrants`` the owner's grant to answer
 permission questions, and ``ConversationEventsPort`` the durable room event log the
 bounded wait and the client event stream read. ``ConversationWakeups`` tells
@@ -23,6 +24,7 @@ from client.protocols import ClientIdentity
 from common.dto import (
     AgentMessageInput,
     CreateRoomRequest,
+    FileInfo,
     MembershipUpdateRequest,
     RoomInfo,
     RoomMessageInfo,
@@ -34,6 +36,7 @@ from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -126,6 +129,14 @@ class SessionAccess(Protocol):
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
     async def close(self, session_id: str) -> SessionClosed: ...
     async def delete(self, session_id: str) -> SessionDeleted: ...
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        content: bytes,
+        file_name: str,
+        content_type: str | None,
+    ) -> SessionFile: ...
     async def answer(
         self, session_id: str, question_id: str, request: SessionQuestionAnswer
     ) -> SessionQuestionAnswered: ...
@@ -160,6 +171,28 @@ class SessionContainerDeletion(Protocol):
     async def delete_container(
         self, conversation_id: str, *, deletion_id: str
     ) -> bool: ...
+
+
+@runtime_checkable
+class SessionFiles(Protocol):
+    """The room files of a Session's container.
+
+    ``upload`` stores one file under the container and raises
+    ``FileStoragePlatformError`` when the store refuses it;
+    ``get_for_room_file`` returns a ready file of that container only.
+    """
+
+    async def upload(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        owner_id: str,
+        conversation_id: str,
+        content_type: str | None = None,
+    ) -> FileInfo: ...
+    async def get_for_room_file(
+        self, conversation_id: str, file_id: str
+    ) -> dict[str, Any] | None: ...
 
 
 @runtime_checkable
@@ -214,6 +247,16 @@ class SessionService(Protocol):
     async def delete(
         self, session_id: str, *, owner: SessionOwner, client: ClientIdentity
     ) -> SessionDeleted: ...
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        content: bytes,
+        file_name: str,
+        content_type: str | None,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionFile: ...
     async def answer(
         self,
         session_id: str,
@@ -351,6 +394,7 @@ __all__ = [
     "SessionAccess",
     "SessionContainerDeletion",
     "SessionEventStream",
+    "SessionFiles",
     "SessionOwner",
     "SessionService",
     "SessionStore",

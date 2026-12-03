@@ -39,6 +39,12 @@ from container import (
 # default), so four concurrent sends also cap session throughput.
 SESSION_MESSAGE_MAX_BYTES = 64 * 1024
 SESSION_MESSAGE_MAX_CONCURRENT = 4
+# A client adds a file of up to 5 MiB, as the chat upload does; the body
+# limit also bounds the multipart framing. Any client token (or none, when the
+# owner allows it) may add files, so the adds of the whole instance share one
+# small pool.
+SESSION_FILE_MAX_BODY_BYTES = 6 * 1024 * 1024
+SESSION_FILE_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
 # A pass on holds its request for a pass; it gets its own pool so a send is
 # never refused because of it.
 SESSION_PASS_ON_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
@@ -207,6 +213,14 @@ def create_app(
         method="POST",
         max_bytes=SESSION_ANSWER_MAX_BYTES,
     )
+    session_files = rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/files$"
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=session_files,
+        method="POST",
+        max_bytes=SESSION_FILE_MAX_BODY_BYTES,
+    )
     # Added last so admission also bounds requests still receiving their body.
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
@@ -221,6 +235,12 @@ def create_app(
             r"[^/]+/pass-on$"
         ),
         max_concurrent=SESSION_PASS_ON_MAX_CONCURRENT,
+    )
+    app.add_middleware(
+        RequestConcurrencyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=session_files,
+        max_concurrent=SESSION_FILE_MAX_CONCURRENT,
     )
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,

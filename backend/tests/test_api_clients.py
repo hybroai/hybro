@@ -25,6 +25,7 @@ from main import create_app
 from models.session import (
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionListResponse,
     SessionMessageResponse,
     SessionOpened,
@@ -55,6 +56,7 @@ SOURCE_ROUTES = (
     ("POST", f"{API}/sessions/sess-1/questions/int-1/answer", {"answer": "approve"}),
     ("GET", f"{API}/sessions/sess-1/steps/cr-1", None),
     ("POST", f"{API}/sessions/sess-1/steps/cr-1/cancel", None),
+    ("POST", f"{API}/sessions/sess-1/files", None),
     ("GET", f"{API}/sessions/sess-1/events", None),
     ("GET", f"{API}/agents/discovery", None),
     ("GET", f"{API}/agents/search?query=trip", None),
@@ -137,6 +139,17 @@ class RecordingFacade:
         self.calls.append(("cancel_step", owner, client))
         return SessionStepStatus(
             step_id=step_id, text="Plan a trip", state="working", sent_at=NOW
+        )
+
+    async def add_file(
+        self, session_id, *, content, file_name, content_type, owner, client
+    ):
+        self.calls.append(("add_file", owner, client))
+        return SessionFile(
+            file_id="f" * 32,
+            name=file_name,
+            mime_type=content_type or "application/octet-stream",
+            size_bytes=len(content),
         )
 
     async def follow(self, session_id, *, after, still_current, owner, client):
@@ -582,6 +595,22 @@ async def test_no_token_from_no_origin_or_our_own_address_passes(headers):
 
     assert response.status_code == 200
     assert facade.calls[0][2] == NO_TOKEN
+
+
+async def test_a_file_is_added_with_a_token_and_without_one_from_no_origin():
+    app, facade, clients = make_app()
+    created = await clients.create("CI bot")
+    upload = {"file": ("report.txt", b"hello", "text/plain")}
+    async with client_for(app) as client:
+        with_token = await client.post(
+            f"{API}/sessions/sess-1/files", files=upload, headers=bearer(created.token)
+        )
+        without = await client.post(f"{API}/sessions/sess-1/files", files=upload)
+
+    assert (with_token.status_code, without.status_code) == (200, 200)
+    assert [call[0] for call in facade.calls] == ["add_file", "add_file"]
+    assert facade.calls[0][2].client_id == created.client_id
+    assert facade.calls[1][2] == NO_TOKEN
 
 
 async def test_a_token_with_a_foreign_origin_is_accepted():

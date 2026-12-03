@@ -24,6 +24,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from common.idempotency import MAX_CLIENT_REQUEST_ID_LENGTH
 from common.utils.time import ensure_utc
+from models.file_upload import MAX_ATTACHMENTS_PER_MESSAGE
 from models.room import MAX_MESSAGE_LENGTH
 
 SessionState = Literal[
@@ -53,6 +54,10 @@ ClientLabel = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
 ]
 SessionText = Annotated[str, StringConstraints(max_length=MAX_MESSAGE_LENGTH)]
+# A file of a Session, as the file store names it: 32 lowercase hex digits.
+FileId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+# The largest file a client adds to its Session, as for a chat upload.
+MAX_SESSION_FILE_BYTES = 5 * 1024 * 1024
 
 
 class SessionMessageRequest(BaseModel):
@@ -82,6 +87,18 @@ class SessionMessageRequest(BaseModel):
             "client's name is used."
         ),
     )
+    files: (
+        Annotated[list[FileId], Field(max_length=MAX_ATTACHMENTS_PER_MESSAGE)] | None
+    ) = Field(
+        default=None,
+        description=(
+            "Files of this session for the agent, in order: files the client "
+            "added with POST /sessions/{session_id}/files and files an earlier "
+            "step's agent returned. At most 10, no repeats, together at most "
+            "25 MiB. Only on a message to an existing session (session_id); "
+            "an empty list is the same as none."
+        ),
+    )
 
     @model_validator(mode="after")
     def _require_text(self) -> Self:
@@ -89,6 +106,13 @@ class SessionMessageRequest(BaseModel):
         # session only without a client token.
         if not self.text.strip():
             raise ValueError("text must not be blank")
+        if self.files:
+            if len(set(self.files)) != len(self.files):
+                raise ValueError("files must not repeat a file")
+            # A session this message opens has no files yet; refusing here
+            # reserves no session.
+            if self.session_id is None:
+                raise ValueError("files need the session_id of an existing session")
         return self
 
 
@@ -123,6 +147,15 @@ class SessionOpenRequest(BaseModel):
             "first message names the session."
         ),
     )
+
+
+class SessionFile(BaseModel):
+    """A file of a session; a step points at it by ``file_id``."""
+
+    file_id: str
+    name: str
+    mime_type: str
+    size_bytes: int
 
 
 class SessionClient(BaseModel):
@@ -630,11 +663,14 @@ class SessionInvalidRequest(BaseModel):
 __all__ = [
     "RECEIPT_TIP",
     "AgentQuestions",
+    "FileId",
+    "MAX_SESSION_FILE_BYTES",
     "SessionAgent",
     "SessionClosed",
     "SessionDeleted",
     "SessionErrorDetail",
     "SessionErrorResponse",
+    "SessionFile",
     "SessionInvalidRequest",
     "SessionInvalidRequestDetail",
     "SessionListResponse",

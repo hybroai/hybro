@@ -36,7 +36,7 @@ from common.dto import (
     RunInfo,
 )
 from common.dto.hitl import ClientAnswerItem, ClientQuestion, held_for_client
-from common.errors import AppError, NotFoundError
+from common.errors import AppError, FileStoragePlatformError, NotFoundError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
     normalize_client_request_id,
@@ -60,6 +60,7 @@ from models.session import (
     SessionClientQuestion,
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionHistoryEntry,
     SessionListResponse,
     SessionMessageRequest,
@@ -105,6 +106,7 @@ from session.protocols import (
     RoomRegistry,
     SessionAnswerInvalid,
     SessionContainerDeletion,
+    SessionFiles,
     SessionOwner,
     SessionStore,
 )
@@ -155,6 +157,18 @@ DELETE_FINISH_PAGE = 50
 _DELETE_INCOMPLETE = (
     "The session is not deleted yet; retry the delete, or Hybro finishes it"
 )
+# A step's files together, at most what the call's materializer sends raw.
+MAX_STEP_FILES_BYTES = 25 * 1024 * 1024
+_FILE_NOT_FOUND = ("file_not_found", "A file of this step is not a file of the session")
+_FILES_TOO_LARGE = (
+    "request_rejected",
+    "The step's files are larger than 25 MiB together",
+)
+_FILE_TOO_LARGE = ("file_too_large", "The file is larger than 5 MiB.")
+_FILE_STORE_UNAVAILABLE = (
+    "file_store_unavailable",
+    "The file could not be stored; retry shortly.",
+)
 
 
 def _error(code: str, message: str) -> AppError:
@@ -187,6 +201,7 @@ class SessionFacade:
         grants: AnswerGrants,
         containers: SessionContainerDeletion,
         wakeups: ConversationWakeups,
+        files: SessionFiles,
         now: Callable[[], datetime] = utcnow,
         id_factory: Callable[[], str] = new_session_id,
         monotonic: Callable[[], float] = time.monotonic,
@@ -203,6 +218,7 @@ class SessionFacade:
         self._clients = clients
         self._containers = containers
         self._wakeups = wakeups
+        self._files = files
         self._monotonic = monotonic
         self._stream_wait = stream_wait
         self._questions = PermissionQuestions(
@@ -297,6 +313,9 @@ class SessionFacade:
         # A retry of a recorded step replays it; it is not a new send. Steps
         # of one session run at once, so nothing waits for another step.
         record, recorded = await self._recorded_step(record, client_request_id)
+        await self._check_step_files(
+            conversation_id, request.files, replay=recorded is not None
+        )
 
         seq_before = await self._waiter.latest_seq(conversation_id)
         execution_request = ExecutionRequest(
@@ -310,6 +329,9 @@ class SessionFacade:
                 "message_type": "user",
                 "message_content": {"message_text": text},
             },
+            # On every send, a replay's too: the ids are part of the request's
+            # fingerprint, so a replay without them would conflict.
+            inline_file_ids=request.files or None,
             client_request_id=client_request_id,
             mode="passthrough",
             agent_scope={"source": "mention", "agent_ids": [request.agent_id]},
@@ -400,6 +422,98 @@ class SessionFacade:
         current = await self._store.get(session_id)
         if current is None or current.deleting_at is not None:
             raise _error("session_not_found", "Session not found")
+
+    async def _check_step_files(
+        self, conversation_id: str, files: list[str] | None, *, replay: bool
+    ) -> None:
+        """Each file is a ready file of this Session's container, and together
+        they fit the call's materializer. The refusal never names the id.
+
+        A replay is not checked again: the engine replays the message it
+        stored, files and all."""
+        if replay:
+            return
+        total = 0
+        for file_id in files or []:
+            stored = await self._files.get_for_room_file(conversation_id, file_id)
+            if stored is None:
+                raise _error(*_FILE_NOT_FOUND)
+            total += int(stored.get("size_bytes") or 0)
+        if total > MAX_STEP_FILES_BYTES:
+            raise _error(*_FILES_TOO_LARGE)
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        content: bytes,
+        file_name: str,
+        content_type: str | None,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionFile:
+        """Store one file in the client's Session for its steps to point at.
+
+        The file goes into the Session's container, created first if an open
+        left none. There is no idempotency key: a retry stores a second copy,
+        and a copy no step points at is removed by the daily sweep after a
+        day. The store sanitizes the name and normalizes the MIME type.
+        """
+        record = await self._reachable(session_id, owner, client)
+        if record.status == "closed":
+            raise _error("session_closed", "The session is closed")
+        try:
+            record = await self._ensure_container(
+                record, owner, client, record.title or ""
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            raise self._file_add_failed(record, exc) from exc
+        assert record.conversation_id is not None
+        try:
+            stored = await self._files.upload(
+                file_bytes=content,
+                filename=file_name,
+                owner_id=owner.user_id,
+                conversation_id=record.conversation_id,
+                content_type=content_type,
+            )
+        except FileStoragePlatformError as exc:
+            if exc.status_code == 413:
+                raise _error(*_FILE_TOO_LARGE) from exc
+            if exc.status_code == 409:
+                # The room is being deleted, a write lease was lost, or the
+                # upload could not be finalized: only the record tells which.
+                await self._refuse_if_gone(record, exc)
+            raise self._file_add_failed(record, exc) from exc
+        except Exception as exc:
+            raise self._file_add_failed(record, exc) from exc
+        return SessionFile(
+            file_id=stored.file_id,
+            name=stored.file_name,
+            mime_type=stored.mime_type,
+            size_bytes=stored.size_bytes,
+        )
+
+    async def _refuse_if_gone(self, record: SessionRecord, cause: Exception) -> None:
+        """``session_not_found`` when the Session is gone or deleting. A failed
+        read is the 503, logged once with the store's error in its chain."""
+        try:
+            current = await self._store.get(record.session_id)
+        except Exception as exc:
+            raise self._file_add_failed(record, exc) from exc
+        if current is None or current.deleting_at is not None:
+            raise _error("session_not_found", "Session not found") from cause
+
+    @staticmethod
+    def _file_add_failed(record: SessionRecord, exc: Exception) -> AppError:
+        logger.emit(
+            E.SESSION_FILE_ADD_FAILED,
+            exc=exc,
+            session_id=log_id(record.session_id),
+        )
+        return _error(*_FILE_STORE_UNAVAILABLE)
 
     async def _name_by_first_step(
         self, record: SessionRecord, text: str
