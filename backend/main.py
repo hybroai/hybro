@@ -22,6 +22,7 @@ from api_gateway.errors import (
 from common.protocols import HealthCheck
 from common.middleware.request_concurrency import RequestConcurrencyLimitMiddleware
 from common.middleware.request_logging import RequestLoggingMiddleware
+from common.middleware.request_path import ControlCharacterPathMiddleware
 from common.middleware.request_size import RequestBodyLimitMiddleware
 from instance_settings import SettingsRequestError
 from llm_gateway.errors import ProviderNotConfigured
@@ -66,10 +67,16 @@ A2A_PUSH_MAX_CONCURRENT = 8
 
 
 class _RequestLoggingFastAPI(FastAPI):
-    """Keep request correlation outside Starlette's server-error middleware."""
+    """Keep request correlation outside Starlette's server-error middleware.
+
+    The path check sits just inside the request log, so it runs before every
+    other check and route, and its refusal is still logged.
+    """
 
     def build_middleware_stack(self):
-        return RequestLoggingMiddleware(super().build_middleware_stack())
+        return RequestLoggingMiddleware(
+            ControlCharacterPathMiddleware(super().build_middleware_stack())
+        )
 
 
 @asynccontextmanager
@@ -257,8 +264,9 @@ def create_app(
         max_concurrent=A2A_PUSH_MAX_CONCURRENT,
         include_subpaths=True,
     )
-    # Added last, so the outermost: a request on a name this Hybro does not
-    # answer to (DNS rebinding) is refused before anything reads it.
+    # Added last, so the outermost added here (only the path check and the
+    # request log wrap it): a request on a name this Hybro does not answer to
+    # (DNS rebinding) is refused before anything reads it.
     app.add_middleware(TrustedHostMiddleware, origins=trusted_origins(settings))
 
     @app.get("/health")
