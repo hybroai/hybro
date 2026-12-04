@@ -503,7 +503,10 @@ the deprecation rule.
      `orchestrator_passthrough_deadline_seconds` (a larger value is cut to
      it); left out, the setting. The send route's limits leave room for an
      orchestrator's traffic: done (A8); sixteen sends at once, and a full
-     pool answers 429 with `Retry-After`. Agent discovery returns the same list the core
+     pool answers 429 with `Retry-After`. A request without a valid client
+     token is refused before it takes a send, pass-on or add-file slot
+     (#305), so it cannot hold a slot the orchestrator needs; a
+     prerequisite of stage B. Agent discovery returns the same list the core
      uses when it accepts a call: done (A6); each agent carries the `name`,
      `description`, `input_modes`, `output_modes` and `skills` (with the
      `skill_id` a send takes) that a step's catalog uses, and excluded

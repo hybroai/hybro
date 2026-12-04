@@ -16,6 +16,10 @@ sent the request and whose data it acts on:
 
 The owner's routes never take this dependency, and a client token opens
 nothing else.
+
+The token part (``check_client_token``) also runs, as
+``client_token_refusal``, before a send, pass-on or add-file request takes a
+slot in its concurrency pool, so a request it refuses never holds one.
 """
 
 from __future__ import annotations
@@ -24,6 +28,9 @@ from dataclasses import dataclass
 from typing import Annotated, NoReturn
 
 from fastapi import Depends, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
+from starlette.responses import Response
+from starlette.types import Scope
 
 from account.protocols import NoAccount, OwnerAccount
 from api_gateway.cross_site import from_own_address
@@ -128,11 +135,10 @@ def _bearer_token(header: str) -> str | None:
     return token
 
 
-async def get_request_client(
-    request: Request,
-    clients: ClientRegistryDependency,
-    account: OwnerAccountDependency,
-) -> ClientCaller:
+async def check_client_token(
+    request: Request, clients: ClientRegistry
+) -> tuple[ClientIdentity, str | None]:
+    """The request's client and its token digest; raises the refusal."""
     header = request.headers.get("authorization")
     token_hash: str | None = None
     if header is not None:
@@ -158,9 +164,34 @@ async def get_request_client(
         )
     else:
         client = NO_TOKEN
+    return client, token_hash
+
+
+async def get_request_client(
+    request: Request,
+    clients: ClientRegistryDependency,
+    account: OwnerAccountDependency,
+) -> ClientCaller:
+    client, token_hash = await check_client_token(request, clients)
     return ClientCaller(
         client=client, owner=await _acting_owner(account), token_hash=token_hash
     )
+
+
+async def client_token_refusal(scope: Scope) -> Response | None:
+    """Refuse, before a request takes a concurrency slot, what
+    ``get_request_client`` would refuse for its token.
+
+    It reads the headers only. The refusal is rendered by FastAPI's own
+    handler, so it is the route's status, body and ``WWW-Authenticate``. The
+    route checks the token again; the owner check stays there.
+    """
+    request = Request(scope)
+    try:
+        await check_client_token(request, get_client_registry(request))
+    except HTTPException as exc:
+        return await http_exception_handler(request, exc)
+    return None
 
 
 RequestClientDependency = Annotated[ClientCaller, Depends(get_request_client)]
@@ -203,6 +234,8 @@ __all__ = [
     "ClientRegistryDependency",
     "UNKNOWN_TOKEN_MESSAGE",
     "VIA_HEADER",
+    "check_client_token",
+    "client_token_refusal",
     "get_caller_check",
     "get_request_client",
     "get_signed_in_owner",

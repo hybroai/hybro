@@ -11,6 +11,7 @@ from common.observability.bootstrap import settings as _logging_settings  # noqa
 from common.config.loader import settings
 
 import api_gateway
+from api_gateway.client_token import client_token_refusal
 from api_gateway.cross_site import CrossSiteCheckMiddleware
 from api_gateway.trusted_host import TrustedHostMiddleware, trusted_origins
 from api_gateway.errors import (
@@ -225,10 +226,13 @@ def create_app(
         max_bytes=SESSION_FILE_MAX_BODY_BYTES,
     )
     # Added last so admission also bounds requests still receiving their body.
+    # A Client API pool admits only a request whose client token passes, so a
+    # request without one never holds a slot.
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions/messages",
         max_concurrent=SESSION_MESSAGE_MAX_CONCURRENT,
+        check=client_token_refusal,
     )
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
@@ -238,12 +242,14 @@ def create_app(
             r"[^/]+/pass-on$"
         ),
         max_concurrent=SESSION_PASS_ON_MAX_CONCURRENT,
+        check=client_token_refusal,
     )
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions",
         path_pattern=session_files,
         max_concurrent=SESSION_FILE_MAX_CONCURRENT,
+        check=client_token_refusal,
     )
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,

@@ -337,8 +337,9 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the thirteen Client API routes (see
-[`client`](#client)). `owner_session.py` names the owner's
+`get_request_client`, the dependency of the fifteen Client API routes, and
+`client_token_refusal`, the token check the send, pass-on and add-file pools
+run before admission (see [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
 dependency that resolves it (401 `not_signed_in` without a valid cookie), and
 `get_current_user` and `get_optional_user`, which every owner route takes: the
@@ -417,7 +418,9 @@ Cross-cutting primitives with no domain imports:
 - `common.middleware`: request logging, request-size, and request-concurrency
   middleware. Every admission pool refuses a request past its size at once
   with 429 `{"detail": "Too many concurrent requests"}` and `Retry-After: 1`;
-  nothing of the request reached the route.
+  nothing of the request reached the route. A pool may run a check before
+  admission: a request the check refuses gets the check's response, takes no
+  slot, and none of its body is read.
 - `common.a2a_task_projection`: the persistence-safe public projection of A2A
   tasks, messages, parts, and artifacts shared by routes and runtime modules.
 - `common.utils`: time, A2A and artifact helpers, context utilities, Mongo index
@@ -465,7 +468,9 @@ registered on `events.CATALOG`. Code logs through
   `lock_name`, `error_type`) where they return `False` or `None` on a Redis
   error; a flapping Redis logs once per job per interval.
 - `common.middleware.request_logging` emits one `http_request_completed` per
-  HTTP request with `method`, `route` (the template), `status`, `outcome`
+  HTTP request with `method`, `route` (the route's template when a route
+  matched; else the raw path, as for a 404 or a refusal before routing, such
+  as a 413, a 429 or a pool's token check), `status`, `outcome`
   and `duration_ms`, and binds `request_id` and `trace_id` (the inbound
   `X-Request-ID` when valid, else a new UUID, echoed in the response). A JSON
   200 response whose single body chunk (at most 64 KiB) is a
@@ -1089,13 +1094,15 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the thirteen Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the fifteen Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
 `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
-`POST /sessions/{session_id}/questions/{question_id}/answer` and
+`POST /sessions/{session_id}/files`,
+`POST /sessions/{session_id}/questions/{question_id}/answer`,
+`POST /sessions/{session_id}/questions/{question_id}/pass-on` and
 `GET /sessions/{session_id}/events`. `ClientCaller` keeps the token's SHA-256
 digest, never the token; `get_caller_check` turns it into the event stream's
 re-check (`ClientRegistry.is_current`, or for "No token" the switch).
@@ -1111,6 +1118,20 @@ re-check (`ClientRegistry.is_current`, or for "No token" the switch).
 - The request acts for the owner (`OwnerAccount.acting_owner()`: the stored
   owner's id and name). 503 `no_account` while no owner account exists; 503
   `clients_unavailable` before startup binds the registry.
+
+On send, pass-on and add-file the token part of this check
+(`check_client_token`, every refusal above but `no_account`) also runs before
+the request takes a slot in the route's concurrency pool
+(`client_token_refusal`, the pools' `check`). A request it refuses gets the
+same status, body and `WWW-Authenticate`, before any of its body is read, and
+never holds a slot; the response comes from outside `CORSMiddleware`, so it
+carries no CORS headers, as a 429 or 413 does not. For such a request the
+token refusal comes before every later layer's: the body limits' 413 or 400,
+the body parse's 422 or 400, and the owner-cookie cross-site 403 of
+[Requests from other websites](#requests-from-other-websites). A request the
+check accepts takes its slot and the route checks the token again; the owner
+check (`no_account`, `account_unavailable`) stays in the route. While no token
+is required, a tokenless request passes the check and holds a slot as before.
 
 Owner routes under `{api_prefix}/clients` (`client_routes.py`), signed in as
 the owner. They and the owner's session routes take `get_signed_in_owner`
@@ -4219,8 +4240,11 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
-requests per worker; a full pool is 429 with `Retry-After: 1` and nothing
-recorded. It returns the receipt without waiting for the run, but it waits for
+requests per worker; a full pool is 429 with `Retry-After: 1` and no message
+recorded (the token check before admission still records a token client's
+last use). A request without a valid client token is refused before it takes a
+slot (see [`client`](#client)). A send returns the receipt without waiting for
+the run, but it waits for
 the `message_committed` handlers, which run one message at a time for the
 instance; each send waits its turn there while holding its slot, so hold
 times stack when sends arrive together. `POST /sessions`
@@ -4241,7 +4265,8 @@ step cancel add `results_unavailable` 503 (a Step's result could not be read,
 below). The answer route accepts up to 32 MiB and holds no concurrency
 limit; the pass-on route accepts up to 64 KiB and has its own pool of sixteen
 concurrent requests (429 as for a send), so a send is never refused because
-of it. Pass on errors
+of it; a pass-on without a valid client token is refused before it takes a
+slot. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
 `pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
 `pass_on_failed` 502. An answer on a held question has the same pass-on errors;
@@ -4265,7 +4290,8 @@ A file is at most 5 MiB (`file_too_large` 413, from the route before the
 store is called, or from the store); the route's body is limited to 6 MiB
 (the middleware's `{"detail": "Payload too large"}` 413) and four concurrent
 requests in a pool of its own (429 with `Retry-After: 1`), so a send is never
-refused because of it. A
+refused because of it; an add without a valid client token is refused before
+it takes a slot or any of its body is read. A
 failed container write or store write is 503 `file_store_unavailable` with
 fixed text and logs `session_file_add_failed` (`session_id` through `log_id`;
 never the file name); a store conflict for a session deleted meanwhile is

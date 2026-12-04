@@ -1,9 +1,14 @@
 """Fail-fast, per-worker admission for one HTTP endpoint."""
 
 import re
+from collections.abc import Awaitable, Callable
 
 from starlette._utils import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+# Runs before admission on a matched request: a response to send instead, or
+# ``None`` to admit it. It reads only the scope, never the body.
+AdmissionCheck = Callable[[Scope], Awaitable[ASGIApp | None]]
 
 
 class RequestConcurrencyLimitMiddleware:
@@ -16,8 +21,10 @@ class RequestConcurrencyLimitMiddleware:
         method: str = "POST",
         include_subpaths: bool = False,
         path_pattern: str | None = None,
+        check: AdmissionCheck | None = None,
     ) -> None:
         self.app = app
+        self.check = check
         self.path = path.rstrip("/")
         self.path_pattern = re.compile(path_pattern) if path_pattern else None
         self.max_concurrent = max_concurrent
@@ -42,6 +49,13 @@ class RequestConcurrencyLimitMiddleware:
         ):
             await self.app(scope, receive, send)
             return
+
+        # A refused request takes no slot, and no byte of its body is read.
+        if self.check is not None:
+            refusal = await self.check(scope)
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
 
         # No await between checking and taking a slot: admission is atomic on
         # the worker's event loop, with no waiting requests or shared app state.
