@@ -109,7 +109,11 @@ curl --fail-with-body --silent --show-error --get \
   'http://localhost:8000/api/v1/agents/discovery'
 ```
 
-The response shape is `{"agents":[{"agent_id":"...","agent_card":{...}}]}`.
+The response shape is
+`{"agents":[{"agent_id":"...","agent_card":{...},"name":"...","description":"...","input_modes":[...],"output_modes":[...],"skills":[{"skill_id":"...","name":"...","description":"..."}]}]}`.
+`name`, the modes and `skills` are read from the card by the rules a step's
+catalog uses; a skill's `skill_id` is what a send's `skill_id` takes.
+Excluded agents are left out.
 Each `agent_card` is the stored raw Card, except that legacy
 `authentication.credentials` is stripped. There is no live scan, Card refresh,
 health probe, search ranking, or fixed inventory cap.

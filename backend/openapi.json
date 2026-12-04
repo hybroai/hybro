@@ -417,7 +417,7 @@
           "agent"
         ],
         "summary": "Discover Agents",
-        "description": "Return public card fields for active agents, optionally scoped to a saved team.\n\nCards omit endpoint URLs, interfaces, and security data; clients reach an\nagent through Hybro by ``agent_id``.\n\nOnly public agents and the caller's own private agents are visible. Saved\ngroups must belong to the caller. No network scan or card refresh is performed.\n`all_agents` selects all visible agents; `room_team` is not supported.",
+        "description": "Return the active agents a step can call, optionally scoped to a saved team.\n\nEach agent has its public card fields and the name, modes and skills Hybro\nreads from that card when it builds a step's catalog: a skill's\n``skill_id`` is what a step's ``skill_id`` takes. Agents the core excludes\nare left out. Cards omit endpoint URLs, interfaces, and security data;\nclients reach an agent through Hybro by ``agent_id``.\n\nOnly public agents and the caller's own private agents are visible. Saved\ngroups must belong to the caller. No network scan or card refresh is performed.\n`all_agents` selects all visible agents; `room_team` is not supported.",
         "operationId": "discover_agents_api_v1_agents_discovery_get",
         "parameters": [
           {
@@ -6838,14 +6838,79 @@
             },
             "type": "object",
             "title": "Agent Card"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The agent's name as Hybro uses it: the card's, else the agent id."
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "The agent's description as Hybro uses it: the card's, else an empty text."
+          },
+          "input_modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Input Modes",
+            "description": "The input modes Hybro reads from the card. A step's file is accepted when a mode is `file` or `*/*`, equals the file's type, or is its `type/*`, ignoring case; otherwise the step fails `file_not_accepted`."
+          },
+          "output_modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Output Modes",
+            "description": "The output modes Hybro reads from the card."
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredSkill"
+            },
+            "type": "array",
+            "title": "Skills",
+            "description": "The skills a step can name in `skill_id`, in the order Hybro uses; a step that names none calls the first. Empty when the card lists no usable skill: then the step calls the whole agent, and naming any skill fails `skill_not_found`."
           }
         },
         "type": "object",
         "required": [
           "agent_id",
-          "agent_card"
+          "agent_card",
+          "name",
+          "description",
+          "input_modes",
+          "output_modes",
+          "skills"
         ],
         "title": "DiscoveredAgent"
+      },
+      "DiscoveredSkill": {
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "title": "Skill Id",
+            "description": "Pass it as `skill_id` on `POST /sessions/messages`. An id over 256 characters cannot be named there (422); a step that names no skill still reaches it when it is first."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The card's skill name, else `skill_id`."
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "The skill's description, else the agent's description, else an empty text."
+          }
+        },
+        "type": "object",
+        "required": [
+          "skill_id",
+          "name",
+          "description"
+        ],
+        "title": "DiscoveredSkill"
       },
       "DiscoveryTrigger": {
         "type": "string",
@@ -8565,7 +8630,7 @@
               }
             ],
             "title": "Skill Id",
-            "description": "The skill of the agent this step calls: a skill's `id` from the agent's card (`agent_card.skills[].id` in discovery), or its `name` when its `id` is missing, blank or not a string. Left out, the step calls the agent's first skill, or the whole agent when its card lists none. A skill the card does not list when the step starts fails the step without calling the agent (`error.code` `skill_not_found`). A retry with another value is `request_conflict`."
+            "description": "The skill of the agent this step calls: a skill's `id` from the agent's card (`skills[].skill_id` in discovery), or its `name` when its `id` is missing, blank or not a string. Left out, the step calls the agent's first skill, or the whole agent when its card lists none. A skill the card does not list when the step starts fails the step without calling the agent (`error.code` `skill_not_found`). A retry with another value is `request_conflict`."
           }
         },
         "additionalProperties": false,

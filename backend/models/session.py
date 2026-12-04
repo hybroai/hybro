@@ -107,7 +107,7 @@ class SessionMessageRequest(BaseModel):
         default=None,
         description=(
             "The skill of the agent this step calls: a skill's `id` from the "
-            "agent's card (`agent_card.skills[].id` in discovery), or its "
+            "agent's card (`skills[].skill_id` in discovery), or its "
             "`name` when its `id` is missing, blank or not a string. Left out, "
             "the step calls the agent's first skill, or the whole agent when "
             "its card lists none. A skill the card does not list when the "

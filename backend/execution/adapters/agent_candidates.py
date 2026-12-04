@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Any
 
 from common.protocols import AgentExclusionReader, AgentRegistry
+from common.utils.agent_card_skills import agent_card_skills
 from execution.orchestrator.a2a_runtime.models import AgentToolCandidate
 
 
@@ -25,14 +26,6 @@ def _endpoint_scope_digest(endpoint_scope: str) -> str:
     return sha256(endpoint_scope.encode()).hexdigest()
 
 
-def _mode_list(raw_card: dict[str, Any], *keys: str, default: list[str]) -> list[str]:
-    for key in keys:
-        value = raw_card.get(key)
-        if isinstance(value, list):
-            return [str(item) for item in value]
-    return list(default)
-
-
 def _direct_capabilities(info: Any, raw_card: dict[str, Any]) -> list[str]:
     capabilities = {"sync", "poll"}
     declared = raw_card.get("capabilities")
@@ -48,27 +41,6 @@ def _direct_capabilities(info: Any, raw_card: dict[str, Any]) -> list[str]:
         if name in {"push_notifications", "pushNotifications", "push-notifications"}:
             capabilities.add("poll")
     return sorted(capabilities)
-
-
-def _skill_items(raw_card: dict[str, Any]) -> list[dict[str, Any]]:
-    skills = raw_card.get("skills")
-    if not isinstance(skills, list) or not skills:
-        return []
-    items: list[dict[str, Any]] = []
-    for skill in skills:
-        if isinstance(skill, dict):
-            items.append(skill)
-        elif hasattr(skill, "model_dump"):
-            dumped = skill.model_dump(mode="json")
-            if isinstance(dumped, dict):
-                items.append(dumped)
-    return items
-
-
-def _nonblank_string(value: object) -> str | None:
-    if isinstance(value, str) and value.strip():
-        return value
-    return None
 
 
 class AgentServiceCandidateSource:
@@ -112,56 +84,34 @@ class AgentServiceCandidateSource:
             )
             transport_kind = "direct"
             endpoint_scope = str(getattr(info, "url", None) or "")
-            display_name = str(
-                raw_card.get("name") or getattr(info, "name", None) or info.agent_id
+            card = agent_card_skills(
+                raw_card,
+                agent_id=info.agent_id,
+                registry_name=getattr(info, "name", None),
+                registry_description=getattr(info, "description", None),
             )
-            description = str(
-                raw_card.get("description") or getattr(info, "description", None) or ""
-            )
+            display_name = card.name
+            description = card.description
             card_digest = _card_digest(raw_card)
             scope_digest = (
                 _endpoint_scope_digest(endpoint_scope) if endpoint_scope else ""
             )
-            input_modes = _mode_list(
-                raw_card,
-                "defaultInputModes",
-                "default_input_modes",
-                "input_modes",
-                default=["text"],
-            )
-            output_modes = _mode_list(
-                raw_card,
-                "defaultOutputModes",
-                "default_output_modes",
-                "output_modes",
-                default=[],
-            )
+            input_modes = card.input_modes
+            output_modes = card.output_modes
             capabilities = _direct_capabilities(info, raw_card)
 
-            usable_skills: list[tuple[str, str, dict[str, Any]]] = []
-            card_skill_ids: set[str] = set()
-            for skill in _skill_items(raw_card):
-                skill_name = _nonblank_string(skill.get("name"))
-                skill_id = _nonblank_string(skill.get("id")) or skill_name
-                if skill_id is None or skill_id in card_skill_ids:
-                    continue
-                card_skill_ids.add(skill_id)
-                usable_skills.append((skill_id, skill_name or skill_id, skill))
-
-            for skill_id, skill_name, skill in usable_skills:
-                identity = (info.agent_id, skill_id)
+            for skill in card.skills:
+                identity = (info.agent_id, skill.skill_id)
                 if identity in seen:
                     continue
                 seen.add(identity)
                 candidates.append(
                     AgentToolCandidate(
                         agent_id=info.agent_id,
-                        skill_id=skill_id,
+                        skill_id=skill.skill_id,
                         agent_display_name=display_name.strip()[:120] or None,
-                        display_name=f"{display_name} - {skill_name}".strip()[:120],
-                        description=str(
-                            skill.get("description") or description or ""
-                        ).strip()[:500],
+                        display_name=f"{display_name} - {skill.name}".strip()[:120],
+                        description=skill.description.strip()[:500],
                         card_digest=card_digest,
                         endpoint_scope=endpoint_scope,
                         endpoint_scope_digest=scope_digest,
@@ -178,7 +128,7 @@ class AgentServiceCandidateSource:
             # Skill-bearing cards expose only their explicit skill tools. A
             # skill-less card (including one with no usable entries)
             # retains a single whole-Agent fallback.
-            if not usable_skills:
+            if not card.skills:
                 identity = (info.agent_id, None)
                 if identity not in seen:
                     seen.add(identity)

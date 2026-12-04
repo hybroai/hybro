@@ -603,6 +603,9 @@ def make_api_gateway_deps(
             "agent_matcher": MagicMock(),
             "capability_issue_service": capability_issue_service,
             "agent_group_store": mock_db_service,
+            "agent_exclusion_reader": MagicMock(
+                get_excluded_agent_ids=AsyncMock(return_value=frozenset())
+            ),
             "file_storage": mock_s3_service,
             "room_ownership_reader": room_ownership_reader,
             "hitl_manager": mock_hitl_service,

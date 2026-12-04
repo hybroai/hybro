@@ -17,6 +17,7 @@ def _deps(**overrides):
         "agent_matcher": MagicMock(),
         "capability_issue_service": MagicMock(),
         "agent_group_store": MagicMock(),
+        "agent_exclusion_reader": MagicMock(),
         "file_storage": MagicMock(),
         "room_ownership_reader": MagicMock(),
         "hitl_manager": MagicMock(),
@@ -99,6 +100,14 @@ def test_api_gateway_deps_require_the_session_facade():
     from api_gateway.dependencies import missing_required_deps
 
     assert missing_required_deps(_deps(session_facade=None)) == ["session_facade"]
+
+
+def test_api_gateway_deps_require_the_agent_exclusion_reader():
+    from api_gateway.dependencies import missing_required_deps
+
+    assert missing_required_deps(_deps(agent_exclusion_reader=None)) == [
+        "agent_exclusion_reader"
+    ]
 
 
 def test_api_gateway_deps_report_missing_app_state_binding():

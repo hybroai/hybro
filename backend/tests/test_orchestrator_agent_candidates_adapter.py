@@ -12,6 +12,7 @@ from execution.orchestrator.a2a_runtime.catalog_assembler import (
 from execution.orchestrator.models import (
     AuthorizationBasis,
     CandidateScopeSnapshot,
+    PreparedResourceRef,
     RunResourceManifestSnapshot,
 )
 from execution.orchestrator.tools import (
@@ -384,3 +385,216 @@ async def test_a_named_skill_finds_its_tool_and_binding_by_the_shared_name_rule(
 
 def test_the_assembler_exports_the_kernels_tool_name_rule():
     assert deterministic_tool_name is kernel_tool_name
+
+
+def _golden_info(agent_id, raw_card, *, name=None, description=None, public=True):
+    return AgentInfo(
+        agent_id=agent_id,
+        name=name,
+        description=description,
+        url=f"https://{agent_id}.example/a2a",
+        provider_id="owner",
+        status="active",
+        capabilities=[],
+        source="cloud",
+        hub_id=None,
+        is_hub_online=True,
+        is_public=public,
+        public_url=None,
+        raw_card=raw_card,
+    )
+
+
+_LONG_SKILL_NAME = "S" * 130
+_LONG_DESCRIPTION = "D" * 600
+
+
+def _golden_infos() -> list[AgentInfo]:
+    return [
+        _golden_info(
+            "alpha",
+            {
+                "name": "Travel",
+                "description": "Plans trips",
+                "input_modes": ["text", "image/png"],
+                "output_modes": ["text", 3],
+                "skills": [
+                    {"id": "flights", "description": "Find flights"},
+                    {"id": "  ", "name": "Cars"},
+                    {"id": 42, "name": "Numbered"},
+                    {"id": "flights", "name": "Again"},
+                    {"description": "neither"},
+                    "not-an-object",
+                    {"id": "hotels", "name": "Hotels", "description": 7},
+                    {"id": " trains ", "name": "  "},
+                ],
+            },
+            name="Travel",
+            description="Plans trips",
+        ),
+        _golden_info(
+            "bravo",
+            {"defaultInputModes": [], "skills": [{}, None, {"id": "", "name": " "}]},
+        ),
+        _golden_info(
+            "charlie",
+            {
+                "name": "   ",
+                "description": _LONG_DESCRIPTION,
+                "defaultInputModes": ["text", 5, True],
+                "default_output_modes": ["application/json"],
+                "skills": [{"id": "long", "name": _LONG_SKILL_NAME}],
+            },
+            name="   ",
+            description=_LONG_DESCRIPTION,
+        ),
+        _golden_info(
+            "delta",
+            {"defaultInputModes": "text"},
+            name="Registry Delta",
+            description="Registry description",
+        ),
+        _golden_info("echo", {"name": "Excluded"}, name="Excluded"),
+    ]
+
+
+async def test_golden_catalog_is_unchanged_by_the_shared_card_rules():
+    # Values recorded on main before the card rules moved to
+    # common/utils/agent_card_skills.py. A change here changes every Run's
+    # catalog, its binding digests and its catalog_id.
+    epochs = InMemoryRoomEpochStore()
+    await epochs.activate("room-1", "create-1", activated_at=NOW)
+    source = AgentServiceCandidateSource(
+        agents=FakeRegistry(_golden_infos()),
+        exclusion_reader=FakeExclusion(excluded=frozenset({"echo"})),
+    )
+    scope_ids = ["alpha", "bravo", "alpha", "bravo", "charlie", "delta", "echo"]
+    candidates = await source.list_candidates(
+        run_id="run-1",
+        conversation_id="room-1",
+        room_epoch=1,
+        requesting_subject_id="owner",
+        candidate_agent_ids=scope_ids,
+    )
+    assembler = AgentToolCatalogAssembler(
+        candidate_source=source,
+        binding_store=InMemoryAgentToolBindingStore(),
+        room_epoch_store=epochs,
+    )
+    prepared = await assembler.prepare(
+        run_id="run-1",
+        conversation_id="room-1",
+        room_epoch=1,
+        requesting_subject_id="owner",
+        candidate_scope=CandidateScopeSnapshot(
+            snapshot_id="scope-1",
+            revision=1,
+            source="test",
+            conversation_id="room-1",
+            agent_ids=scope_ids,
+            authorization_basis=AuthorizationBasis(kind="room_member"),
+        ),
+        resource_manifest=RunResourceManifestSnapshot(
+            manifest_id="resources",
+            refs=[
+                PreparedResourceRef(
+                    ref_id="png",
+                    kind="attachment",
+                    source_message_id="m-1",
+                    mime_type="image/png",
+                    content_digest="png-digest",
+                ),
+                PreparedResourceRef(
+                    ref_id="ctx",
+                    kind="context",
+                    source_message_id="m-1",
+                    content_digest="ctx-digest",
+                ),
+            ],
+            content_digest="manifest-digest",
+        ),
+        authorization_basis_digest="auth-basis",
+        created_at=NOW,
+    )
+
+    got = [
+        candidate.model_dump(
+            mode="json", exclude={"card_digest", "endpoint_scope_digest"}
+        )
+        for candidate in candidates
+    ]
+    assert got == GOLDEN_CANDIDATES
+    assert prepared.snapshot.catalog_id == GOLDEN_CATALOG_ID
+
+
+def _golden(agent_id, skill_id, agent_display_name, display_name, description, **kw):
+    values = {
+        "agent_id": agent_id,
+        "skill_id": skill_id,
+        "agent_display_name": agent_display_name,
+        "display_name": display_name,
+        "description": description,
+        "endpoint_scope": f"https://{agent_id}.example/a2a",
+        "transport_kind": "direct",
+        "direct_capabilities": ["poll", "sync"],
+        "active": True,
+        "authorized": True,
+        "excluded": False,
+        "execution_mode": "parallel",
+    }
+    values.update(kw)
+    return values
+
+
+_ALPHA_MODES = {"input_modes": ["text", "image/png"], "output_modes": ["text", "3"]}
+
+GOLDEN_CANDIDATES = [
+    _golden(
+        "alpha", "flights", "Travel", "Travel - flights", "Find flights", **_ALPHA_MODES
+    ),
+    _golden("alpha", "Cars", "Travel", "Travel - Cars", "Plans trips", **_ALPHA_MODES),
+    _golden(
+        "alpha",
+        "Numbered",
+        "Travel",
+        "Travel - Numbered",
+        "Plans trips",
+        **_ALPHA_MODES,
+    ),
+    _golden("alpha", "hotels", "Travel", "Travel - Hotels", "7", **_ALPHA_MODES),
+    _golden(
+        "alpha", " trains ", "Travel", "Travel -  trains", "Plans trips", **_ALPHA_MODES
+    ),
+    _golden("bravo", None, "bravo", "bravo", "", input_modes=[], output_modes=[]),
+    _golden(
+        "charlie",
+        "long",
+        None,
+        "- " + "S" * 118,
+        "D" * 500,
+        input_modes=["text", "5", "True"],
+        output_modes=["application/json"],
+    ),
+    _golden(
+        "delta",
+        None,
+        "Registry Delta",
+        "Registry Delta",
+        "Registry description",
+        input_modes=["text"],
+        output_modes=[],
+    ),
+    _golden(
+        "echo",
+        None,
+        "Excluded",
+        "Excluded",
+        "",
+        excluded=True,
+        input_modes=["text"],
+        output_modes=[],
+    ),
+]
+GOLDEN_CATALOG_ID = (
+    "catalog-9fe766b79a52cd07bf23b89ef8c7c093a81844e9d2d6e57eac4904f11c9b68cc"
+)

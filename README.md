@@ -361,10 +361,11 @@ To give the agent a file, add it to the session with
 files of the session together at most 25 MiB; a file an earlier step's agent
 returned can be listed the same way. A file you added that no step points
 at is deleted by the daily sweep once it is 24 hours old.
-A send's optional `skill_id` names the skill of the agent the step calls,
-by its `id` in the agent's card (or its `name` when its `id` is missing,
-blank or not a string); left out, the step calls the agent's first skill, or
-the whole agent when its card lists none. A skill the card does not list
+A send's optional `skill_id` names the skill of the agent the step calls:
+one of the `skills[].skill_id` that `GET /api/v1/agents/discovery` lists for
+that agent (its `id` in the agent's card, or its `name` when its `id` is
+missing, blank or not a string); left out, the step calls the agent's first
+skill, or the whole agent when its card lists none. A skill the card does not list
 fails the step with `error.code` `skill_not_found`.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,

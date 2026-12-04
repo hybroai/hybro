@@ -175,7 +175,8 @@ reactivating write is conditional (`agent_status=inactive`, no
   (`common.protocols.agent_protocols`), `AgentCallCounter` (Execution), and
   `LocalAgentWriter` (`local_agents`).
 - Consumes: `AgentCardResolver` (implemented by `a2a_adapter`), `LeaderElector`,
-  and `MongoDAL`.
+  `MongoDAL`, and `AgentExclusionReader`, which the network service reads to
+  leave excluded agents out of discovery.
 
 ### `approval`
 
@@ -291,7 +292,7 @@ dependency globals, or define `bind_*` functions.
   `instance_settings.protocols.SettingsAccess`, and from `common.protocols`
   `ExecutionEngine`, `HITLManager`, `SSERouteTransport`, `RoomRouteReader`,
   `SSEStateReader`, `RoomOwnershipReader`, `AgentRegistry`, `AgentMatcher`,
-  `FileStorage`, and `PreparedFileStream`.
+  `AgentExclusionReader`, `FileStorage`, and `PreparedFileStream`.
 
 Route groups:
 
@@ -1606,7 +1607,7 @@ port, or facade port, update the exact method inventory in
 | `RoomRouteRecord` | `common.protocols.a2a_protocols` | attribute shape (records read by attribute) | internal to `common` |
 | `SSEStateReader` | `common.protocols.a2a_protocols` | SimpleNamespace port in `container` | crosses to `api_gateway`; composition root |
 | `SSEUserMessageRecord` | `common.protocols.a2a_protocols` | attribute shape (records read by attribute) | internal to `common` |
-| `AgentExclusionReader` | `common.protocols.agent_protocols` | `agent.capability_issue.CapabilityIssueExclusionReader` | crosses to `agent`; composition root; `execution` |
+| `AgentExclusionReader` | `common.protocols.agent_protocols` | `agent.capability_issue.CapabilityIssueExclusionReader` | crosses to `agent`; `api_gateway`; composition root; `execution` |
 | `AgentMatcher` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway` |
 | `AgentNetworkTargetResolver` | `common.protocols.agent_protocols` | `agent.network.AgentNetworkService` | crosses to `agent`; `execution`; `session` |
 | `AgentRegistry` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway`; composition root; `conversation`; `execution` |
@@ -2625,13 +2626,32 @@ returns every matching agent, and an explicit positive `limit` stays bounded.
 | Another owner's group ID | HTTP `403`, before inspecting its membership. |
 | `room_team` | HTTP `422`; room membership requires a room and is not a network scope. |
 
-Each discovery item is `{"agent_id": "...", "agent_card": {...}}`. The Card
-keeps an allowlist of stored fields (`name`, `description`, `version`,
-`protocolVersion`, `provider`, `documentationUrl`, `iconUrl`, `capabilities`,
-`defaultInputModes`, `defaultOutputModes`, `skills` without per-skill
-`security`). Endpoint URLs, interfaces, security schemes and requirements,
-signatures, and `authentication` are omitted; routing still reads the stored raw
-Card. Activity is stored registry state, not proof of reachability.
+Each discovery item is `{"agent_id", "agent_card", "name", "description",
+"input_modes", "output_modes", "skills"}`. The Card keeps an allowlist of
+stored fields (`name`, `description`, `version`, `protocolVersion`, `provider`,
+`documentationUrl`, `iconUrl`, `capabilities`, `defaultInputModes`,
+`defaultOutputModes`, `skills` without per-skill `security`). Endpoint URLs,
+interfaces, security schemes and requirements, signatures, and `authentication`
+are omitted; routing still reads the stored raw Card. Activity is stored
+registry state, not proof of reachability.
+
+The other fields come from `common.utils.agent_card_skills.agent_card_skills`,
+the function a step's catalog uses (`execution.adapters.agent_candidates`), so
+discovery lists the tools the core offers. `name` and `description` are the
+Card's, else the agent id and `""`. `input_modes` and `output_modes` are the
+first list among `defaultInputModes`, `default_input_modes` and `input_modes`
+(and the `Output` spellings), else `["text"]` and `[]`; a step's file check
+reads `input_modes`. `skills` lists `{skill_id, name, description}` in Card
+order: a skill's identity is its non-blank string `id`, else its non-blank
+string `name`; a skill with neither, or a repeated identity, is left out. A
+skill's `name` falls back to its `skill_id`, and its `description` to the
+agent's description, then `""`. A
+step's `skill_id` takes a `skills[].skill_id`, and a step that names none calls
+the first; an empty `skills` means the step calls the whole agent. The catalog
+alone cuts labels and descriptions for the model. Discovery leaves out agents
+the `AgentExclusionReader` excludes, after the visibility and group reads; a
+failed exclusion read fails the request. Search also leaves them out; profile,
+group counts and a send's target resolution do not.
 
 - `GET /agents/groups` lists the caller's saved groups (subnets in the UI and
   MCP) with `agent_count`, the number of active, visible members.
