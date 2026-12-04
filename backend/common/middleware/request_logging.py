@@ -9,6 +9,7 @@ import time
 import uuid
 from typing import Any
 
+from common.middleware.request_path import printable_path
 from common.observability import (
     bind_log_context,
     get_logger,
@@ -145,9 +146,10 @@ class RequestLoggingMiddleware:
                 raise
             finally:
                 route = scope.get("route")
-                route_template = getattr(route, "path", None) or scope.get(
-                    "path",
-                    "<unknown>",
+                # Without a route, the raw path, with U+0000-U+001F and U+007F
+                # spelled out as \xNN.
+                route_template = getattr(route, "path", None) or printable_path(
+                    scope.get("path", "<unknown>")
                 )
                 outcome, envelope_status = _outcome(
                     failure_outcome, envelope, status_code

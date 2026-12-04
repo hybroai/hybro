@@ -347,7 +347,7 @@ signed-in owner as a `ClerkUser` (the name stays until Clerk mode is removed),
 with the owner record's id, email and name.
 `cross_site.py` is `CrossSiteCheckMiddleware`, which `main.create_app` installs
 inside the CORS middleware, and `trusted_host.py` is `TrustedHostMiddleware`,
-the outermost middleware (see
+the outermost middleware after the request log and the path check (see
 [Requests from other websites](#requests-from-other-websites)).
 `errors.QuietValidationRoute` is the route class of `/auth`, `/machine` and `/clients`: its
 422 body is a fixed message, because FastAPI's default repeats the rejected
@@ -415,8 +415,17 @@ Cross-cutting primitives with no domain imports:
 - `common.observability`: process logging, the log event catalog,
   correlation context, tracing, and metrics helpers (see
   [Logging events](#logging-events)).
-- `common.middleware`: request logging, request-size, and request-concurrency
-  middleware. Every admission pool refuses a request past its size at once
+- `common.middleware`: request logging, request-path, request-size, and
+  request-concurrency middleware. The path check
+  (`request_path.ControlCharacterPathMiddleware`) sits just inside the request
+  log and before every other check and route: an HTTP request whose decoded
+  path contains a control character (U+0000 to U+001F or U+007F) gets 400
+  `invalid_path`, and none of its body is read. uvicorn percent-decodes the
+  path, so `/sessions/messages%0A` arrives as `/sessions/messages\n`; the
+  path-keyed checks compare the path exactly and would miss it, while a route
+  pattern ending in `$` matches before a final newline. WebSocket scopes are
+  not checked: the backend has no WebSocket route, and none of those checks
+  applies to one. Every admission pool refuses a request past its size at once
   with 429 `{"detail": "Too many concurrent requests"}` and `Retry-After: 1`;
   nothing of the request reached the route. A pool may run a check before
   admission: a request the check refuses gets the check's response, takes no
@@ -470,7 +479,8 @@ registered on `events.CATALOG`. Code logs through
 - `common.middleware.request_logging` emits one `http_request_completed` per
   HTTP request with `method`, `route` (the route's template when a route
   matched; else the raw path, as for a 404 or a refusal before routing, such
-  as a 413, a 429 or a pool's token check), `status`, `outcome`
+  as a 400 from the path check, a 413, a 429 or a pool's token check, with
+  each control character spelled out as `\xNN`), `status`, `outcome`
   and `duration_ms`, and binds `request_id` and `trace_id` (the inbound
   `X-Request-ID` when valid, else a new UUID, echoed in the response). A JSON
   200 response whose single body chunk (at most 64 KiB) is a
@@ -1441,7 +1451,8 @@ Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
 root; no package owns startup.
 
 - `main.py` creates the FastAPI app, configures stdout-only structured logging,
-  installs request correlation/logging middleware, mounts `api_gateway.router`
+  installs request correlation/logging middleware with the path check just
+  inside it, mounts `api_gateway.router`
   under the configured API prefix (`/api/v1` by default), serves `/health`, and
   delegates runtime assembly to `container.py`.
 - `container.py` builds `MongoDAL`, Redis clients, the internal event bus,
@@ -2446,8 +2457,8 @@ call the two owner routes through `owner_cli.py`, `hybro status` and
 
 #### Requests from other websites
 
-`api_gateway.trusted_host.TrustedHostMiddleware`, the outermost middleware,
-refuses with 421 `unknown_host` a request on a name this Hybro does not answer
+`api_gateway.trusted_host.TrustedHostMiddleware`, the outermost middleware
+after the request log and the path check, refuses with 421 `unknown_host` a request on a name this Hybro does not answer
 to. A DNS rebinding page points its own name at this machine, so the browser
 sends that name as both `Host` and `Origin`, and the cross-site check below,
 which compares the two, would pass:
