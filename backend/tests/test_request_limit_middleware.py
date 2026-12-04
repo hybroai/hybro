@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from fastapi import FastAPI, UploadFile
+from fastapi.responses import JSONResponse
 
 from common.middleware.request_concurrency import RequestConcurrencyLimitMiddleware
 from common.middleware.request_size import RequestBodyLimitMiddleware
@@ -46,7 +47,21 @@ class ExecutionStub:
         return {"client_request_id": body["client_request_id"]}
 
 
-def make_app():
+VALID = {"X-Test-Token": "ok"}
+
+
+async def refuse_without_token(scope):
+    """A check that refuses a request without ``X-Test-Token: ok`` and raises
+    for one marked ``X-Test-Raise: 1``."""
+    headers = dict(scope["headers"])
+    if headers.get(b"x-test-raise") == b"1":
+        raise RuntimeError("check failed")
+    if headers.get(b"x-test-token") != b"ok":
+        return JSONResponse({"detail": "token required"}, status_code=401)
+    return None
+
+
+def make_app(check=None):
     """Mirror the production order: admission wraps the body limit."""
     execution = ExecutionStub()
     app = FastAPI()
@@ -58,8 +73,12 @@ def make_app():
     app.add_middleware(
         RequestBodyLimitMiddleware, path=PATH, method="POST", max_bytes=MAX_BYTES
     )
+    limit = {"check": check} if check is not None else {}
     app.add_middleware(
-        RequestConcurrencyLimitMiddleware, path=PATH, max_concurrent=MAX_CONCURRENT
+        RequestConcurrencyLimitMiddleware,
+        path=PATH,
+        max_concurrent=MAX_CONCURRENT,
+        **limit,
     )
     return app, execution
 
@@ -72,10 +91,12 @@ def client_for(app):
 
 
 @asynccontextmanager
-async def four_blocked_requests(client, execution):
+async def four_blocked_requests(client, execution, headers=None):
     execution.release.clear()
     tasks = [
-        asyncio.create_task(client.post(PATH, json=message_body(str(index))))
+        asyncio.create_task(
+            client.post(PATH, json=message_body(str(index)), headers=headers)
+        )
         for index in range(4)
     ]
     try:
@@ -280,7 +301,10 @@ async def test_admission_includes_incomplete_bodies_and_rejection_frees_slot():
 
 
 async def test_limits_do_not_intercept_other_methods_or_neighbor_paths():
-    app, execution = make_app()
+    # The check refuses requests without the token header: the requests below
+    # carry none, so they reach the app only if the check runs after the
+    # path matches.
+    app, execution = make_app(check=refuse_without_token)
 
     @app.get(PATH)
     @app.post(PATH + "/other")
@@ -288,7 +312,7 @@ async def test_limits_do_not_intercept_other_methods_or_neighbor_paths():
         return {"unaffected": True}
 
     async with client_for(app) as client:
-        async with four_blocked_requests(client, execution):
+        async with four_blocked_requests(client, execution, headers=VALID):
             for method, path in [("GET", PATH), ("POST", PATH + "/other")]:
                 response = await client.request(
                     method,
@@ -298,6 +322,79 @@ async def test_limits_do_not_intercept_other_methods_or_neighbor_paths():
                 )
                 assert response.status_code == 200
                 assert response.json() == {"unaffected": True}
+
+
+# -- A check before admission ---------------------------------------------------
+
+
+async def test_a_refused_request_takes_no_slot_and_its_body_is_never_read():
+    app, execution = make_app(check=refuse_without_token)
+    pulled = []
+    finish = asyncio.Event()
+
+    async def incomplete_body():
+        pulled.append(True)
+        await finish.wait()
+        yield sized_body(MAX_BYTES)
+
+    async with client_for(app) as client:
+        try:
+            async with asyncio.timeout(5):
+                refused = [
+                    await client.post(
+                        PATH,
+                        content=incomplete_body(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    for _ in range(MAX_CONCURRENT)
+                ]
+        finally:
+            finish.set()
+        assert [response.status_code for response in refused] == [401] * 4
+        assert [response.json() for response in refused] == [
+            {"detail": "token required"}
+        ] * 4
+        assert pulled == []
+        assert execution.started.empty()
+        async with four_blocked_requests(client, execution, headers=VALID):
+            async with asyncio.timeout(5):
+                overflow = await client.post(
+                    PATH, json=message_body("overflow"), headers=VALID
+                )
+            assert overflow.status_code == 429
+
+
+async def test_a_check_that_raises_does_not_leak_slots():
+    app, execution = make_app(check=refuse_without_token)
+    async with client_for(app) as client:
+        for index in range(MAX_CONCURRENT):
+            response = await client.post(
+                PATH,
+                json=message_body(f"raise-{index}"),
+                headers={**VALID, "X-Test-Raise": "1"},
+            )
+            assert response.status_code == 500
+        assert execution.started.empty()
+        async with four_blocked_requests(client, execution, headers=VALID):
+            async with asyncio.timeout(5):
+                overflow = await client.post(
+                    PATH, json=message_body("overflow"), headers=VALID
+                )
+            assert overflow.status_code == 429
+
+
+async def test_a_refused_request_reads_its_refusal_when_the_pool_is_full():
+    app, execution = make_app(check=refuse_without_token)
+    async with client_for(app) as client:
+        async with four_blocked_requests(client, execution, headers=VALID):
+            async with asyncio.timeout(5):
+                refused = await client.post(PATH, json=message_body("refused"))
+                overflow = await client.post(
+                    PATH, json=message_body("overflow"), headers=VALID
+                )
+            assert refused.status_code == 401
+            assert refused.json() == {"detail": "token required"}
+            assert overflow.status_code == 429
 
 
 @pytest.mark.parametrize("multipart", [False, True])

@@ -14,6 +14,7 @@ import pytest
 from api_gateway.client_token import ClientCaller, get_caller_check
 from api_gateway.dependencies import get_owner_session_access, get_session_access
 from api_gateway.owner_session import get_current_user
+from client import ClientService
 from client.protocols import NO_TOKEN
 from common.auth import ClerkUser
 from common.errors import AppError
@@ -53,6 +54,7 @@ from session.access import BoundOwnerSessionAccess, BoundSessionAccess
 from session.events import ClientFrame, StreamSlot, StreamSlots
 from session.protocols import OwnerSessionAccess, SessionAccess, SessionOwner
 from tests.fakes.account import sign_out
+from tests.fakes.client import store_with_requirement
 
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 NO_TOKEN_CLIENT = SessionClient(client_id="no_token", name="No token", has_token=False)
@@ -321,9 +323,16 @@ def body(**overrides) -> dict:
     return {key: value for key, value in data.items() if value is not None}
 
 
+def no_token_allowed():
+    """A registry with the switch off: the pools' token check admits tokenless
+    requests, and the overridden access stands in for the rest."""
+    return ClientService(store_with_requirement(required=False), auth_mode="mock")
+
+
 def make_app():
     access = AccessStub()
     app = create_app()
+    app.state.client_registry = no_token_allowed()
     app.dependency_overrides[get_session_access] = lambda: access
     app.dependency_overrides[get_owner_session_access] = lambda: access
     app.dependency_overrides[get_caller_check] = lambda: _always_current
@@ -356,6 +365,7 @@ async def make_real_app(agent_questions: str = "client"):
         harness.facade, owner=OWNER, client=CI, resolver=harness.resolver
     )
     app = create_app()
+    app.state.client_registry = no_token_allowed()
     app.dependency_overrides[get_session_access] = lambda: access
     app.dependency_overrides[get_caller_check] = lambda: _always_current
     app.dependency_overrides[get_current_user] = lambda: ClerkUser(
@@ -1463,18 +1473,21 @@ def test_the_pass_on_503_documents_the_client_store():
     assert "client store" in description
 
 
+class HeldAccess(AccessStub):
+    """Holds each pass-on until ``release_pass_ons`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held: asyncio.Queue[str] = asyncio.Queue()
+        self.release_pass_ons = asyncio.Event()
+
+    async def pass_on(self, session_id: str, question_id: str):
+        self.held.put_nowait(question_id)
+        await self.release_pass_ons.wait()
+        return await super().pass_on(session_id, question_id)
+
+
 async def test_pass_ons_are_limited_to_sixteen_at_once():
-    class HeldAccess(AccessStub):
-        def __init__(self) -> None:
-            super().__init__()
-            self.held: asyncio.Queue[str] = asyncio.Queue()
-            self.release_pass_ons = asyncio.Event()
-
-        async def pass_on(self, session_id: str, question_id: str):
-            self.held.put_nowait(question_id)
-            await self.release_pass_ons.wait()
-            return await super().pass_on(session_id, question_id)
-
     app, _access = make_app()
     access = HeldAccess()
     app.dependency_overrides[get_session_access] = lambda: access
@@ -1495,6 +1508,43 @@ async def test_pass_ons_are_limited_to_sixteen_at_once():
             assert overflow.status_code == 429
             assert overflow.headers["retry-after"] == "1"
             assert overflow.json() == {"detail": "Too many concurrent requests"}
+        finally:
+            access.release_pass_ons.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assert [task.result().status_code for task in tasks] == [200] * 16
+
+
+async def test_a_pass_on_without_a_valid_token_is_refused_not_429():
+    app, _access = make_app()
+    clients = ClientService(store_with_requirement(required=True), auth_mode="mock")
+    app.state.client_registry = clients
+    created = await clients.create("CI bot")
+    access = HeldAccess()
+    app.dependency_overrides[get_session_access] = lambda: access
+    token = {"Authorization": f"Bearer {created.token}"}
+    async with client_for(app) as client:
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    f"/api/v1/sessions/sess-1/questions/q-{i}/pass-on", headers=token
+                )
+            )
+            for i in range(16)
+        ]
+        try:
+            async with asyncio.timeout(5):
+                entered = {await access.held.get() for _ in tasks}
+                assert entered == {f"q-{i}" for i in range(16)}
+                tokenless = await client.post(
+                    "/api/v1/sessions/sess-1/questions/q-x/pass-on"
+                )
+                bogus = await client.post(
+                    "/api/v1/sessions/sess-1/questions/q-x/pass-on",
+                    headers={"Authorization": "Bearer hybro_client_bogus"},
+                )
+            assert tokenless.status_code == bogus.status_code == 401
+            assert tokenless.json()["detail"]["code"] == "client_token_required"
+            assert bogus.json()["detail"]["code"] == "unknown_client_token"
         finally:
             access.release_pass_ons.set()
             await asyncio.gather(*tasks, return_exceptions=True)

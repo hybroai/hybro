@@ -8,6 +8,9 @@ resolves and what it refuses before any session work.
 
 from __future__ import annotations
 
+import asyncio
+import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -21,7 +24,11 @@ from api_gateway.owner_session import get_current_user
 from client import ClientService
 from client.protocols import NO_TOKEN, ClientIdentity
 from common.auth import ClerkUser
-from main import create_app
+from main import (
+    SESSION_FILE_MAX_CONCURRENT,
+    SESSION_MESSAGE_MAX_CONCURRENT,
+    create_app,
+)
 from models.session import (
     SessionClosed,
     SessionDeleted,
@@ -976,3 +983,230 @@ async def test_the_client_api_does_not_show_the_grant():
     assert "answer_grant" not in response.text
     identity = facade.calls[0][2]
     assert not hasattr(identity, "answer_grant")
+
+
+# -- The token check before a request takes a concurrency slot ----------------
+
+FILES = f"{API}/sessions/sess-1/files"
+UPLOAD = {"file": ("report.txt", b"hello", "text/plain")}
+MULTIPART_TYPE = "multipart/form-data; boundary=slowfixture"
+MULTIPART_BODY = (
+    b"--slowfixture\r\n"
+    b'Content-Disposition: form-data; name="file"; filename="report.txt"\r\n'
+    b"Content-Type: text/plain\r\n\r\nhello\r\n--slowfixture--\r\n"
+)
+JSON_TYPE = {"Content-Type": "application/json"}
+
+
+@asynccontextmanager
+async def slow_requests(client, path, count, *, headers, body):
+    """``count`` requests whose body waits until the block ends.
+
+    Yields once each request has either been answered or started sending its
+    body; a request admitted to a pool holds its slot until then.
+    """
+    finish = asyncio.Event()
+
+    def incomplete(started: asyncio.Event):
+        async def chunks():
+            started.set()
+            await finish.wait()
+            yield body
+
+        return chunks()
+
+    started = [asyncio.Event() for _ in range(count)]
+    tasks = [
+        asyncio.create_task(
+            client.post(path, content=incomplete(event), headers=headers)
+        )
+        for event in started
+    ]
+    try:
+        async with asyncio.timeout(5):
+            for task, event in zip(tasks, started, strict=True):
+                waiter = asyncio.create_task(event.wait())
+                await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                waiter.cancel()
+            yield tasks
+    finally:
+        finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def refusal(response) -> tuple:
+    return (
+        response.status_code,
+        response.json(),
+        response.headers.get("www-authenticate"),
+    )
+
+
+async def test_tokenless_adds_do_not_hold_the_add_file_pool():
+    app, facade, clients = make_app(required=True)
+    created = await clients.create("CI bot")
+    async with client_for(app) as client:
+        async with slow_requests(
+            client,
+            FILES,
+            SESSION_FILE_MAX_CONCURRENT,
+            headers={"Content-Type": MULTIPART_TYPE},
+            body=MULTIPART_BODY,
+        ) as slow:
+            valid = await client.post(
+                FILES, files=UPLOAD, headers=bearer(created.token)
+            )
+            assert valid.status_code == 200
+            assert [call[0] for call in facade.calls] == ["add_file"]
+
+    for task in slow:
+        response = task.result()
+        assert response.status_code == 401
+        assert response.json()["detail"]["code"] == "client_token_required"
+        assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize(
+    ("required", "headers", "status", "code"),
+    [
+        (True, {}, 401, "client_token_required"),
+        (True, bearer("hybro_client_bogus"), 401, "unknown_client_token"),
+        (False, {"Origin": "https://evil.example"}, 403, "cross_site_request"),
+    ],
+)
+async def test_refused_sends_do_not_hold_the_send_pool(required, headers, status, code):
+    app, facade, clients = make_app(required=required)
+    created = await clients.create("CI bot")
+    async with client_for(app) as client:
+        async with slow_requests(
+            client,
+            SEND,
+            SESSION_MESSAGE_MAX_CONCURRENT,
+            headers={**headers, **JSON_TYPE},
+            body=json.dumps(BODY).encode(),
+        ) as slow:
+            valid = await client.post(SEND, json=BODY, headers=bearer(created.token))
+            assert valid.status_code == 200
+            assert [call[0] for call in facade.calls] == ["send"]
+            # Checked twice, recorded once.
+            assert len(clients._store.touched) == 1
+        # The open has no pool: the route's own dependency refuses it.
+        by_route = await client.post(
+            f"{API}/sessions",
+            json={"client_request_id": "open-1", "client_label": "B"},
+            headers=headers,
+        )
+
+    assert by_route.status_code == status
+    assert by_route.json()["detail"]["code"] == code
+    for task in slow:
+        assert refusal(task.result()) == refusal(by_route)
+    assert [call[0] for call in facade.calls] == ["send"]
+
+
+async def test_with_no_token_allowed_tokenless_sends_still_share_the_pool():
+    app, facade, _ = make_app(required=False)
+    async with client_for(app) as client:
+        async with slow_requests(
+            client,
+            SEND,
+            SESSION_MESSAGE_MAX_CONCURRENT,
+            headers=JSON_TYPE,
+            body=json.dumps(BODY).encode(),
+        ) as slow:
+            overflow = await client.post(SEND, json=BODY)
+            assert overflow.status_code == 429
+
+    assert [task.result().status_code for task in slow] == [
+        200
+    ] * SESSION_MESSAGE_MAX_CONCURRENT
+
+
+def test_the_client_api_pools_check_the_token_and_the_push_pool_does_not():
+    # Imported here: the module-level import would fail the whole file.
+    from api_gateway.client_token import client_token_refusal
+    from common.middleware.request_concurrency import (
+        RequestConcurrencyLimitMiddleware,
+    )
+
+    pools = [
+        middleware.kwargs
+        for middleware in create_app().user_middleware
+        if middleware.cls is RequestConcurrencyLimitMiddleware
+    ]
+    checked = {
+        name: [
+            pool.get("check")
+            for pool in pools
+            if name in (pool.get("path_pattern") or pool["path"])
+        ]
+        for name in ("sessions/messages", "pass-on", "files", "a2a/push")
+    }
+
+    assert len(pools) == 4
+    assert checked == {
+        "sessions/messages": [client_token_refusal],
+        "pass-on": [client_token_refusal],
+        "files": [client_token_refusal],
+        "a2a/push": [None],
+    }
+
+
+async def test_with_the_switch_on_the_token_refusal_comes_before_later_layers():
+    app, facade, _ = make_app(required=True)
+    async with client_for(app) as client:
+        declared_oversize = await client.post(
+            SEND, content=b"", headers={"Content-Length": "70000"}
+        )
+        unparsable = await client.post(SEND, content=b"{", headers=JSON_TYPE)
+        with_cookie = await client.post(
+            SEND,
+            json=BODY,
+            headers={"Cookie": "hybro_session=x", "Origin": "https://evil.example"},
+        )
+
+    for response in (declared_oversize, unparsable, with_cookie):
+        assert response.status_code == 401
+        assert response.json()["detail"]["code"] == "client_token_required"
+    assert facade.calls == []
+
+
+async def test_with_the_switch_off_a_cookie_request_reads_the_token_refusal():
+    app, facade, _ = make_app(required=False)
+    async with client_for(app) as client:
+        response = await client.post(
+            SEND,
+            json=BODY,
+            headers={"Cookie": "hybro_session=x", "Origin": "https://evil.example"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == {
+        "code": "cross_site_request",
+        "message": "A request without a client token must not come from another "
+        "website.",
+    }
+    assert facade.calls == []
+
+
+async def test_a_refusal_before_admission_logs_the_path_and_no_token(caplog):
+    app, facade, _ = make_app(required=True)
+    secret = "hybro_client_bogus-value-777003"
+    async with client_for(app) as client:
+        with caplog.at_level("DEBUG"):
+            tokenless = await client.post(FILES, files=UPLOAD)
+            bogus = await client.post(SEND, json=BODY, headers=bearer(secret))
+
+    assert (tokenless.status_code, bogus.status_code) == (401, 401)
+    completed = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "http_request_completed"
+    ]
+    # Answered before routing: the raw path, as a 429 or 404 logs it.
+    assert [(record.status, record.route) for record in completed] == [
+        (401, FILES),
+        (401, SEND),
+    ]
+    for record in caplog.records:
+        assert secret not in f"{record.getMessage()} {vars(record)}"
