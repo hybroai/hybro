@@ -767,6 +767,7 @@ def test_get_session_access_binds_client_owner_and_resolver():
         agent_service=object(),
         agent_group_store=object(),
         agent_matcher=object(),
+        agent_exclusion_reader=object(),
     )
     caller = ClientCaller(
         client=NO_TOKEN, owner=SessionOwner(user_id="owner-1", name="estate")

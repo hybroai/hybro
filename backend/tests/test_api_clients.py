@@ -198,6 +198,7 @@ def make_app(
         agent_service=object(),
         agent_group_store=object(),
         agent_matcher=object(),
+        agent_exclusion_reader=object(),
     )
     app.dependency_overrides[get_current_user] = lambda: ClerkUser(
         user_id=owner_id or OWNER_USER_ID, session_id="s", claims={"name": "Ada"}
@@ -680,7 +681,10 @@ async def test_the_client_close_route_needs_the_client():
 
 def test_get_agent_network_acts_for_the_caller_owner():
     deps = SimpleNamespace(
-        agent_service=object(), agent_group_store=object(), agent_matcher=object()
+        agent_service=object(),
+        agent_group_store=object(),
+        agent_matcher=object(),
+        agent_exclusion_reader=object(),
     )
     caller = ClientCaller(
         client=NO_TOKEN, owner=SessionOwner(user_id="user_abc", name="user_abc")

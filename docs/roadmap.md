@@ -108,8 +108,9 @@ does not change.
     today. The same service backs `AgentExclusionReader`
     (`CapabilityIssueExclusionReader`) and the Room chat target-scope
     exclusion (`bind_capability_issue_reader`), through which open issues
-    stored by earlier versions still exclude their agents. That change removes
-    both, with the Protocol, and drops the `agent_capability_issues`
+    stored by earlier versions still exclude their agents, and agent
+    discovery's filter (`APIGatewayDeps.agent_exclusion_reader`). That change
+    removes all three, with the Protocol, and drops the `agent_capability_issues`
     collection, so those agents become selectable again.
   - the marketing pages `/about` and `/pricing`, with `sitemap.ts` and
     `robots.ts`. They are not deprecated first: they are not part of the
@@ -499,7 +500,10 @@ the deprecation rule.
      agent's first skill, or the whole agent when its card lists none. A
      step can set its time limit. The send route's limits leave room for an
      orchestrator's traffic. Agent discovery returns the same list the core
-     uses when it accepts a call.
+     uses when it accepts a call: done (A6); each agent carries the `name`,
+     `description`, `input_modes`, `output_modes` and `skills` (with the
+     `skill_id` a send takes) that a step's catalog uses, and excluded
+     agents are left out.
 2. **Stage B: the bundled orchestrator becomes a client.** It receives a chat
    message, plans, sends each agent call as a step through the Client API
    over HTTP, and answers in the chat.

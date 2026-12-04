@@ -1603,6 +1603,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 sse_store=sse_state_reader,
                 sse_transport=_delivery_facade,
                 session_facade=session_facade,
+                agent_exclusion_reader=CapabilityIssueExclusionReader(
+                    agent_capability_issue_service
+                ),
                 local_agent_discovery=_local_agent_service,
             ),
         )

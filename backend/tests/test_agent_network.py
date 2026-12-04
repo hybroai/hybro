@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,11 +18,18 @@ def _network(
     groups: list[AgentGroup] | None = None,
     *,
     requesting_user_id: str = "owner",
+    excluded: frozenset[str] = frozenset(),
+    exclusion_reader=None,
 ):
     repository, _ = _repo(docs)
+    if exclusion_reader is None:
+        exclusion_reader = SimpleNamespace(
+            get_excluded_agent_ids=AsyncMock(return_value=excluded)
+        )
     registry = AgentFacade(
         repository=repository,
         card_resolver=Resolver(),
+        exclusion_reader=exclusion_reader,
         id_factory=lambda: "unused",
         now=lambda: datetime.now(UTC),
     )
@@ -32,7 +40,11 @@ def _network(
         group for group in groups_by_id.values() if group.owner_id == owner_id
     ]
     return AgentNetworkService(
-        registry, group_store, registry, requesting_user_id=requesting_user_id
+        registry,
+        group_store,
+        registry,
+        exclusion_reader=exclusion_reader,
+        requesting_user_id=requesting_user_id,
     )
 
 
@@ -387,3 +399,84 @@ async def test_search_ranks_beyond_a_thousand_agents():
     found = await network.search("weather forecast")
 
     assert found.agents[0].agent_id == "weather"
+
+
+@pytest.mark.asyncio
+async def test_discovery_items_carry_the_skills_and_modes_the_core_uses():
+    travel = _doc("travel", "Travel", description="Plans trips")
+    travel["agent_card"].pop("defaultInputModes")
+    travel["agent_card"].update(
+        {
+            "input_modes": ["text", "image/png"],
+            "skills": [
+                {"id": "flights", "description": "Find flights"},
+                {"id": "  ", "name": "Cars"},
+                {"id": "flights", "name": "Again"},
+                {"description": "neither"},
+                "not-an-object",
+            ],
+        }
+    )
+    bare = _doc("bare", "")
+    bare["agent_card"].pop("description")
+    bare["agent_card"]["defaultOutputModes"] = ["application/json"]
+    network = _network([travel, bare])
+
+    discovered = {agent.agent_id: agent for agent in (await network.discover()).agents}
+
+    assert discovered["travel"].model_dump(exclude={"agent_card"}) == {
+        "agent_id": "travel",
+        "name": "Travel",
+        "description": "Plans trips",
+        "input_modes": ["text", "image/png"],
+        "output_modes": [],
+        "skills": [
+            {"skill_id": "flights", "name": "flights", "description": "Find flights"},
+            {"skill_id": "Cars", "name": "Cars", "description": "Plans trips"},
+        ],
+    }
+    # The card is still the public card, with every card skill as written.
+    assert len(discovered["travel"].agent_card["skills"]) == 5
+    assert "input_modes" not in discovered["travel"].agent_card
+    assert discovered["bare"].model_dump(exclude={"agent_card"}) == {
+        "agent_id": "bare",
+        "name": "bare",
+        "description": "",
+        "input_modes": ["text"],
+        "output_modes": ["application/json"],
+        "skills": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_discovery_leaves_out_excluded_agents_and_nothing_else_changes():
+    network = _network(
+        [
+            _skilled_doc("weather", "Weather Agent", "Weather forecast"),
+            _skilled_doc("stale", "Stale weather", "Weather forecast"),
+        ],
+        [_research_group(agents=["weather", "stale"])],
+        excluded=frozenset({"stale"}),
+    )
+
+    assert [a.agent_id for a in (await network.discover()).agents] == ["weather"]
+    scoped = await network.discover("research")
+    assert [a.agent_id for a in scoped.agents] == ["weather"]
+    # A send to it is still admitted; its step fails at dispatch (D2).
+    assert (await network.resolve_target("stale", "research")).agent_id == "stale"
+    # Search already left it out; profile and group counts keep their view (D3).
+    found = await network.search("weather forecast")
+    assert [a.agent_id for a in found.agents] == ["weather"]
+    assert (await network.get_profile("stale")).agent_id == "stale"
+    assert (await network.list_groups()).groups[0].agent_count == 2
+
+
+@pytest.mark.asyncio
+async def test_discovery_fails_when_the_exclusion_read_fails():
+    reader = SimpleNamespace(
+        get_excluded_agent_ids=AsyncMock(side_effect=RuntimeError("store down"))
+    )
+    network = _network([_doc("agent", "Agent")], exclusion_reader=reader)
+
+    with pytest.raises(RuntimeError, match="store down"):
+        await network.discover()

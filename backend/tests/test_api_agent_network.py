@@ -24,7 +24,12 @@ from tests.test_agent_repository import _repo
 
 
 @pytest.fixture
-async def network_api(monkeypatch, app):
+def exclusion_reader():
+    return SimpleNamespace(get_excluded_agent_ids=AsyncMock(return_value=frozenset()))
+
+
+@pytest.fixture
+async def network_api(monkeypatch, app, exclusion_reader):
     card = MessageToDict(
         make_agent_card(
             url="http://agent.test/",
@@ -74,7 +79,10 @@ async def network_api(monkeypatch, app):
         raising=False,
     )
     app.dependency_overrides[get_api_gateway_deps] = lambda: SimpleNamespace(
-        agent_service=registry, agent_matcher=registry, agent_group_store=groups
+        agent_service=registry,
+        agent_matcher=registry,
+        agent_group_store=groups,
+        agent_exclusion_reader=exclusion_reader,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://hybro.test"
@@ -95,6 +103,30 @@ async def test_mock_auth_discovery_hides_transport_details(network_api):
     assert "supportedInterfaces" not in card
     assert "url" not in card
     assert "http://agent.test" not in str(card)
+
+
+async def test_discovery_returns_the_skills_and_modes_and_leaves_out_excluded(
+    network_api, exclusion_reader
+):
+    client, _, _ = network_api
+
+    discovery = await client.get("/api/v1/agents/discovery")
+
+    assert discovery.status_code == 200
+    [agent] = discovery.json()["agents"]
+    assert agent["name"] == "TestAgent"
+    assert agent["description"] == "A test agent"
+    assert agent["input_modes"] == ["text"]
+    assert agent["output_modes"] == ["text"]
+    assert agent["skills"] == [
+        {"skill_id": "review", "name": "Code review", "description": "Review code"}
+    ]
+
+    exclusion_reader.get_excluded_agent_ids.return_value = frozenset({"reviewer"})
+    excluded = await client.get("/api/v1/agents/discovery")
+
+    assert excluded.status_code == 200
+    assert excluded.json() == {"agents": []}
 
 
 async def test_direct_send_route_is_gone(network_api):

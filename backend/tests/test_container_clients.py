@@ -136,6 +136,14 @@ def test_the_lifespan_seeds_the_switch_before_serving_and_then_warns():
     assert "app.state.instance_settings.listen()" in source
 
 
+def test_lifespan_gives_the_gateway_the_agent_exclusion_reader():
+    source = inspect.getsource(container._runtime_lifespan)
+    start = source.index("APIGatewayDeps(")
+    call = source[start : source.index("local_agent_discovery=", start)]
+
+    assert "agent_exclusion_reader=CapabilityIssueExclusionReader(" in call
+
+
 def test_lifespan_binds_resets_and_shares_the_clients():
     source = inspect.getsource(container._runtime_lifespan)
 

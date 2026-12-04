@@ -5,7 +5,8 @@ from pydantic import JsonValue
 from agent.protocols import AgentGroupStore
 from common.dto import AgentInfo
 from common.errors import AppError, ConflictError, NotFoundError, ValidationError
-from common.protocols import AgentMatcher, AgentRegistry
+from common.protocols import AgentExclusionReader, AgentMatcher, AgentRegistry
+from common.utils.agent_card_skills import agent_card_skills
 from models.agent_group import (
     BUILTIN_GROUP_ALL_AGENTS,
     BUILTIN_GROUP_ROOM_TEAM,
@@ -22,6 +23,7 @@ from models.agent_network import (
     AgentSkillProfile,
     AgentSkillSummary,
     DiscoveredAgent,
+    DiscoveredSkill,
 )
 
 
@@ -32,11 +34,13 @@ class AgentNetworkService:
         groups: AgentGroupStore,
         matcher: AgentMatcher,
         *,
+        exclusion_reader: AgentExclusionReader,
         requesting_user_id: str,
     ) -> None:
         self._registry = registry
         self._groups = groups
         self._matcher = matcher
+        self._exclusion_reader = exclusion_reader
         self._requesting_user_id = requesting_user_id
 
     async def discover(self, group_id: str | None = None) -> AgentDiscoveryResponse:
@@ -46,13 +50,13 @@ class AgentNetworkService:
             active_only=True,
             query={"agent_id": {"$in": agent_ids}} if agent_ids is not None else None,
         )
+        # The core refuses a step to an excluded agent, so a client never sees one.
+        excluded = await self._exclusion_reader.get_excluded_agent_ids()
         return AgentDiscoveryResponse(
             agents=[
-                DiscoveredAgent(
-                    agent_id=agent.agent_id,
-                    agent_card=_discovery_card(agent.raw_card),
-                )
+                _discovered_agent(agent)
                 for agent in agents
+                if agent.agent_id not in excluded
             ]
         )
 
@@ -230,6 +234,32 @@ def _discovery_card(raw_card: dict[str, JsonValue]) -> dict[str, JsonValue]:
             for skill in skills
         ]
     return card
+
+
+def _discovered_agent(agent: AgentInfo) -> DiscoveredAgent:
+    # The rules a step's catalog uses, so each skill_id is one the core accepts.
+    card = agent_card_skills(
+        agent.raw_card,
+        agent_id=agent.agent_id,
+        registry_name=agent.name,
+        registry_description=agent.description,
+    )
+    return DiscoveredAgent(
+        agent_id=agent.agent_id,
+        agent_card=_discovery_card(agent.raw_card),
+        name=card.name,
+        description=card.description,
+        input_modes=card.input_modes,
+        output_modes=card.output_modes,
+        skills=[
+            DiscoveredSkill(
+                skill_id=skill.skill_id,
+                name=skill.name,
+                description=skill.description,
+            )
+            for skill in card.skills
+        ],
+    )
 
 
 def _memberships(groups: list[AgentGroup]) -> dict[str, list[AgentGroupRef]]:

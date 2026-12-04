@@ -22,6 +22,7 @@ from api_gateway.client_token import (
 )
 from chat.protocols import ChatRooms
 from common.protocols import (
+    AgentExclusionReader,
     AgentMatcher,
     AgentRegistry,
     ExecutionEngine,
@@ -60,6 +61,7 @@ class APIGatewayDeps:
     sse_store: SSEStateReader
     sse_transport: SSERouteTransport
     session_facade: SessionService
+    agent_exclusion_reader: AgentExclusionReader
     local_agent_discovery: LocalAgentDiscovery | None = None
 
 
@@ -211,6 +213,7 @@ def get_agent_network(
         deps.agent_service,
         deps.agent_group_store,
         deps.agent_matcher,
+        exclusion_reader=deps.agent_exclusion_reader,
         requesting_user_id=caller.owner.user_id,
     )
 
@@ -231,6 +234,7 @@ def get_session_access(
             deps.agent_service,
             deps.agent_group_store,
             deps.agent_matcher,
+            exclusion_reader=deps.agent_exclusion_reader,
             requesting_user_id=caller.owner.user_id,
         ),
     )

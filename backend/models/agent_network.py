@@ -9,9 +9,54 @@ NetworkIdentifier = Annotated[
 ]
 
 
+class DiscoveredSkill(BaseModel):
+    skill_id: str = Field(
+        description=(
+            "Pass it as `skill_id` on `POST /sessions/messages`. An id over 256 "
+            "characters cannot be named there (422); a step that names no skill "
+            "still reaches it when it is first."
+        )
+    )
+    name: str = Field(description="The card's skill name, else `skill_id`.")
+    description: str = Field(
+        description=(
+            "The skill's description, else the agent's description, else an empty text."
+        )
+    )
+
+
 class DiscoveredAgent(BaseModel):
     agent_id: str
     agent_card: dict[str, JsonValue]
+    name: str = Field(
+        description=(
+            "The agent's name as Hybro uses it: the card's, else the agent id."
+        )
+    )
+    description: str = Field(
+        description=(
+            "The agent's description as Hybro uses it: the card's, else an empty text."
+        )
+    )
+    input_modes: list[str] = Field(
+        description=(
+            "The input modes Hybro reads from the card. A step's file is "
+            "accepted when a mode is `file` or `*/*`, equals the file's type, or "
+            "is its `type/*`, ignoring case; otherwise the step fails "
+            "`file_not_accepted`."
+        )
+    )
+    output_modes: list[str] = Field(
+        description="The output modes Hybro reads from the card."
+    )
+    skills: list[DiscoveredSkill] = Field(
+        description=(
+            "The skills a step can name in `skill_id`, in the order Hybro uses; "
+            "a step that names none calls the first. Empty when the card lists "
+            "no usable skill: then the step calls the whole agent, and naming "
+            "any skill fails `skill_not_found`."
+        )
+    )
 
 
 class AgentDiscoveryResponse(BaseModel):
