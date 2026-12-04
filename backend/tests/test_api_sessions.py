@@ -966,27 +966,29 @@ async def test_open_body_limit_is_64_kib():
 
 
 async def test_session_send_concurrency_is_bounded():
-    assert SESSION_MESSAGE_MAX_CONCURRENT == 4
+    assert SESSION_MESSAGE_MAX_CONCURRENT == 16
     app, access = make_app()
     async with client_for(app) as client:
         access.release.clear()
         tasks = [
             asyncio.create_task(client.post(SEND, json=body(client_request_id=str(i))))
-            for i in range(4)
+            for i in range(16)
         ]
         try:
             async with asyncio.timeout(5):
                 entered = {await access.started.get() for _ in tasks}
-                assert entered == {"0", "1", "2", "3"}
+                assert entered == {str(i) for i in range(16)}
                 overflow = await client.post(SEND, json=body(client_request_id="x"))
             assert overflow.status_code == 429
+            assert overflow.headers["retry-after"] == "1"
+            assert overflow.json() == {"detail": "Too many concurrent requests"}
             # Reads are not admission-limited.
             check = await client.get("/api/v1/sessions/sess-1")
             assert check.status_code == 200
         finally:
             access.release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
-        assert [task.result().status_code for task in tasks] == [200] * 4
+        assert [task.result().status_code for task in tasks] == [200] * 16
 
 
 async def test_a_client_deletes_its_session():
@@ -1461,6 +1463,55 @@ def test_the_pass_on_503_documents_the_client_store():
     assert "client store" in description
 
 
+async def test_pass_ons_are_limited_to_sixteen_at_once():
+    class HeldAccess(AccessStub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.held: asyncio.Queue[str] = asyncio.Queue()
+            self.release_pass_ons = asyncio.Event()
+
+        async def pass_on(self, session_id: str, question_id: str):
+            self.held.put_nowait(question_id)
+            await self.release_pass_ons.wait()
+            return await super().pass_on(session_id, question_id)
+
+    app, _access = make_app()
+    access = HeldAccess()
+    app.dependency_overrides[get_session_access] = lambda: access
+    async with client_for(app) as client:
+        tasks = [
+            asyncio.create_task(
+                client.post(f"/api/v1/sessions/sess-1/questions/q-{i}/pass-on")
+            )
+            for i in range(16)
+        ]
+        try:
+            async with asyncio.timeout(5):
+                entered = {await access.held.get() for _ in tasks}
+                assert entered == {f"q-{i}" for i in range(16)}
+                overflow = await client.post(
+                    "/api/v1/sessions/sess-1/questions/q-x/pass-on"
+                )
+            assert overflow.status_code == 429
+            assert overflow.headers["retry-after"] == "1"
+            assert overflow.json() == {"detail": "Too many concurrent requests"}
+        finally:
+            access.release_pass_ons.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assert [task.result().status_code for task in tasks] == [200] * 16
+
+
+def test_the_pass_on_route_documents_its_limits():
+    app, _access = make_app()
+
+    responses = app.openapi()["paths"][
+        "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on"
+    ]["post"]["responses"]
+
+    assert {"413", "429"} <= set(responses)
+    assert "Retry-After" in responses["429"]["description"]
+
+
 # -- Adding a file --------------------------------------------------------------
 
 FILES = "/api/v1/sessions/sess-1/files"
@@ -1542,7 +1593,7 @@ async def test_a_body_over_6_mib_is_the_body_limit():
 
 
 async def test_adding_files_is_limited_to_four_at_once():
-    assert SESSION_FILE_MAX_CONCURRENT == SESSION_MESSAGE_MAX_CONCURRENT == 4
+    assert SESSION_FILE_MAX_CONCURRENT == 4
     app, access = make_app()
     async with client_for(app) as client:
         access.release_files.clear()
@@ -1561,6 +1612,7 @@ async def test_adding_files_is_limited_to_four_at_once():
                     files={"file": ("x.txt", b"x", "text/plain")},
                 )
             assert overflow.status_code == 429
+            assert overflow.headers["retry-after"] == "1"
             # Sends have their own pool.
             sent = await client.post(SEND, json=body(client_request_id="s"))
             assert sent.status_code == 200

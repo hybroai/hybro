@@ -154,7 +154,10 @@ def _http_error(
     "/sessions/messages",
     responses={
         413: {"description": "Request body exceeds 64 KiB"},
-        429: {"description": "Session send concurrency limit reached"},
+        429: {
+            "description": "Session send concurrency limit reached; nothing "
+            "was recorded; retry after `Retry-After` seconds"
+        },
         **_ERRORS,
         **_CLIENT_AUTH,
     },
@@ -172,7 +175,9 @@ async def send_session_message(
     waits for each step's state. The receipt carries the session's
     `created_at` and `updated_at`. The agents' responses come from
     `GET /sessions/{session_id}`. Retrying with the same `client_request_id`
-    returns the same receipt.
+    returns the same receipt. At most sixteen send requests are handled at
+    once on this Hybro (a step's run does not count); another is refused
+    with 429, nothing recorded, retry after `Retry-After` seconds.
 
     Send the client token as `Authorization: Bearer <token>`. The session
     belongs to the client that opened it. `client_label` is required to open
@@ -411,7 +416,10 @@ async def cancel_session_step(
             "description": "The file is over 5 MiB (file_too_large), or the "
             'request body is over 6 MiB: {"detail": "Payload too large"}',
         },
-        429: {"description": "Session file add concurrency limit reached"},
+        429: {
+            "description": "Session file add concurrency limit reached; "
+            "nothing was recorded; retry after `Retry-After` seconds"
+        },
         503: {
             "model": SessionErrorResponse,
             "description": "Clients or the owner are unavailable, or the file "
@@ -434,7 +442,7 @@ async def add_session_file(
     a day. A file a step points at stays until the session is deleted.
 
     At most four files are added at once on this Hybro; another is refused
-    with 429.
+    with 429; retry after `Retry-After` seconds.
     """
     content = await file.read(MAX_SESSION_FILE_BYTES + 1)
     if len(content) > MAX_SESSION_FILE_BYTES:
@@ -620,6 +628,11 @@ router.add_api_route(
             "model": SessionErrorResponse,
             "description": "The question is not held for this client, is not "
             "pending, or the step is still being processed (question_busy)",
+        },
+        413: {"description": "Request body exceeds 64 KiB"},
+        429: {
+            "description": "Pass-on concurrency limit reached; nothing was "
+            "recorded; retry after `Retry-After` seconds"
         },
         502: {"model": SessionErrorResponse, "description": "Not applied"},
         503: {

@@ -35,16 +35,19 @@ from container import (
     validate_runtime_bindings,
 )
 
-# A session send holds its request for up to the configured wait (30 s by
-# default), so four concurrent sends also cap session throughput.
+# A send returns its receipt without waiting for the Run, so a slot is held
+# only while the body arrives and the send's store work runs. The pool bounds
+# requests in flight at one moment: a client may send its parallel steps
+# together, and every client of the instance shares the pool.
 SESSION_MESSAGE_MAX_BYTES = 64 * 1024
-SESSION_MESSAGE_MAX_CONCURRENT = 4
+SESSION_MESSAGE_MAX_CONCURRENT = 16
 # A client adds a file of up to 5 MiB, as the chat upload does; the body
 # limit also bounds the multipart framing. Any client token (or none, when the
 # owner allows it) may add files, so the adds of the whole instance share one
 # small pool.
 SESSION_FILE_MAX_BODY_BYTES = 6 * 1024 * 1024
-SESSION_FILE_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
+# Each add reads up to 5 MiB into memory, so adds keep a smaller pool.
+SESSION_FILE_MAX_CONCURRENT = 4
 # A pass on holds its request for a pass; it gets its own pool so a send is
 # never refused because of it.
 SESSION_PASS_ON_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT

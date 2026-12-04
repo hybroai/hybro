@@ -298,8 +298,9 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "number",
-        "Session send wait (seconds)",
-        "How long a session send waits for its Run to settle or pause.",
+        "Session start grace (seconds)",
+        "How long after a send a step may show no activity before it reads "
+        "as not started.",
     ),
     _spec(
         "backend",
