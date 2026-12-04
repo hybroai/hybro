@@ -280,7 +280,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "number",
         "Direct call deadline (seconds)",
-        "Active time a Run that calls one mentioned agent may take.",
+        "Active time a Run that calls one mentioned agent may take. A step may "
+        "set a shorter limit.",
     ),
     _spec(
         "backend",

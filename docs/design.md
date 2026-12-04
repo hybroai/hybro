@@ -222,6 +222,7 @@ What a step carries:
 | A request id | Yes | Makes a retry safe: the same id never runs twice. |
 | The agent | No | When given, it is always used. When left out, routing finds one. |
 | Skill | No | Which skill of the agent to call. Left out, the agent's first skill, or the whole agent when it has none. |
+| Time limit | No | Active seconds the step may take, at most the owner's limit; waits for a person or for a task the agent acknowledged do not count. Left out, the owner's limit. |
 | Labels | No | Keys and values that route rules and standards can match on. |
 | Pointers | No | Earlier results or files in the same Session that the agent should receive, unchanged. |
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -172,6 +173,32 @@ async def test_a_sessions_skill_reaches_its_runs_request(catalog, skill_id):
     result = await host.prompt("room-1", user_message(), client_request_id="req-1")
 
     assert result.run.request.skill_id == skill_id
+
+
+async def test_a_sessions_profile_deadline_is_its_runs_deadline(catalog):
+    # A step's time limit reaches its Run as its profile's deadline.
+    run_store = InMemoryOrchestratorRunStore()
+    epoch_store = InMemoryRoomEpochStore()
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    host = _host(
+        run_store=run_store,
+        epoch_store=epoch_store,
+        runtime=ScriptedModelRuntime([final_events("done")]),
+        run_factory=DefaultRunFactory(),
+    )
+    await host.create_session(
+        conversation_id="room-1",
+        profile=profile().model_copy(update={"deadline_seconds": 45.0}),
+        candidate_scope=make_run().candidate_scope,
+        requesting_subject_id="user-1",
+        frozen_catalog=catalog,
+    )
+
+    result = await host.prompt("room-1", user_message(), client_request_id="req-1")
+
+    run = result.run
+    assert run.profile.deadline_seconds == 45.0
+    assert run.budget.deadline_at == run.created_at + timedelta(seconds=45)
 
 
 async def test_observation_sink_reenters_without_a_session_object(catalog):

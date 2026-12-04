@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictInt,
     StringConstraints,
     field_validator,
     model_validator,
@@ -59,6 +60,10 @@ FileId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 # A skill of the step's agent, compared with the catalog's identity as written:
 # not stripped. Blank is refused by the request.
 SkillId = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+# The setting's own maximum (common/config/loader.py _MAX_DEADLINE_SECONDS):
+# a step's limit is cut to the setting, so nothing above it can apply.
+MAX_STEP_TIME_LIMIT_SECONDS = 10 * 365 * 24 * 3600
+StepTimeLimit = Annotated[StrictInt, Field(ge=1, le=MAX_STEP_TIME_LIMIT_SECONDS)]
 # The largest file a client adds to its Session, as for a chat upload.
 MAX_SESSION_FILE_BYTES = 5 * 1024 * 1024
 
@@ -114,6 +119,19 @@ class SessionMessageRequest(BaseModel):
             "step starts fails the step without calling the agent "
             "(`error.code` `skill_not_found`). A retry with another value is "
             "`request_conflict`."
+        ),
+    )
+    time_limit_seconds: StepTimeLimit | None = Field(
+        default=None,
+        description=(
+            "Active seconds this step may take, from 1 to 315360000; a value "
+            "above the owner's limit for a step "
+            "(`orchestrator_passthrough_deadline_seconds`, default 300) is cut "
+            "to it. Left out, the owner's limit applies. Time the step waits "
+            "for a person, or for a task the agent acknowledged, does not "
+            "count. The limit stops a streaming call; an agent that does not "
+            "stream answers one blocking request, which only Hybro's transport "
+            "timeout bounds. A retry with another value is `request_conflict`."
         ),
     )
 

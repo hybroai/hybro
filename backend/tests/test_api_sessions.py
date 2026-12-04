@@ -410,6 +410,14 @@ async def test_send_returns_a_receipt():
         body(skill_id="   "),
         body(skill_id="x" * 257),
         body(skill_id=7),
+        # time_limit_seconds: a JSON integer from 1 to 315360000.
+        body(time_limit_seconds=0),
+        body(time_limit_seconds=-1),
+        body(time_limit_seconds=315_360_001),
+        body(time_limit_seconds=120.5),
+        body(time_limit_seconds=120.0),
+        body(time_limit_seconds="120"),
+        body(time_limit_seconds=True),
     ],
 )
 async def test_send_rejects_invalid_requests_with_422(payload):
@@ -452,6 +460,29 @@ async def test_a_send_carries_its_skill_as_written(session_id, skill_id):
 
     assert response.status_code == 200
     assert access.sent[0].skill_id == skill_id
+
+
+@pytest.mark.parametrize("session_id", [None, "sess-1"])
+@pytest.mark.parametrize("time_limit_seconds", [1, 120, 315_360_000, None])
+async def test_a_send_carries_its_time_limit(session_id, time_limit_seconds):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            SEND,
+            json=body(session_id=session_id, time_limit_seconds=time_limit_seconds),
+        )
+
+    assert response.status_code == 200
+    assert access.sent[0].time_limit_seconds == time_limit_seconds
+
+
+async def test_a_null_time_limit_is_the_same_as_none():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(SEND, json={**body(), "time_limit_seconds": None})
+
+    assert response.status_code == 200
+    assert access.sent[0].time_limit_seconds is None
 
 
 async def test_an_opening_send_with_no_files_is_accepted():

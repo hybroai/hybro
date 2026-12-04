@@ -80,6 +80,10 @@ def execution_request_fingerprint_payload(
     # Only when set, so a request without a skill hashes as before.
     if request.skill_id is not None:
         payload["skill_id"] = request.skill_id
+    # As sent, not as cut; only when set, so a request without it hashes as
+    # before.
+    if request.time_limit_seconds is not None:
+        payload["time_limit_seconds"] = request.time_limit_seconds
     return payload
 
 

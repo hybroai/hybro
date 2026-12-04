@@ -344,8 +344,9 @@ class SessionFacade:
             mode="passthrough",
             agent_scope={"source": "mention", "agent_ids": [request.agent_id]},
             client_question_kinds=client_question_kinds,
-            # On every send, a replay's too: it is part of the fingerprint.
+            # On every send, a replay's too: they are part of the fingerprint.
             skill_id=request.skill_id,
+            time_limit_seconds=request.time_limit_seconds,
         )
         ack = await self._engine.execute(execution_request)
         if not ack.success:

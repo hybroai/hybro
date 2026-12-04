@@ -367,6 +367,9 @@ that agent (its `id` in the agent's card, or its `name` when its `id` is
 missing, blank or not a string); left out, the step calls the agent's first
 skill, or the whole agent when its card lists none. A skill the card does not list
 fails the step with `error.code` `skill_not_found`.
+A send's optional `time_limit_seconds` (a whole number of seconds) gives the
+step a shorter active time limit than the owner's
+`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's

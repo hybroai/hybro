@@ -498,7 +498,10 @@ the deprecation rule.
    - **Smaller additions.** A step can name a skill: done (A5), with
      `skill_id` on `POST /sessions/messages`; left out, the step calls the
      agent's first skill, or the whole agent when its card lists none. A
-     step can set its time limit. The send route's limits leave room for an
+     step can set its time limit: done (A7), with `time_limit_seconds` on
+     `POST /sessions/messages`, at most the owner's setting
+     `orchestrator_passthrough_deadline_seconds` (a larger value is cut to
+     it); left out, the setting. The send route's limits leave room for an
      orchestrator's traffic. Agent discovery returns the same list the core
      uses when it accepts a call: done (A6); each agent carries the `name`,
      `description`, `input_modes`, `output_modes` and `skills` (with the
@@ -542,9 +545,9 @@ change that builds each of these:
 - **A sign-in request can reach a client:** one that holds the grant and
   opted in. For every other client it stays with the owner.
 - **New Client API actions:** pass a Question on, cancel a Step to drop the
-  questions its work leaves open, add a file, delete a Session's data, and
-  set a step's time limit. A reply to an agent with text is the later change
-  before stage B; a client's cancel of a permission question is out.
+  questions its work leaves open, add a file, and delete a Session's data.
+  A reply to an agent with text is the later change before stage B; a
+  client's cancel of a permission question is out.
 - **A Question has more states** than pending, answered and canceled, among
   them with client and dropped; it has no superseded state.
 - **An answer can carry a mark that a person gave it.** It is the client's

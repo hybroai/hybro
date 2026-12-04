@@ -125,3 +125,24 @@ def test_a_named_skill_enters_the_fingerprint() -> None:
         for request in (_request(), hotels, _request(skill_id="flights"))
     }
     assert len(fingerprints) == 3
+
+
+def test_a_request_without_a_time_limit_has_no_time_limit_key() -> None:
+    assert "time_limit_seconds" not in execution_request_fingerprint_payload(_request())
+    assert "time_limit_seconds" not in execution_request_fingerprint_payload(
+        _request(time_limit_seconds=None)
+    )
+    assert build_execution_request_fingerprint(
+        _request()
+    ) == build_execution_request_fingerprint(_request(time_limit_seconds=None))
+
+
+def test_a_time_limit_enters_the_fingerprint_as_sent() -> None:
+    limited = _request(time_limit_seconds=120)
+
+    assert execution_request_fingerprint_payload(limited)["time_limit_seconds"] == 120
+    fingerprints = {
+        build_execution_request_fingerprint(request)
+        for request in (_request(), limited, _request(time_limit_seconds=121))
+    }
+    assert len(fingerprints) == 3
