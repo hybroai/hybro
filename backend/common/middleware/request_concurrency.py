@@ -54,6 +54,7 @@ class RequestConcurrencyLimitMiddleware:
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode()),
+                        (b"retry-after", b"1"),
                     ],
                 }
             )

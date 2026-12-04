@@ -940,6 +940,7 @@ async def test_concurrency_cap_applies_to_push_subpaths():
         assert (await first).status_code == 202
         assert (await other).status_code == 202
     assert second.status_code == 429
+    assert second.headers["retry-after"] == "1"
 
 
 async def test_route_without_bound_receiver_is_unavailable():

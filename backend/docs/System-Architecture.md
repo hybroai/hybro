@@ -415,7 +415,9 @@ Cross-cutting primitives with no domain imports:
   correlation context, tracing, and metrics helpers (see
   [Logging events](#logging-events)).
 - `common.middleware`: request logging, request-size, and request-concurrency
-  middleware.
+  middleware. Every admission pool refuses a request past its size at once
+  with 429 `{"detail": "Too many concurrent requests"}` and `Retry-After: 1`;
+  nothing of the request reached the route.
 - `common.a2a_task_projection`: the persistence-safe public projection of A2A
   tasks, messages, parts, and artifacts shared by routes and runtime modules.
 - `common.utils`: time, A2A and artifact helpers, context utilities, Mongo index
@@ -3346,7 +3348,7 @@ the token is a bearer secret):
   `capabilities.pushNotifications`. A retried attempt replaces the
   digest, so pushes carrying an older token are rejected and polling covers them.
 - Ingress. `main.py` admits at most `A2A_PUSH_MAX_CONCURRENT` (8) concurrent
-  push requests per worker (`429` beyond). `api_gateway.routes.a2a_push_routes`
+  push requests per worker (`429` with `Retry-After: 1` beyond). `api_gateway.routes.a2a_push_routes`
   rejects a declared `Content-Length` above
   `A2ARuntimePolicy.max_callback_body_bytes` (2 MiB) with `413`, then calls
   `execution.ports.A2APushNotificationReceiver.authenticate` with only the path
@@ -4216,8 +4218,12 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps` |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
 
-`POST /sessions/messages` is limited to 64 KiB bodies and four concurrent
-requests; it returns the receipt without waiting for the run. `POST /sessions`
+`POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
+requests per worker; a full pool is 429 with `Retry-After: 1` and nothing
+recorded. It returns the receipt without waiting for the run, but it waits for
+the `message_committed` handlers, which run one message at a time for the
+instance; each send waits its turn there while holding its slot, so hold
+times stack when sends arrive together. `POST /sessions`
 is limited to 64 KiB bodies; it holds no request open, so it has no
 concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
@@ -4233,8 +4239,9 @@ and `step_id`. The add-file route's errors carry `session_id` and add
 `file_not_found` 404. `GET /sessions/{session_id}`, the step read and the
 step cancel add `results_unavailable` 503 (a Step's result could not be read,
 below). The answer route accepts up to 32 MiB and holds no concurrency
-limit; the pass-on route accepts up to 64 KiB and has its own pool of four
-concurrent requests, so a send is never refused because of it. Pass on errors
+limit; the pass-on route accepts up to 64 KiB and has its own pool of sixteen
+concurrent requests (429 as for a send), so a send is never refused because
+of it. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
 `pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
 `pass_on_failed` 502. An answer on a held question has the same pass-on errors;
@@ -4257,7 +4264,8 @@ owner's user id); the store sanitizes the name and normalizes the MIME type.
 A file is at most 5 MiB (`file_too_large` 413, from the route before the
 store is called, or from the store); the route's body is limited to 6 MiB
 (the middleware's `{"detail": "Payload too large"}` 413) and four concurrent
-requests in a pool of its own, so a send is never refused because of it. A
+requests in a pool of its own (429 with `Retry-After: 1`), so a send is never
+refused because of it. A
 failed container write or store write is 503 `file_store_unavailable` with
 fixed text and logs `session_file_add_failed` (`session_id` through `log_id`;
 never the file name); a store conflict for a session deleted meanwhile is

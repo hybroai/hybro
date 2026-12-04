@@ -263,7 +263,7 @@ curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/cl
 `POST /sessions/{session_id}/files` adds one file (multipart part `file`, at
 most 5 MiB, `413 file_too_large` above that) to an open session and returns
 its `file_id`, `name`, `mime_type` and `size_bytes`; it allows four requests
-at once (429 above that), apart from sends. A send's `files` lists up to ten
+at once (429 above that, with `Retry-After`), apart from sends. A send's `files` lists up to ten
 file ids of the session, in the order the agent receives them: files the
 client added, and files an earlier step's agent returned. Together they are
 at most 25 MiB (`400 request_rejected`); an id that is not a file of the

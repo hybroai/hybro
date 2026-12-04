@@ -152,6 +152,13 @@ async def test_overload_is_immediate_and_success_restores_admission():
                 async with client_for(other_app) as independent:
                     isolated = await independent.post(PATH, json=message_body("other"))
             assert response.status_code == nested.status_code == 429
+            for refused in (response, nested):
+                assert refused.headers["retry-after"] == "1"
+                assert refused.headers["content-type"] == "application/json"
+                assert refused.headers["content-length"] == str(
+                    len(b'{"detail":"Too many concurrent requests"}')
+                )
+                assert refused.json() == {"detail": "Too many concurrent requests"}
             assert isolated.status_code == 200
             assert other_execution.started.get_nowait() == "other"
             assert all(not task.done() for task in admitted)
@@ -375,6 +382,9 @@ async def test_pass_on_pattern_admits_four_and_refuses_the_fifth():
             assert entered == ["inter-1"] * MAX_CONCURRENT
             overflow = await client.post(PASS_ON)
             assert overflow.status_code == 429
+            assert overflow.headers["retry-after"] == "1"
+            assert overflow.headers["content-type"] == "application/json"
+            assert overflow.json() == {"detail": "Too many concurrent requests"}
             # The answer route is outside this pool.
             answer = await client.post(
                 "/api/v1/sessions/sess-1/questions/inter-1/answer"

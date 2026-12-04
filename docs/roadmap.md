@@ -502,7 +502,8 @@ the deprecation rule.
      `POST /sessions/messages`, at most the owner's setting
      `orchestrator_passthrough_deadline_seconds` (a larger value is cut to
      it); left out, the setting. The send route's limits leave room for an
-     orchestrator's traffic. Agent discovery returns the same list the core
+     orchestrator's traffic: done (A8); sixteen sends at once, and a full
+     pool answers 429 with `Retry-After`. Agent discovery returns the same list the core
      uses when it accepts a call: done (A6); each agent carries the `name`,
      `description`, `input_modes`, `output_modes` and `skills` (with the
      `skill_id` a send takes) that a step's catalog uses, and excluded

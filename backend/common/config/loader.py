@@ -158,9 +158,8 @@ class Settings(BaseModel):
     # Supervisor ask_user approval deadline; None means no deadline.
     approval_deadline_hours: float | None = Field(default=None, gt=0, le=87600)
 
-    # Sessions. A send waits this long for its run to settle or pause for the
-    # owner before answering "working"; a run with no lifecycle event within
-    # the grace is reported as not started.
+    # Sessions. A step with no lifecycle event within this grace after its
+    # send reads as not started.
     session_run_start_grace_seconds: float = Field(default=10.0, gt=0)
 
     # Orchestrator canary observability (step 8). The canary job is disabled by
