@@ -2983,7 +2983,8 @@ target/group fields, mentions, selections, and candidate scope. Unordered Agent 
 sets are sorted; empty mention sets normalize to absence, while an empty
 selected-Agent set stays an explicit empty selection. Candidate group ID is
 included only for effective `saved_group` scope. A passthrough Step's named
-`skill_id` is included only when set, so a request without one hashes as
+`skill_id` is included only when set, and so is its `time_limit_seconds`,
+as sent (not as cut to the setting), so a request without them hashes as
 before. The runtime discards
 client-supplied run/claim/task fields and forces user-message identity.
 Client-supplied `extend_info` is discarded. The structured `message.quote` is
@@ -3141,7 +3142,14 @@ indexes before it creates this one.
   arrived, the Run moves to `waiting_external` instead of surfacing the answered
   questions again. Limits: zero model turns, one sequential Agent call,
   `orchestrator_passthrough_deadline_seconds` (active time only), and
-  `orchestrator_passthrough_max_transport_retries_per_call`.
+  `orchestrator_passthrough_max_transport_retries_per_call`. A Step's
+  `time_limit_seconds` replaces the deadline when it is below the setting:
+  `process_room_user_message` copies the resolved profile with
+  `deadline_seconds` set to the smaller of the two, and the Run stores that
+  frozen profile, so a restart keeps it. The deadline bounds the time before
+  the call, the loading of the Step's files and a streaming call; a
+  non-streaming Agent's one blocking send is bounded only by the transport
+  timeout, and a task the Agent acknowledged by the call wait ceiling.
 
 `ProfileConfiguration.initial_routing` and `finalization` are frozen per Run but
 not consumed: production pins `explicit_agent_first` (the API pre-filters the
@@ -4193,7 +4201,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | Method | Path | Returns |
 |---|---|---|
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`, `agent_questions` (`owner` default, or `client`); returns `session_id`, `client_request_id`, `status` (`created`), `agent_questions`, `state`, `created_at`, `updated_at` |
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none) |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets the Step's active time limit (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files` and `error`, below), `question` for a client with the owner's grant, and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below; never `question` on an opted-in Session); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and the Step's own `question` for a client with the owner's grant |
@@ -4640,8 +4648,8 @@ body that names a person on any other Session is 422 `invalid_request` with
   request records nothing new and returns that request's receipt.
 - The `ExecutionRequest` uses `mode="passthrough"` and
   `agent_scope={"source": "mention", "agent_ids": [agent_id]}`, and carries the
-  body's `skill_id` on every send, a replay's too (it is part of the
-  fingerprint); the facade never accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
+  body's `skill_id` and `time_limit_seconds` on every send, a replay's too
+  (both are part of the fingerprint); the facade never accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
   `request_conflict`; any other 409 is `request_rejected`. An
   accepted new send records one Step in `session_steps` (below) with an upsert
   that writes only when the Step is new, and moves the session's

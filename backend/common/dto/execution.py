@@ -65,6 +65,10 @@ class ExecutionRequest(FrozenDTO):
     # The skill of the mentioned agent a passthrough Step calls; None calls the
     # first skill. Part of the request fingerprint only when set.
     skill_id: str | None = None
+    # Active seconds a passthrough Step asks for; the Run takes it when below
+    # its profile's deadline. Only a session send sets it. Part of the request
+    # fingerprint only when set.
+    time_limit_seconds: int | None = None
 
 
 class ExecutionAck(FrozenDTO):

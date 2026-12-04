@@ -1475,8 +1475,10 @@ async def test_budget_exhaustion_maps_to_failed():
     )
 
     await h.send()
+    status = await h.check()
 
-    assert (await h.check()).state == "failed"
+    assert status.state == "failed"
+    assert status.reason == "The run exhausted its execution budget."
 
 
 @pytest.mark.asyncio

@@ -2072,6 +2072,16 @@ class DualRuntimeRouter:
         envelope, profile = await self._resolve_envelope_and_profile(
             request, message_id=message_id
         )
+        if request.time_limit_seconds is not None:
+            # A session step may shorten its Run's limit, never lengthen it past
+            # the owner's setting. Only a session send (passthrough) sets it.
+            profile = profile.model_copy(
+                update={
+                    "deadline_seconds": min(
+                        float(request.time_limit_seconds), profile.deadline_seconds
+                    )
+                }
+            )
         conversation_id = request.conversation_id
 
         requesting_subject_id = envelope.requesting_subject_id or request.sender_id

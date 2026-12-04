@@ -280,6 +280,13 @@ card lists none. A skill the card does not list when the step starts fails
 the step without calling the agent; a retry with another `skill_id` is
 `409 request_conflict`.
 
+A send's optional `time_limit_seconds` (a JSON integer from 1 to 315360000)
+is the step's active time limit; a value above
+`orchestrator_passthrough_deadline_seconds` is cut to it, and left out the
+setting applies. It stops the step before its call and during a streaming
+call, not an agent's acknowledged task or a non-streaming agent's blocking
+request; a retry with another value is `409 request_conflict`.
+
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
 `agent_id`, `status` (`created` when it opened the session, `accepted` for a

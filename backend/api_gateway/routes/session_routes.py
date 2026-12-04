@@ -203,6 +203,21 @@ async def send_session_message(
     fails the step without calling the agent, with `error.code`
     `skill_not_found`. A retry of the same `client_request_id` with another
     `skill_id` is `request_conflict`.
+
+    `time_limit_seconds` is the active seconds the step may take, a whole
+    number from 1 to 315360000 (422 otherwise). A value above the owner's
+    limit for a step (`orchestrator_passthrough_deadline_seconds`, default
+    300) is cut to it, without an error; left out, the owner's limit applies.
+    Time the step waits for a person, or for a task the agent acknowledged,
+    does not count. The limit stops the step before its call, while its files
+    load, and during a streaming call; it does not end a task the agent
+    acknowledged or the one blocking request of an agent that does not
+    stream, which only Hybro's transport timeout bounds. A step that runs out
+    of time reads `failed`: before the call, with `reason` "The run exhausted
+    its execution budget." and no `error`; once the call has started, with
+    the `error.code` call recovery settles the call with. A retry of the same
+    `client_request_id` with another `time_limit_seconds` is
+    `request_conflict`.
     """
     try:
         return await sessions.send(request)

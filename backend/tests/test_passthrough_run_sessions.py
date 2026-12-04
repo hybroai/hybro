@@ -353,7 +353,11 @@ class RecordingHost:
 
 
 def _router(
-    monkeypatch: pytest.MonkeyPatch, host: RecordingHost, *, profile_id: str
+    monkeypatch: pytest.MonkeyPatch,
+    host: RecordingHost,
+    *,
+    profile_id: str,
+    resolved_profile: Any | None = None,
 ) -> tuple[DualRuntimeRouter, AsyncMock]:
     prepare = AsyncMock(return_value=SimpleNamespace(snapshot=object()))
     runtime = SimpleNamespace(
@@ -378,7 +382,12 @@ def _router(
     monkeypatch.setattr(
         router,
         "_resolve_envelope_and_profile",
-        AsyncMock(return_value=(envelope, SimpleNamespace(profile_id=profile_id))),
+        AsyncMock(
+            return_value=(
+                envelope,
+                resolved_profile or SimpleNamespace(profile_id=profile_id),
+            )
+        ),
     )
     monkeypatch.setattr(
         orchestrator_routing,
@@ -446,6 +455,62 @@ async def test_a_passthrough_run_gets_the_requests_skill(monkeypatch, skill_id):
     )
 
     assert host.created[0]["skill_id"] == skill_id
+
+
+@pytest.mark.parametrize(
+    ("resolved_seconds", "time_limit_seconds", "expected"),
+    [
+        (300.0, 120, 120.0),
+        (300.0, 900, 300.0),
+        (300.0, 300, 300.0),
+        (300.0, 1, 1.0),
+        # Not the setting's default: the cut reads the resolved profile.
+        (60.0, 120, 60.0),
+        (60.0, 45, 45.0),
+    ],
+)
+async def test_a_steps_time_limit_is_cut_to_the_resolved_profile(
+    monkeypatch, resolved_seconds, time_limit_seconds, expected
+):
+    host = RecordingHost()
+    resolved = passthrough_profile().model_copy(
+        update={"deadline_seconds": resolved_seconds}
+    )
+    router, _prepare = _router(
+        monkeypatch, host, profile_id="passthrough", resolved_profile=resolved
+    )
+    _no_room_context(monkeypatch, router)
+
+    await router.process_room_user_message(
+        _request(mode="passthrough", time_limit_seconds=time_limit_seconds),
+        message_id="msg-1",
+        before_run_start=lambda: True,
+    )
+
+    created = host.created[0]["profile"]
+    assert created.deadline_seconds == expected
+    assert isinstance(created.deadline_seconds, float)
+    assert created.model_dump(exclude={"deadline_seconds"}) == resolved.model_dump(
+        exclude={"deadline_seconds"}
+    )
+    # A copy: the resolved profile keeps its own deadline.
+    assert resolved.deadline_seconds == resolved_seconds
+
+
+async def test_a_step_without_a_time_limit_keeps_the_resolved_profile(monkeypatch):
+    host = RecordingHost()
+    resolved = passthrough_profile()
+    router, _prepare = _router(
+        monkeypatch, host, profile_id="passthrough", resolved_profile=resolved
+    )
+    _no_room_context(monkeypatch, router)
+
+    await router.process_room_user_message(
+        _request(mode="passthrough"), message_id="msg-1", before_run_start=lambda: True
+    )
+
+    assert host.created[0]["profile"] is resolved
+    assert resolved.deadline_seconds == 300.0
 
 
 async def test_a_passthrough_pass_that_raises_leaves_the_drop_to_the_host(

@@ -137,11 +137,14 @@ def make_passthrough_run(
     text="hello",
     resource_manifest: RunResourceManifestSnapshot | None = None,
     skill_id: str | None = None,
+    deadline_seconds: float = 300,
 ):
     config = RoomAgentSessionConfig(
         session_id="session-1",
         conversation_id="room-1",
-        profile=passthrough_profile(),
+        profile=passthrough_profile().model_copy(
+            update={"deadline_seconds": deadline_seconds}
+        ),
         candidate_scope=CandidateScopeSnapshot(
             snapshot_id="scope-1",
             source=source,
@@ -1709,6 +1712,38 @@ async def test_a_restart_after_the_reserve_past_the_deadline_still_stops(
     assert recovered.run.status == "budget_exhausted"
     assert runtime.accept_log == []
     assert runtime.execute_log == []
+
+
+@pytest.mark.parametrize(("deadline_seconds", "calls"), [(30, 0), (300, 1)])
+async def test_a_passthrough_run_stops_at_its_own_deadline(deadline_seconds, calls):
+    # A step's time limit is its Run's profile deadline: past it, the Run ends
+    # before the call; within it, the call goes out once.
+    from datetime import timedelta
+
+    from tests._orchestrator_helpers import NOW as HELPER_NOW
+
+    run = make_passthrough_run(deadline_seconds=deadline_seconds)
+    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+        run=run
+    )
+    runtime.answers[AGENT] = [answer("in time")]
+
+    class LaterClock:
+        def now(self):
+            return HELPER_NOW + timedelta(seconds=31)
+
+    kernel.clock = LaterClock()
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.profile.deadline_seconds == deadline_seconds
+    if calls:
+        assert result.run.status == "completed"
+    else:
+        assert result.run.status == "budget_exhausted"
+        assert runtime.accept_log == []
+    assert len(runtime.execute_log) == calls
 
 
 # -- Client-held questions ----------------------------------------------------
