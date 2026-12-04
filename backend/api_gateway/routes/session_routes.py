@@ -194,6 +194,15 @@ async def send_session_message(
     `request_conflict`. A file removed while the step is sent reads as
     `not_found` or, rarely, `execution_error`. An agent whose input modes do
     not accept one of the files fails the step without calling it.
+
+    `skill_id` names the skill of the agent the step calls, as the catalog
+    identifies it: the skill's `id` from the agent's card, or its `name` when
+    the `id` is missing, blank or not a string; compared as written. Left
+    out, the step calls the agent's first skill, or the whole agent when its
+    card lists none. A skill the card does not list when the step starts
+    fails the step without calling the agent, with `error.code`
+    `skill_not_found`. A retry of the same `client_request_id` with another
+    `skill_id` is `request_conflict`.
     """
     try:
         return await sessions.send(request)

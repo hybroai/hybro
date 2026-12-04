@@ -304,8 +304,9 @@ async def test_an_answer_to_a_passthrough_run_after_its_pass_goes_through_the_si
 # -- The router -----------------------------------------------------------------
 
 
-def _request() -> ExecutionRequest:
+def _request(**values: Any) -> ExecutionRequest:
     return ExecutionRequest(
+        **values,
         conversation_id="room-1",
         sender_id="user-1",
         client_request_id="cr-1",
@@ -432,6 +433,19 @@ async def test_a_passthrough_runs_prompt_and_manifest_are_unchanged(monkeypatch)
     assert host.created[0]["resource_manifest"] == manifest
     assert [part.text for part in host.prompted.content] == ["hi"]
     assert host.prompted.message_id == "msg-1"
+
+
+@pytest.mark.parametrize("skill_id", ["hotels", None])
+async def test_a_passthrough_run_gets_the_requests_skill(monkeypatch, skill_id):
+    host = RecordingHost()
+    router, _prepare = _router(monkeypatch, host, profile_id="passthrough")
+    _no_room_context(monkeypatch, router)
+
+    await router.process_room_user_message(
+        _request(skill_id=skill_id), message_id="msg-1", before_run_start=lambda: True
+    )
+
+    assert host.created[0]["skill_id"] == skill_id
 
 
 async def test_a_passthrough_pass_that_raises_leaves_the_drop_to_the_host(

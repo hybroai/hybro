@@ -62,6 +62,9 @@ class ExecutionRequest(FrozenDTO):
     # The question kinds a Session holds for its client on this Step's Run.
     # Not part of the request fingerprint: a retry may compute them again.
     client_question_kinds: list[ClientQuestionKind] = Field(default_factory=list)
+    # The skill of the mentioned agent a passthrough Step calls; None calls the
+    # first skill. Part of the request fingerprint only when set.
+    skill_id: str | None = None
 
 
 class ExecutionAck(FrozenDTO):

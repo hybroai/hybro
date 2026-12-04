@@ -16,6 +16,9 @@ from ..models import (
     ToolBindingRef,
     ToolDefinition,
 )
+
+# Re-exported: the kernel shares this naming rule.
+from ..tools import deterministic_tool_name
 from .models import AgentToolBindingRecord, AgentToolCandidate
 from .ports import AgentToolBindingStore, RoomEpochStore
 from .resources import resource_is_compatible
@@ -193,14 +196,6 @@ class AgentToolCatalogAssembler:
             ),
             bindings=tuple(bindings),
         )
-
-
-def deterministic_tool_name(agent_id: str, skill_id: str | None = None) -> str:
-    agent_hash = sha256(agent_id.encode()).hexdigest()[:20]
-    if skill_id:
-        skill_hash = sha256(skill_id.encode()).hexdigest()[:20]
-        return f"agent_{agent_hash}_{skill_hash}"
-    return f"agent_{agent_hash}"
 
 
 def agent_tool_input_schema(

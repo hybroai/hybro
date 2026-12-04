@@ -400,6 +400,7 @@ def _attachments_from_message(content: Any) -> list[AttachmentEnvelope]:
 _UNSUCCESSFUL_RESULT_STATUSES = frozenset({"failed", "rejected", "expired", "canceled"})
 _HYBRO_CALL_FAILED_MESSAGE = "Hybro could not complete the call to the agent."
 _FILE_NOT_ACCEPTED_MESSAGE = "The agent does not accept one of the step's files."
+_SKILL_NOT_FOUND_MESSAGE = "The agent has no skill with this id."
 
 
 def step_result_from_stored(stored: StoredStepResult) -> StepResult:
@@ -420,6 +421,10 @@ def step_result_from_stored(stored: StoredStepResult) -> StepResult:
     if stored.terminal_reason == "passthrough_file_not_accepted":
         error = StepResultError(
             code="file_not_accepted", message=_FILE_NOT_ACCEPTED_MESSAGE
+        )
+    elif stored.terminal_reason == "passthrough_skill_not_found":
+        error = StepResultError(
+            code="skill_not_found", message=_SKILL_NOT_FOUND_MESSAGE
         )
     elif stored.result_status in _UNSUCCESSFUL_RESULT_STATUSES:
         error = StepResultError(
@@ -2144,6 +2149,7 @@ class DualRuntimeRouter:
             resource_manifest=resource_manifest,
             conversation_history=room_context.history,
             client_question_kinds=tuple(request.client_question_kinds),
+            skill_id=request.skill_id,
             run_factory=_PreparedRunFactory(run_id, self._run_factory),
             session_key=run_id if passthrough else None,
         )

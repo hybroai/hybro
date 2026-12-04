@@ -95,6 +95,8 @@ class RoomAgentSessionConfig:
     conversation_history: tuple[ModelMessage, ...] = ()
     # The question kinds this Session's client receives on this Step's Run.
     client_question_kinds: tuple[ClientQuestionKind, ...] = ()
+    # The skill a passthrough Step names; None calls the Agent's first tool.
+    skill_id: str | None = None
 
 
 class RunFactory(Protocol):
@@ -145,6 +147,7 @@ class DefaultRunFactory:
                 requesting_subject_id=config.requesting_subject_id,
                 user_message_id=message.message_id,
                 client_question_kinds=list(config.client_question_kinds),
+                skill_id=config.skill_id,
             ),
             profile=config.profile,
             candidate_scope=config.candidate_scope,

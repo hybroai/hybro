@@ -405,6 +405,11 @@ async def test_send_returns_a_receipt():
         body(session_id="sess-1", files=["a" * 31]),
         body(session_id="sess-1", files=["../" + "a" * 29]),
         body(files=["a" * 32]),
+        # skill_id: 1 to 256 characters, not blank.
+        body(skill_id=""),
+        body(skill_id="   "),
+        body(skill_id="x" * 257),
+        body(skill_id=7),
     ],
 )
 async def test_send_rejects_invalid_requests_with_422(payload):
@@ -426,6 +431,27 @@ async def test_a_send_carries_its_files_in_order(files):
 
     assert response.status_code == 200
     assert access.sent[0].files == files
+
+
+@pytest.mark.parametrize(
+    ("session_id", "skill_id"),
+    [
+        (None, "hotels"),
+        ("sess-1", "hotels"),
+        ("sess-1", " hotels "),
+        ("sess-1", "x" * 256),
+        ("sess-1", None),
+    ],
+)
+async def test_a_send_carries_its_skill_as_written(session_id, skill_id):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.post(
+            SEND, json=body(session_id=session_id, skill_id=skill_id)
+        )
+
+    assert response.status_code == 200
+    assert access.sent[0].skill_id == skill_id
 
 
 async def test_an_opening_send_with_no_files_is_accepted():

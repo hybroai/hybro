@@ -113,6 +113,7 @@ class RoomSessionHost:
         resource_manifest: RunResourceManifestSnapshot | None = None,
         conversation_history: tuple[ModelMessage, ...] = (),
         client_question_kinds: tuple[str, ...] = (),
+        skill_id: str | None = None,
         run_factory: RunFactory | None = None,
         session_key: str | None = None,
     ) -> RoomAgentSession:
@@ -142,6 +143,7 @@ class RoomSessionHost:
             resource_manifest=resource_manifest,
             conversation_history=conversation_history,
             client_question_kinds=client_question_kinds,
+            skill_id=skill_id,
         )
         lifecycle = self._new_lifecycle_emitter()
         session = RoomAgentSession(

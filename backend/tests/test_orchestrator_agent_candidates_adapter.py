@@ -14,6 +14,9 @@ from execution.orchestrator.models import (
     CandidateScopeSnapshot,
     RunResourceManifestSnapshot,
 )
+from execution.orchestrator.tools import (
+    deterministic_tool_name as kernel_tool_name,
+)
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryAgentToolBindingStore,
     InMemoryRoomEpochStore,
@@ -326,3 +329,58 @@ async def test_multiskill_card_freezes_only_skill_bindings_and_model_tools():
     assert deterministic_tool_name("broker-agent") not in {
         tool.name for tool in model_tools
     }
+
+
+async def test_a_named_skill_finds_its_tool_and_binding_by_the_shared_name_rule():
+    # The kernel computes a named skill's tool name with the same rule the
+    # assembler names each tool with, by id or, when the id is blank, by name.
+    info = _info(
+        "travel",
+        raw_card={
+            "name": "Travel",
+            "skills": [
+                {"id": "flights", "name": "Flights"},
+                {"id": "hotels", "name": "Hotels"},
+                {"id": "  ", "name": "Cars"},
+            ],
+        },
+    )
+    epochs = InMemoryRoomEpochStore()
+    await epochs.activate("room-1", "create-1", activated_at=NOW)
+    assembler = AgentToolCatalogAssembler(
+        candidate_source=AgentServiceCandidateSource(agents=FakeRegistry([info])),
+        binding_store=InMemoryAgentToolBindingStore(),
+        room_epoch_store=epochs,
+    )
+
+    prepared = await assembler.prepare(
+        run_id="run-1",
+        conversation_id="room-1",
+        room_epoch=1,
+        requesting_subject_id="user-1",
+        candidate_scope=CandidateScopeSnapshot(
+            snapshot_id="scope-1",
+            revision=1,
+            source="test",
+            conversation_id="room-1",
+            agent_ids=["travel"],
+            authorization_basis=AuthorizationBasis(kind="room_member"),
+        ),
+        resource_manifest=RunResourceManifestSnapshot(
+            manifest_id="resources", refs=[], content_digest="empty"
+        ),
+        authorization_basis_digest="auth-basis",
+        created_at=NOW,
+    )
+
+    bindings = {binding.binding_id: binding for binding in prepared.bindings}
+    by_name = {
+        entry.definition.name: bindings[entry.binding.binding_id]
+        for entry in prepared.snapshot.entries
+    }
+    for skill_id in ("hotels", "Cars"):
+        assert by_name[kernel_tool_name("travel", skill_id)].skill_id == skill_id
+
+
+def test_the_assembler_exports_the_kernels_tool_name_rule():
+    assert deterministic_tool_name is kernel_tool_name
