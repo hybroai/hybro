@@ -252,6 +252,7 @@ def test_the_lifecycle_append_does_not_run_the_projection_worker():
     end = source.index("async def _after_orchestrator_session_event(")
     assert "projection_worker" not in source[start:end]
     # The only direct call is the nudge, after the append.
-    assert source.count("projection_worker.run_once(") == 1
-    nudge = source.index("projection_worker.run_once(")
+    assert source.count("projection_worker.run_once(") == 0
+    assert source.count("projection_worker.nudge(") == 1
+    nudge = source.index("projection_worker.nudge(")
     assert nudge > source.index("async def _after_orchestrator_session_event(")

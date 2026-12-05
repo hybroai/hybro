@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from copy import deepcopy
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
+import pytest
 from pymongo.errors import DuplicateKeyError
 
 from conversation.repository import ConversationMessageStore
@@ -892,3 +895,141 @@ async def test_final_message_projector_keeps_nothing_on_a_message_conflict():
 
     assert await projector.project(intent, stored) == "conflict"
     assert keeper.calls == []
+
+
+# -- The pass-end nudge ---------------------------------------------------------
+
+
+class _NudgeRecorder:
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+
+    async def nudge(self) -> None:
+        self.order.append("nudge")
+
+
+def _pass_end_store(run):
+    class Store:
+        async def load(self, run_id):
+            if isinstance(run, Exception):
+                raise run
+            return run
+
+    return Store()
+
+
+def _then(order: list[str]):
+    async def then(run_id: str) -> None:
+        order.append(f"then:{run_id}")
+
+    return then
+
+
+async def test_the_pass_end_nudges_an_ended_run_before_its_hook():
+    from execution.orchestrator.projection import nudge_after_pass
+
+    order: list[str] = []
+    run = SimpleNamespace(status="completed", projection_state="pending")
+    after_pass = nudge_after_pass(
+        run_store=_pass_end_store(run),
+        worker=_NudgeRecorder(order),
+        then=_then(order),
+    )
+
+    await after_pass("run-1")
+
+    assert order == ["nudge", "then:run-1"]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        None,
+        SimpleNamespace(status="awaiting_user", projection_state="pending"),
+        SimpleNamespace(status="completed", projection_state="settled"),
+        SimpleNamespace(status="failed", projection_state="blocked"),
+    ],
+)
+async def test_the_pass_end_does_not_nudge_without_pending_projection(run):
+    from execution.orchestrator.projection import nudge_after_pass
+
+    order: list[str] = []
+    after_pass = nudge_after_pass(
+        run_store=_pass_end_store(run),
+        worker=_NudgeRecorder(order),
+        then=_then(order),
+    )
+
+    await after_pass("run-1")
+
+    assert order == ["then:run-1"]
+
+
+async def test_a_failed_pass_end_load_still_runs_the_hook_and_raises():
+    from execution.orchestrator.projection import nudge_after_pass
+
+    order: list[str] = []
+    after_pass = nudge_after_pass(
+        run_store=_pass_end_store(RuntimeError("store down")),
+        worker=_NudgeRecorder(order),
+        then=_then(order),
+    )
+
+    with pytest.raises(RuntimeError, match="store down"):
+        await after_pass("run-1")
+    assert order == ["then:run-1"]
+
+
+async def test_a_failing_hook_after_a_failed_load_keeps_both_errors():
+    from execution.orchestrator.projection import nudge_after_pass
+
+    async def then(_run_id: str) -> None:
+        raise ValueError("hook failed")
+
+    after_pass = nudge_after_pass(
+        run_store=_pass_end_store(RuntimeError("store down")),
+        worker=_NudgeRecorder([]),
+        then=then,
+    )
+
+    with pytest.raises(ValueError, match="hook failed") as raised:
+        await after_pass("run-1")
+    assert isinstance(raised.value.__cause__, RuntimeError)
+
+
+async def test_a_cancelled_pass_end_nudge_skips_the_hook():
+    from execution.orchestrator.projection import nudge_after_pass
+
+    order: list[str] = []
+    nudging = asyncio.Event()
+
+    class Stuck:
+        async def nudge(self) -> None:
+            nudging.set()
+            await asyncio.Event().wait()
+
+    run = SimpleNamespace(status="canceled", projection_state="pending")
+    task = asyncio.create_task(
+        nudge_after_pass(
+            run_store=_pass_end_store(run), worker=Stuck(), then=_then(order)
+        )("run-1")
+    )
+    await nudging.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert order == []
+
+
+async def test_the_pass_end_nudge_without_a_hook():
+    from execution.orchestrator.projection import nudge_after_pass
+
+    order: list[str] = []
+    run = SimpleNamespace(status="budget_exhausted", projection_state="pending")
+    after_pass = nudge_after_pass(
+        run_store=_pass_end_store(run), worker=_NudgeRecorder(order), then=None
+    )
+
+    await after_pass("run-1")
+
+    assert order == ["nudge"]

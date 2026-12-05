@@ -140,11 +140,15 @@ def _orchestrator_runtime(order: list[str], *, run_status: str = "awaiting_user"
     async def terminalize(run_id, **kwargs):
         order.append(f"terminalize:{run_id}:{kwargs['status']}")
 
+    def notify(run_id, *, conversation_id):
+        order.append(f"notify:{run_id}:{conversation_id}")
+
     return SimpleNamespace(
         run_store=SimpleNamespace(load=AsyncMock(return_value=run)),
         cancellation_coordinator=SimpleNamespace(cancel_run=cancel_run),
         kernel_factory=lambda _catalog: SimpleNamespace(terminalize=terminalize),
         session_host=SimpleNamespace(),
+        pass_end_hooks=SimpleNamespace(notify=notify),
     )
 
 
@@ -162,9 +166,11 @@ async def test_failed_hitl_terminalization_cancels_parallel_calls_locally_first(
 
     assert handled is True
     # The Run ends for good, so each Agent with a remote task is told to stop.
+    # Its end is then reported, which projects it at once.
     assert order == [
         "cancel_run:run-1:{'reason': 'canonical_hitl_failed', 'notify_remote': True}",
         "terminalize:run-1:failed",
+        "notify:run-1:room-1",
     ]
 
 

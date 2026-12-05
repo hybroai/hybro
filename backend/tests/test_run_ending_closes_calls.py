@@ -44,6 +44,7 @@ from tests._orchestrator_helpers import (
     NOW,
     NeverCancelled,
     ScriptedModelRuntime,
+    drain_pass_end_hooks,
     final_events,
     make_kernel,
     tool_events,
@@ -738,3 +739,63 @@ async def test_a_run_a_stop_reached_first_is_not_closed_by_another_ending():
     assert result.outcome == "cancellation_pending"
     assert store.runs[run_id].status == "canceling"
     assert closeout.runs == []
+
+
+# -- A Stop's end is projected at once -----------------------------------------
+
+
+async def _stopped_parked_run(monkeypatch):
+    ended: list[str] = []
+
+    async def pass_ended(run_id: str) -> None:
+        ended.append(run_id)
+
+    model = ScriptedModelRuntime([_pause("input_required"), final_events("done")])
+    runtime, store, clock, _constructed, _events = await _composed(
+        monkeypatch, model, run_pass_ended=pass_ended
+    )
+    paused = await runtime.session_host.prompt(
+        "room-1", user_message(), client_request_id="request-1"
+    )
+    run_id = paused.run.run_id
+    runtime.session_host.drop_session("room-1")
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+    ended.clear()
+    parked = await store.load(run_id)
+    requested = await store.request_cancellation(
+        run_id,
+        expected_state_version=parked.state_version,
+        command_id=f"cancel:{run_id}:user_requested",
+        cause="user_requested",
+        requested_at=clock.value,
+    )
+    assert requested.outcome == "accepted"
+    _record_cancels(runtime)
+    return runtime, store, requested.run, ended
+
+
+async def test_a_stop_of_a_parked_run_projects_it_and_reports_it_once(monkeypatch):
+    runtime, store, run, ended = await _stopped_parked_run(monkeypatch)
+
+    await runtime.session_host.reconcile_cancellation(run)
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    canceled = await store.load(run.run_id)
+    assert canceled.status == "canceled"
+    assert canceled.projection_state == "settled"
+    assert ended == [run.run_id]
+
+
+async def test_recovery_of_a_stopped_run_projects_it_and_reports_it_twice(
+    monkeypatch,
+):
+    runtime, store, run, ended = await _stopped_parked_run(monkeypatch)
+
+    await dict(runtime.recovery_cycle.phases)["generic_runs"]()
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    canceled = await store.load(run.run_id)
+    assert canceled.status == "canceled"
+    assert canceled.projection_state == "settled"
+    # Once from the cancellation inside recovery's claim, once after it.
+    assert ended == [run.run_id, run.run_id]

@@ -242,4 +242,27 @@ async def drain_pass_end_hooks(hooks) -> None:
         if not pending:
             return
         await asyncio.gather(*pending, return_exceptions=True)
+        # Let a finished task's done callback drop it from ``hooks._tasks``.
+        await asyncio.sleep(0)
     raise AssertionError("pass-end hooks kept scheduling more hooks")
+
+
+def patch_fake_projectors(monkeypatch, composition) -> list[str]:
+    """Replace the composition's Mongo projectors with recording fakes.
+
+    A composed runtime over Mongo mocks then settles a Run it projects.
+    Returns the kinds projected, in order.
+    """
+    projected: list[str] = []
+
+    class FakeProjector:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def project(self, intent, _run):
+            projected.append(intent.kind)
+            return "accepted"
+
+    for name in ("MongoAppendEventProjector", "MongoFinalMessageProjector"):
+        monkeypatch.setattr(composition, name, FakeProjector)
+    return projected
