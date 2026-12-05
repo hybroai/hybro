@@ -261,7 +261,12 @@ class RoomSessionHost:
         return await session.interrupt(run.run_id, cancellation_command_id)
 
     async def reconcile_cancellation(self, run) -> KernelRunResult:
-        """Close a durably canceling Run through the existing terminalizer."""
+        """Close a durably canceling Run through the existing terminalizer.
+
+        Its end is reported to the pass-end hooks, as a pass's is, so the
+        Run is projected at once. Inside recovery this runs within its
+        claim, and recovery reports the Run again after it releases it.
+        """
 
         if run.status != "canceling" or run.cancellation_command_id is None:
             raise SessionConflict("Run is not pending durable cancellation")
@@ -285,13 +290,16 @@ class RoomSessionHost:
                 )
             )
 
-        return await self._kernel_factory(run.tool_catalog).terminalize(
-            run.run_id,
-            status="canceled",
-            reason="cancellation requested",
-            cancellation_cause=run.cancellation_cause,
-            lifecycle=emit,
-        )
+        with self._pass_end_hooks.after_pass(
+            lambda: run.run_id, conversation_id=run.conversation_id
+        ):
+            return await self._kernel_factory(run.tool_catalog).terminalize(
+                run.run_id,
+                status="canceled",
+                reason="cancellation requested",
+                cancellation_cause=run.cancellation_cause,
+                lifecycle=emit,
+            )
 
     def observation_sink(self) -> RunAddressedToolObservationSink:
         """Re-entry surface for observations with or without a live session."""

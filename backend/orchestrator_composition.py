@@ -116,6 +116,7 @@ from execution.orchestrator.projection import (
     ProjectionListener,
     ProjectionOutboxWorker,
     SettlingProjectionDriver,
+    nudge_after_pass,
 )
 from execution.orchestrator.public_text import (
     SecretValuesSource,
@@ -740,19 +741,6 @@ def create_orchestrator_runtime(  # noqa: C901
             run_call_closeout=run_call_closeout(cancellation_coordinator),
         )
 
-    run_factory = DefaultRunFactory()
-    pass_end_hooks = RunPassEndHooks(run_pass_ended)
-    session_host = RoomSessionHost(
-        kernel_factory=kernel_for_catalog,
-        run_store=run_store,
-        epoch_store=epoch_store,
-        listener=session_listener,
-        run_factory=run_factory,
-        pass_end_hooks=pass_end_hooks,
-    )
-
-    observation_sink = session_host.observation_sink()
-
     async def project_terminal_run_status(intent, run):
         # Canonical Run state remains in the orchestrator aggregate. This
         # outbox intent only publishes run_settled.
@@ -777,6 +765,25 @@ def create_orchestrator_runtime(  # noqa: C901
         run_store=run_store,
         projectors=projectors,
     )
+
+    run_factory = DefaultRunFactory()
+    # Each pass end first projects a Run the pass ended, then applies the
+    # owner answers parked while it ran.
+    pass_end_hooks = RunPassEndHooks(
+        nudge_after_pass(
+            run_store=run_store, worker=projection_worker, then=run_pass_ended
+        )
+    )
+    session_host = RoomSessionHost(
+        kernel_factory=kernel_for_catalog,
+        run_store=run_store,
+        epoch_store=epoch_store,
+        listener=session_listener,
+        run_factory=run_factory,
+        pass_end_hooks=pass_end_hooks,
+    )
+
+    observation_sink = session_host.observation_sink()
 
     cancellation_coordinator = A2ACancellationCoordinator(
         ledger=call_ledger,
@@ -1031,8 +1038,8 @@ def create_orchestrator_runtime(  # noqa: C901
                             failure_count=decision.failure_count,
                             retry_scheduled=True,
                         )
-            # The recovery claim is released; answers that came in while the
-            # pass ran are applied now.
+            # The recovery claim is released; a Run the pass ended is projected
+            # and answers that came in while the pass ran are applied now.
             pass_end_hooks.notify(run.run_id, conversation_id=run.conversation_id)
 
     def _due_phase(recover: Callable[..., Any]) -> Callable[[], Any]:
@@ -1067,8 +1074,9 @@ def create_orchestrator_runtime(  # noqa: C901
 
     # Projection delivery is deliberately bound twice: as the recovery-cycle
     # projection phase AND as the standalone leader-gated projection job.
-    # Both surfaces are idempotent (CAS + lease + dedupe) and re-drive the
-    # same outbox; the redundancy self-heals whichever worker is behind.
+    # Both go through the one worker, which runs one drain at a time and
+    # folds a call made during a drain into the next one, so the two never
+    # drain the same outbox at once.
     recovery_cycle = A2ARecoveryCycle(
         cancellation=_due_phase(cancellation_recovery.recover_due),
         continuation=_due_phase(continuation_recovery.recover_due),

@@ -547,6 +547,11 @@ async def terminalize_canonical_hitl_run(
         reason=reason,
         lifecycle=emit,
     )
+    # No pass ended this Run: report its end, as a pass would, so it is
+    # projected now.
+    orchestrator_runtime.pass_end_hooks.notify(
+        run_id, conversation_id=run.conversation_id
+    )
     return True
 
 
@@ -1826,16 +1831,14 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 return
             runtime = getattr(app.state, "orchestrator_runtime", None)
             if event.event_type == "run_final_answer_ready" and runtime is not None:
-                # Deliver the final answer immediately instead of waiting for
-                # the next projection-outbox tick (the <=10s dead stop). Runs
+                # Deliver the final answer before the pass returns instead of
+                # at its pass-end nudge or the periodic projection pass. Runs
                 # after the work-log 'Preparing…' entry so the frontend shows
                 # the synthesis step before the terminal delivery. It runs
                 # outside the Run's event lock: it may publish this Run's
-                # run_settled, which takes that lock.
-                try:
-                    await runtime.projection_worker.run_once(due_at=datetime.now(UTC))
-                except Exception as exc:
-                    logger.emit(E.ORCHESTRATOR_PROJECTION_NUDGE_FAILED, exc=exc)
+                # run_settled, which takes that lock. ``nudge`` logs a
+                # failure and waits for a drain already running.
+                await runtime.projection_worker.nudge()
 
         try:
 

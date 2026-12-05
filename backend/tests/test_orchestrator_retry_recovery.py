@@ -1616,7 +1616,12 @@ async def test_host_schedules_partial_publication_and_drivers_apply_queued_answe
     from execution.orchestrator.session import DefaultRunFactory
     from execution.orchestrator_routing import DualRuntimeRouter
     from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
-    from tests._orchestrator_helpers import FixedIDs, ScriptedModelRuntime, user_message
+    from tests._orchestrator_helpers import (
+        FixedIDs,
+        ScriptedModelRuntime,
+        patch_fake_projectors,
+        user_message,
+    )
     from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationStore
     from tests.orchestrator_harness.fake_tools import StaticFakeToolCatalog
     from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
@@ -1642,6 +1647,7 @@ async def test_host_schedules_partial_publication_and_drivers_apply_queued_answe
             return clock.value
 
     monkeypatch.setattr(composition, "datetime", DriverDatetime)
+    patch_fake_projectors(monkeypatch, composition)
     monkeypatch.setattr(
         "execution.orchestrator.a2a_runtime.hitl.datetime", DriverDatetime
     )

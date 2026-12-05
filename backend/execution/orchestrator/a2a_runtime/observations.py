@@ -27,17 +27,24 @@ class SessionShuttingDown(SessionConflict):
     """The runtime began shutting down; the client retries shortly."""
 
 
-# Called with a Run's id after a pass over it ends and its driver let it go.
+# Called with a Run's id after a pass over it ends and its driver let it go,
+# and after a direct terminalization ends a Run outside a pass
+# (``RoomSessionHost.reconcile_cancellation``, the HITL terminal failure path;
+# inside recovery ``reconcile_cancellation`` runs within recovery's claim,
+# which recovery releases and reports after).
 RunPassEnded = Callable[[str], Awaitable[object]]
 
 
 class RunPassEndHooks:
     """Runs ``hook`` in the background each time a pass over a Run ends.
 
-    The hook applies owner answers that came in while the pass ran, so the
+    The runtime's hook projects a Run the pass ended (``nudge_after_pass``),
+    so its ``run_settled`` does not wait for the periodic projection pass,
+    then applies owner answers that came in while the pass ran, so the
     caller of the pass does not wait for the next one. A failure is logged;
-    the HITL reconciler applies those answers later anyway. A pass that was
-    cancelled reports nothing, and after ``close`` no hook starts.
+    the periodic projection pass and the HITL reconciler catch up anyway. A
+    pass that was cancelled reports nothing, and after ``close`` no hook
+    starts.
     """
 
     def __init__(self, hook: RunPassEnded | None = None) -> None:

@@ -51,6 +51,7 @@ from ._orchestrator_helpers import (
     drain_pass_end_hooks,
     final_events,
     make_run,
+    patch_fake_projectors,
     tool_events,
     user_message,
 )
@@ -309,6 +310,7 @@ async def _composed(monkeypatch, model, **composition_kwargs):
             return clock.value
 
     monkeypatch.setattr(composition, "datetime", DriverDatetime)
+    patch_fake_projectors(monkeypatch, composition)
     store = InMemoryOrchestratorRunStore()
     for name, instance in {
         "MongoOrchestratorRunStore": store,
@@ -502,6 +504,113 @@ async def test_a_failed_recovery_pass_still_reports_its_run(monkeypatch):
 
     assert ended == [run_id]
     assert (await store.load(run_id)).recovery_claim.owner_id is None
+
+
+# -- Projection when a pass ends ------------------------------------------------
+
+
+async def test_an_answer_delivered_at_the_sink_projects_the_run(monkeypatch):
+    # The client's answer and the owner's Inbox answer both end in this
+    # delivery; the Run they end is projected when the pass ends.
+    model = ScriptedModelRuntime([_pause("input_required"), final_events("done")])
+    runtime, store, clock, _constructed, _events = await _composed(monkeypatch, model)
+    paused = await runtime.session_host.prompt(
+        "room-1", user_message(), client_request_id="request-1"
+    )
+    run_id = paused.run.run_id
+    runtime.session_host.drop_session("room-1")
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+    assert (await store.load(run_id)).projection_state == "pending"
+
+    entry = (await store.load(run_id)).tool_batches[0].entries[0]
+    await runtime.observation_sink.deliver(
+        run_id, _completion(entry, observation_id="answer-1", at=clock.value)
+    )
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    run = await store.load(run_id)
+    assert run.status == "completed"
+    assert run.projection_state == "settled"
+
+
+async def test_a_failed_session_pass_projects_its_run(monkeypatch):
+    # The Agent call is refused when it is sent, which fails the Run.
+    model = ScriptedModelRuntime([_pause("input_required"), final_events("done")])
+    runtime, store, _clock, _constructed, _events = await _composed(monkeypatch, model)
+    runtime.tool_runtime.fail_accept_for = {"fake_agent_pause"}
+
+    ended = await runtime.session_host.prompt(
+        "room-1", user_message(), client_request_id="request-1"
+    )
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    run = await store.load(ended.run.run_id)
+    assert run.status == "failed"
+    assert run.projection_state == "settled"
+
+
+class _DeadlinePassingModel(ScriptedModelRuntime):
+    """Each turn takes longer than the Run's whole deadline."""
+
+    clock: MutableClock
+
+    async def stream_turn(self, request, *, signal):
+        self.clock.value += timedelta(seconds=DEADLINE_SECONDS + 1)
+        async for event in super().stream_turn(request, signal=signal):
+            yield event
+
+
+async def test_an_out_of_budget_session_pass_projects_its_run(monkeypatch):
+    model = _DeadlinePassingModel([_pause("input_required")])
+    runtime, store, clock, _constructed, _events = await _composed(monkeypatch, model)
+    model.clock = clock
+
+    ended = await runtime.session_host.prompt(
+        "room-1", user_message(), client_request_id="request-1"
+    )
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    run = await store.load(ended.run.run_id)
+    assert run.status == "budget_exhausted"
+    assert run.projection_state == "settled"
+
+
+async def test_recovery_projects_the_interrupted_run_it_settles(monkeypatch):
+    # The prompt's Run keeps its driver's claim but no pass runs it (as in
+    # the shutdown race below); recovery then ends it as interrupted.
+    from execution.orchestrator.session import SessionConflict
+
+    model = ScriptedModelRuntime([final_events("done")])
+    runtime, store, clock, _constructed, _events = await _composed(monkeypatch, model)
+    create = store.create
+
+    async def create_then_shut_down(*args, **kwargs):
+        created = await create(*args, **kwargs)
+        await runtime.session_host.shutdown()
+        return created
+
+    async def cannot_end(self, *_args, **_kwargs):
+        raise RuntimeError("store unavailable")
+
+    terminalize = OrchestratorKernel.terminalize
+    monkeypatch.setattr(store, "create", create_then_shut_down)
+    monkeypatch.setattr(OrchestratorKernel, "terminalize", cannot_end)
+    with pytest.raises(SessionConflict):
+        await runtime.session_host.prompt(
+            "room-1", user_message(), client_request_id="request-1"
+        )
+    monkeypatch.setattr(OrchestratorKernel, "terminalize", terminalize)
+    (run_id,) = store.runs
+    assert (await store.load(run_id)).status == "running"
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    clock.value = NOW + timedelta(minutes=5)
+    await _generic_recovery(runtime)
+    await drain_pass_end_hooks(runtime.pass_end_hooks)
+
+    run = await store.load(run_id)
+    assert (run.status, run.terminal_reason) == ("failed", "interrupted")
+    assert run.projection_state == "settled"
 
 
 async def test_a_failing_pass_end_hook_is_logged_not_raised(caplog):

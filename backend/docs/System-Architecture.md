@@ -1303,9 +1303,17 @@ is recorded in the ledger for a held call.
   route answers `accepted`. When a pass over the Run ends and its driver has
   let it go (the live session through `RoomSessionHost`, the run-addressed
   `RunAddressedToolObservationSink`, or generic recovery after it releases
-  its claim), the driver calls the `run_pass_ended` hook in the background
-  through the runtime's one `RunPassEndHooks`; the container binds it to
-  `HITLLifecycleReconciler.apply_parked_run_answers`, which applies that
+  its claim), the driver notifies the runtime's one `RunPassEndHooks`, which
+  runs its hook in the background. `RoomSessionHost.reconcile_cancellation`
+  (a Stop, a question cancel, the HITL terminal cancel, recovery's
+  cancellation branch) and the HITL terminal failure path
+  (`terminalize_canonical_hitl_run`) notify too, after their terminalize
+  returns (`reconcile_cancellation` also when it fails, as a pass does);
+  recovery's cancellation branch therefore notifies once inside its claim
+  and once after it releases it. The hook (`nudge_after_pass`) first nudges
+  the projection worker for an ended Run whose projection is `pending`, then
+  calls the `run_pass_ended` hook, which the container binds to
+  `HITLLifecycleReconciler.apply_parked_run_answers`; that applies the
   Run's `run_busy` interactions (`iter_run_busy_applications`). A cancelled
   pass calls no hook, and shutdown closes the hooks (none starts) before it
   settles in-flight Runs; a hook's pass through a live session is settled
@@ -3688,12 +3696,35 @@ adapter, takes the same lock. A listener that loaded the Run before it ended
 therefore lands before `run_settled`, even when the ending emitted nothing and
 so never waited on the listener (a Stop before the first turn). A listener that
 takes the lock after `run_settled` sees the ended Run and drops its event. The
-lock is held across one append, never across a pass. The final-answer nudge,
-which runs the projection worker and may publish this Run's `run_settled`,
-runs after the listener releases the lock, so it does not wait on itself. The
-lock does not order appends made by another process, nor the room events that
-other writers append, such as the HITL control events and the final
+lock is held across one append, never across a pass. Every projection nudge
+runs outside the lock, so it does not wait on itself: the final-answer nudge
+(`ProjectionOutboxWorker.nudge` on `run_final_answer_ready`, after the
+listener releases the lock, so a chat final answer is delivered before the
+pass returns), and the nudge after every session, sink and recovery pass and
+every direct terminalization (`reconcile_cancellation`, the HITL terminal
+failure path) that ended a Run, which runs in the pass-end hook's own task.
+The lock does not order appends made by another process, nor the room events
+that other writers append, such as the HITL control events and the final
 `agent_response`.
+
+A Run's `run_settled` comes from its projection, so a Step's ended state and
+a chat turn's end wait for it. `ProjectionOutboxWorker` runs one drain at a
+time per worker: a call to `run_once` made while a drain runs waits for it
+and is covered by one more drain, which serves every call that arrived during
+the first, so concurrent nudges cost at most two drains and never project the
+same intent twice. A drain lists due intents with one `now`, projects each
+Run's `project_terminal_run_status` intent after its siblings in the batch,
+and lists again while a full batch made progress, at most three listings;
+the rest wait for the next drain. Complete, the backoff release and block of
+a claimed intent, and the settlement CAS, are tried up to three times when
+another writer (`release_recovery` after a pass, say) bumped the Run's
+version in between, while the intent is still claimed by this worker; any
+other conflict leaves the intent to its 60 s lease and a later drain. A
+projector that calls `run_once` from its own drain gets `RuntimeError`
+(`nudge` logs it as `orchestrator_projection_nudge_failed`). Claims are not
+exclusive across processes: one backend process is the supported setup, and
+two processes on one database may still project an intent twice
+(idempotently).
 
 Every final ending closes the Run's open Agent calls. After the kernel commits
 a terminal status (`_complete` or `_terminate`, which covers completion,
@@ -5166,7 +5197,10 @@ leader election prevents duplicate execution across workers.
 
 - `orchestrator_workers.OrchestratorRecoveryJob` and
   `OrchestratorProjectionJob`: mandatory Run recovery and projection outbox
-  workers, polling every `orchestrator_worker_interval_seconds`.
+  workers, polling every `orchestrator_worker_interval_seconds`. The
+  projection job and the recovery cycle's projection phase share the one
+  single-flight `ProjectionOutboxWorker` with the nudges, so their drains
+  never run at once.
 - `orchestrator_workers.OrchestratorCanaryJob`: a canary threshold watcher,
   started only when `orchestrator_canary_enabled` is set.
 - `stale_task_checker`: the HITL lifecycle reconciliation passes, then the

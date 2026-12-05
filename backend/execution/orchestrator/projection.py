@@ -12,6 +12,7 @@ delivery, public run status) are injected by the composition root.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 
@@ -19,7 +20,8 @@ from common.observability import events as E
 from common.utils.logger import get_logger
 
 from .models import OrchestratorRunState, ProjectionIntent
-from .ports import OrchestratorRunStore, StoreOutcome
+from .persistence import TERMINAL_RUN_STATUSES
+from .ports import OrchestratorRunStore, RunStoreResult, StoreOutcome
 from .settlement import transition_projection_settlement
 
 logger = get_logger(__name__)
@@ -28,6 +30,17 @@ ProjectionProjector = Callable[
     [ProjectionIntent, OrchestratorRunState], Awaitable[StoreOutcome]
 ]
 ProjectionListener = Callable[[OrchestratorRunState, ProjectionIntent], Awaitable[None]]
+# Called with a Run's id after a pass over it ends (``RunPassEnded`` in
+# ``a2a_runtime.observations``, spelled out: that module imports this one's
+# package through the kernel).
+PassEnded = Callable[[str], Awaitable[object]]
+
+# One drain lists at most this many batches, so it stays bounded while it
+# holds the worker's lock. Intents past it wait for the next drain.
+MAX_LISTINGS_PER_DRAIN = 3
+# Tries of one claimed intent's transition (complete, release, block) or of
+# the settlement, while another writer bumps the Run's version in between.
+TRANSITION_TRIES = 3
 
 _TERMINAL_SSE_STATUS = {
     "completed": "completed",
@@ -74,7 +87,12 @@ class SettlingProjectionDriver:
 
 
 class ProjectionOutboxWorker:
-    """Leader-elected worker that drains the durable projection outbox."""
+    """Leader-elected worker that drains the durable projection outbox.
+
+    Every drain of one worker runs one at a time (``run_once``), so two
+    drains never claim the same intent. Claims are not exclusive across
+    processes: one backend process is the supported setup.
+    """
 
     def __init__(
         self,
@@ -93,26 +111,82 @@ class ProjectionOutboxWorker:
         self.projectors = dict(projectors)
         self.worker_id = worker_id
         self.lease_seconds = lease_seconds
-        # No lease renewal during projection: the fixed lease is sized
-        # for fast idempotent projectors, and losing a lease yields a
-        # harmless re-project (conflict on complete). Renewal is added
-        # only if a projector becomes long-running.
+        # No lease renewal during projection: the fixed lease is sized for
+        # fast idempotent projectors. A claim left behind (its complete lost
+        # three times, or its drain cancelled) is not harmless: the intent,
+        # and the Run's run_settled after it, wait for the lease to expire
+        # and a later drain. Renewal is added only if a projector becomes
+        # long-running.
         self.max_attempts = max_attempts
         self.backoff_base_seconds = backoff_base_seconds
         self.backoff_max_seconds = backoff_max_seconds
         self.batch_limit = batch_limit
         self.after_project = after_project
+        self._lock = asyncio.Lock()
+        # Calls counted so far, and the last count a finished drain covers.
+        self._requested = 0
+        self._covered = 0
+        self._holder: asyncio.Task[object] | None = None
 
     async def run_once(self, due_at: datetime | None = None) -> int:
-        """Claim and project one batch of due intents; return progress count."""
+        """Drain due intents, one drain at a time; return its progress count.
+
+        A call returns once a drain that started after the call has
+        finished. Calls that arrive while a drain runs share the next one,
+        so N concurrent calls cost at most two drains. A call another drain
+        covered returns 0. A projector that calls this from its own drain
+        gets ``RuntimeError``: it would wait for itself.
+        """
+        if self._holder is not None and self._holder is asyncio.current_task():
+            raise RuntimeError("projection drain re-entered")
+        self._requested += 1
+        mine = self._requested
+        async with self._lock:
+            if self._covered >= mine:
+                return 0
+            target = self._requested
+            self._holder = asyncio.current_task()
+            try:
+                progressed = await self._drain(due_at)
+            finally:
+                self._holder = None
+            # A cancelled or failed drain covers nothing; the next waiter
+            # drains.
+            self._covered = target
+            return progressed
+
+    async def nudge(self) -> None:
+        """Drain now, after work that ended a Run; log a failure, never raise.
+
+        ``asyncio.CancelledError`` propagates.
+        """
+        try:
+            await self.run_once()
+        except Exception as exc:
+            logger.emit(E.ORCHESTRATOR_PROJECTION_NUDGE_FAILED, exc=exc)
+
+    async def _drain(self, due_at: datetime | None) -> int:
+        # One ``now`` per drain: an intent whose complete failed stays claimed
+        # with a lease past it, so a later listing does not return it again.
         now = due_at or datetime.now(UTC)
-        due = await self.run_store.list_due_projection_intents(
-            due_at=now, limit=self.batch_limit
-        )
         progressed = 0
-        for run_id, intent in due:
-            if await self._process_intent(run_id, intent.intent_id, now=now):
-                progressed += 1
+        for _ in range(MAX_LISTINGS_PER_DRAIN):
+            listed = await self.run_store.list_due_projection_intents(
+                due_at=now, limit=self.batch_limit
+            )
+            # A Run's intents tie in the listing's sort; its dependent
+            # settlement intent goes after its siblings in this pass.
+            due = sorted(
+                listed,
+                key=lambda item: item[1].kind == "project_terminal_run_status",
+            )
+            listing_progressed = 0
+            for run_id, intent in due:
+                if await self._process_intent(run_id, intent.intent_id, now=now):
+                    listing_progressed += 1
+            progressed += listing_progressed
+            if len(listed) < self.batch_limit or listing_progressed == 0:
+                break
         return progressed
 
     async def _process_intent(  # noqa: C901
@@ -190,19 +264,16 @@ class ProjectionOutboxWorker:
             outcome = "error"
 
         if outcome in {"accepted", "replayed"}:
-            completed = await self.run_store.complete_projection_intent(
-                run_id,
+            run = await self._transition_claimed(
+                run,
                 intent_id,
-                expected_state_version=run.state_version,
-                owner_id=self.worker_id,
+                lambda version: self.run_store.complete_projection_intent(
+                    run_id,
+                    intent_id,
+                    expected_state_version=version,
+                    owner_id=self.worker_id,
+                ),
             )
-            if (
-                completed.outcome in {"accepted", "replayed"}
-                and completed.run is not None
-            ):
-                run = completed.run
-            else:
-                run = await self.run_store.load(run_id) or run
             run = await self._settle(run, now)
             # The after_project listener handles non-settlement intents.
             # Canonical run_settled is projected inside its dependent
@@ -216,15 +287,17 @@ class ProjectionOutboxWorker:
             return True
 
         if intent.attempt_count >= self.max_attempts:
-            blocked = await self.run_store.block_projection_intent(
-                run_id,
+            run = await self._transition_claimed(
+                run,
                 intent_id,
-                expected_state_version=run.state_version,
-                owner_id=self.worker_id,
-                reason="projection attempts exceeded",
+                lambda version: self.run_store.block_projection_intent(
+                    run_id,
+                    intent_id,
+                    expected_state_version=version,
+                    owner_id=self.worker_id,
+                    reason="projection attempts exceeded",
+                ),
             )
-            if blocked.run is not None:
-                run = blocked.run
             await self._settle(run, now)
             return False
 
@@ -232,30 +305,115 @@ class ProjectionOutboxWorker:
             self.backoff_base_seconds * (2 ** max(intent.attempt_count - 1, 0)),
             self.backoff_max_seconds,
         )
-        await self.run_store.release_projection_intent(
-            run_id,
+        await self._transition_claimed(
+            run,
             intent_id,
-            expected_state_version=run.state_version,
-            owner_id=self.worker_id,
-            next_attempt_at=now + timedelta(seconds=delay),
-            now=now,
+            lambda version: self.run_store.release_projection_intent(
+                run_id,
+                intent_id,
+                expected_state_version=version,
+                owner_id=self.worker_id,
+                next_attempt_at=now + timedelta(seconds=delay),
+                now=now,
+            ),
         )
         return False
+
+    async def _transition_claimed(
+        self,
+        run: OrchestratorRunState,
+        intent_id: str,
+        call: Callable[[int], Awaitable[RunStoreResult]],
+    ) -> OrchestratorRunState:
+        """Apply ``call`` to this worker's claimed intent at the Run's version.
+
+        Another writer (``release_recovery`` after a pass, say) may bump the
+        Run's version between the claim and this transition. The call is
+        retried at the new version while the intent is still claimed by this
+        worker, at most ``TRANSITION_TRIES`` times; any other conflict ends
+        it, and the Run as last read is returned.
+        """
+        for _ in range(TRANSITION_TRIES):
+            result = await call(run.state_version)
+            if result.outcome in {"accepted", "replayed"} and result.run is not None:
+                return result.run
+            latest = result.run or await self.run_store.load(run.run_id)
+            item = _find_intent(latest, intent_id)
+            if (
+                latest is None
+                or item is None
+                or item.status != "claimed"
+                or item.claim_owner != self.worker_id
+                or latest.state_version == run.state_version
+            ):
+                return latest or run
+            run = latest
+        return run
 
     async def _settle(
         self, run: OrchestratorRunState, now: datetime
     ) -> OrchestratorRunState:
-        transition = transition_projection_settlement(
-            run, expected_state_version=run.state_version, updated_at=now
-        )
-        if transition.outcome != "accepted":
-            return run
-        result = await self.run_store.cas_mutate(
-            transition.run,
-            expected_state_version=run.state_version,
-            command_id=f"settle:{run.run_id}:{run.state_version}",
-        )
-        return result.run if result.run is not None else run
+        # Retried, as a claimed transition is, when another writer bumps the
+        # Run's version first: nothing settles the Run later.
+        for _ in range(TRANSITION_TRIES):
+            transition = transition_projection_settlement(
+                run, expected_state_version=run.state_version, updated_at=now
+            )
+            if transition.outcome != "accepted":
+                return run
+            result = await self.run_store.cas_mutate(
+                transition.run,
+                expected_state_version=run.state_version,
+                command_id=f"settle:{run.run_id}:{run.state_version}",
+            )
+            if result.outcome in {"accepted", "replayed"} and result.run is not None:
+                return result.run
+            latest = result.run or await self.run_store.load(run.run_id)
+            if latest is None or latest.state_version == run.state_version:
+                return latest or run
+            run = latest
+        return run
+
+
+def nudge_after_pass(
+    *,
+    run_store: OrchestratorRunStore,
+    worker: ProjectionOutboxWorker,
+    then: PassEnded | None,
+) -> PassEnded:
+    """Pass-end hook: project a Run the pass ended, then call ``then``.
+
+    The nudge comes first, so ``run_settled`` does not wait for ``then``.
+    A failed load or nudge still calls ``then`` and is raised after it, for
+    the hooks to log (as the cause of ``then``'s own failure, if it fails
+    too); a cancelled hook task calls nothing more.
+    """
+
+    async def after_pass(run_id: str) -> None:
+        failure: Exception | None = None
+        try:
+            run = await run_store.load(run_id)
+            if (
+                run is not None
+                and run.status in TERMINAL_RUN_STATUSES
+                and run.projection_state == "pending"
+            ):
+                await worker.nudge()
+        except Exception as exc:
+            failure = exc
+        if then is not None:
+            try:
+                await then(run_id)
+            except Exception as exc:
+                if failure is not None:
+                    # Both failed: the hooks log ``then``'s, with the load's
+                    # or the nudge's as its cause.
+                    raise exc from failure
+                raise
+        if failure is not None:
+            raise failure
+
+    return after_pass
 
 
 def _find_intent(
@@ -269,9 +427,12 @@ def _find_intent(
 
 
 __all__ = [
+    "MAX_LISTINGS_PER_DRAIN",
+    "PassEnded",
     "ProjectionListener",
     "ProjectionOutboxWorker",
     "ProjectionProjector",
     "SettlingProjectionDriver",
+    "nudge_after_pass",
     "public_terminal_status",
 ]

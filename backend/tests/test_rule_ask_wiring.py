@@ -150,8 +150,9 @@ def test_the_runtime_applies_parked_answers_when_a_pass_ends():
     close = lifespan.index('("run-pass-end-hooks-close", close_pass_end_hooks)')
     assert close < lifespan.index('("execution", cancel_execution)')
     # One set of hooks for the live session host (and the sink it builds)
-    # and generic recovery.
-    assert compose.count("RunPassEndHooks(run_pass_ended)") == 1
+    # and generic recovery. Each pass end first projects a Run it ended.
+    assert compose.count("nudge_after_pass(") == 1
+    assert compose.count("then=run_pass_ended") == 1
     assert compose.count("pass_end_hooks=pass_end_hooks,") == 2
     assert compose.count("pass_end_hooks.notify(") == 1
 
