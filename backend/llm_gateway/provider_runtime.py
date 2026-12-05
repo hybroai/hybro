@@ -11,11 +11,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from common.config.runtime_config import RuntimeConfig, RuntimeConfigurationError
+from common.config.runtime_config import (
+    ApiKeyCredential,
+    OAuthCredential,
+    RuntimeConfig,
+    RuntimeConfigurationError,
+)
 from common.config.runtime_store import (
     FileSignature,
     RuntimeConfigStore,
@@ -32,7 +38,26 @@ ProviderState = Literal["configured", "unconfigured", "credential_invalid"]
 _FILE_ERRORS = frozenset({"config_invalid", "config_unreadable"})
 # How long an explicit reload waits for listener work, such as agent gating.
 _LISTENER_SETTLE_SECONDS = 5.0
+# Keep replaced provider keys/tokens in the public redaction list long enough
+# for in-flight runs and queued events produced before the swap to finish.
+_RETIRED_SECRET_TTL_SECONDS = 3600.0
+_MAX_RETIRED_SECRETS = 64
 logger = get_logger(__name__)
+
+
+def _credential_secret_values(
+    credential: ApiKeyCredential | OAuthCredential | None,
+) -> frozenset[str]:
+    if isinstance(credential, ApiKeyCredential):
+        candidates = (credential.api_key.get_secret_value(),)
+    elif isinstance(credential, OAuthCredential):
+        candidates = (
+            credential.access_token.get_secret_value(),
+            credential.refresh_token.get_secret_value(),
+        )
+    else:
+        return frozenset()
+    return frozenset(value for value in candidates if len(value) >= 4)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,19 +101,72 @@ def _pair(snapshot: RuntimeSnapshot) -> ProviderPair:
 
 class ProviderRuntime:
     def __init__(
-        self, store: RuntimeConfigStore, *, interval_seconds: float = 10.0
+        self,
+        store: RuntimeConfigStore,
+        *,
+        interval_seconds: float = 10.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Load synchronously at boot; invalid configuration raises here."""
         self.store = store
         self._interval = interval_seconds
+        self._clock = clock
+        self._active_secrets: frozenset[str] = frozenset()
+        self._retired_secrets: dict[str, float] = {}
         snapshot = store.load_snapshot()
         self._pair = _pair(snapshot)
+        self._record_snapshot_secrets(snapshot)
         self._signature = snapshot.signature
         self._failed_signature: FileSignature | None = None
         self._last_error: str | None = None
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._listeners: list[Callable[[ProviderPair], Awaitable[None] | None]] = []
+
+    def _prune_retired_secrets(self, now: float) -> None:
+        expired = [
+            secret
+            for secret, retired_at in list(self._retired_secrets.items())
+            if now - retired_at >= _RETIRED_SECRET_TTL_SECONDS
+        ]
+        for secret in expired:
+            self._retired_secrets.pop(secret, None)
+        while len(self._retired_secrets) > _MAX_RETIRED_SECRETS:
+            oldest = next(iter(self._retired_secrets))
+            self._retired_secrets.pop(oldest, None)
+
+    def _update_active_secrets(self, active: frozenset[str]) -> None:
+        now = self._clock()
+        for previous in self._active_secrets - active:
+            self._retired_secrets.pop(previous, None)
+            self._retired_secrets[previous] = now
+        for current in active:
+            self._retired_secrets.pop(current, None)
+        self._active_secrets = active
+        self._prune_retired_secrets(now)
+
+    def _record_snapshot_secrets(self, snapshot: RuntimeSnapshot) -> None:
+        resolved = (
+            snapshot.state.authentication.credential
+            if snapshot.state.authentication is not None
+            else None
+        )
+        self._update_active_secrets(
+            _credential_secret_values(snapshot.stored_credential)
+            | _credential_secret_values(resolved)
+        )
+
+    def record_credential(self, credential: ApiKeyCredential | OAuthCredential) -> None:
+        """Record a live credential rotation (such as an OAuth refresh)."""
+        fresh = _credential_secret_values(credential)
+        if fresh:
+            self._update_active_secrets(fresh)
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Current and recently replaced provider credentials for redaction."""
+        self._prune_retired_secrets(self._clock())
+        values = self._active_secrets | self._retired_secrets.keys()
+        return tuple(sorted(values, key=len, reverse=True))
 
     @property
     def current(self) -> ProviderPair:
@@ -168,6 +246,7 @@ class ProviderRuntime:
                 return self._pair
             self._signature = snapshot.signature
             self._failed_signature = None
+            self._record_snapshot_secrets(snapshot)
             if pair.digest != self._pair.digest:
                 self._pair = pair
                 self._last_error = None

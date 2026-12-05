@@ -292,6 +292,7 @@ class RuntimeSnapshot:
     state: RuntimeState
     signature: FileSignature
     digest: str
+    stored_credential: StoredCredential | None = None
 
 
 class RuntimeConfigStore:
@@ -557,7 +558,7 @@ class RuntimeConfigStore:
         digest = hashlib.sha256()
         for data in (config_data, auth_data):
             digest.update(b"-" if data is None else b"+%d:" % len(data) + data)
-        return RuntimeSnapshot(state, signature, digest.hexdigest())
+        return RuntimeSnapshot(state, signature, digest.hexdigest(), stored)
 
     def read_config(self) -> RuntimeConfig:
         with self._locked():

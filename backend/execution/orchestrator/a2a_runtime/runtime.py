@@ -34,6 +34,7 @@ from ..ports import (
     ParkedInteractionCloseout,
     PendingCallInteraction,
 )
+from ..public_text import SecretValuesSource, bind_secret_values
 from .cancellation import PARKED_CLOSEOUT_REASON, persist_local_cancellation
 from .errors import (
     AgentCardContractError,
@@ -121,7 +122,7 @@ class A2AAgentToolRuntime:
         hitl_delivery: Any | None = None,
         run_store: Any | None = None,
         canonical_hitl_control: CanonicalHITLControlPublisher | None = None,
-        public_secret_values: tuple[str, ...] = (),
+        public_secret_values: SecretValuesSource = (),
         policy: A2ARuntimePolicy | None = None,
         worker_id: str = "a2a-runtime",
         push_registrar: A2APushRegistrar | None = None,
@@ -140,11 +141,15 @@ class A2AAgentToolRuntime:
         self.hitl_delivery = hitl_delivery
         self.run_store = run_store
         self.canonical_hitl_control = canonical_hitl_control
-        self.public_secret_values = public_secret_values
+        self._public_secret_values = bind_secret_values(public_secret_values)
         self.policy = policy or A2ARuntimePolicy()
         self.worker_id = worker_id
         self.push_registrar = push_registrar
         self.call_check = call_check
+
+    @property
+    def public_secret_values(self) -> tuple[str, ...]:
+        return self._public_secret_values()
 
     async def accept(
         self, invocation: ToolInvocation, *, rule_approved: bool = False

@@ -22,7 +22,12 @@ from common.dto.turn_lifecycle import CANONICAL_RUN_EVENT_KINDS
 from .lifecycle import SessionEvent
 from .models import FrozenToolCatalogSnapshot, OrchestratorRunState
 from .public_summaries import PublicSummaryRegistry
-from .public_text import enforce_public_label_policy, sanitize_public_text
+from .public_text import (
+    SecretValuesSource,
+    bind_secret_values,
+    enforce_public_label_policy,
+    sanitize_public_text,
+)
 
 PUBLIC_RUN_EVENT_KINDS = CANONICAL_RUN_EVENT_KINDS
 
@@ -84,11 +89,13 @@ class PublicProjectionTranslator:
         *,
         summary_limit: int = _DEFAULT_SUMMARY_LIMIT,
         summary_registry: PublicSummaryRegistry | None = None,
-        secret_values: tuple[str, ...] = (),
+        secret_values: SecretValuesSource = (),
     ) -> None:
         self._summary_limit = summary_limit
-        self._summary_registry = summary_registry or PublicSummaryRegistry()
-        self._secret_values = secret_values
+        self._summary_registry = summary_registry or PublicSummaryRegistry(
+            secret_values=secret_values
+        )
+        self._secret_values = bind_secret_values(secret_values)
 
     def _public_label(self, value: Any) -> str:
         return enforce_public_label_policy(value, secret_values=self._secret_values)
@@ -236,7 +243,9 @@ class PublicProjectionTranslator:
                 "execution_kind": execution_kind,
                 **({} if target is None else {"target": target}),
                 "request_summary": _public_request_summary(
-                    raw.get("arguments"), self._summary_limit
+                    raw.get("arguments"),
+                    self._summary_limit,
+                    secret_values=self._secret_values,
                 ),
             }
         if kind == "tool_execution_update":
@@ -298,7 +307,9 @@ class PublicProjectionTranslator:
             if failure_reason is not None:
                 payload["failure_reason"] = failure_reason
             if outcome == "failed":
-                payload.update(_public_agent_error(raw))
+                payload.update(
+                    _public_agent_error(raw, secret_values=self._secret_values)
+                )
             return payload
         if kind == "turn_end":
             return {
@@ -403,7 +414,9 @@ def _as_int(value: Any) -> int | None:
 _PUBLIC_ERROR_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,63}")
 
 
-def _public_agent_error(raw: dict[str, Any]) -> dict[str, str]:
+def _public_agent_error(
+    raw: dict[str, Any], *, secret_values: SecretValuesSource = ()
+) -> dict[str, str]:
     """Expose a failed call's own error code and sanitized short message."""
     code = raw.get("result_error_code")
     if not isinstance(code, str) or not _PUBLIC_ERROR_CODE.fullmatch(code):
@@ -411,11 +424,15 @@ def _public_agent_error(raw: dict[str, Any]) -> dict[str, str]:
     details = {"error_code": code}
     message = raw.get("result_error_message")
     if isinstance(message, str) and message.strip():
-        details["error_message"] = sanitize_public_text(message.strip())[:500]
+        details["error_message"] = sanitize_public_text(
+            message.strip(), secret_values=secret_values
+        )[:500]
     return details
 
 
-def _public_request_summary(arguments: Any, limit: int) -> str:
+def _public_request_summary(
+    arguments: Any, limit: int, *, secret_values: SecretValuesSource = ()
+) -> str:
     """Extract the safe Agent Card request description from tool arguments.
 
     Agent calls carry the model-authored ``task`` question. Anything that is
@@ -430,7 +447,7 @@ def _public_request_summary(arguments: Any, limit: int) -> str:
     text = task.strip()
     if not text:
         return ""
-    return sanitize_public_text(text)[:limit]
+    return sanitize_public_text(text, secret_values=secret_values)[:limit]
 
 
 __all__ = [

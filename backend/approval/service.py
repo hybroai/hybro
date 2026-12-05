@@ -186,9 +186,15 @@ class HITLService:
         self._canonical_run_state_reader = canonical_run_state_reader
         self._supervisor_resume = supervisor_resume
         self._canonical_cancellation_requester = canonical_cancellation_requester
-        self._public_secret_values = tuple(
-            value for value in public_secret_values if isinstance(value, str) and value
-        )
+        if callable(public_secret_values):
+            self._public_secret_values_getter = public_secret_values
+        else:
+            fixed_secrets = tuple(
+                value
+                for value in public_secret_values
+                if isinstance(value, str) and value
+            )
+            self._public_secret_values_getter = lambda: fixed_secrets
         # None means interactions wait for the owner without a deadline.
         self._approval_deadline_hours = approval_deadline_hours
         self._public_text_sanitizer = public_text_sanitizer
@@ -1550,19 +1556,18 @@ class HITLService:
         if event_type == HITLEventType.INPUT_REQUESTED:
             if canonical_run_id:
                 sanitize_public_text = self._require_public_text_sanitizer()
+                secret_values = self._public_secret_values_getter()
                 public_prompt = sanitize_public_text(
-                    request.prompt, secret_values=self._public_secret_values
+                    request.prompt, secret_values=secret_values
                 )[:4000]
                 public_choices = [
-                    sanitize_public_text(
-                        choice, secret_values=self._public_secret_values
-                    )[:500]
+                    sanitize_public_text(choice, secret_values=secret_values)[:500]
                     for choice in (request.choices or [])[:20]
                 ]
                 public_agent_label = (
                     sanitize_public_text(
                         request.agent_name,
-                        secret_values=self._public_secret_values,
+                        secret_values=secret_values,
                     )[:160]
                     if request.agent_name
                     else None

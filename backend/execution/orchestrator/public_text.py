@@ -6,9 +6,34 @@ import base64
 import binascii
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+
+type SecretValuesSource = Iterable[str] | Callable[[], Iterable[str]]
+
+
+def resolve_secret_values(secret_values: SecretValuesSource = ()) -> tuple[str, ...]:
+    """Snapshot and sort a static or live secret-values source longest-first."""
+    raw = secret_values() if callable(secret_values) else secret_values
+    return tuple(
+        sorted(
+            {value for value in raw if isinstance(value, str) and value},
+            key=len,
+            reverse=True,
+        )
+    )
+
+
+def bind_secret_values(
+    secret_values: SecretValuesSource = (),
+) -> Callable[[], tuple[str, ...]]:
+    """Turn a static iterable or live getter into a repeatable tuple getter."""
+    if callable(secret_values):
+        return lambda: resolve_secret_values(secret_values)
+    fixed = resolve_secret_values(secret_values)
+    return lambda: fixed
+
 
 REDACTION = "[REDACTED]"
 DEFAULT_COALESCE_INTERVAL_MS = 65
@@ -206,20 +231,16 @@ class PublicTextSanitizer:
     def __init__(
         self,
         *,
-        secret_values: Iterable[str] = (),
+        secret_values: SecretValuesSource = (),
         replacement: str = REDACTION,
         max_buffer_chars: int = 32_000,
         lookbehind_chars: int = DEFAULT_SANITIZER_LOOKBEHIND_CHARS,
     ) -> None:
-        self._secrets = tuple(
-            sorted(
-                {value for value in secret_values if isinstance(value, str) and value},
-                key=len,
-                reverse=True,
-            )
-        )
+        self._secret_getter = bind_secret_values(secret_values)
+        self._secrets = self._secret_getter()
         self._replacement = replacement
         self._max_public_chars = max_buffer_chars
+        self._base_lookbehind_chars = lookbehind_chars
         self._lookbehind_chars = max(
             lookbehind_chars,
             max((len(secret) for secret in self._secrets), default=1) - 1,
@@ -228,6 +249,15 @@ class PublicTextSanitizer:
         self._raw_context = ""
         self._public_parts: list[str] = []
         self._public_length = 0
+
+    def _refresh_secrets(self) -> tuple[str, ...]:
+        secrets = self._secret_getter()
+        self._secrets = secrets
+        self._lookbehind_chars = max(
+            self._base_lookbehind_chars,
+            max((len(secret) for secret in secrets), default=1) - 1,
+        )
+        return secrets
 
     @property
     def public_text(self) -> str:
@@ -257,6 +287,7 @@ class PublicTextSanitizer:
 
         if not self._pending:
             return 0
+        self._refresh_secrets()
         release_at = len(self._pending)
         lowered = self._pending.casefold()
 
@@ -327,15 +358,16 @@ class PublicTextSanitizer:
         return release_at
 
     def _append_public(self, value: str) -> str:
+        secrets = self._refresh_secrets()
         combined = self._raw_context + value
         sanitized_context = sanitize_public_text(
             self._raw_context,
-            secret_values=self._secrets,
+            secret_values=secrets,
             replacement=self._replacement,
         )
         sanitized_combined = sanitize_public_text(
             combined,
-            secret_values=self._secrets,
+            secret_values=secrets,
             replacement=self._replacement,
         )
         sanitized = (
@@ -343,7 +375,7 @@ class PublicTextSanitizer:
             if sanitized_combined.startswith(sanitized_context)
             else sanitize_public_text(
                 value,
-                secret_values=self._secrets,
+                secret_values=secrets,
                 replacement=self._replacement,
             )
         )
@@ -369,7 +401,7 @@ class PublicTextSanitizer:
 def enforce_public_label_policy(
     value: object,
     *,
-    secret_values: Iterable[str] = (),
+    secret_values: SecretValuesSource = (),
     fallback: str = "Agent",
 ) -> str:
     """Producer-side policy for canonical Agent/tool/card display labels."""
@@ -383,17 +415,13 @@ def enforce_public_label_policy(
 def sanitize_public_text(
     text: str,
     *,
-    secret_values: Iterable[str] = (),
+    secret_values: SecretValuesSource = (),
     replacement: str = REDACTION,
 ) -> str:
     """Sanitize one complete public text checkpoint deterministically."""
 
     sanitized = text
-    for secret in sorted(
-        {value for value in secret_values if isinstance(value, str) and value},
-        key=len,
-        reverse=True,
-    ):
+    for secret in resolve_secret_values(secret_values):
         sanitized = sanitized.replace(secret, replacement)
     sanitized = _AUTH_SCHEME.sub(
         lambda match: _redact_auth_token(match, replacement), sanitized
@@ -414,7 +442,7 @@ MAX_AGENT_ERROR_INPUT_CHARS = 32_000
 MAX_AGENT_ERROR_MESSAGE_CHARS = 500
 
 
-def public_agent_error_text(text: str, *, secret_values: Iterable[str]) -> str:
+def public_agent_error_text(text: str, *, secret_values: SecretValuesSource) -> str:
     """An agent's error message as Hybro stores and shows it; empty when
     there is none to keep.
 

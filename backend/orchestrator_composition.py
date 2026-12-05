@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -117,7 +117,11 @@ from execution.orchestrator.projection import (
     ProjectionOutboxWorker,
     SettlingProjectionDriver,
 )
-from execution.orchestrator.public_text import public_agent_error_text
+from execution.orchestrator.public_text import (
+    SecretValuesSource,
+    public_agent_error_text,
+    resolve_secret_values,
+)
 from execution.orchestrator.session import (
     DefaultRunFactory,
     EventCancellationSignal,
@@ -225,7 +229,7 @@ class OrchestratorRuntime:
     kernel_factory: Callable[[FrozenToolCatalogSnapshot], OrchestratorKernel]
     projection_worker: Any
     recovery_cycle: Any
-    public_secret_values: tuple[str, ...]
+    public_secret_values: Sequence[str]
     push_ingress: A2APushNotificationIngress
     pass_end_hooks: RunPassEndHooks
 
@@ -303,7 +307,7 @@ def _handoff_tokens(settings_obj: Any) -> set[str]:
     return tokens - {""}
 
 
-def agent_error_text_policy(secret_values: tuple[str, ...]) -> Callable[[str], str]:
+def agent_error_text_policy(secret_values: SecretValuesSource) -> Callable[[str], str]:
     """The adapter's policy for an agent's error message.
 
     The adapter may not import the orchestrator, where the sanitizer lives, and
@@ -316,7 +320,11 @@ def agent_error_text_policy(secret_values: tuple[str, ...]) -> Callable[[str], s
     return agent_error_text
 
 
-def configured_public_secret_values(settings_obj: Any) -> tuple[str, ...]:
+def configured_public_secret_values(
+    settings_obj: Any,
+    *,
+    provider_secret_values: SecretValuesSource = (),
+) -> tuple[str, ...]:
     """Collect configured credential values without logging or serializing them."""
 
     values: set[str] = set()
@@ -350,7 +358,62 @@ def configured_public_secret_values(settings_obj: Any) -> tuple[str, ...]:
                     if len(decoded) >= 4:
                         values.add(decoded)
     values.update(_handoff_tokens(settings_obj))
+    values.update(
+        secret
+        for secret in resolve_secret_values(provider_secret_values)
+        if len(secret) >= 4
+    )
     return tuple(sorted(values, key=len, reverse=True))
+
+
+class _LiveSecretValues(Sequence[str]):
+    """Read-through view of current and recently replaced secret values."""
+
+    __slots__ = ("_getter",)
+
+    def __init__(self, getter: Callable[[], tuple[str, ...]]) -> None:
+        self._getter = getter
+
+    def __call__(self) -> tuple[str, ...]:
+        return self._getter()
+
+    def __getitem__(self, index: int | slice) -> str | tuple[str, ...]:  # type: ignore[override]
+        return self._getter()[index]
+
+    def __len__(self) -> int:
+        return len(self._getter())
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._getter())
+
+    def __repr__(self) -> str:
+        return "<_LiveSecretValues>"
+
+
+def public_secret_values_getter(
+    settings_obj: Any,
+    *,
+    provider_secret_values: SecretValuesSource = (),
+) -> _LiveSecretValues:
+    """Build a live sequence/getter of startup and provider secret values."""
+    base = configured_public_secret_values(settings_obj)
+    if not callable(provider_secret_values):
+        fixed = configured_public_secret_values(
+            settings_obj, provider_secret_values=provider_secret_values
+        )
+        return _LiveSecretValues(lambda: fixed)
+
+    def current() -> tuple[str, ...]:
+        extra = {
+            secret
+            for secret in resolve_secret_values(provider_secret_values)
+            if len(secret) >= 4
+        }
+        if not extra:
+            return base
+        return tuple(sorted(set(base) | extra, key=len, reverse=True))
+
+    return _LiveSecretValues(current)
 
 
 async def _run_with_recovery_lease(
@@ -490,7 +553,11 @@ def create_orchestrator_runtime(  # noqa: C901
 
     No Mongo or LLM calls are made during construction; this is wiring only.
     """
-    public_secret_values = configured_public_secret_values(settings_obj)
+    provider_secret_values = getattr(llm_gateway, "provider_secret_values", ())
+    public_secret_values = public_secret_values_getter(
+        settings_obj,
+        provider_secret_values=provider_secret_values,
+    )
     run_store = MongoOrchestratorRunStore(
         mongo.collection("orchestrator_runs").raw_collection,
         mongo.collection("orchestrator_recovery_leases").raw_collection,
@@ -1053,6 +1120,8 @@ class _NoopHitlDelivery:
 __all__ = [
     "OrchestratorCompositionError",
     "OrchestratorRuntime",
+    "configured_public_secret_values",
     "create_orchestrator_runtime",
+    "public_secret_values_getter",
     "validate_orchestrator_runtime",
 ]

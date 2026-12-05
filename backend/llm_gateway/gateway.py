@@ -108,6 +108,10 @@ class LLMGatewayImpl:
         self._providers: dict[str, LLMProviderAdapter] = providers
         self._pair_adapters: tuple[ProviderPair, _PairAdapters] | None = None
 
+    def provider_secret_values(self) -> tuple[str, ...]:
+        """Current and recently replaced provider credentials for redaction."""
+        return self._runtime.secret_values() if self._runtime is not None else ()
+
     async def _selection(self) -> ProviderPair | None:
         """One working pair for the whole call, after the holder's file check."""
         if self._runtime is None:
@@ -154,7 +158,7 @@ class LLMGatewayImpl:
 
                 async def oauth_resolve() -> OAuthCredential:
                     try:
-                        return await runtime.store.resolve_oauth(
+                        refreshed = await runtime.store.resolve_oauth(
                             expected, account, {}, refresh
                         )
                     except RuntimeConfigurationError:
@@ -163,6 +167,8 @@ class LLMGatewayImpl:
                         if runtime.current is pair:
                             runtime.record_failure("oauth_refresh_failed")
                         raise
+                    runtime.record_credential(refreshed)
+                    return refreshed
 
             base_url = self._image_base_url
             embedding = None
