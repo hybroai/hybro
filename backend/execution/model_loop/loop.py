@@ -329,11 +329,7 @@ class _HostModelLoop:
         )
         assembler = ModelStreamAssembler()
         public_sanitizer = PublicTextSanitizer(
-            secret_values=getattr(
-                self._host,
-                "public_secret_values_source",
-                self._host.public_secret_values,
-            )
+            secret_values=lambda: self._host.public_secret_values
         )
         public_coalescer = PublicTextCoalescer(
             run_id=run.run_id,

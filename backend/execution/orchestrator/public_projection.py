@@ -91,11 +91,12 @@ class PublicProjectionTranslator:
         summary_registry: PublicSummaryRegistry | None = None,
         secret_values: SecretValuesSource = (),
     ) -> None:
+        bound = bind_secret_values(secret_values)
         self._summary_limit = summary_limit
         self._summary_registry = summary_registry or PublicSummaryRegistry(
-            secret_values=secret_values
+            secret_values=bound
         )
-        self._secret_values = bind_secret_values(secret_values)
+        self._secret_values = bound
 
     def _public_label(self, value: Any) -> str:
         return enforce_public_label_policy(value, secret_values=self._secret_values)

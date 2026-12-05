@@ -151,6 +151,10 @@ class A2AAgentToolRuntime:
     def public_secret_values(self) -> tuple[str, ...]:
         return self._public_secret_values()
 
+    @public_secret_values.setter
+    def public_secret_values(self, value: SecretValuesSource) -> None:
+        self._public_secret_values = bind_secret_values(value)
+
     async def accept(
         self, invocation: ToolInvocation, *, rule_approved: bool = False
     ) -> ToolAcceptance:

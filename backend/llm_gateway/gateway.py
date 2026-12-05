@@ -167,7 +167,9 @@ class LLMGatewayImpl:
                         if runtime.current is pair:
                             runtime.record_failure("oauth_refresh_failed")
                         raise
-                    runtime.record_credential(refreshed)
+                    runtime.record_credential(
+                        refreshed, is_current=runtime.current is pair
+                    )
                     return refreshed
 
             base_url = self._image_base_url

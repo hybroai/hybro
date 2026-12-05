@@ -187,7 +187,10 @@ class HITLService:
         self._supervisor_resume = supervisor_resume
         self._canonical_cancellation_requester = canonical_cancellation_requester
         if callable(public_secret_values):
-            self._public_secret_values_getter = public_secret_values
+            source = public_secret_values
+            self._public_secret_values_getter = lambda: tuple(
+                value for value in source() if isinstance(value, str) and value
+            )
         else:
             fixed_secrets = tuple(
                 value

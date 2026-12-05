@@ -156,11 +156,29 @@ class ProviderRuntime:
             | _credential_secret_values(resolved)
         )
 
-    def record_credential(self, credential: ApiKeyCredential | OAuthCredential) -> None:
-        """Record a live credential rotation (such as an OAuth refresh)."""
+    def record_credential(
+        self,
+        credential: ApiKeyCredential | OAuthCredential,
+        *,
+        is_current: bool = True,
+    ) -> None:
+        """Record a live credential rotation (such as an OAuth refresh).
+
+        When ``is_current`` is False (an in-flight call whose ``ProviderPair``
+        was superseded before ``resolve_oauth`` returned), keep ``_active_secrets``
+        untouched and record any non-active tokens as retired only.
+        """
         fresh = _credential_secret_values(credential)
-        if fresh:
+        if not fresh:
+            return
+        if is_current:
             self._update_active_secrets(fresh)
+            return
+        now = self._clock()
+        for token in fresh - self._active_secrets:
+            self._retired_secrets.pop(token, None)
+            self._retired_secrets[token] = now
+        self._prune_retired_secrets(now)
 
     def secret_values(self) -> tuple[str, ...]:
         """Current and recently replaced provider credentials for redaction."""

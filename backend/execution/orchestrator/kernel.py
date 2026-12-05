@@ -282,9 +282,9 @@ class OrchestratorKernel:
     def public_secret_values(self) -> tuple[str, ...]:
         return self._public_secret_values()
 
-    @property
-    def public_secret_values_source(self) -> Callable[[], tuple[str, ...]]:
-        return self._public_secret_values
+    @public_secret_values.setter
+    def public_secret_values(self, value: SecretValuesSource) -> None:
+        self._public_secret_values = bind_secret_values(value)
 
     async def run(
         self,
@@ -3950,7 +3950,7 @@ class OrchestratorKernel:
         *,
         lifecycle: KernelLifecycle | None,
     ) -> KernelRunResult:
-        sanitizer = PublicTextSanitizer(secret_values=self._public_secret_values)
+        sanitizer = PublicTextSanitizer(secret_values=lambda: self.public_secret_values)
         try:
             sanitizer.feed(_passthrough_answer_text(result))
             sanitizer.flush()

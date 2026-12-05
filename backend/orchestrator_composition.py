@@ -119,6 +119,7 @@ from execution.orchestrator.projection import (
 )
 from execution.orchestrator.public_text import (
     SecretValuesSource,
+    bind_secret_values,
     public_agent_error_text,
     resolve_secret_values,
 )
@@ -313,9 +314,10 @@ def agent_error_text_policy(secret_values: SecretValuesSource) -> Callable[[str]
     The adapter may not import the orchestrator, where the sanitizer lives, and
     never holds the secret values: it receives this callable instead.
     """
+    bound = bind_secret_values(secret_values)
 
     def agent_error_text(text: str) -> str:
-        return public_agent_error_text(text, secret_values=secret_values)
+        return public_agent_error_text(text, secret_values=bound)
 
     return agent_error_text
 

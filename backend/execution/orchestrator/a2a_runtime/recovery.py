@@ -116,6 +116,10 @@ class A2ACallRecoveryService:
     def public_secret_values(self) -> tuple[str, ...]:
         return self._public_secret_values()
 
+    @public_secret_values.setter
+    def public_secret_values(self, value: SecretValuesSource) -> None:
+        self._public_secret_values = bind_secret_values(value)
+
     async def recover_due(self, *, due_at: datetime) -> int:
         records = await self.ledger.list_due(
             due_at=due_at, limit=self.policy.recovery_batch_limit
