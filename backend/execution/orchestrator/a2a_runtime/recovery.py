@@ -19,6 +19,7 @@ from ..kernel import KernelConflict
 from ..models import TextPart
 from ..persistence import TERMINAL_RUN_STATUSES
 from ..ports import InvocationCheckpointReader
+from ..public_text import SecretValuesSource, bind_secret_values
 from .cancellation import A2ACancellationCoordinator
 from .errors import (
     AgentCardContractError,
@@ -91,7 +92,7 @@ class A2ACallRecoveryService:
         run_store: Any | None = None,
         canonical_hitl_control: CanonicalHITLControlPublisher | None = None,
         cancellation: A2ACancellationCoordinator | None = None,
-        public_secret_values: tuple[str, ...] = (),
+        public_secret_values: SecretValuesSource = (),
         call_wait_ceiling: timedelta = timedelta(hours=168),
     ) -> None:
         self.ledger = ledger
@@ -108,8 +109,16 @@ class A2ACallRecoveryService:
         self.canonical_hitl_control = canonical_hitl_control
         # Closes the open calls of Runs that already ended.
         self.cancellation = cancellation
-        self.public_secret_values = public_secret_values
+        self._public_secret_values = bind_secret_values(public_secret_values)
         self.call_wait_ceiling = call_wait_ceiling
+
+    @property
+    def public_secret_values(self) -> tuple[str, ...]:
+        return self._public_secret_values()
+
+    @public_secret_values.setter
+    def public_secret_values(self, value: SecretValuesSource) -> None:
+        self._public_secret_values = bind_secret_values(value)
 
     async def recover_due(self, *, due_at: datetime) -> int:
         records = await self.ledger.list_due(

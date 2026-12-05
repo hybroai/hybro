@@ -137,8 +137,8 @@ from jobs.stale_task_checker import stale_task_checker
 from models.room import UserAttachment
 from orchestrator_composition import (
     OrchestratorCompositionError,
-    configured_public_secret_values,
     create_orchestrator_runtime,
+    public_secret_values_getter,
     validate_orchestrator_runtime,
 )
 from policy import MongoRuleRepository, PolicyService
@@ -1301,7 +1301,14 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 canonical_run_state_reader=read_canonical_run_state,
                 supervisor_resume=resume_supervisor_hitl_port,
                 canonical_cancellation_requester=request_canonical_hitl_cancellation_port,
-                public_secret_values=configured_public_secret_values(runtime.settings),
+                public_secret_values=public_secret_values_getter(
+                    runtime.settings,
+                    provider_secret_values=(
+                        _provider_runtime.secret_values
+                        if _provider_runtime is not None
+                        else ()
+                    ),
+                ),
                 public_text_sanitizer=sanitize_public_text,
                 approval_deadline_hours=runtime.settings.approval_deadline_hours,
             )
@@ -1623,7 +1630,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         )
         from execution.orchestrator.public_summaries import PublicSummaryRegistry
 
-        canonical_public_secrets = configured_public_secret_values(runtime.settings)
+        canonical_public_secrets = public_secret_values_getter(
+            runtime.settings,
+            provider_secret_values=(
+                _provider_runtime.secret_values if _provider_runtime is not None else ()
+            ),
+        )
         canonical_summary_registry = PublicSummaryRegistry(
             secret_values=canonical_public_secrets
         )

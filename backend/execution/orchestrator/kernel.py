@@ -55,6 +55,8 @@ from .ports import (
 )
 from .public_text import (
     PublicTextSanitizer,
+    SecretValuesSource,
+    bind_secret_values,
     sanitize_public_text,
 )
 from .run_state import (
@@ -240,7 +242,7 @@ class OrchestratorKernel:
         clock: SystemClock | None = None,
         id_factory: IDFactory | None = None,
         context_compactor: ContextCompactor | None = None,
-        public_secret_values: Iterable[str] = (),
+        public_secret_values: SecretValuesSource = (),
         canonical_event_reader: Callable[[str, str], Awaitable[list[dict[str, object]]]]
         | None = None,
         artifact_metadata_reader: Callable[..., Awaitable[PreparedResourceRef | None]]
@@ -262,9 +264,7 @@ class OrchestratorKernel:
         self.clock = clock or SystemClock()
         self.id_factory = id_factory or UUIDFactory()
         self.context_compactor = context_compactor
-        self.public_secret_values = tuple(
-            value for value in public_secret_values if isinstance(value, str) and value
-        )
+        self._public_secret_values = bind_secret_values(public_secret_values)
         self.canonical_event_reader = canonical_event_reader
         self.artifact_metadata_reader = artifact_metadata_reader
         self.supervisor_hitl = supervisor_hitl
@@ -277,6 +277,14 @@ class OrchestratorKernel:
         self._lifecycle_context: ContextVar[KernelLifecycle | None] = ContextVar(
             f"kernel-lifecycle-{id(self)}", default=None
         )
+
+    @property
+    def public_secret_values(self) -> tuple[str, ...]:
+        return self._public_secret_values()
+
+    @public_secret_values.setter
+    def public_secret_values(self, value: SecretValuesSource) -> None:
+        self._public_secret_values = bind_secret_values(value)
 
     async def run(
         self,
@@ -3942,7 +3950,7 @@ class OrchestratorKernel:
         *,
         lifecycle: KernelLifecycle | None,
     ) -> KernelRunResult:
-        sanitizer = PublicTextSanitizer(secret_values=self.public_secret_values)
+        sanitizer = PublicTextSanitizer(secret_values=lambda: self.public_secret_values)
         try:
             sanitizer.feed(_passthrough_answer_text(result))
             sanitizer.flush()

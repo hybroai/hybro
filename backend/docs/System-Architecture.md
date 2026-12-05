@@ -4958,7 +4958,9 @@ Hybro's own: the adapter puts them in `agent_error_code` and
 empty, so a record without an agent error serializes and digests as before).
 `error_code` and `error_message` hold only Hybro's codes and messages. Before
 it is stored, the message is made public by the `agent_error_text` callable
-that `create_orchestrator_runtime` builds from the instance's secret values and
+that `create_orchestrator_runtime` builds from a live secret-values getter
+(combining startup settings, handoff tokens, and the current plus recently
+replaced credentials held by `ProviderRuntime`) and
 injects into `OrchestratorDirectA2AClient` (the adapter never holds the
 values): a message over 32,000 characters once stripped is dropped (the
 agent's code is still stored); any other is sanitized whole with the one-shot

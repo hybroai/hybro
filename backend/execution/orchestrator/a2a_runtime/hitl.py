@@ -19,6 +19,7 @@ from common.utils.logger import get_logger
 
 from ..models import TextPart, ToolResult
 from ..persistence import TERMINAL_RUN_STATUSES
+from ..public_text import SecretValuesSource, bind_secret_values
 from .errors import (
     AgentCardContractError,
     AmbiguousRemoteEffectError,
@@ -97,7 +98,7 @@ class A2AContinuationCoordinator:
         hitl_delivery: Any | None = None,
         run_store: Any | None = None,
         canonical_hitl_control: CanonicalHITLControlPublisher | None = None,
-        public_secret_values: tuple[str, ...] = (),
+        public_secret_values: SecretValuesSource = (),
     ) -> None:
         self.ledger = ledger
         self.bindings = bindings
@@ -113,7 +114,15 @@ class A2AContinuationCoordinator:
         self.hitl_delivery = hitl_delivery
         self.run_store = run_store
         self.canonical_hitl_control = canonical_hitl_control
-        self.public_secret_values = public_secret_values
+        self._public_secret_values = bind_secret_values(public_secret_values)
+
+    @property
+    def public_secret_values(self) -> tuple[str, ...]:
+        return self._public_secret_values()
+
+    @public_secret_values.setter
+    def public_secret_values(self, value: SecretValuesSource) -> None:
+        self._public_secret_values = bind_secret_values(value)
 
     async def resume(
         self,

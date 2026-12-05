@@ -9,7 +9,7 @@ from hashlib import sha256
 from typing import Any
 
 from .models import FrozenToolCatalogSnapshot
-from .public_text import sanitize_public_text
+from .public_text import SecretValuesSource, bind_secret_values, sanitize_public_text
 
 type SafeScalar = str | int | float | bool | None
 type SafeSummary = dict[str, SafeScalar]
@@ -35,12 +35,12 @@ class PublicSummaryRegistry:
         *,
         max_text: int = 1_000,
         max_fields: int = 12,
-        secret_values: tuple[str, ...] = (),
+        secret_values: SecretValuesSource = (),
     ) -> None:
         self._builders: dict[tuple[str | None, str | None, str], SummaryBuilders] = {}
         self._max_text = max_text
         self._max_fields = max_fields
-        self._secret_values = secret_values
+        self._secret_values = bind_secret_values(secret_values)
 
     def register(
         self,
