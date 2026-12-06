@@ -29,6 +29,7 @@ from .models import (
     ToolObservation,
     ToolResult,
     ToolResultMessage,
+    ToolSuspension,
     UserMessage,
 )
 from .ports import (
@@ -1264,6 +1265,26 @@ def _tool_error(call: ToolCall, code: str, message: str) -> ToolResult:
         artifact_refs=[],
         error_code=code,
         error_message=message[:500],
+    )
+
+
+def _repeats_held_question(entry: ToolBatchEntry, observation: ToolObservation) -> bool:
+    """Whether ``observation`` repeats the question ``entry`` holds for its client.
+
+    Only the same interaction, fingerprint and questions, in the state the
+    entry already has, match. A terminal result, a new interaction id or
+    changed questions under the held id do not.
+    """
+    outcome = observation.outcome
+    return (
+        isinstance(outcome, ToolSuspension)
+        and outcome.status in {"input_required", "auth_required"}
+        and entry.held_interaction_id is not None
+        and outcome.interaction_id == entry.held_interaction_id
+        and outcome.interaction_id == entry.interaction_id
+        and outcome.interaction_fingerprint == entry.interaction_fingerprint
+        and outcome.questions == entry.interaction_questions
+        and entry.state == outcome.status
     )
 
 

@@ -887,6 +887,13 @@ HITL_ANSWER_RECONCILE_DEFERRED = define(
 HITL_CONTINUATION_RECOVERY_DEFERRED = define(
     "hitl_continuation_recovery_deferred", WARNING, required={"call_record_id"}
 )
+# The observations phase took a refused continuation's failure row between
+# the call's failure CAS and its outcome mark; it delivers the row.
+HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
+    "hitl_continuation_failure_row_taken",
+    WARNING,
+    required={"call_record_id", "observation_id"},
+)
 HITL_CONTINUATION_CLAIM_REJECTED = define(
     "hitl_continuation_claim_rejected",
     WARNING,
@@ -915,6 +922,11 @@ A2A_CALL_CLOSED_FOR_ENDED_RUN = define(
     "a2a_call_closed_for_ended_run",
     INFO,
     required={"call_record_id", "run_id", "run_status", "call_state"},
+)
+# A follow-up after an acknowledged answer failed; the recovery cycle polls
+# the call as before.
+HITL_CONTINUATION_FOLLOW_UP_FAILED = define(
+    "hitl_continuation_follow_up_failed", WARNING, required={"call_record_id"}
 )
 RUN_PASS_END_HOOK_FAILED = define(
     "run_pass_end_hook_failed", WARNING, required={"run_id", "conversation_id"}

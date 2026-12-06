@@ -448,6 +448,7 @@ async def test_cas_losing_interaction_observation_is_not_published_under_winner_
         auth_references=SimpleNamespace(),
         dispatch=SimpleNamespace(),
         observations=SimpleNamespace(mark_ledger_applied=AsyncMock()),
+        inbox=SimpleNamespace(),
         hitl_delivery=delivery,
         run_store=SimpleNamespace(load=AsyncMock()),
         canonical_hitl_control=control,

@@ -439,6 +439,25 @@ async def test_mongo_ledger_python_mode_dates_match_due_queries():
     assert isinstance(due[0].accepted_at, datetime)
 
 
+async def test_mongo_ledger_round_trips_parked_at_and_loads_records_without_it():
+    parked = ledger_record(state="working").model_copy(
+        update={"parked_at": NOW + timedelta(milliseconds=7)}
+    )
+    collection = MongoPrecisionCollection()
+    ledger = MongoAgentCallLedgerStore(collection)
+    assert await ledger.insert(parked) == "accepted"
+
+    loaded = await ledger.load_by_record_id(parked.call_record_id)
+    assert loaded is not None
+    assert loaded.parked_at == parked.parked_at
+
+    legacy = ledger_record(run_id="run-2", state="working").model_dump(mode="python")
+    legacy.pop("parked_at")
+    old = MongoAgentCallLedgerStore(AsyncListCollection([legacy]))
+    [due] = await old.list_due(due_at=NOW, limit=5)
+    assert due.parked_at is None
+
+
 async def test_mongo_run_create_exact_retry_replays_persisted_candidate():
     store = MongoOrchestratorRunStore(FakeCollection())
     run = make_run()

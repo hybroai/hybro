@@ -15,6 +15,7 @@ from common.dto.hitl import (
     HITLQuestionAnswer,
 )
 from common.observability import events as E
+from common.observability.logging import log_id
 from common.utils.logger import get_logger
 
 from ..models import TextPart, ToolResult
@@ -27,6 +28,7 @@ from .errors import (
     RecoverableCheckpointError,
     RecoverableTransportError,
 )
+from .ingress import ObservationIngressError
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
     emit_hitl_resolved_events,
@@ -39,6 +41,7 @@ from .ledger import (
 )
 from .models import (
     A2AContinuationCommand,
+    A2AObservationInboxRecord,
     A2ARuntimePolicy,
     AgentCallLedgerRecord,
     DurableHITLAnswerRecord,
@@ -53,6 +56,7 @@ from .ports import (
     AuthorizationRefreshPort,
     HITLApplicationPort,
     NormalizedObservationRecorder,
+    ObservationInboxStore,
     RoomEpochStore,
 )
 from .terminal_interactions import TerminalInteractionFinalizer
@@ -93,6 +97,7 @@ class A2AContinuationCoordinator:
         auth_references: AuthReferenceVerificationPort,
         dispatch: A2ADispatchPort,
         observations: NormalizedObservationRecorder,
+        inbox: ObservationInboxStore,
         policy: A2ARuntimePolicy | None = None,
         worker_id: str = "a2a-continuation",
         hitl_delivery: Any | None = None,
@@ -109,6 +114,9 @@ class A2AContinuationCoordinator:
         self.auth_references = auth_references
         self.dispatch = dispatch
         self.observations = observations
+        # Read only to find a refused continuation's failure row, which is
+        # final: a call with one is never authorized and sent again.
+        self.inbox = inbox
         self.policy = policy or A2ARuntimePolicy()
         self.worker_id = worker_id
         self.hitl_delivery = hitl_delivery
@@ -658,10 +666,24 @@ class A2AContinuationCoordinator:
         if not await self.room_epochs.verify_active(
             claimed.conversation_id, claimed.room_epoch
         ):
-            return await self._terminalize_authorization_failure(
-                claimed,
-                error_code="continuation_room_inactive",
-                error_message="The continuation is no longer authorized.",
+            return await self._terminalize_room_inactive(claimed)
+        recorded = await self.inbox.load(
+            _failure_observation_id(continuation_command_id(claimed, answer_record))
+        )
+        if recorded is not None:
+            # An earlier attempt recorded this answer's failure and stopped
+            # before the call CAS. Finish it; never authorize and send again.
+            renewed = await self._renew_and_verify(claimed)
+            if renewed is None:
+                return "delivery_uncertain"
+            return await self._finish_continuation_failure(
+                renewed,
+                recorded,
+                updates={
+                    "authorization_refresh_attempts": (
+                        renewed.authorization_refresh_attempts + 1
+                    )
+                },
             )
         authorization = await self.authorization.authorize(
             binding=binding,
@@ -676,13 +698,14 @@ class A2AContinuationCoordinator:
         if authorization == "denied":
             return await self._terminalize_authorization_failure(
                 claimed,
+                answer_record,
                 error_code="continuation_authorization_denied",
                 error_message="The continuation is no longer authorized.",
             )
         if authorization == "transient_failure":
-            return await self._defer_authorization_refresh(claimed)
+            return await self._defer_authorization_refresh(claimed, answer_record)
         command = A2AContinuationCommand(
-            command_id=f"continuation-{_stable([claimed.call_record_id, answer_record.interaction_id, str(answer_record.interaction_revision), answer_record.answer_digest])}",
+            command_id=continuation_command_id(claimed, answer_record),
             transport_kind=claimed.transport_kind,
             call_record_id=claimed.call_record_id,
             interaction_id=answer_record.interaction_id,
@@ -719,10 +742,38 @@ class A2AContinuationCoordinator:
     async def _terminalize_authorization_failure(
         self,
         call: AgentCallLedgerRecord,
+        answer_record: DurableHITLAnswerRecord,
         *,
         error_code: str,
         error_message: str,
     ) -> str:
+        """End the call through a terminal row, so the Run learns of it.
+
+        No command exists yet; the row is keyed by the id the command would
+        have had.
+        """
+        return await self._end_through_failure_row(
+            call,
+            self._failure_observation(
+                call,
+                key=continuation_command_id(call, answer_record),
+                error_code=error_code,
+                error_message=error_message,
+            ),
+            updates={
+                "authorization_refresh_attempts": (
+                    call.authorization_refresh_attempts + 1
+                )
+            },
+        )
+
+    async def _terminalize_room_inactive(self, call: AgentCallLedgerRecord) -> str:
+        """End the call directly: a row for an inactive room is never delivered.
+
+        The Run ends with its room.
+        """
+        error_code = "continuation_room_inactive"
+        error_message = "The continuation is no longer authorized."
         result = ToolResult(
             call_id=call.invocation_id,
             tool_name=call.tool_name,
@@ -749,11 +800,16 @@ class A2AContinuationCoordinator:
         )
         return await self._finalized_state(persisted)
 
-    async def _defer_authorization_refresh(self, call: AgentCallLedgerRecord) -> str:
+    async def _defer_authorization_refresh(
+        self,
+        call: AgentCallLedgerRecord,
+        answer_record: DurableHITLAnswerRecord,
+    ) -> str:
         attempts = call.authorization_refresh_attempts + 1
         if attempts >= call.runtime_policy.max_authorization_refresh_attempts:
             return await self._terminalize_authorization_failure(
                 call,
+                answer_record,
                 error_code="continuation_authorization_unavailable",
                 error_message="Continuation authorization could not be refreshed.",
             )
@@ -795,6 +851,19 @@ class A2AContinuationCoordinator:
         ):
             await self._release(call)
             raise PermissionError("continuation command identity changed")
+        if call.continuation_state in {"dispatching", "delivery_uncertain"}:
+            recorded = await self.inbox.load(
+                _failure_observation_id(command.command_id)
+            )
+            if recorded is not None:
+                # An earlier attempt recorded this command's failure and did
+                # not end the call. Finish it; never inspect or expire.
+                renewed = await self._renew_and_verify(call)
+                if renewed is None:
+                    return "delivery_uncertain"
+                return await self._finish_continuation_failure(
+                    renewed, recorded, updates={"continuation_state": "accepted"}
+                )
         if (
             inspect
             and call.continuation_attempts
@@ -1190,30 +1259,110 @@ class A2AContinuationCoordinator:
         error_code: str,
         error_message: str,
     ) -> str:
-        result = ToolResult(
-            call_id=call.invocation_id,
-            tool_name=call.tool_name,
+        """End the call through a terminal row, so the Run learns of it."""
+        command = call.continuation_command
+        assert command is not None
+        return await self._end_through_failure_row(
+            call,
+            self._failure_observation(
+                call,
+                key=command.command_id,
+                error_code=error_code,
+                error_message=error_message,
+            ),
+            updates={"continuation_state": "accepted"},
+        )
+
+    def _failure_observation(
+        self,
+        call: AgentCallLedgerRecord,
+        *,
+        key: str,
+        error_code: str,
+        error_message: str,
+    ) -> NormalizedA2AObservation:
+        return NormalizedA2AObservation(
+            observation_id=_failure_observation_id(key),
+            call_record_id=call.call_record_id,
+            source_kind="inspection",
+            source_identity=f"continuation-failed:{key}",
+            binding_scope=call.endpoint_scope_digest,
+            event_kind="terminal",
+            observed_at=datetime.now(UTC),
+            task_id=call.a2a_task_id,
+            context_id=call.a2a_context_id,
             status="failed",
             content=[],
-            artifact_refs=[],
             error_code=error_code,
             error_message=error_message,
         )
-        terminal = transition_call(
+
+    async def _end_through_failure_row(
+        self,
+        call: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        *,
+        updates: dict[str, object],
+    ) -> str:
+        """Record the failure row, then end the call from it, as ``_expire`` does.
+
+        A stop after the row leaves it pending: the observations phase, or
+        the claim's next owner, ends the call from it.
+        """
+        _, inbox_record = await self.observations.record(observation)
+        renewed = await self._renew_and_verify(call)
+        if renewed is None:
+            return "delivery_uncertain"
+        return await self._finish_continuation_failure(
+            renewed, inbox_record, updates=updates
+        )
+
+    async def _finish_continuation_failure(
+        self,
+        call: AgentCallLedgerRecord,
+        inbox_record: A2AObservationInboxRecord,
+        *,
+        updates: dict[str, object],
+    ) -> str:
+        observation = inbox_record.observation
+        if (
+            observation.event_kind != "terminal"
+            or observation.artifact_refs
+            or inbox_record.state == "claimed"
+            or inbox_record.delivery_route == "observation_sink"
+        ):
+            # The ingress already holds the row and ends the call from it.
+            # The call may have no command, so it is not marked uncertain.
+            await self._release(call)
+            return call.state
+        failed = apply_observation(
             call,
-            to_state="failed",
-            updated_at=datetime.now(UTC),
-            terminal_result=result,
-            terminal_result_digest=sha256(
-                result.model_dump_json().encode()
-            ).hexdigest(),
-            error_code=error_code,
-            error_message=error_message,
-            continuation_state="accepted",
-        )
+            observation,
+            recent_limit=call.runtime_policy.recent_observation_id_limit,
+        ).model_copy(update=updates)
         persisted = await self._cas_or_load_winner(
-            terminal, expected_state_version=call.state_version
+            failed, expected_state_version=call.state_version
         )
+        if (
+            inbox_record.delivery_route == "unresolved"
+            and inbox_record.delivery_state == "pending"
+            and persisted.terminal_result_digest is not None
+            and observation.observation_id in persisted.recent_observation_ids
+            and persisted.terminal_result_digest == failed.terminal_result_digest
+        ):
+            try:
+                await self.observations.mark_executor_outcome(
+                    observation.observation_id,
+                    outcome_digest=persisted.terminal_result_digest,
+                )
+            except ObservationIngressError:
+                # The observations phase took the row after the call CAS;
+                # it delivers the row. The call is final either way.
+                logger.emit(
+                    E.HITL_CONTINUATION_FAILURE_ROW_TAKEN,
+                    call_record_id=log_id(call.call_record_id),
+                    observation_id=log_id(observation.observation_id),
+                )
         return await self._finalized_state(persisted)
 
     async def _retry_safe_continuation(self, call: AgentCallLedgerRecord) -> str:
@@ -1477,6 +1626,24 @@ def _answer_marker(record: DurableHITLAnswerRecord) -> HITLAnswerAppliedMarker:
         verified_auth_references=record.verified_auth_references,
         applied_at=record.applied_at,
     )
+
+
+def continuation_command_id(
+    call: AgentCallLedgerRecord, answer_record: DurableHITLAnswerRecord
+) -> str:
+    """The continuation command's id, which also keys its failure row."""
+    return "continuation-" + _stable(
+        [
+            call.call_record_id,
+            answer_record.interaction_id,
+            str(answer_record.interaction_revision),
+            answer_record.answer_digest,
+        ]
+    )
+
+
+def _failure_observation_id(key: str) -> str:
+    return f"continuation-failed-{key}"
 
 
 def _stable(parts: list[str]) -> str:

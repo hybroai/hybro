@@ -119,6 +119,7 @@ from .run_state import (
     _passthrough_refused,
     _presentation_id,
     _presented_targets,
+    _repeats_held_question,
     _request_user_input_choices,
     _result_text,
     _rule_hold_asked,
@@ -656,6 +657,29 @@ class OrchestratorKernel:
         batches = list(run.tool_batches)
         batch = batches[batch_index]
         entries = list(batch.entries)
+        if _repeats_held_question(entry, observation):
+            # The first park's inbox row delivered again (the executor path
+            # leaves it due). A question held for its client stays held:
+            # record the row and change nothing else, so the Run keeps
+            # waiting for the client instead of becoming ``running``.
+            entries[entry_index] = entry.model_copy(
+                update={
+                    "processed_observation_ids": [
+                        *entry.processed_observation_ids,
+                        observation.observation_id,
+                    ]
+                }
+            )
+            batches[batch_index] = batch.model_copy(update={"entries": entries})
+            run = await self._checkpoint_observation(
+                run, observation, updates={"tool_batches": batches}
+            )
+            return KernelRunResult(
+                "waiting_external"
+                if run.status == "waiting_external"
+                else "awaiting_user",
+                run,
+            )
         new_interaction = False
         if isinstance(observation.outcome, ToolResult):
             state = "terminal"
@@ -3865,8 +3889,12 @@ class OrchestratorKernel:
                 run = await self._checkpoint(
                     run,
                     updates={"status": "waiting_external"},
+                    # The state version makes the id new on every drive, so
+                    # a Run left ``running`` after an earlier wait still
+                    # reaches ``waiting_external``.
                     command_id=(
-                        f"passthrough-wait-client:{entry.call_id}:{interaction_id}"
+                        f"passthrough-wait-client:{entry.call_id}:"
+                        f"{interaction_id}:{run.state_version}"
                     ),
                 )
             return run, KernelRunResult("waiting_external", run)

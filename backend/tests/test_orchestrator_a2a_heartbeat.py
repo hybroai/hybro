@@ -992,6 +992,7 @@ async def test_hitl_continuation_with_fenced_heartbeat_succeeds_past_lease_ttl()
         auth_references=SimpleAuthRefPort(),
         dispatch=SlowContinuationDispatch(),
         observations=observations,
+        inbox=observations.inbox,
         policy=policy,
     )
 

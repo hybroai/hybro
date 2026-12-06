@@ -252,6 +252,9 @@ class AgentCallLedgerRecord(A2ADurableModel):
     artifact_refs: list[str] = Field(default_factory=list)
     latest_observation_cursor: str | None = None
     recent_observation_ids: list[str] = Field(default_factory=list, max_length=128)
+    # When the latest park's question was observed. A progress row observed
+    # at or before it is evidence only: the ingress never applies it.
+    parked_at: datetime | None = None
     terminal_result: ToolResult | None = None
     terminal_result_digest: str | None = None
     # SHA-256 of the push-notification token sent with the latest dispatch

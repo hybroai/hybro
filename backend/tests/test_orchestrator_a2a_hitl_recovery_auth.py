@@ -516,6 +516,7 @@ async def setup_waiting(
         auth_references=auth_refs,
         dispatch=dispatch,
         observations=observations,
+        inbox=observations.inbox,
     )
     return coordinator, ledger, hitl, auth_refs, dispatch, call, route
 

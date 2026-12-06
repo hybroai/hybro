@@ -2342,6 +2342,16 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 else runtime.settings.shutdown_drain_seconds,
             )
 
+        async def stop_orchestrator_recovery() -> None:
+            try:
+                await orchestrator_recovery_job.stop()
+            finally:
+                orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
+                if orchestrator_runtime is not None:
+                    # Before the agents stop: a sleeping follow-up never
+                    # inspects a stopped Agent.
+                    orchestrator_runtime.continuation_follow_ups.close()
+
         shutdown_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
         if _session_close_sweep is not None:
             shutdown_steps.append(("session-close-sweep", _session_close_sweep.stop))
@@ -2349,7 +2359,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             [
                 ("orchestrator-canary", orchestrator_canary_job.stop),
                 ("orchestrator-projection", orchestrator_projection_job.stop),
-                ("orchestrator-recovery", orchestrator_recovery_job.stop),
+                ("orchestrator-recovery", stop_orchestrator_recovery),
                 ("stale-task-checker", stale_task_checker.stop),
                 ("compaction-sweep", compaction_sweep.stop),
                 ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),

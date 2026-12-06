@@ -969,3 +969,109 @@ def test_route_is_registered_with_push_token_policy():
     assert "get_current_user" not in {
         dependency.call.__name__ for dependency in route.dependant.dependencies
     }
+
+
+# -- a push after an acknowledged continuation ---------------------------------
+
+
+def _acknowledged_continuation_call():
+    """A call whose answer the Agent acknowledged with ``working``.
+
+    It keeps the first dispatch's push token: the continuation sends no
+    push configuration.
+    """
+    from execution.orchestrator.a2a_runtime.models import (
+        A2AContinuationCommand,
+        HITLAnswerAppliedMarker,
+    )
+
+    call = _working_call()
+    parked = transition_call(call, to_state="continuation_pending", updated_at=NOW)
+    parked = transition_call(
+        parked,
+        to_state="input_required",
+        updated_at=NOW,
+        pending_interaction_id="interaction-1",
+        interaction_revision=1,
+        interaction_fingerprint="fingerprint",
+    )
+    command = A2AContinuationCommand(
+        command_id="continuation-1",
+        transport_kind="direct",
+        call_record_id=call.call_record_id,
+        interaction_id="interaction-1",
+        interaction_revision=1,
+        answer_digest="answer",
+        answers=[],
+        binding_id=call.binding_id,
+        binding_digest=call.binding_digest,
+        requesting_subject_digest=call.requesting_subject_digest,
+        task_id="task-1",
+        context_id="ctx-1",
+        conversation_id=call.conversation_id,
+        room_epoch=call.room_epoch,
+        created_at=NOW,
+    )
+    resuming = transition_call(
+        parked,
+        to_state="resuming",
+        updated_at=NOW,
+        answer_applied=HITLAnswerAppliedMarker(
+            interaction_id="interaction-1",
+            interaction_revision=1,
+            route_fingerprint="route",
+            answer_digest="answer",
+            answerer_digest=call.requesting_subject_digest,
+            applied_at=NOW,
+        ),
+        continuation_command=command,
+        continuation_state="pending",
+    )
+    return transition_call(
+        resuming,
+        to_state="working",
+        updated_at=NOW,
+        continuation_state="accepted",
+        next_attempt_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+
+
+async def test_a_terminal_task_push_after_an_acknowledged_answer_ends_the_call():
+    # No status poll runs: the push alone ends the call.
+    receiver, ledger, _, _, sink, _, _, call = await _push_setup(
+        call=_acknowledged_continuation_call()
+    )
+
+    receipt = await receiver.receive(
+        call.call_record_id, token=TOKEN, body=_push_body(_completed_task())
+    )
+    assert receipt.outcome == "accepted"
+    await receiver.process(receipt.observation_id)
+
+    persisted = await ledger.load_by_record_id(call.call_record_id)
+    assert persisted.state == "completed"
+    assert sink.values[0][1].outcome == persisted.terminal_result
+
+
+@pytest.mark.parametrize(
+    "state",
+    [TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_INPUT_REQUIRED],
+)
+async def test_a_status_update_push_after_an_acknowledged_answer_only_expedites(
+    state,
+):
+    receiver, ledger, inbox, _, sink, _, _, call = await _push_setup(
+        call=_acknowledged_continuation_call()
+    )
+
+    receipt = await receiver.receive(
+        call.call_record_id, token=TOKEN, body=_push_body(_status_update(state))
+    )
+
+    assert receipt == A2APushReceipt("accepted")
+    persisted = await ledger.load_by_record_id(call.call_record_id)
+    assert persisted.state == "working"
+    assert persisted.continuation_state == "accepted"
+    assert persisted.next_attempt_at <= datetime.now(UTC)
+    assert await inbox.list_due(due_at=datetime.now(UTC), limit=10) == []
+    assert sink.values == []
