@@ -265,12 +265,10 @@ function foldRunEvent(
         || !earlierTurnsClosed) {
         return failed(turns, 'completed run_settled arrived before exact final commitment and Turn closure')
       }
-    } else if (turn.internalTurns.length > 0) {
-      const lastInternal = turn.internalTurns[turn.internalTurns.length - 1]
-      if (!['error', 'aborted'].includes(lastInternal.status)) {
-        return failed(turns, `${payload.status} run_settled requires an error/aborted final internal Turn`)
-      }
     }
+    // A failed or canceled settlement needs only closed children: a tool turn
+    // closes completed, and the Run can end right after it (the deadline after
+    // a tool batch) with no further internal Turn.
     turn.state = payload.status
     turn.settledAt = payload.settled_at
     turn.durationMs = payload.duration_ms
@@ -841,11 +839,6 @@ export function validateProjectionClosure(turn: TurnProjection): string | null {
       || lastInternal.messageIds[lastInternal.messageIds.length - 1] !== turn.finalAnswer.messageId
       || !earlierTurnsClosed) {
       return 'completed snapshot Turn has no exact committed final closure'
-    }
-  } else if ((turn.state === 'failed' || turn.state === 'canceled') && turn.internalTurns.length > 0) {
-    const lastInternal = turn.internalTurns[turn.internalTurns.length - 1]
-    if (!['error', 'aborted'].includes(lastInternal.status)) {
-      return `${turn.state} snapshot Turn does not end with error/aborted closure`
     }
   }
   return null

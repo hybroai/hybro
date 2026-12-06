@@ -354,6 +354,35 @@ describe('applySnapshotToStores', () => {
     expect(useTurnStore.getState().rooms['room-1']).toBeUndefined()
   })
 
+  it.each(['failed', 'canceled'] as const)(
+    'hydrates a %s Turn whose last internal Turn completed',
+    (state) => {
+      // The deadline right after a tool batch: the tool turn closed
+      // completed and the Run settled with no further internal Turn.
+      const turn: RoomSnapshotTurn = {
+        ...snapshotTurn(state),
+        internal_turns: [{
+          internal_turn_id: 'turn-1', attempt: 1, message_ids: ['assistant-1'],
+          tool_call_ids: ['inv_weather_0001'], status: 'completed',
+        }],
+        activity: [{
+          kind: 'tool', id: 'inv_weather_0001', internal_turn_id: 'turn-1',
+          tool_call_id: 'inv_weather_0001', label: 'Weather Agent', input: {},
+          partial_result: '', result: 'Sunny', is_error: false, duration_ms: 10,
+          status: 'completed', update_index: 0, order: 1,
+        }],
+      }
+
+      expect(applySnapshotToStores('room-1', {
+        ...emptySnapshot(9), turn_lifecycle_schema: 1 as const, turns: [turn],
+      }, new Map())).toBe(true)
+      expect(useTurnStore.getState().rooms['room-1'].turns['run-1']).toMatchObject({
+        state,
+        internalTurns: [expect.objectContaining({ status: 'completed' })],
+      })
+    },
+  )
+
   it('atomically replaces canonical Turns while preserving presentation state', () => {
     const canonicalSnapshot = {
       room_seq: 5,

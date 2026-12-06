@@ -893,3 +893,100 @@ describe('a late event for a settled Turn', () => {
     expect(foldCanonicalEvent(turns, 'room-1', hitlRequest(3, 'other')).ok).toBe(false)
   })
 })
+
+describe('a non-success settlement after a completed internal Turn', () => {
+  // A tool turn closes its internal Turn completed. When the Run then ends
+  // with no further model turn (the deadline right after the tool batch),
+  // the last internal Turn stays completed and run_settled is not.
+  function completedToolTurn(): TurnProjectionMap {
+    let turns: TurnProjectionMap = {}
+    turns = apply(turns, runEvent(1, 'run_started', {
+      hybro_turn_id: 'run-1', user_message_id: 'user-1', started_at: TS, mode: 'fast',
+    }))
+    turns = apply(turns, runEvent(2, 'turn_start', { internal_turn_id: 'turn-1', attempt: 1 }))
+    turns = apply(turns, runEvent(3, 'message_start', {
+      internal_turn_id: 'turn-1', message_id: 'assistant-1', role: 'assistant',
+    }))
+    turns = apply(turns, runEvent(4, 'message_end', {
+      internal_turn_id: 'turn-1', message_id: 'assistant-1',
+      stop_reason: 'tool_use', disposition: 'commentary', text: '',
+    }))
+    turns = apply(turns, runEvent(5, 'tool_execution_start', {
+      internal_turn_id: 'turn-1', tool_call_id: 'inv_weather_0001', tool_name: 'Weather Agent', input: {},
+    }))
+    turns = apply(turns, runEvent(6, 'tool_execution_end', {
+      internal_turn_id: 'turn-1', tool_call_id: 'inv_weather_0001', tool_name: 'Weather Agent',
+      outcome: 'completed', result: 'ok', is_error: false, duration_ms: 1,
+    }))
+    turns = apply(turns, runEvent(7, 'turn_end', {
+      internal_turn_id: 'turn-1', message_id: 'assistant-1',
+      tool_call_ids: ['inv_weather_0001'], status: 'completed',
+    }))
+    return turns
+  }
+
+  const settlements = [
+    {
+      status: 'failed' as const,
+      payload: { failure_code: 'budget_exhausted', error_summary: 'The run exhausted its execution budget.' },
+      code: 'budget_exhausted',
+    },
+    {
+      status: 'canceled' as const,
+      payload: { cancellation_code: 'user_requested' },
+      code: 'user_requested',
+    },
+  ]
+
+  it.each(settlements)('folds a $status run_settled live', ({ status, payload, code }) => {
+    const result = foldCanonicalEvent(completedToolTurn(), 'room-1', {
+      kind: 'run_event',
+      data: runEvent(8, 'run_settled', {
+        status, started_at: TS, settled_at: TS, duration_ms: 0, ...payload,
+      }),
+    })
+    expect(result.ok ? null : result.violation).toBeNull()
+    const turn = result.turns['run-1']
+    expect(turn.state).toBe(status)
+    expect(turn.terminalCode).toBe(code)
+    expect(turn.internalTurns.map((item) => item.status)).toEqual(['completed'])
+    expect(validateProjectionClosure(turn)).toBeNull()
+  })
+
+  it.each(settlements)('loads a $status snapshot Turn', ({ status, payload, code }) => {
+    const snapshot: RoomSnapshotTurn = {
+      hybro_turn_id: 'run-1', run_id: 'run-1', user_message_id: 'user-1', client_request_id: 'client-1',
+      state: status, started_at: TS, settled_at: TS, duration_ms: 0,
+      terminal_code: code,
+      terminal_summary: status === 'failed' ? (payload as { error_summary: string }).error_summary : null,
+      internal_turns: [{
+        internal_turn_id: 'turn-1', attempt: 1, message_ids: ['assistant-1'],
+        tool_call_ids: ['inv_weather_0001'], status: 'completed',
+      }],
+      activity: [{
+        kind: 'tool', id: 'inv_weather_0001', internal_turn_id: 'turn-1',
+        tool_call_id: 'inv_weather_0001', label: 'Weather Agent', input: {},
+        partial_result: '', result: 'ok', is_error: false, duration_ms: 1,
+        status: 'completed', update_index: 0, order: 1,
+      }],
+      current_assistant: null, final_answer: null, final_committed: false,
+      hitl_interactions: [], active_interaction_id: null, agent_call_message_ids: [],
+    }
+    const validated = validateCanonicalSnapshotTurns({ turn_lifecycle_schema: 1, turns: [snapshot] })
+    expect(validated).not.toBeNull()
+    expect(useTurnStore.getState().replaceSnapshot('room-1', validated ?? [])).toEqual({ ok: true })
+    expect(useTurnStore.getState().rooms['room-1'].turns['run-1'].state).toBe(status)
+  })
+
+  it('still refuses a non-success settlement while an internal Turn is open', () => {
+    let turns = completedToolTurn()
+    turns = apply(turns, runEvent(8, 'turn_start', { internal_turn_id: 'turn-2', attempt: 1 }))
+    expect(foldCanonicalEvent(turns, 'room-1', {
+      kind: 'run_event',
+      data: runEvent(9, 'run_settled', {
+        status: 'failed', started_at: TS, settled_at: TS, duration_ms: 0,
+        failure_code: 'internal_error', error_summary: 'The run could not be completed.',
+      }),
+    }).ok).toBe(false)
+  })
+})
