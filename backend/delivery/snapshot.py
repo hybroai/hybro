@@ -949,11 +949,9 @@ class RoomEventFold:
                     or not earlier_closed
                 ):
                     return False
-            elif internal_turns and internal_turns[-1].get("status") not in {
-                "error",
-                "aborted",
-            }:
-                return False
+            # A failed or canceled settlement needs only closed children: a
+            # tool turn closes completed, and the Run can end right after it
+            # (the deadline after a tool batch) with no further internal Turn.
             turn["state"] = settlement_status
             turn["settled_at"] = payload.get("settled_at")
             turn["duration_ms"] = payload.get("duration_ms")
