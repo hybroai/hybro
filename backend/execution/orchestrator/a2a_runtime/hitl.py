@@ -851,6 +851,19 @@ class A2AContinuationCoordinator:
         ):
             await self._release(call)
             raise PermissionError("continuation command identity changed")
+        if call.continuation_state in {"dispatching", "delivery_uncertain"}:
+            recorded = await self.inbox.load(
+                _failure_observation_id(command.command_id)
+            )
+            if recorded is not None:
+                # An earlier attempt recorded this command's failure and did
+                # not end the call. Finish it; never inspect or expire.
+                renewed = await self._renew_and_verify(call)
+                if renewed is None:
+                    return "delivery_uncertain"
+                return await self._finish_continuation_failure(
+                    renewed, recorded, updates={"continuation_state": "accepted"}
+                )
         if (
             inspect
             and call.continuation_attempts

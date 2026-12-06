@@ -487,13 +487,16 @@ async def test_a_stop_after_the_transport_failure_row_ends_the_step_once(first):
             due_at=datetime.now(UTC) + timedelta(days=1)
         )
         await deliver_rows(h)
-        expected = "continuation_uncertainty_exhausted"
+        # The next owner finishes the call from the recorded row; it never
+        # writes a competing expiry row.
+        expected = "agent_card_transport_unavailable"
 
     call = await load_call(h)
-    assert call.state in {"failed", "expired"}
+    assert call.state == "failed"
     assert call.error_code == expected
     [result] = delivered_results(h)
     assert result.error_code == expected
+    assert len(h["conflicts"]._records) == 0
 
 
 # -- 4b: the claim renewal after the row is lost ------------------------------
@@ -721,3 +724,137 @@ async def test_a_row_processed_before_the_outcome_mark_is_no_conflict(path):
     assert state == "failed"
     await deliver_rows(h)
     assert len(delivered_results(h)) == 1
+
+
+# -- 4i: a recorded transport failure row is final for the next owner --------
+
+
+async def stopped_after_card_failure_row(*, uncertain_and_exhausted=False):
+    """The card failure row is recorded and the process stops before the CAS.
+
+    The call keeps its persisted command (``resuming``, ``dispatching``). With
+    ``uncertain_and_exhausted`` it is instead ``delivery_uncertain`` with its
+    inspection attempts used up, so the next owner would expire it.
+    """
+    ledger = StopBeforeFailedCas()
+    h = await setup(ledger=ledger, dispatch=Dispatch(AgentCardContractError("card")))
+    ledger.armed = True
+    with pytest.raises(ProcessDied):
+        await answer(h)
+    call = await load_call(h)
+    assert call.state == "resuming"
+    assert call.continuation_state == "dispatching"
+    command = call.continuation_command
+    assert command is not None
+    assert await failure_row(h, command.command_id) is not None
+    if uncertain_and_exhausted:
+        uncertain = transition_call(
+            call,
+            to_state="delivery_uncertain",
+            updated_at=datetime.now(UTC),
+            continuation_state="delivery_uncertain",
+            continuation_attempts=(
+                call.runtime_policy.max_uncertain_inspection_attempts
+            ),
+            claim_owner=None,
+            claim_expires_at=None,
+        )
+        assert (
+            await ledger.cas(uncertain, expected_state_version=call.state_version)
+            == "accepted"
+        )
+    else:
+        await expire_claim(ledger, h["call"].call_record_id)
+    await make_due(ledger, h["call"].call_record_id)
+    return h, command
+
+
+async def next_owner(h, owner):
+    if owner == "recovery":
+        await A2AContinuationRecoveryService(h["coordinator"], h["ledger"]).recover_due(
+            due_at=datetime.now(UTC) + timedelta(days=1)
+        )
+    else:
+        await answer(h)
+
+
+@pytest.mark.parametrize("owner", ["recovery", "retried_answer"])
+@pytest.mark.parametrize("uncertain_and_exhausted", [False, True])
+async def test_the_next_owner_finishes_a_recorded_transport_failure_row(
+    owner, uncertain_and_exhausted
+):
+    h, command = await stopped_after_card_failure_row(
+        uncertain_and_exhausted=uncertain_and_exhausted
+    )
+
+    await next_owner(h, owner)
+
+    call = await load_call(h)
+    assert call.state == "failed"
+    assert call.error_code == "agent_card_contract_error"
+    assert call.continuation_state == "accepted"
+    assert h["dispatch"].inspections == []
+    assert len(h["dispatch"].commands) == 1
+    assert await h["inbox"].load(f"continuation-expired-{command.command_id}") is None
+    await deliver_rows(h)
+    assert_failed_once(h, "agent_card_contract_error")
+    assert len(h["conflicts"]._records) == 0
+
+
+@pytest.mark.parametrize("owner", ["recovery", "retried_answer"])
+@pytest.mark.parametrize("uncertain_and_exhausted", [False, True])
+async def test_a_recorded_transport_failure_row_held_by_the_ingress_is_left_to_it(
+    owner, uncertain_and_exhausted
+):
+    h, command = await stopped_after_card_failure_row(
+        uncertain_and_exhausted=uncertain_and_exhausted
+    )
+    row = await failure_row(h, command.command_id)
+    claimed = await h["inbox"].claim(
+        row.observation_id,
+        expected_state_version=row.state_version,
+        owner_id="a2a-observation",
+        claim_token="token",
+        lease_expires_at=datetime.now(UTC) + timedelta(minutes=1),
+        claimed_at=datetime.now(UTC),
+    )
+    assert claimed is not None
+
+    if owner == "recovery":
+        await next_owner(h, owner)
+    else:
+        assert await answer(h) in {"resuming", "delivery_uncertain"}
+
+    call = await load_call(h)
+    assert call.state != "failed"
+    assert call.claim_owner is None
+    assert call.continuation_state != "accepted"
+    assert h["dispatch"].inspections == []
+    assert len(h["dispatch"].commands) == 1
+    assert await h["inbox"].load(f"continuation-expired-{command.command_id}") is None
+
+    released = claimed.model_copy(
+        update={
+            "state": "pending",
+            "claim_owner": None,
+            "claim_token": None,
+            "claim_expires_at": None,
+            "next_attempt_at": datetime.now(UTC) - timedelta(seconds=1),
+            "state_version": claimed.state_version + 1,
+        }
+    )
+    assert (
+        await h["inbox"].cas(
+            released,
+            expected_state_version=claimed.state_version,
+            owner_id="a2a-observation",
+            claim_token="token",
+        )
+        == "accepted"
+    )
+    await deliver_rows(h)
+    call = await load_call(h)
+    assert call.state == "failed"
+    assert call.error_code == "agent_card_contract_error"
+    assert_failed_once(h, "agent_card_contract_error")
+    assert len(h["conflicts"]._records) == 0

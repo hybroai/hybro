@@ -3609,7 +3609,12 @@ generic prompt.
   row's outcome; if the observations phase already holds the row, it releases
   the call's claim and leaves the row to it. A recorded authorization failure
   is final: `_create_or_replay_command` looks for the row after its room check
-  and finishes the failure from it, never authorizing and sending again. The
+  and finishes the failure from it, never authorizing and sending again. A
+  recorded transport or card failure is final the same way: before its expiry
+  check and any inspection, `_deliver` looks for the command's row while the
+  continuation is `dispatching` or `delivery_uncertain` and finishes the
+  failure from it, so the next owner never expires the call with a competing
+  row or inspects it again. The
   coordinator takes the inbox store as a required constructor argument for
   this. A passthrough Step then fails with `agent_failed` (the call's code
   stays on the ledger record and the tool result); a model-loop Run gets a
