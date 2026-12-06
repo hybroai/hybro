@@ -9,7 +9,6 @@ import time
 import uuid
 from typing import Any
 
-from common.middleware.request_path import printable_path
 from common.observability import (
     bind_log_context,
     get_logger,
@@ -21,6 +20,7 @@ logger = get_logger(__name__)
 
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MAX_ENVELOPE_BYTES = 64 * 1024
+_UNMATCHED_ROUTE = "<unmatched>"
 
 
 def _request_id(headers: list[tuple[bytes, bytes]]) -> str:
@@ -146,10 +146,13 @@ class RequestLoggingMiddleware:
                 raise
             finally:
                 route = scope.get("route")
-                # Without a route, the raw path, with U+0000-U+001F and U+007F
-                # spelled out as \xNN.
-                route_template = getattr(route, "path", None) or printable_path(
-                    scope.get("path", "<unknown>")
+                # Without a matched route (a 404 or a refusal before routing),
+                # log a fixed placeholder so caller path text is never logged.
+                route_path = getattr(route, "path", None)
+                route_template = (
+                    route_path
+                    if isinstance(route_path, str) and route_path
+                    else _UNMATCHED_ROUTE
                 )
                 outcome, envelope_status = _outcome(
                     failure_outcome, envelope, status_code
