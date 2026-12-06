@@ -24,6 +24,7 @@ from client.models import (
 )
 from client.protocols import (
     ClientBuiltIn,
+    ClientManaged,
     ClientNotFound,
     ClientRevoked,
     ClientStore,
@@ -56,6 +57,7 @@ def _view(record: ClientRecord) -> ClientView:
         last_used_at=record.last_used_at,
         last_used_via=record.last_used_via,
         revoked_at=record.revoked_at,
+        managed=record.managed_by is not None,
     )
 
 
@@ -92,7 +94,21 @@ class ClientService:
     async def list_clients(self) -> ClientList:
         return ClientList(clients=[_view(r) for r in await self._store.list_all()])
 
+    async def _refuse_managed(self, client_id: str) -> None:
+        """Refuse an owner's change to a client Hybro manages.
+
+        A read before the write is enough: ``managed_by`` is set when the
+        record is inserted and never changed, so the record cannot become
+        managed between this read and the caller's write.
+        """
+        record = await self._store.get(client_id)
+        if record is None:
+            raise ClientNotFound
+        if record.managed_by is not None:
+            raise ClientManaged
+
     async def rename(self, client_id: str, name: str) -> ClientView:
+        await self._refuse_managed(client_id)
         updated = await self._store.update(
             client_id, {"name": name, "updated_at": self._now()}
         )
@@ -101,6 +117,7 @@ class ClientService:
         return _view(updated)
 
     async def rotate(self, client_id: str) -> ClientWithToken:
+        await self._refuse_managed(client_id)
         token = _new_token()
         updated = await self._store.update(
             client_id,
@@ -118,6 +135,7 @@ class ClientService:
         return _with_token(updated, token)
 
     async def revoke(self, client_id: str) -> ClientView:
+        await self._refuse_managed(client_id)
         now = self._now()
         updated = await self._store.update(
             client_id,
@@ -142,12 +160,14 @@ class ClientService:
     async def set_answer_grant(self, client_id: str, granted: bool) -> ClientView:
         """Let a client answer permission questions, or stop it.
 
-        Never on a built-in client. The write applies only while the client is
-        live, so a grant that races a revoke never leaves a revoked holder.
+        Never on a built-in client, nor on a client Hybro manages, on or off.
+        The write applies only while the client is live, so a grant that races
+        a revoke never leaves a revoked holder.
         Rotate and rename keep it: it belongs to the client, not the token.
         """
         if client_id in BUILT_IN_CLIENT_IDS:
             raise ClientBuiltIn
+        await self._refuse_managed(client_id)
         updated = await self._store.update(
             client_id,
             {"answer_grant": granted, "updated_at": self._now()},
@@ -167,6 +187,31 @@ class ClientService:
             granted=granted,
         )
         return _view(updated)
+
+    async def issue_managed_token(self, client_id: str) -> str:
+        """Give a live managed client a new token and return it.
+
+        For the composition root only, never a route. The new digest replaces
+        the old one in one write, so the previous token stops at once. The raw
+        token is returned to the caller, never stored, logged or written to a
+        file. Any other client, and a revoked one, is ``ClientNotFound``.
+        """
+        record = await self._store.get(client_id)
+        if record is None or record.managed_by is None:
+            raise ClientNotFound
+        token = _new_token()
+        updated = await self._store.update(
+            client_id,
+            {
+                "token_hash": token_digest(token),
+                "token_last4": token[-4:],
+                "updated_at": self._now(),
+            },
+            live_only=True,
+        )
+        if updated is None:
+            raise ClientNotFound
+        return token
 
     async def may_answer_permission_questions(self, client: ClientIdentity) -> bool:
         """Whether this client may answer permission questions now.

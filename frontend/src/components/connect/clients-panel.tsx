@@ -291,10 +291,12 @@ function GrantSwitch({ client, pending, onChange }: { client: ClientView; pendin
   const ref = useRef<HTMLButtonElement>(null)
   if (!canHoldGrant(client)) return <><span aria-hidden="true">—</span><span className="sr-only">Not available</span></>
   // Not disabled while the change is in flight: a disabled switch loses focus.
+  // A managed client's grant is Hybro's, so it is shown but cannot be changed.
   return (
     <Switch
       ref={ref}
       checked={client.answer_grant}
+      disabled={client.managed}
       aria-busy={pending || undefined}
       aria-label={`${client.name} can answer permission questions`}
       aria-describedby={GRANT_HELP_ID}
@@ -329,6 +331,7 @@ function ClientRow({ client, onAction, grant }: { client: ClientView; onAction: 
     <tr className="border-t">
       <td className="max-w-0 py-3 pr-3 pl-4">
         <span className="block truncate font-medium">{client.name}</span>
+        {client.managed ? <span className="mt-0.5 block truncate text-xs text-muted-foreground">Managed by Hybro</span> : null}
         <span className="mt-0.5 block text-xs text-muted-foreground sm:hidden">
           {revoked ? 'Revoked' : `…${client.token_last4 ?? ''}`}
         </span>
@@ -360,11 +363,12 @@ function ClientRow({ client, onAction, grant }: { client: ClientView; onAction: 
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => onAction({ client, action: 'rename' })}>Rename</DropdownMenuItem>
+              {/* A managed client is Hybro's: its actions are shown, disabled. */}
+              <DropdownMenuItem disabled={client.managed} onSelect={() => onAction({ client, action: 'rename' })}>Rename</DropdownMenuItem>
               {revoked ? null : (
                 <>
-                  <DropdownMenuItem onSelect={() => onAction({ client, action: 'rotate' })}>Rotate token</DropdownMenuItem>
-                  <DropdownMenuItem variant="destructive" onSelect={() => onAction({ client, action: 'revoke' })}>Revoke</DropdownMenuItem>
+                  <DropdownMenuItem disabled={client.managed} onSelect={() => onAction({ client, action: 'rotate' })}>Rotate token</DropdownMenuItem>
+                  <DropdownMenuItem disabled={client.managed} variant="destructive" onSelect={() => onAction({ client, action: 'revoke' })}>Revoke</DropdownMenuItem>
                 </>
               )}
             </DropdownMenuContent>

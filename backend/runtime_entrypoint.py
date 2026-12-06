@@ -63,7 +63,8 @@ PROBE_TIMEOUT_MS = 1000
 # (shutdown_drain_seconds, 5) before supervisord kills it; mongod stops after
 # the services, and both waits together stay under the CLI's --stop-timeout 60.
 CADDY_GRACE_SECONDS = 3
-BACKEND_GRACEFUL_SHUTDOWN_SECONDS = 5  # MCP/server.py uses the same value.
+# MCP/server.py and a checkout's main.py use the same value.
+BACKEND_GRACEFUL_SHUTDOWN_SECONDS = 5
 SERVICE_STOP_WAIT_SECONDS = 15
 MONGOD_STOP_WAIT_SECONDS = 30
 

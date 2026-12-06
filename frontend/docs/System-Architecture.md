@@ -1351,6 +1351,13 @@ last four characters or "Revoked", last use ("Never"), how it last connected
 only in the dialog's component state: closing the dialog drops it, and it is
 never written to browser storage, a URL or a log.
 
+A client Hybro manages (`managed: true`, such as the bundled orchestrator) is
+listed like any other and marked "Managed by Hybro" under its name at every
+width. Its menu keeps Rename, Rotate token and Revoke (the last two only while
+it has a token), rendered disabled; its
+**Can answer** switch shows its grant, disabled; its **Sessions** link stays.
+The backend refuses those changes with 409 `client_managed`.
+
 The **Can answer** column holds a switch per client for the owner's answer
 grant (`answer_grant`): with it, the client can approve or reject permission
 questions (a check rule's ask and an agent's own approval question) in its own

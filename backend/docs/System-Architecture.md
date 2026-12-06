@@ -1046,7 +1046,9 @@ the service to `app.state.client_registry`.
   token), `token_last4`, `created_at`, `updated_at`, `last_used_at`,
   `last_used_via` (`api` or `mcp`; absent before the first use recorded with
   it), `revoked_at`, `answer_grant` (the owner's grant to answer permission
-  questions; absent reads as false). Indexes: `client_id_unique`, and `client_token_hash_unique`,
+  questions; absent reads as false), `managed_by` (`hybro` for a client Hybro
+  creates and manages; set only at insert, never changed; absent reads as
+  null, an owner's client). Indexes: `client_id_unique`, and `client_token_hash_unique`,
   partial on a string hash. `client_settings`, one document
   (`_id` `token_requirement`): `required`, `started_off`, `updated_at`.
 - Exposes: `ClientRegistry` to `api_gateway` and, as `ClientDirectory` and
@@ -1071,6 +1073,22 @@ revoke turns it false. An open client event stream keeps only that digest and
 asks it on each heartbeat. The built-in "No token" client
 (id `no_token`) is a constant, never a document; `BUILT_IN_CLIENT_IDS` lists
 every built-in client.
+
+A managed client (`managed_by` set) is one Hybro creates for itself, such as
+the bundled orchestrator; no route can create one (`ClientCreate` forbids
+extra fields, so a body with `managed_by` is 422). `rename`, `rotate`,
+`revoke` and `set_answer_grant` (on or off) refuse it with `ClientManaged`
+before any write: the service reads the record first (missing is
+`ClientNotFound`), then runs the write. The read is enough because
+`managed_by` is written only at insert and never changed. The owner's views
+show it with `managed: true`; its token resolves and it is listed like any
+other client. `ClientService.issue_managed_token(client_id)`, on the concrete
+service only and not on `ClientRegistry`, gives a live managed client a new
+token: it writes the new hash, last four and `updated_at` in one write while
+the client is not revoked (`live_only`), so the previous token stops at once,
+and returns the raw token to its caller, the composition root, without
+storing or logging it. A missing, unmanaged or revoked client is
+`ClientNotFound`.
 
 The grant (`answer_grant`) lets a client answer permission questions in its
 own sessions (see [Sessions](#sessions)). It is a flag per client, so any number of clients may hold it.
@@ -1151,7 +1169,7 @@ reach them.
 
 | Route | Does |
 |---|---|
-| `GET /clients` | Every client, oldest first: `client_id`, `name`, `has_token`, `answer_grant`, `token_last4`, `created_at`, `last_used_at`, `last_used_via`, `revoked_at`. |
+| `GET /clients` | Every client, oldest first: `client_id`, `name`, `has_token`, `answer_grant`, `managed`, `token_last4`, `created_at`, `last_used_at`, `last_used_via`, `revoked_at`. |
 | `POST /clients` | Creates a client (`name`); 201 with the same fields and `token`. |
 | `PATCH /clients/{client_id}` | Renames it (`name`). |
 | `POST /clients/{client_id}/rotate` | A new token, returned once. 409 `client_revoked`. |
@@ -1160,7 +1178,9 @@ reach them.
 | `GET /clients/token-requirement` | The switch: `required`, `started_off`, `updated_at`. |
 | `PUT /clients/token-requirement` | Sets it (`required`, a strict boolean); returns the switch. 409 `token_required_by_auth_mode` for `false` with `backend.auth_mode="clerk"`. |
 
-An unknown id is 404 `client_not_found`. Both switch routes are 503
+An unknown id is 404 `client_not_found`. Rename, rotate, revoke and the grant
+(on or off) of a managed client are 409 `client_managed` ("This client is
+managed by Hybro and cannot be changed.") and change nothing. Both switch routes are 503
 `token_requirement_unavailable` while the document is missing.
 `POST /machine/clients` creates a client for `hybro client create`, and
 `GET /machine/clients/token-requirement` reads the switch for the CLI (see
@@ -2005,7 +2025,9 @@ Open connections, such as a browser tab's SSE stream, hold a stop for about
 3 seconds: Caddy's `grace_period` is 3 seconds, after which it closes the
 proxied streams and they end normally. The backend and MCP run uvicorn with a
 5-second graceful-shutdown timeout, which cancels only connections that bypass
-Caddy, and then run the application shutdown. The services' 15-second stop wait
+Caddy, and then run the application shutdown. A checkout's `main()` and its
+documented `uvicorn` command pass the same 5-second bound, so a stop there
+does not wait on an open stream. The services' 15-second stop wait
 covers that timeout plus the drain below. The backend's
 SSE drain then waits only while streams or client event stream listeners are
 still registered, up to `shutdown_drain_seconds` (5), so each client event
@@ -2955,8 +2977,15 @@ from the root.
    `processing` statuses logged between one day and ten minutes ago from
    `room_events` (partial index `processing_status_ts`), and emits the same
    `failed` status for each send with no Run (looked up by room and user
-   message id), no terminal `processing_status` in its room, and no
-   orchestration task in this process. The durable checks decide on their own,
+   message id), no terminal `processing_status` in its room, no
+   orchestration task in this process, and no `run_started` run event for it
+   in its room (`payload.user_message_id` equal to the send's `message_id`,
+   with no time bound, as for the terminal status: a started turn logs later
+   `processing` rows of its own, after `run_started` and after `run_resumed`,
+   and each is swept as an accepted send). A `run_started` frame counts as a
+   started Run, since a turn of a client of the Client API has no Run record;
+   it is asked last, so only a send that would otherwise fail pays for the
+   read. The durable checks decide on their own,
    so the sweep is safe with several workers, and the logged `failed` status
    is how a later sweep skips the message. A retry with the same
    `client_request_id` then replays the failed message and does not start it;
@@ -5414,7 +5443,11 @@ the sink pipeline.
 
 Single-process development:
 
-- `uvicorn main:app`; Redis is optional and SSE broadcast is process-local.
+- `uvicorn main:app --timeout-graceful-shutdown 5` (and `python main.py`,
+  which passes the same bound); Redis is optional and SSE broadcast is
+  process-local. Without the bound, an open event stream holds a stop until
+  it ends; with it, a stop ends within 5 seconds plus the application
+  shutdown.
 - Single-process starts do not probe MongoDB; with a standalone server, room
   events use the non-transactional fallback and `/health` does not report it.
 

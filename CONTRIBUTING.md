@@ -105,7 +105,7 @@ uv sync --extra dev
 
 # Run local development server. Keep port 8000: the machine handoff file
 # the backend writes names it.
-uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 8000 --timeout-graceful-shutdown 5
 
 # Run tests (the live functional suite is opt-in; see backend/tests/README.md)
 uv run pytest

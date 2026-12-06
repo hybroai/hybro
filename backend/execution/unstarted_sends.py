@@ -7,7 +7,9 @@ finds those sends in the durable room event log and logs FAILED for each, with
 the same details as a start that failed in-process.
 
 The durable condition decides alone: the send is older than ``min_age``, has
-no Run, and the room logged no terminal status for it. It works across
+no Run, and the room logged neither a terminal status nor a ``run_started``
+frame for it. A ``run_started`` frame counts as a started Run: a chat turn of
+the bundled orchestrator as a client has no Run record. It works across
 workers, since each check reads Mongo. A send whose orchestration task still
 runs in this process is skipped as an extra guard. Sends older than
 ``max_age`` are left alone, so the first sweep does not fail old messages
@@ -32,6 +34,8 @@ logger = get_logger(__name__)
 
 
 class AcceptedSendLog(Protocol):
+    """The room event log: accepted sends and what the room logged for them."""
+
     async def list_accepted_sends(
         self,
         *,
@@ -44,6 +48,16 @@ class AcceptedSendLog(Protocol):
     async def has_status(
         self, conversation_id: str, message_id: str, statuses: Iterable[str]
     ) -> bool: ...
+
+    async def has_run_started(self, conversation_id: str, message_id: str) -> bool:
+        """Whether the room logged a ``run_started`` frame for ``message_id``.
+
+        Such a frame counts as a started Run. It is matched by room and user
+        message, with no time bound, as ``has_status`` is: a started turn logs
+        later ``processing`` rows of its own (after ``run_started``, and after
+        ``run_resumed``), and each is swept as an accepted send.
+        """
+        ...
 
 
 class UserMessageRuns(Protocol):
@@ -108,6 +122,9 @@ class UnstartedSendSweep:
             if await self._sends.has_status(
                 conversation_id, message_id, self._terminal_statuses
             ):
+                return False
+            # Last, so only a send that would otherwise fail pays for it.
+            if await self._sends.has_run_started(conversation_id, message_id):
                 return False
             await emit_room_processing_status(
                 conversation_id=conversation_id,

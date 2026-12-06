@@ -19,6 +19,8 @@ export interface ClientView {
   /** How the last request connected: through the MCP server, or the API directly. */
   last_used_via: 'api' | 'mcp' | null
   revoked_at: string | null
+  /** Created and managed by Hybro: it cannot be renamed, rotated, revoked or have its grant changed. */
+  managed: boolean
 }
 
 /** A client with its new token; shown once, then dropped. */

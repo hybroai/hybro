@@ -401,6 +401,11 @@ CONSUMER_PORT_METHODS = {
     ("execution.orchestrator.a2a_runtime.call_counting", "AgentCallCounter"): {
         "increment_agent_call_count"
     },
+    ("execution.unstarted_sends", "AcceptedSendLog"): {
+        "has_run_started",
+        "has_status",
+        "list_accepted_sends",
+    },
     ("execution.repository.orchestrator.projection", "ReturnedFilesKeeper"): {
         "keep_for_message"
     },

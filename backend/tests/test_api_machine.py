@@ -221,6 +221,20 @@ def test_create_a_client_needs_a_name():
     assert response.json()["detail"]["code"] == "invalid_request"
 
 
+def test_the_machine_route_cannot_create_a_managed_client():
+    client = _client()
+
+    response = client.post(
+        "/api/v1/machine/clients",
+        json={"name": "CI bot", "managed_by": "hybro"},
+        headers=AUTH,
+    )
+
+    assert response.status_code == 422
+    listed = asyncio.run(client.app.state.client_registry.list_clients())
+    assert listed.clients == []
+
+
 def test_the_client_route_is_unavailable_before_clients_are_bound():
     app = FastAPI()
     app.include_router(machine_routes.router, prefix="/api/v1")
