@@ -923,6 +923,11 @@ A2A_CALL_CLOSED_FOR_ENDED_RUN = define(
     INFO,
     required={"call_record_id", "run_id", "run_status", "call_state"},
 )
+# A follow-up after an acknowledged answer failed; the recovery cycle polls
+# the call as before.
+HITL_CONTINUATION_FOLLOW_UP_FAILED = define(
+    "hitl_continuation_follow_up_failed", WARNING, required={"call_record_id"}
+)
 RUN_PASS_END_HOOK_FAILED = define(
     "run_pass_end_hook_failed", WARNING, required={"run_id", "conversation_id"}
 )

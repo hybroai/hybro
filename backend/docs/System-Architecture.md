@@ -3620,6 +3620,23 @@ generic prompt.
   observations phase takes the row between the call CAS and the outcome mark,
   the coordinator logs `hitl_continuation_failure_row_taken` and returns the
   call's final state.
+- After an answer, when the Agent acknowledged the continuation with `working`
+  (the call is `working` with `continuation_state` `accepted`), the answer
+  route starts `a2a_runtime.follow_up.ContinuationFollowUps`: up to four
+  `recover_call` probes (a `GetTask` under the call's claim) at 1, 3, 7 and
+  15 s, each no earlier than the call's `next_attempt_at`. When the call
+  leaves `working`/`accepted` (terminal, a new question, or uncertain after a
+  failed inspection), the follow-up runs the answer's wake with the answered
+  interaction id and stops; a live claim held by another worker means the
+  next probe goes on; a `canceling` or ended Run stops it without the wake.
+  One follow-up per call, at most 32 in flight, nothing durable: past the last
+  probe, a restart, the cap or shutdown, the recovery cycle polls the call as
+  before. Shutdown closes it in the `orchestrator-recovery` step, before the
+  agents stop: sleeping follow-ups are canceled, and a probe in the middle of
+  an inspection finishes without running the wake. A failure logs
+  `hitl_continuation_follow_up_failed`. A push-capable Agent's terminal `Task`
+  push after the continuation also ends the call (it reuses the first
+  dispatch's push token).
 - `respond-batch` treats a new parked round on the same call (a different
   interaction id or revision) as proof that the answer reached the Agent and
   returns that state instead of `503 HITL_DELIVERY_UNCERTAIN`. When a

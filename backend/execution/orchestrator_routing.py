@@ -1226,6 +1226,9 @@ class DualRuntimeRouter:
             route.call_record_id,
             answered_interaction_id=interaction_id,
         )
+        await self._follow_up_acknowledged_answer(
+            route.call_record_id, answered_interaction_id=interaction_id
+        )
         if state == "delivery_uncertain":
             # A continuation that returns terminal artifacts is routed through
             # the observation inbox before it can be applied to the call. The
@@ -1354,6 +1357,41 @@ class DualRuntimeRouter:
                 spec=spec,
                 route=route,
                 status="canceled",
+            )
+
+    async def _follow_up_acknowledged_answer(
+        self, call_record_id: str, *, answered_interaction_id: str
+    ) -> None:
+        """Probe soon after an Agent acknowledged the answer with ``working``.
+
+        Otherwise only the recovery cycle polls the call, so a completion a
+        second later waits for the next cycle.
+        """
+        assert self._runtime is not None
+        # Read with getattr because tests build partial runtimes.
+        follow_ups = getattr(self._runtime, "continuation_follow_ups", None)
+        if follow_ups is None:
+            return
+        try:
+            call = await self._runtime.call_ledger.load_by_record_id(call_record_id)
+        except Exception as exc:
+            # The answer is already delivered; the recovery cycle polls the
+            # call as before.
+            logger.emit(
+                E.HITL_CONTINUATION_FOLLOW_UP_FAILED,
+                exc=exc,
+                call_record_id=log_id(call_record_id),
+            )
+            return
+        if (
+            call is not None
+            and call.state == "working"
+            and call.continuation_state == "accepted"
+        ):
+            follow_ups.start(
+                call_record_id,
+                answered_interaction_id=answered_interaction_id,
+                wake=self._wake_after_hitl_resume,
             )
 
     async def _wake_after_hitl_resume(
