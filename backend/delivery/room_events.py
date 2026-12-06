@@ -381,6 +381,26 @@ class MongoRoomEventStore:
         )
         return doc is not None
 
+    async def has_run_started(
+        self, conversation_id: str, message_id: str, since: str
+    ) -> bool:
+        """Whether the room logged ``run_started`` for ``message_id`` since ``since``.
+
+        ``since`` is an ISO timestamp, compared with the stored ``ts`` strings.
+        Served by the ``room_id_ts`` index.
+        """
+        doc = await self._events.find_one(
+            {
+                "room_id": conversation_id,
+                "ts": {"$gte": since},
+                "kind": "run_event",
+                "payload_public.type": "run_started",
+                "payload_public.payload.user_message_id": message_id,
+            },
+            projection={"_id": 1},
+        )
+        return doc is not None
+
     async def latest_seq(self, conversation_id: str) -> int:
         counter = await self._seq.find_one({"_id": conversation_id})
         if not counter:
