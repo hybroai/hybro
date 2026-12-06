@@ -298,6 +298,10 @@ def main() -> None:
         reload=True,
         access_log=False,
         log_config=None,
+        # An open event stream would otherwise hold a stop with no bound. The
+        # image passes the same value (BACKEND_GRACEFUL_SHUTDOWN_SECONDS in
+        # runtime_entrypoint.py).
+        timeout_graceful_shutdown=5,
     )
 
 

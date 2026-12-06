@@ -28,7 +28,7 @@ MongoDB aggregation update pipelines; the image embeds MongoDB 7.0.
 cd backend
 uv sync --extra dev
 # HYBRO_HOME may point at another configuration directory (absolute path).
-uv run uvicorn main:app --reload
+uv run uvicorn main:app --reload --timeout-graceful-shutdown 5
 ```
 
 Every owner route needs the owner's sign-in cookie (`hybro_session`), on every

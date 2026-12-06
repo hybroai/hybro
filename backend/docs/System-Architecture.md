@@ -2025,7 +2025,9 @@ Open connections, such as a browser tab's SSE stream, hold a stop for about
 3 seconds: Caddy's `grace_period` is 3 seconds, after which it closes the
 proxied streams and they end normally. The backend and MCP run uvicorn with a
 5-second graceful-shutdown timeout, which cancels only connections that bypass
-Caddy, and then run the application shutdown. The services' 15-second stop wait
+Caddy, and then run the application shutdown. A checkout's `main()` and its
+documented `uvicorn` command pass the same 5-second bound, so a stop there
+does not wait on an open stream. The services' 15-second stop wait
 covers that timeout plus the drain below. The backend's
 SSE drain then waits only while streams or client event stream listeners are
 still registered, up to `shutdown_drain_seconds` (5), so each client event
@@ -5439,7 +5441,11 @@ the sink pipeline.
 
 Single-process development:
 
-- `uvicorn main:app`; Redis is optional and SSE broadcast is process-local.
+- `uvicorn main:app --timeout-graceful-shutdown 5` (and `python main.py`,
+  which passes the same bound); Redis is optional and SSE broadcast is
+  process-local. Without the bound, an open event stream holds a stop until
+  it ends; with it, a stop ends within 5 seconds plus the application
+  shutdown.
 - Single-process starts do not probe MongoDB; with a standalone server, room
   events use the non-transactional fallback and `/health` does not report it.
 
