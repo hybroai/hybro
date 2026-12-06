@@ -42,6 +42,10 @@ class ClientBuiltIn(Exception):
     """A built-in client, such as "No token": it can never be granted anything."""
 
 
+class ClientManaged(Exception):
+    """A client Hybro creates and manages; the owner cannot change it."""
+
+
 class TokenRequirementUnset(Exception):
     """The switch was not created at startup, so it cannot be read or changed."""
 
@@ -100,6 +104,7 @@ __all__ = [
     "ClientCreate",
     "ClientIdentity",
     "ClientList",
+    "ClientManaged",
     "ClientNotFound",
     "ClientRegistry",
     "ClientRename",

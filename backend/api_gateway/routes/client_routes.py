@@ -26,6 +26,7 @@ from client.protocols import (
     ClientBuiltIn,
     ClientCreate,
     ClientList,
+    ClientManaged,
     ClientNotFound,
     ClientRegistry,
     ClientRename,
@@ -45,11 +46,11 @@ _ERRORS = {
     403: {"description": "Only the owner manages clients"},
     503: {"description": "The owner is not known yet"},
     404: {"description": "No client has this id"},
-    409: {"description": "The client is revoked"},
+    409: {"description": "The client is revoked, or managed by Hybro"},
 }
 _GRANT_ERRORS = {
     **_ERRORS,
-    409: {"description": "The client is revoked, or a built-in client"},
+    409: {"description": "The client is revoked, built in, or managed by Hybro"},
     422: {"description": 'The body is not {"granted": true or false}'},
 }
 _REQUIREMENT_READ_ERRORS = {
@@ -108,6 +109,14 @@ def _missing(exc: Exception) -> NoReturn:
     _refuse(404, "client_not_found", "No client has this id.")
 
 
+def _managed() -> NoReturn:
+    _refuse(
+        409,
+        "client_managed",
+        "This client is managed by Hybro and cannot be changed.",
+    )
+
+
 @router.get("", responses=_ERRORS)
 async def list_clients(clients: OwnerClientsDependency) -> ClientList:
     """List every client, oldest first. Tokens are never returned here."""
@@ -154,6 +163,8 @@ async def rename_client(
 ) -> ClientView:
     try:
         return await clients.rename(client_id, body.name)
+    except ClientManaged:
+        _managed()
     except ClientNotFound as exc:
         _missing(exc)
 
@@ -165,6 +176,8 @@ async def rotate_client_token(
     """Replace the token. The old one stops at once; the sessions stay."""
     try:
         return await clients.rotate(client_id)
+    except ClientManaged:
+        _managed()
     except (ClientNotFound, ClientRevoked) as exc:
         _missing(exc)
 
@@ -174,6 +187,8 @@ async def revoke_client(client_id: str, clients: OwnerClientsDependency) -> Clie
     """Stop the token for good. The client and its sessions stay listed."""
     try:
         return await clients.revoke(client_id)
+    except ClientManaged:
+        _managed()
     except ClientNotFound as exc:
         _missing(exc)
 
@@ -195,6 +210,8 @@ async def set_client_answer_grant(
             "A built-in client, such as No token, cannot be granted anything. "
             "Create a client with a token.",
         )
+    except ClientManaged:
+        _managed()
     except (ClientNotFound, ClientRevoked) as exc:
         _missing(exc)
 

@@ -4651,7 +4651,7 @@
             "description": "No client has this id"
           },
           "409": {
-            "description": "The client is revoked"
+            "description": "The client is revoked, or managed by Hybro"
           },
           "503": {
             "description": "The owner is not known yet"
@@ -4696,7 +4696,7 @@
             "description": "No client has this id"
           },
           "409": {
-            "description": "The client is revoked"
+            "description": "The client is revoked, or managed by Hybro"
           },
           "422": {
             "description": "Validation Error",
@@ -4846,7 +4846,7 @@
             "description": "No client has this id"
           },
           "409": {
-            "description": "The client is revoked"
+            "description": "The client is revoked, or managed by Hybro"
           },
           "422": {
             "description": "Validation Error",
@@ -4904,7 +4904,7 @@
             "description": "No client has this id"
           },
           "409": {
-            "description": "The client is revoked"
+            "description": "The client is revoked, or managed by Hybro"
           },
           "422": {
             "description": "Validation Error",
@@ -4962,7 +4962,7 @@
             "description": "No client has this id"
           },
           "409": {
-            "description": "The client is revoked"
+            "description": "The client is revoked, or managed by Hybro"
           },
           "422": {
             "description": "Validation Error",
@@ -5280,7 +5280,7 @@
             "description": "No client has this id"
           },
           "409": {
-            "description": "The client is revoked, or a built-in client"
+            "description": "The client is revoked, built in, or managed by Hybro"
           },
           "422": {
             "description": "The body is not {\"granted\": true or false}"
@@ -12466,6 +12466,10 @@
           "answer_grant": {
             "type": "boolean",
             "title": "Answer Grant"
+          },
+          "managed": {
+            "type": "boolean",
+            "title": "Managed"
           }
         },
         "type": "object",
@@ -12474,6 +12478,7 @@
           "name",
           "has_token",
           "answer_grant",
+          "managed",
           "created_at"
         ],
         "title": "ClientView",
@@ -12555,6 +12560,10 @@
           "answer_grant": {
             "type": "boolean",
             "title": "Answer Grant"
+          },
+          "managed": {
+            "type": "boolean",
+            "title": "Managed"
           }
         },
         "type": "object",
@@ -12563,6 +12572,7 @@
           "name",
           "has_token",
           "answer_grant",
+          "managed",
           "created_at",
           "token"
         ],

@@ -91,6 +91,11 @@ class ClientRecord(BaseModel):
     # The owner's grant: this client may answer permission questions. A record
     # stored before the grant existed reads as false; revoking clears it.
     answer_grant: bool = False
+    # Set only when Hybro creates the client (the bundled orchestrator) and
+    # never changed afterwards. A managed client cannot be renamed, rotated,
+    # revoked or have its grant changed by the owner. A record stored before
+    # this existed reads as null: an owner's client.
+    managed_by: Literal["hybro"] | None = None
 
     _utc_times = field_validator(
         "created_at", "updated_at", "last_used_at", "revoked_at"
@@ -132,6 +137,9 @@ class ClientView(BaseModel):
     has_token: bool
     # Whether the client may answer permission questions; false once revoked.
     answer_grant: bool
+    # Whether Hybro created and manages this client; the owner cannot rename,
+    # rotate, revoke or change its grant.
+    managed: bool
     token_last4: str | None = None
     created_at: datetime
     last_used_at: datetime | None = None

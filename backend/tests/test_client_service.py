@@ -17,6 +17,7 @@ from client.models import (
 )
 from client.protocols import (
     ClientBuiltIn,
+    ClientManaged,
     ClientNotFound,
     ClientRegistry,
     ClientRevoked,
@@ -553,3 +554,117 @@ def test_the_token_digest_is_the_stored_hash():
     assert (
         token_digest("hybro_client_x") == hashlib.sha256(b"hybro_client_x").hexdigest()
     )
+
+
+MANAGED_ID = "hybro_orchestrator"
+
+
+def managed_record(**overrides) -> ClientRecord:
+    values = {
+        "client_id": MANAGED_ID,
+        "name": "Hybro Orchestrator Agent",
+        "token_hash": token_digest("hybro_client_managed"),
+        "token_last4": "aged",
+        "created_at": NOW,
+        "updated_at": NOW,
+        "answer_grant": True,
+        "managed_by": "hybro",
+    }
+    values.update(overrides)
+    return ClientRecord(**values)
+
+
+def make_with_managed(**overrides):
+    service, store, clock = make()
+    record = managed_record(**overrides)
+    store.records[record.client_id] = record
+    return service, store, clock, record
+
+
+OWNER_CHANGES = [
+    ("rename", ("Renamed",)),
+    ("rotate", ()),
+    ("revoke", ()),
+    ("set_answer_grant", (True,)),
+    ("set_answer_grant", (False,)),
+]
+
+
+@pytest.mark.parametrize(("action", "args"), OWNER_CHANGES)
+async def test_the_owner_cannot_change_a_managed_client(action, args):
+    service, store, _, record = make_with_managed()
+
+    with pytest.raises(ClientManaged):
+        await getattr(service, action)(MANAGED_ID, *args)
+
+    assert store.records[MANAGED_ID] == record
+    assert store.updates == []
+
+
+@pytest.mark.parametrize(("action", "args"), OWNER_CHANGES)
+async def test_an_unknown_id_is_still_not_found(action, args):
+    service, _, _, _ = make_with_managed()
+    with pytest.raises(ClientNotFound):
+        await getattr(service, action)("missing", *args)
+
+
+async def test_the_failure_branches_for_an_unmanaged_client_are_unchanged():
+    service, _, _, _ = make_with_managed()
+    created = await service.create("CI bot")
+    revoked = await service.revoke(created.client_id)
+
+    with pytest.raises(ClientRevoked):
+        await service.rotate(created.client_id)
+    with pytest.raises(ClientRevoked):
+        await service.set_answer_grant(created.client_id, True)
+    again = await service.revoke(created.client_id)
+    assert again.revoked_at == revoked.revoked_at
+    # The built-in check stays first.
+    with pytest.raises(ClientBuiltIn):
+        await service.set_answer_grant(NO_TOKEN_CLIENT_ID, True)
+
+
+async def test_a_managed_token_is_issued_and_replaces_the_previous_one():
+    service, store, clock, record = make_with_managed()
+    clock.now = NOW + timedelta(minutes=5)
+    first = await service.issue_managed_token(MANAGED_ID)
+
+    second = await service.issue_managed_token(MANAGED_ID)
+
+    assert first.startswith(TOKEN_PREFIX) and second.startswith(TOKEN_PREFIX)
+    assert first != second
+    assert await service.resolve("hybro_client_managed") is None
+    assert await service.resolve(first) is None
+    identity = await service.resolve(second)
+    assert identity is not None and identity.client_id == MANAGED_ID
+    stored = store.records[MANAGED_ID]
+    assert stored.token_hash == token_digest(second)
+    assert stored.token_last4 == second[-4:]
+    assert stored.updated_at == clock.now
+    assert stored.managed_by == "hybro"
+    assert stored.name == record.name
+    assert stored.answer_grant is True
+    assert second not in stored.model_dump_json()
+
+
+async def test_a_managed_token_is_refused_for_any_other_client():
+    service, store, _, _ = make_with_managed(revoked_at=NOW, token_hash=None)
+    created = await service.create("CI bot")
+    before = {cid: r.token_hash for cid, r in store.records.items()}
+
+    for client_id in (created.client_id, "missing", MANAGED_ID):
+        with pytest.raises(ClientNotFound):
+            await service.issue_managed_token(client_id)
+
+    assert {cid: r.token_hash for cid, r in store.records.items()} == before
+
+
+async def test_the_list_marks_the_managed_client():
+    service, _, _, _ = make_with_managed()
+    created = await service.create("CI bot")
+
+    listed = {c.client_id: c for c in (await service.list_clients()).clients}
+
+    assert listed[MANAGED_ID].managed is True
+    assert listed[created.client_id].managed is False
+    assert created.managed is False

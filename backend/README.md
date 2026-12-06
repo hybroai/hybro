@@ -189,7 +189,9 @@ or, signed in as the owner, through the owner routes: `GET /clients`,
 working), `POST /clients/{client_id}/revoke` and
 `PUT /clients/{client_id}/answer-grant` (`{"granted": true}` lets the client
 answer permission questions in its own sessions). Hybro stores only a SHA-256
-hash of a token and its last four characters.
+hash of a token and its last four characters. A client Hybro creates for
+itself is listed with `managed: true`; these routes refuse to rename, rotate,
+revoke or change the grant of it with 409 `client_managed`.
 
 The Client API is the eleven routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,

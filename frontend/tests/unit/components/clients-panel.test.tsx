@@ -28,6 +28,7 @@ const CI: ClientView = {
   last_used_at: '2026-11-20T09:30:00Z',
   last_used_via: 'api',
   revoked_at: null,
+  managed: false,
 }
 const OLD: ClientView = { ...CI, client_id: 'client_old', name: 'Old laptop', has_token: false, token_last4: null, last_used_at: null, last_used_via: null, revoked_at: '2026-11-19T10:00:00Z' }
 const CLAUDE: ClientView = { ...CI, client_id: 'client_claude', name: 'Claude Code', token_last4: 'cl4d', last_used_via: 'mcp' }
@@ -458,5 +459,62 @@ describe('the answer grant while a change is in flight', () => {
     release()
     await waitFor(async () => expect(await grantSwitch('CI bot')).not.toBeChecked())
     expect(await grantSwitch('CI bot')).not.toHaveAttribute('aria-busy')
+  })
+})
+
+describe('a client Hybro manages', () => {
+  const MANAGED: ClientView = { ...CI, client_id: 'hybro_orchestrator', name: 'Hybro Orchestrator Agent', answer_grant: true, token_last4: 'orch', managed: true }
+
+  it('is marked, keeps its Sessions link, and shows its grant on a disabled switch', async () => {
+    state.clients = [MANAGED, CI]
+    render(<ConnectPage kind="clients" />)
+    const list = await table()
+    const row = (await within(list).findByText('Hybro Orchestrator Agent')).closest('tr')!
+    expect(within(row).getByText('Managed by Hybro')).toBeInTheDocument()
+    expect(within(row).getByRole('link', { name: 'Sessions' })).toHaveAttribute('href', '/sessions?client=hybro_orchestrator')
+    const toggle = await grantSwitch('Hybro Orchestrator Agent')
+    expect(toggle).toBeChecked()
+    expect(toggle).toBeDisabled()
+    expect(toggle).toHaveAccessibleDescription(HELP)
+    // An owner's client is not marked.
+    const ci = within(list).getByText('CI bot').closest('tr')!
+    expect(within(ci).queryByText('Managed by Hybro')).toBeNull()
+    expect(await grantSwitch('CI bot')).toBeEnabled()
+  })
+
+  it('offers rename, rotate and revoke disabled, and none of them sends a request', async () => {
+    const user = userEvent.setup()
+    const changes: string[] = []
+    server.use(
+      http.patch(getApiUrl('clients/hybro_orchestrator'), () => { changes.push('rename'); return HttpResponse.json(MANAGED) }),
+      http.post(getApiUrl('clients/hybro_orchestrator/rotate'), () => { changes.push('rotate'); return HttpResponse.json(MANAGED) }),
+      http.post(getApiUrl('clients/hybro_orchestrator/revoke'), () => { changes.push('revoke'); return HttpResponse.json(MANAGED) }),
+    )
+    state.clients = [MANAGED]
+    render(<ConnectPage kind="clients" />)
+    await within(await table()).findByText('Hybro Orchestrator Agent')
+    for (const name of ['Rename', 'Rotate token', 'Revoke']) {
+      await user.click(screen.getByRole('button', { name: 'Actions for Hybro Orchestrator Agent' }))
+      const item = await screen.findByRole('menuitem', { name })
+      expect(item).toHaveAttribute('aria-disabled', 'true')
+      await user.click(item)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      await user.keyboard('{Escape}')
+    }
+    await user.click(await grantSwitch('Hybro Orchestrator Agent'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(changes).toEqual([])
+    expect(state.grants).toEqual([])
+  })
+
+  it('leaves an owner\'s client actions enabled', async () => {
+    const user = userEvent.setup()
+    render(<ConnectPage kind="clients" />)
+    await within(await table()).findByText('CI bot')
+    await user.click(screen.getByRole('button', { name: 'Actions for CI bot' }))
+    for (const name of ['Rename', 'Rotate token', 'Revoke']) {
+      expect(await screen.findByRole('menuitem', { name })).not.toHaveAttribute('aria-disabled')
+    }
   })
 })

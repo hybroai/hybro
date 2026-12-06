@@ -140,3 +140,21 @@ async def test_get_and_set_requirement():
     assert update == {"$set": {"required": True, "updated_at": NOW}}
     assert "upsert" not in collection.find_one_and_update.await_args.kwargs
     assert result == TokenRequirement(**stored)
+
+
+async def test_the_managed_by_field_is_stored_and_read_back():
+    repository, collection = _repository()
+    managed = _record(client_id="hybro_orchestrator", managed_by="hybro")
+
+    await repository.insert(managed)
+    collection.find_one.return_value = managed.model_dump()
+    found = await repository.get("hybro_orchestrator")
+
+    assert collection.insert_one.await_args.args[0]["managed_by"] == "hybro"
+    assert found is not None and found.managed_by == "hybro"
+    # A record stored before the field existed reads as not managed.
+    old = _record().model_dump()
+    old.pop("managed_by", None)
+    collection.find_one.return_value = old
+    found = await repository.get("client_1")
+    assert found is not None and found.managed_by is None

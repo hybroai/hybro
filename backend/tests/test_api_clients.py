@@ -22,7 +22,8 @@ from api_gateway.client_token import ClientCaller
 from api_gateway.dependencies import get_agent_network
 from api_gateway.owner_session import get_current_user
 from client import ClientService
-from client.protocols import NO_TOKEN, ClientIdentity
+from client.models import ClientRecord
+from client.protocols import NO_TOKEN, ClientIdentity, token_digest
 from common.auth import ClerkUser
 from main import (
     SESSION_FILE_MAX_CONCURRENT,
@@ -184,18 +185,21 @@ def make_app(
     auth_mode: str = "mock",
     owner_id: str | None = OWNER_USER_ID,
     required: bool | None = None,
+    store: MemoryClientStore | None = None,
 ):
     """The app, with the owner account under ``owner_id`` (none for ``None``).
 
     The switch is seeded as at startup: ``required``, or on in Clerk mode and
-    off otherwise, as for an install that already has data.
+    off otherwise, as for an install that already has data. ``store``, when
+    given, is the client store instead, with its own switch.
     """
     app = create_app()
     facade = RecordingFacade()
     if required is None:
         required = auth_mode == "clerk"
     clients = ClientService(
-        store_with_requirement(required=required), auth_mode=auth_mode
+        store if store is not None else store_with_requirement(required=required),
+        auth_mode=auth_mode,
     )
     app.state.client_registry = clients
     store = store_with_owner(owner_id) if owner_id else None
@@ -1210,3 +1214,77 @@ async def test_a_refusal_before_admission_logs_the_path_and_no_token(caplog):
     ]
     for record in caplog.records:
         assert secret not in f"{record.getMessage()} {vars(record)}"
+
+
+# -- A client Hybro manages --------------------------------------------------------
+
+MANAGED_ID = "hybro_orchestrator"
+MANAGED_REFUSAL = {
+    "code": "client_managed",
+    "message": "This client is managed by Hybro and cannot be changed.",
+}
+
+
+def app_with_managed_client():
+    store = store_with_requirement(required=False)
+    record = ClientRecord(
+        client_id=MANAGED_ID,
+        name="Hybro Orchestrator Agent",
+        token_hash=token_digest("hybro_client_managed"),
+        token_last4="aged",
+        created_at=NOW,
+        updated_at=NOW,
+        answer_grant=True,
+        managed_by="hybro",
+    )
+    store.records[MANAGED_ID] = record
+    app, _, clients = make_app(store=store)
+    return app, clients, store, record
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("PATCH", f"{API}/clients/{MANAGED_ID}", {"name": "Mine now"}),
+        ("POST", f"{API}/clients/{MANAGED_ID}/rotate", None),
+        ("POST", f"{API}/clients/{MANAGED_ID}/revoke", None),
+        ("PUT", grant_url(MANAGED_ID), {"granted": True}),
+        ("PUT", grant_url(MANAGED_ID), {"granted": False}),
+    ],
+)
+async def test_the_owner_cannot_change_a_managed_client(method, path, body):
+    app, _, store, record = app_with_managed_client()
+    async with client_for(app) as client:
+        response = await client.request(method, path, json=body)
+        listed = await client.get(f"{API}/clients")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == MANAGED_REFUSAL
+    assert store.records[MANAGED_ID] == record
+    assert store.updates == []
+    [view] = listed.json()["clients"]
+    assert view["managed"] is True
+    assert (view["name"], view["has_token"], view["answer_grant"]) == (
+        "Hybro Orchestrator Agent",
+        True,
+        True,
+    )
+    assert view["token_last4"] == "aged"
+
+
+async def test_a_create_cannot_make_a_managed_client():
+    app, clients, _, _ = app_with_managed_client()
+    async with client_for(app) as client:
+        refused = await client.post(
+            f"{API}/clients", json={"name": "x", "managed_by": "hybro"}
+        )
+        created = await client.post(f"{API}/clients", json={"name": "CI bot"})
+
+    assert refused.status_code == 422
+    assert created.status_code == 201
+    assert created.json()["managed"] is False
+    listed = (await clients.list_clients()).clients
+    assert {c.name: c.managed for c in listed} == {
+        "Hybro Orchestrator Agent": True,
+        "CI bot": False,
+    }
