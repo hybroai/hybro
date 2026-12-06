@@ -165,6 +165,8 @@ packages = [
     "approval.repository",
     "agent.repository",
     "chat",
+    "chat.orchestrator",
+    "chat.orchestrator.repository",
     "conversation",
     "conversation.repository",
     "room_files",

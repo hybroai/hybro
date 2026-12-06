@@ -169,6 +169,8 @@ EXPECTED_METHODS = {
         },
     },
     "chat.protocols": {
+        # Methods are added by the B1 PR that first calls them.
+        "ChatOrchestratorPort": set(),
         "ChatRooms": {
             "create_room",
             "delete_room",
@@ -360,6 +362,12 @@ CONSUMER_PORT_METHODS = {
         "update_where",
         "upsert",
     },
+    ("chat.orchestrator.client", "TurnWaits"): {"sleep", "wait"},
+    ("chat.orchestrator.frames", "RoomFramePublisher"): {
+        "emit_checked",
+        "emit_checked_identified",
+    },
+    ("chat.orchestrator.frames", "RoomFrameReader"): {"read_range"},
     ("conversation.attachments", "AttachmentMetadataReader"): {"get_for_room_file"},
     ("conversation.deletion", "RoomMemoryCleanupPort"): {"delete_room_memory"},
     ("conversation.deletion", "RoomEventLogCleanupPort"): {"delete_room"},

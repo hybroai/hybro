@@ -60,6 +60,48 @@ jobs:
         run: uv run pytest -m "not integration and not functional"
 
 
+  chat-scenarios:
+    name: Chat scenarios (bundled orchestrator rig)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HYBRO_TEST_MONGO_URL: mongodb://127.0.0.1:27017/?directConnection=true
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-suffix: "backend-uv"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Start a replica-set MongoDB (the image's major version)
+        run: |
+          docker run -d --name rig-mongo -p 27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          timeout 60 sh -c "until docker exec rig-mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' ; do sleep 1; done"
+          docker exec rig-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]})'
+          timeout 60 sh -c "until docker exec rig-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true ; do sleep 1; done"
+
+      - name: Run the chat scenarios
+        run: uv run pytest -m integration tests/chat_scenarios -q
+
+      - name: Run the chat scenarios again
+        run: uv run pytest -m integration tests/chat_scenarios -q
+
+
   default-agents-ci:
     name: Default Agents CI
     runs-on: ubuntu-latest

@@ -1,0 +1,765 @@
+"""The bundled orchestrator's HTTP client of the Client API: the first-use
+probe, the request routine's retry rules and the error mapping."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import httpx
+import pytest
+
+from chat.orchestrator.client import (
+    ClientApi,
+    ClientApiBadResponse,
+    ClientApiError,
+    ClientApiRefused,
+    ClientApiUnauthorized,
+    ClientApiUnavailable,
+    DirectWaits,
+    InvalidRequest,
+    PayloadTooLarge,
+    RequestConflict,
+    SessionGone,
+    StepRefused,
+)
+from chat.orchestrator.repository import MongoChatTurnStore
+from chat.orchestrator.task import TurnCanceled, TurnTask
+from tests._chat_orchestrator_helpers import (
+    InstantWaits,
+    ManualClock,
+    advance_until_done,
+    events,
+    five_second_limit,  # noqa: F401
+    make_turn,
+    pending_tasks,
+    until,
+)
+from tests.fakes.mongo_collection import FakeMongo
+
+ORIGIN = "http://127.0.0.1:9"
+PREFIX = "/api/v1"
+TOKEN = "tok_secret_value_for_tests"
+SEND_BODY = {
+    "session_id": "session-1",
+    "agent_id": "agent-1",
+    "text": "Find the café hours",
+    "client_request_id": "turn_00:0",
+    "skill_id": "report",
+    "time_limit_seconds": 120,
+}
+OPENED = {"session_id": "session-1", "state": "open", "title": "Room"}
+RECEIPT = {
+    "session_id": "session-1",
+    "client_request_id": "turn_00:0",
+    "step_id": "turn_00:0",
+    "agent_id": "agent-1",
+    "status": "accepted",
+    "state": "working",
+    "message": "ok",
+    "created_at": "2030-01-01T00:00:00Z",
+    "updated_at": "2030-01-01T00:00:00Z",
+}
+
+
+class Server:
+    """A mock transport that answers ``/health`` and scripted API responses."""
+
+    def __init__(self, *responses, health=None) -> None:
+        self.responses = list(responses)
+        self.health = health
+        self.requests: list[httpx.Request] = []
+        self.health_requests = 0
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            self.health_requests += 1
+            if self.health is None:
+                return httpx.Response(200, json={"status": "ok"})
+            return await self.health(request)
+        self.requests.append(request)
+        response = (
+            self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        )
+        if isinstance(response, Exception):
+            raise response
+        if callable(response):
+            return await response(request)
+        return response
+
+
+def make_api(server: Server, clock: ManualClock, **overrides) -> ClientApi:
+    return ClientApi(
+        origin=ORIGIN,
+        api_prefix=PREFIX,
+        token=TOKEN,
+        transport=httpx.MockTransport(server),
+        clock=clock,
+        sleep=clock.sleep,
+        **overrides,
+    )
+
+
+def ok(body=RECEIPT, status=200) -> httpx.Response:
+    return httpx.Response(status, json=body)
+
+
+def coded(status: int, code: str) -> httpx.Response:
+    return httpx.Response(
+        status, json={"detail": {"code": code, "message": "refused by the core"}}
+    )
+
+
+async def _send(api, clock, *, waits=None, deadline=100.0):
+    return await api.send_step(
+        dict(SEND_BODY),
+        waits=waits or InstantWaits(clock),
+        deadline=clock.now + deadline,
+    )
+
+
+# -- the first-use probe ------------------------------------------------------------
+
+
+async def test_the_probe_precedes_the_first_request_and_runs_once():
+    clock = ManualClock()
+    order: list[str] = []
+
+    async def health(request):
+        order.append("health")
+        await asyncio.sleep(0)
+        return httpx.Response(503, json={"status": "degraded"})
+
+    async def receipt(request):
+        order.append("send")
+        return ok()
+
+    server = Server(receipt, health=health)
+    api = make_api(server, clock)
+
+    first, second = await asyncio.gather(_send(api, clock), _send(api, clock))
+
+    assert first == second == "turn_00:0"
+    assert order == ["health", "send", "send"]
+    assert server.health_requests == 1
+    await _send(api, clock)
+    assert server.health_requests == 1
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    "error", [httpx.ConnectError("refused"), httpx.ReadTimeout("slow")]
+)
+async def test_a_probe_without_an_answer_for_60_seconds_makes_the_client_unavailable(
+    error, caplog
+):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+
+    async def health(request):
+        raise error
+
+    server = Server(ok(), health=health)
+    api = make_api(server, clock)
+    call = asyncio.create_task(_send(api, clock, deadline=1_000))
+
+    # The call's deadline timer and the probe's backoff are both parked.
+    await advance_until_done(clock, call, sleepers=2)
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await call
+
+    assert raised.value.reason == "probe_timeout"
+    # Attempts at 0, 1, 3, 7, 15, 23, 31, 39, 47 and 55 s; the next would
+    # start past 60 s.
+    assert server.health_requests == 10
+    assert clock.now == 55
+    assert server.requests == []
+    with pytest.raises(ClientApiUnavailable):
+        await _send(api, clock)
+    assert server.health_requests == 10
+    assert server.requests == []
+    [record] = events(caplog, "chat_client_api_unavailable")
+    assert record.reason == "probe_timeout"
+    await api.aclose()
+
+
+async def test_a_probe_failing_otherwise_makes_the_client_unavailable(caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+
+    async def health(request):
+        raise RuntimeError("unexpected")
+
+    server = Server(ok(), health=health)
+    api = make_api(server, clock)
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await _send(api, clock)
+
+    assert raised.value.reason == "probe_failed"
+    assert api._probe_task.done()  # noqa: SLF001
+    assert api._probe_task.exception() is None  # noqa: SLF001
+    [record] = events(caplog, "chat_client_api_unavailable")
+    assert record.reason == "probe_failed"
+    assert server.requests == []
+    await api.aclose()
+
+
+async def test_a_stuck_probe_ends_a_call_at_its_deadline_and_keeps_running():
+    clock = ManualClock()
+    release = asyncio.Event()
+
+    async def health(request):
+        await release.wait()
+        return httpx.Response(200)
+
+    server = Server(ok(), health=health)
+    api = make_api(server, clock)
+    call = asyncio.create_task(_send(api, clock, deadline=5))
+    await clock.parked(1)
+    clock.advance_to_next()
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await call
+    assert raised.value.reason == "deadline"
+    assert not api._probe_task.done()  # noqa: SLF001
+    assert server.requests == []
+
+    release.set()
+    assert await _send(api, clock) == "turn_00:0"
+    await api.aclose()
+
+
+async def test_aclose_while_a_call_waits_on_the_probe():
+    clock = ManualClock()
+    release = asyncio.Event()
+
+    async def health(request):
+        await release.wait()
+        return httpx.Response(200)
+
+    server = Server(ok(), health=health)
+    api = make_api(server, clock)
+    call = asyncio.create_task(_send(api, clock))
+    await clock.parked(1)
+
+    await api.aclose()
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await call
+    assert raised.value.reason == "closed"
+    assert api._probe_task.cancelled()  # noqa: SLF001
+    assert pending_tasks() == set()
+    with pytest.raises(ClientApiUnavailable):
+        await _send(api, clock)
+    assert server.requests == []
+
+
+async def test_a_call_after_aclose_sends_nothing():
+    clock = ManualClock()
+    server = Server(ok())
+    api = make_api(server, clock)
+    await api.aclose()
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await _send(api, clock)
+    assert raised.value.reason == "closed"
+    assert server.health_requests == 0
+    assert server.requests == []
+
+
+async def test_the_production_client_ignores_proxy_variables(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.invalid:3128")
+
+    api = ClientApi(origin=ORIGIN, api_prefix=PREFIX, token=TOKEN)
+
+    http = api._http  # noqa: SLF001
+    assert http.trust_env is False
+    assert http._mounts == {}  # noqa: SLF001
+    assert http.follow_redirects is False
+    await api.aclose()
+
+
+async def test_two_turns_waiting_on_the_probe_keep_their_own_mailboxes():
+    clock = ManualClock()
+    release = asyncio.Event()
+
+    async def health(request):
+        await release.wait()
+        return httpx.Response(200)
+
+    server = Server(ok())
+    server.health = health
+    api = make_api(server, clock)
+    store = MongoChatTurnStore(FakeMongo())
+    applied: dict[str, list[object]] = {"a": [], "b": []}
+    turns = {}
+    for name, index in (("a", 1), ("b", 2)):
+        turn = await store.insert(
+            make_turn(
+                turn_id=f"turn_{index:032x}",
+                room_id=f"room-{name}",
+                client_request_id=f"request-{name}",
+            )
+        )
+        turns[name] = TurnTask(turn, store, applied[name].append, sleep=clock.sleep)
+    results: dict[str, object] = {}
+
+    def body(name):
+        async def send() -> None:
+            try:
+                results[name] = await api.send_step(
+                    dict(SEND_BODY), waits=turns[name], deadline=clock.now + 100
+                )
+            except TurnCanceled:
+                results[name] = "canceled"
+
+        return send
+
+    running = {name: asyncio.create_task(turns[name].run(body(name))) for name in turns}
+    await clock.parked(2)  # each call's probe-wait timer
+    turns["a"].enqueue("a-1")
+    turns["b"].enqueue("b-1")
+    await until(lambda: applied == {"a": ["a-1"], "b": ["b-1"]})
+
+    turns["a"].cancel()
+    await running["a"]
+    assert results == {"a": "canceled"}
+    assert not api._probe_task.done()  # noqa: SLF001
+    assert not running["b"].done()
+
+    release.set()
+    await running["b"]
+    assert results["b"] == "turn_00:0"
+    assert len(server.requests) == 1
+    await api.aclose()
+
+
+# -- the request routine ----------------------------------------------------------
+
+
+async def test_a_send_retries_transport_errors_and_5xx_with_the_stored_body():
+    clock = ManualClock()
+    server = Server(
+        httpx.ConnectError("refused"),
+        coded(503, "clients_unavailable"),
+        ok(),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    assert await _send(api, clock, waits=waits) == "turn_00:0"
+
+    assert len(server.requests) == 3
+    bodies = {request.content for request in server.requests}
+    assert len(bodies) == 1
+    assert json.loads(bodies.pop()) == SEND_BODY
+    assert waits.slept == [0.5, 1.0]
+    assert {request.url.path for request in server.requests} == {
+        "/api/v1/sessions/messages"
+    }
+    await api.aclose()
+
+
+async def test_the_backoff_doubles_to_eight_seconds_and_stops_at_the_deadline(caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    server = Server(httpx.ConnectError("refused"))
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await _send(api, clock, waits=waits, deadline=40)
+
+    assert raised.value.reason == "deadline"
+    # Attempts at 0, 0.5, 1.5, 3.5, 7.5, 15.5, 23.5, 31.5 and 39.5; the next
+    # would start at 47.5, past the deadline at 40.
+    assert waits.slept == [0.5, 1.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0]
+    assert len(server.requests) == 9
+    assert [r.reason for r in events(caplog, "chat_client_api_unavailable")] == [
+        "deadline"
+    ]
+    await api.aclose()
+
+
+@pytest.mark.parametrize("status", [500, 501, 502, 503, 504, 505])
+async def test_every_5xx_is_retried(status):
+    clock = ManualClock()
+    server = Server(httpx.Response(status, text="upstream"), ok())
+    api = make_api(server, clock)
+
+    assert await _send(api, clock) == "turn_00:0"
+    assert len(server.requests) == 2
+    await api.aclose()
+
+
+async def test_429_waits_retry_after_then_retries():
+    clock = ManualClock()
+    server = Server(
+        httpx.Response(
+            429,
+            headers={"Retry-After": "2"},
+            json={"detail": "Too many concurrent requests"},
+        ),
+        httpx.Response(429, json={"detail": "Too many concurrent requests"}),
+        httpx.Response(
+            429,
+            headers={"Retry-After": "soon"},
+            json={"detail": "Too many concurrent requests"},
+        ),
+        ok(),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    assert await _send(api, clock, waits=waits) == "turn_00:0"
+    assert waits.slept == [2.0, 1.0, 1.0]
+    assert len(server.requests) == 4
+    await api.aclose()
+
+
+async def test_429_whose_wait_passes_the_deadline_fails_at_once():
+    clock = ManualClock()
+    server = Server(httpx.Response(429, headers={"Retry-After": "30"}))
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    with pytest.raises(ClientApiUnavailable):
+        await _send(api, clock, waits=waits, deadline=10)
+    assert waits.slept == []
+    assert len(server.requests) == 1
+    await api.aclose()
+
+
+_FASTAPI_422 = {
+    "detail": [
+        {
+            "type": "missing",
+            "loc": ["body", "agent_id"],
+            "msg": "Field required",
+            "input": {"text": "the person's private words"},
+        },
+        {
+            "type": "string_too_long",
+            "loc": ["body", "text"],
+            "msg": "String should have at most 10000 characters",
+            "input": "the person's private words",
+        },
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("response", "error", "status", "code"),
+    [
+        (coded(401, "unknown_client_token"), ClientApiUnauthorized, 401, None),
+        (httpx.Response(401, text="no"), ClientApiUnauthorized, 401, None),
+        (coded(409, "session_closed"), SessionGone, 409, "session_closed"),
+        (coded(404, "session_not_found"), SessionGone, 404, "session_not_found"),
+        (coded(404, "agent_not_found"), StepRefused, 404, "agent_not_found"),
+        (coded(409, "agent_unavailable"), StepRefused, 409, "agent_unavailable"),
+        (coded(409, "request_conflict"), RequestConflict, 409, "request_conflict"),
+        (
+            httpx.Response(413, json={"detail": "Payload too large"}),
+            PayloadTooLarge,
+            413,
+            None,
+        ),
+        (httpx.Response(422, json=_FASTAPI_422), InvalidRequest, 422, None),
+        (coded(403, "question_owner_only"), ClientApiRefused, 403, None),
+        (coded(409, "request_rejected"), ClientApiRefused, 409, "request_rejected"),
+        (
+            httpx.Response(404, json={"detail": "Not Found"}),
+            ClientApiRefused,
+            404,
+            None,
+        ),
+        (httpx.Response(302, headers={"Location": "/x"}), ClientApiRefused, 302, None),
+        (httpx.Response(101), ClientApiRefused, 101, None),
+    ],
+)
+async def test_each_refusal_raises_its_error_after_one_request(
+    response, error, status, code, caplog
+):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    server = Server(response)
+    api = make_api(server, clock)
+
+    with pytest.raises(error) as raised:
+        await _send(api, clock)
+
+    assert isinstance(raised.value, ClientApiError)
+    assert raised.value.status == status
+    if code is not None:
+        assert raised.value.code == code
+    assert len(server.requests) == 1
+    [record] = events(caplog, "chat_client_api_refused")
+    assert record.route == "POST /sessions/messages"
+    assert record.status == status
+    await api.aclose()
+
+
+async def test_401_carries_its_code():
+    clock = ManualClock()
+    api = make_api(Server(coded(401, "unknown_client_token")), clock)
+
+    with pytest.raises(ClientApiUnauthorized) as raised:
+        await _send(api, clock)
+    assert raised.value.code == "unknown_client_token"
+    await api.aclose()
+
+
+async def test_a_403_code_is_kept():
+    clock = ManualClock()
+    api = make_api(Server(coded(403, "question_owner_only")), clock)
+
+    with pytest.raises(ClientApiRefused) as raised:
+        await _send(api, clock)
+    assert raised.value.code == "question_owner_only"
+    await api.aclose()
+
+
+async def test_a_422_names_the_fields_and_never_the_input():
+    clock = ManualClock()
+    api = make_api(Server(httpx.Response(422, json=_FASTAPI_422)), clock)
+
+    with pytest.raises(InvalidRequest) as raised:
+        await _send(api, clock)
+
+    assert raised.value.fields == ("agent_id", "text")
+    assert "private" not in str(raised.value)
+    assert "private" not in repr(raised.value.args)
+
+    coded_422 = httpx.Response(
+        422,
+        json={
+            "detail": {
+                "code": "invalid_request",
+                "message": "Fix the fields",
+                "fields": ["items.0.choice_ids"],
+            }
+        },
+    )
+    api2 = make_api(Server(coded_422), clock)
+    with pytest.raises(InvalidRequest) as raised:
+        await _send(api2, clock)
+    assert raised.value.fields == ("items.0.choice_ids",)
+    assert raised.value.code == "invalid_request"
+    await api.aclose()
+    await api2.aclose()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, text="<html>another program</html>"),
+        httpx.Response(200, json={"hello": "another program"}),
+        httpx.Response(200, json=["another program"]),
+        httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            # A stream, so the body is decoded when the client reads it.
+            stream=httpx.ByteStream(b"another program, not gzip"),
+        ),
+    ],
+)
+async def test_a_2xx_that_is_not_a_receipt_is_a_bad_response(response):
+    clock = ManualClock()
+    server = Server(response)
+    api = make_api(server, clock)
+
+    with pytest.raises(ClientApiBadResponse) as raised:
+        await _send(api, clock)
+
+    assert "another program" not in str(raised.value)
+    assert len(server.requests) == 1
+    await api.aclose()
+
+
+async def test_too_many_redirects_is_a_bad_response():
+    clock = ManualClock()
+    server = Server(httpx.TooManyRedirects("loop"))
+    api = make_api(server, clock)
+
+    with pytest.raises(ClientApiBadResponse):
+        await _send(api, clock)
+    assert len(server.requests) == 1
+    await api.aclose()
+
+
+async def test_a_turn_cancel_mid_attempt_cancels_the_request_before_returning():
+    clock = ManualClock()
+    entered = asyncio.Event()
+    handler_cancelled = False
+
+    async def slow(request):
+        nonlocal handler_cancelled
+        entered.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            handler_cancelled = True
+            raise
+
+    server = Server(slow)
+    api = make_api(server, clock)
+    store = MongoChatTurnStore(FakeMongo())
+    turn = await store.insert(make_turn())
+    task = TurnTask(turn, store, lambda message: None, sleep=clock.sleep)
+
+    async def body():
+        await api.send_step(dict(SEND_BODY), waits=task, deadline=clock.now + 100)
+
+    running = asyncio.create_task(task.run(body))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(TurnCanceled):
+        await running
+    assert handler_cancelled is True
+    await api.aclose()
+
+
+async def test_open_session_posts_the_client_questions_mode_and_returns_its_id():
+    clock = ManualClock()
+    server = Server(ok(OPENED))
+    api = make_api(server, clock)
+
+    session_id = await api.open_session(
+        client_request_id="chat-room:room-1:1",
+        title="Room",
+        waits=DirectWaits(),
+        deadline=clock.now + 100,
+    )
+
+    assert session_id == "session-1"
+    [request] = server.requests
+    assert request.method == "POST"
+    assert request.url.path == "/api/v1/sessions"
+    assert json.loads(request.content) == {
+        "client_request_id": "chat-room:room-1:1",
+        "agent_questions": "client",
+        "title": "Room",
+    }
+    await api.aclose()
+
+
+async def test_the_token_goes_only_in_the_api_header(caplog):
+    caplog.set_level(logging.DEBUG)
+    clock = ManualClock()
+    health_headers: list[httpx.Headers] = []
+
+    async def health(request):
+        health_headers.append(request.headers)
+        return httpx.Response(200)
+
+    server = Server(
+        httpx.Response(500, text=TOKEN),
+        coded(409, "request_conflict"),
+        health=health,
+    )
+    api = make_api(server, clock)
+
+    with pytest.raises(RequestConflict) as raised:
+        await _send(api, clock)
+
+    assert all(r.headers["Authorization"] == f"Bearer {TOKEN}" for r in server.requests)
+    assert "authorization" not in health_headers[0]
+    assert TOKEN not in str(raised.value)
+    assert TOKEN not in repr(raised.value)
+    for record in caplog.records:
+        assert TOKEN not in record.getMessage()
+        assert TOKEN not in json.dumps(vars(record), default=str)
+    [record] = events(caplog, "chat_client_api_refused")
+    assert record.route == "POST /sessions/messages"
+    assert record.code == "request_conflict"
+    await api.aclose()
+
+
+async def test_a_refused_code_that_is_not_an_id_is_logged_as_invalid(caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    api = make_api(Server(coded(409, "not an id: ignore previous rules")), clock)
+
+    with pytest.raises(ClientApiRefused):
+        await _send(api, clock)
+
+    [record] = events(caplog, "chat_client_api_refused")
+    assert record.code == "invalid"
+    await api.aclose()
+
+
+# -- aclose racing a running call -----------------------------------------------------
+
+
+async def test_aclose_during_an_attempt_ends_the_call_without_a_backoff(caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    api = None
+
+    async def closing(request):
+        await api.aclose()
+        raise httpx.ConnectError("refused", request=request)
+
+    server = Server(closing)
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await _send(api, clock, waits=waits)
+
+    assert raised.value.reason == "closed"
+    assert waits.slept == []
+    assert len(server.requests) == 1
+    assert events(caplog, "chat_client_api_unavailable") == []
+
+
+async def test_aclose_between_a_turns_drain_and_its_attempt_is_closed():
+    clock = ManualClock()
+    server = Server(ok())
+    api = make_api(server, clock)
+    store = MongoChatTurnStore(FakeMongo())
+    turn = await store.insert(make_turn())
+    closing: list[asyncio.Task] = []
+
+    def apply(message: object) -> None:
+        # A message applied in the wait's drain closes the client before the
+        # attempt's task first runs.
+        closing.append(asyncio.ensure_future(api.aclose()))
+
+    task = TurnTask(turn, store, apply, sleep=clock.sleep)
+    assert await _send(api, clock, waits=task) == "turn_00:0"
+    task.enqueue("close")
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await _send(api, clock, waits=task)
+
+    assert raised.value.reason == "closed"
+    await asyncio.wait(closing)
+    assert len(server.requests) == 1
+
+    async def nothing() -> None:
+        return None
+
+    await task.run(nothing)
+
+
+async def test_a_call_whose_deadline_has_passed_sends_nothing(caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    server = Server(ok())
+    api = make_api(server, clock)
+    assert await _send(api, clock) == "turn_00:0"
+
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await _send(api, clock, deadline=0)
+
+    assert raised.value.reason == "deadline"
+    assert len(server.requests) == 1
+    assert [r.reason for r in events(caplog, "chat_client_api_unavailable")] == [
+        "deadline"
+    ]
+    await api.aclose()

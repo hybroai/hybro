@@ -20,6 +20,24 @@ HYBRO_TEST_REDIS_URL=redis://localhost:6379/0 uv run pytest -m integration
 HYBRO_API_URL=http://localhost:3100/api/v1 uv run pytest tests/functional
 ```
 
+The chat scenarios (`tests/chat_scenarios/`, marker `integration`) run the
+real app in a subprocess against a throwaway replica-set MongoDB and drive the
+bundled orchestrator over HTTP. Start the database on another port, never the
+dev or release instance's, then run the lane:
+
+```bash
+docker run -d --rm --name rig-mongo -p 27018:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+until docker exec rig-mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' ; do sleep 1; done
+docker exec rig-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]})'
+until docker exec rig-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true ; do sleep 1; done
+HYBRO_TEST_MONGO_URL='mongodb://127.0.0.1:27018/?directConnection=true' uv run pytest -m integration tests/chat_scenarios -q
+```
+
+Each module starts one app with a fresh `HYBRO_HOME` and its own database,
+dropped at the end; no model provider, Redis or bundled agent runs. Without
+`HYBRO_TEST_MONGO_URL` the lane is skipped, except under `CI`, where it fails.
+CI's `chat-scenarios` job runs it twice in a row.
+
 CI runs the core baseline first, then the complete suite with a disposable Redis
 service. A configured but unavailable Redis is a failure; an unconfigured Redis
 integration lane is skipped locally.

@@ -51,6 +51,13 @@ DAL_ROOT = "dal"
 # package root or protocols.
 DOMAIN_IMPORT_DEBT = frozenset(
     {
+        # B1: the bundled orchestrator's in-place imports, removed in PR 8
+        # (re-plan 4.2).
+        ("chat/orchestrator/frames.py", "execution.orchestrator.lifecycle"),
+        ("chat/orchestrator/frames.py", "execution.orchestrator.models"),
+        ("chat/orchestrator/frames.py", "execution.orchestrator.public_projection"),
+        ("chat/orchestrator/frames.py", "execution.orchestrator.public_summaries"),
+        ("chat/orchestrator/frames.py", "execution.orchestrator.public_text"),
         ("execution/model_loop/model_runtime.py", "llm_gateway.error_classification"),
         ("execution/model_loop/model_runtime.py", "llm_gateway.gateway"),
         ("execution/model_loop/model_runtime.py", "llm_gateway.model_registry"),

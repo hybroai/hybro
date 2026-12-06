@@ -120,14 +120,20 @@ does not change.
   This covers `gunicorn`, `Settings.is_gunicorn`, `check_multi_worker_safety`,
   the unused Redis Streams client, the Redis settings that prove unused when
   the change is written (the key-value client may stay as an optional cache),
-  and the direct `sse-starlette` dependency.
+  and the direct `sse-starlette` dependency. Phase 4's release refuses a
+  start with several gunicorn workers (stage B's first turn change), without
+  a deprecated release: one process was always the supported setup, and the
+  orchestrator's per-start token needs it. The rest of this item stays.
 - In the next major release. Open question: which version is the oldest
   supported upgrade.
   - `REMOVED_FIELDS`, `strip_removed_fields`, `RETIRED_SERVICE_KEYS` and the
     `instances` handling, with the `google_api_key` and `gemini_api_key`
     fields
   - the one-off operator scripts
-  - the droppers for obsolete indexes, and the fallbacks for old stored data
+  - the droppers for obsolete indexes, and the fallbacks for old stored data,
+    among them the startup step that ends chat Runs left open by 0.4.x, and
+    the kernel's guard against a model-loop Run (Phase 4). Phase 4 removes
+    `scripts/migrate_conversation_history.py` (stage B's removal change)
 
 Items that belong to a later phase are listed in that phase.
 
@@ -459,9 +465,10 @@ flowchart TB
 ```
 
 **Status.** Now (tracking issue #289). The work has three stages, one for
-each item below. Each change of stage A ships on its own. Stage B changes
-nothing a user sees while its setting is off. Stage C spans two releases, by
-the deprecation rule.
+each item below. Each change of stage A merges on its own. No release ships
+until Phase 4 is finished. Stage B builds the new path in several changes,
+not reachable from chat; its switch change wires chat to it, and the next
+change removes the old path. Stage C is part of stage B.
 
 **Work.**
 
@@ -483,8 +490,9 @@ the deprecation rule.
      owner when it opted in with `agent_questions: "client"`. It passes a
      question on to the owner, answers it item by item with the person mark,
      and drops one by canceling its Step. A client that did not opt in keeps
-     today's behaviour. The reply to an agent, in its own words, is the
-     later change before stage B.
+     today's behaviour. The reply to an agent, in its own words, lands
+     before the orchestrator answers agents' questions (stage B's questions
+     change).
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
      files and the agent's error detail. Done (A4): a client adds a file
@@ -521,16 +529,16 @@ the deprecation rule.
      orchestrator follows its Session's events and writes what the chat
      page reads into the room.
    - It keeps a record of its own for each chat turn.
-   - `context_memory` moves with it. It has four callers in the core today,
-     and each changes: the read that seeds a call's history, the write on
-     every stored message, the write of the final answer, and the
-     compaction job.
-   - A test harness runs the same scripted model turns and fake agents on
-     both paths and compares the room's events.
-3. **Stage C: Room chat switches over.** The new path runs beside the old one
-   behind one `backend.*` setting until it behaves the same. Then the new
-   path becomes the default, and the old one is removed in a later release.
-   The check's caller moves into `session` with that removal.
+   - The orchestrator keeps its own context memory; the core's
+     `context_memory` and its callers are removed with the old path.
+   - Scenario tests drive the new path in the real app, and the functional
+     tests run chat end to end on the switch.
+   - The Sessions page filters by client and pages a Session's steps, since
+     every chat room becomes a long Session.
+3. **Stage C: Room chat switches over** in stage B's last two changes: one
+   wires chat to the orchestrator and ends chat Runs open at the upgrade, one
+   removes the old path. The check's caller then moves into `session`, a
+   change of its own.
 
 **Where this phase departs from the design.** `design.md` is updated by the
 change that builds each of these:
@@ -550,8 +558,9 @@ change that builds each of these:
   opted in. For every other client it stays with the owner.
 - **New Client API actions:** pass a Question on, cancel a Step to drop the
   questions its work leaves open, add a file, and delete a Session's data.
-  A reply to an agent with text is the later change before stage B; a
-  client's cancel of a permission question is out.
+  A reply to an agent with text lands before the orchestrator answers
+  agents' questions (stage B's questions change); a client's cancel of a
+  permission question is out.
 - **A Question has more states** than pending, answered and canceled, among
   them with client and dropped; it has no superseded state.
 - **An answer can carry a mark that a person gave it.** It is the client's
@@ -572,7 +581,8 @@ change that builds each of these:
 
 - After stage A, an outside client can do everything the orchestrator will
   do.
-- After stage B, the comparison harness passes on both paths.
+- The scenario tests pass on the new path, and a smoke run on the dev
+  instance passes before the switch and again before the removal.
 - Every agent call that Room chat makes is a Step sent through the Client API.
 - `execution` has one way to run a call, which is today's `passthrough`
   profile.
@@ -604,20 +614,38 @@ the skill from the agent's tool label.
 **What stays the same.** The chat pages and the rooms API. The `/sessions`
 routes keep working, and new fields are optional.
 
-An existing client can notice three changes:
+An existing client or owner can notice these changes:
 
 - A send to a Session that is running a step is accepted. Before this
   phase it got a `busy` receipt.
 - Close stops every step of the Session. Before this phase it returned
   once it had canceled a waiting Question.
 - `/agents/discovery` leaves out excluded agents.
+- Chat turns open at the upgrade are canceled, and the first turn in an old
+  room has no model history from before it (the room still shows every
+  message).
+- A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
+  300 s by default.
+- The backend refuses to start with several gunicorn workers.
+- The retired chat settings are ignored in `config.json` and on
+  `PUT /settings`, with a startup warning.
+- Each chat room is listed on the Sessions page as a Session of "Hybro
+  Orchestrator Agent".
 
-On the new path, chat loses two things until a later change: the detail of
-an agent card, and quoting one.
+Chat after the switch: a call is retried at most twice on a transport
+error; a call carries at most 10,000 characters and 10 files; the person's
+message travels inside the step's text; a data artifact reaches a later
+call as text; a card answered in the Inbox has no `answer_text`; a queued
+rule's ask shows in the Inbox early; streaming calls can run a turn's wall
+time past its deadline; a call behind an acknowledged task starts later in
+a batch over the limit; a denied call shows as a failed card; a rule's ask
+canceled in the Inbox reads as Reject; the oldest history entry is sent in
+full where compaction showed a summary; sibling calls can finish in another
+order; and an acknowledged task sends no `suspended` update.
 
-**The main risk.** This is the largest change in the roadmap. Running the two
-paths side by side, and comparing them on the same messages, is what keeps it
-safe.
+**The main risk.** This is the largest change in the roadmap. The scenario
+tests, the functional tests on the switch, and a smoke run on the dev
+instance before it are what keep it safe.
 
 ## Phase 5: Migrate to the target modules
 

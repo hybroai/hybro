@@ -398,6 +398,46 @@ default-mode flag.
 Chat history (`get_history_by_owner`) excludes containers with
 `owner_product="session"`, and chat writes refuse them (see [`session`](#session)).
 
+`chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
+chat's planner, a client of the Client API. Nothing reaches it yet; B1 PR 3
+wires it to the rooms routes through `chat.protocols.ChatOrchestratorPort`,
+which has no method until then. Its parts so far:
+
+- `client.ClientApi`: the HTTP client of `POST /sessions` and
+  `POST /sessions/messages`, with the client token in the `Authorization`
+  header only, no proxy from the environment and no redirects. A first-use
+  probe of `GET /health` (any HTTP answer counts) runs once per client; with
+  no answer for 60 s the client stays unavailable. Transport errors and 5xx
+  are retried at 0.5 s doubling to 8 s until the caller's deadline, a 429
+  after `Retry-After`; every other status maps to one error class carrying
+  the status and the core's error code, never body text. Every wait runs
+  through the caller's `TurnWaits`.
+- `turns`: the stored `ChatTurn` (`chat_turns`, one open turn per room by a
+  partial unique index) and `RoomSessionLink` (`chat_room_sessions`, one per
+  room), and the deterministic Step and tool call ids; `repository.mongo`
+  holds their stores, each with `ensure_indexes`, and conditional replaces on
+  `state_version`.
+- `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
+  the task applies them in order while it sleeps or waits on a call, and a
+  cancel ends the wait after the call's request is cancelled. A lost write
+  fails the turn with `internal_error` if it is still open.
+  `task.LiveTurns` counts the turns this process runs.
+- `frames.FrameWriter`: writes a turn's room frames (run events, the control
+  and question frames, the final answer, `run_settled` and each
+  `processing_status`) with the ids, fields and parents the kernel's writers
+  use, so the snapshot fold reads the turn as it reads a kernel Run. The
+  turn id is the frames' `run_id`. It refuses a room that is not a chat room,
+  writes one frame per room at a time, reads the parent back from the room
+  log when it has none, and drops and logs any frame after the turn's
+  `run_settled`. The publisher, the room-event reader and the
+  processing-status builder are injected, so nothing under `chat/` imports
+  `delivery`. Its imports of `execution.orchestrator` are listed debt
+  (`tests/test_module_boundaries.py`), removed by B1 PR 8.
+
+The package imports only `chat`, `common`, `conversation`, `dal`,
+`llm_gateway`, `models` and `room_files`, plus that debt, and only the
+composition root imports it (`tests/test_chat_orchestrator_boundary.py`).
+
 ### `common`
 
 Cross-cutting primitives with no domain imports:
@@ -537,6 +577,13 @@ registered on `events.CATALOG`. Code logs through
   `_deferred` event (for example `hitl_interaction_expiry_deferred`), which
   means the next reconciler pass retries it. Store reads and writes that
   swallow an error emit `hitl_store_operation_failed` with `operation`.
+- `chat.orchestrator` logs `chat_client_api_unavailable` (`reason`:
+  `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
+  call), `chat_client_api_refused` (the route template, `status`, and `code`
+  through `log_id`) and `chat_turn_write_conflict` (`turn_id` through
+  `log_id`), never the client token or a body. Its frame writer reuses
+  `orchestrator_ended_run_event_dropped` for a frame after a turn's
+  `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
   context while it persists a user message and while it runs preflight (which
   also binds `message_id`), so send-path events carry the request correlation
@@ -1568,6 +1615,8 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `users`, `user_sessions`, `setup_codes` | `account.repository.mongo.MongoAccountRepository` |
 | `clients`, `client_settings` | `client.repository.mongo.MongoClientRepository` |
 | `rules` | `policy.repository.mongo.MongoRuleRepository` |
+| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 3) |
+| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 3) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`MessageMongoRepository`, `RoomQuoteMongoRepository`,
@@ -1660,6 +1709,10 @@ port, or facade port, update the exact method inventory in
 | `HITLPersistencePort` | `approval.protocols` | the `hitl_runtime_store` `SimpleNamespace` port in `container.py` | crosses to composition root |
 | `HITLTerminalLifecyclePort` | `approval.protocols` | `approval.adapters.HITLTerminalLifecycleAdapter` | internal to `approval` |
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
+| `ChatOrchestratorPort` | `chat.protocols` | none yet; B1 PR 3 adds the bundled orchestrator's facade | crosses to `api_gateway` (from B1 PR 3) |
+| `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
+| `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` (from B1 PR 3) | crosses to `delivery` through the composition root |
+| `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` (from B1 PR 3) | crosses to `delivery` through the composition root |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |

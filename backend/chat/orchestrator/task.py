@@ -1,0 +1,280 @@
+"""The one writer of an open chat turn, and the process's live set.
+
+A ``TurnTask`` owns one open turn in this process. Everyone else only
+enqueues messages; the task applies them, in order, while it waits, and is
+the only code that writes the turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+from collections import Counter
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
+from typing import Any, TypeVar
+
+from chat.orchestrator.repository import MongoChatTurnStore
+from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn
+from common.observability import events as E
+from common.observability import log_id
+from common.utils.logger import get_logger
+from common.utils.time import utcnow
+
+logger = get_logger(__name__)
+
+T = TypeVar("T")
+
+
+class TurnCanceled(Exception):
+    """The turn's cancel ended a wait; the driver then calls ``begin_cancel``."""
+
+
+class TurnWriteConflict(Exception):
+    """The turn's write lost its version check: another writer exists."""
+
+
+class _CancelNote:
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<cancel note>"
+
+
+_CANCEL_NOTE = _CancelNote()
+
+
+class TurnCancelSignal:
+    """The cancel as the model loop sees it: ``cancelled`` and ``wait()``."""
+
+    def __init__(self) -> None:
+        self._event = asyncio.Event()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    async def wait(self) -> None:
+        await self._event.wait()
+
+    def set(self) -> None:
+        self._event.set()
+
+
+def _close(awaitable: Awaitable[Any]) -> None:
+    """Close an unstarted coroutine, so it never runs and never warns."""
+
+    if inspect.iscoroutine(awaitable):
+        awaitable.close()
+
+
+class TurnTask:
+    def __init__(
+        self,
+        turn: ChatTurn,
+        store: MongoChatTurnStore,
+        apply: Callable[[object], None],
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._turn = turn
+        self._store = store
+        self._apply = apply
+        self._sleep = sleep
+        self._queue: asyncio.Queue[object] = asyncio.Queue()
+        self._get: asyncio.Task[object] | None = None
+        self._waiting = False
+        self._cancel_pending = False
+        self._cancel_handled = False
+        self.cancel_signal = TurnCancelSignal()
+
+    @property
+    def turn(self) -> ChatTurn:
+        return self._turn
+
+    # -- the mailbox -----------------------------------------------------------------
+
+    def enqueue(self, message: object) -> None:
+        self._queue.put_nowait(message)
+
+    def cancel(self) -> None:
+        self.enqueue(_CANCEL_NOTE)
+        self.cancel_signal.set()
+
+    def begin_cancel(self) -> None:
+        """Mark the cancel handled: later waits run to their end."""
+
+        self._cancel_handled = True
+
+    def drain(self) -> None:
+        """Apply every queued message in order, without awaiting."""
+
+        get = self._get
+        if get is not None and get.done():
+            self._take(get)
+        while True:
+            try:
+                message = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            self._apply_message(message)
+
+    def _mailbox_get(self) -> asyncio.Task[object]:
+        if self._get is None:
+            self._get = asyncio.ensure_future(self._queue.get())
+        return self._get
+
+    def _take(self, get: asyncio.Task[object]) -> None:
+        """Take a finished read's message, start the next read, then apply,
+        so a raising ``apply`` never leaves a consumed read behind."""
+
+        message = get.result()
+        self._get = asyncio.ensure_future(self._queue.get())
+        self._apply_message(message)
+
+    def _apply_message(self, message: object) -> None:
+        if message is _CANCEL_NOTE:
+            self._cancel_pending = True
+            return
+        self._apply(message)
+
+    def _cancel_raises(self) -> bool:
+        return self._cancel_pending and not self._cancel_handled
+
+    # -- waits -----------------------------------------------------------------------
+
+    async def sleep(self, seconds: float) -> None:
+        await self.wait(self._sleep(seconds))
+
+    async def wait(self, awaitable: Awaitable[T]) -> T:
+        """Await ``awaitable`` while applying the mailbox.
+
+        Raises ``TurnCanceled`` when a cancel is pending, before anything
+        starts or as soon as the cancel note is applied. A result that is
+        ready when the note is applied is still returned.
+        """
+
+        if self._waiting:
+            _close(awaitable)
+            raise RuntimeError("a turn task runs one wait at a time")
+        self._waiting = True
+        try:
+            try:
+                self.drain()
+            except BaseException:
+                _close(awaitable)
+                raise
+            if self._cancel_raises():
+                _close(awaitable)
+                raise TurnCanceled
+            return await self._race(asyncio.ensure_future(awaitable))
+        finally:
+            self._waiting = False
+
+    async def _race(self, inner: asyncio.Future[T]) -> T:
+        finished = False
+        try:
+            while True:
+                get = self._mailbox_get()
+                await asyncio.wait({inner, get}, return_when=asyncio.FIRST_COMPLETED)
+                if get.done():
+                    self._take(get)
+                if inner.done():
+                    finished = True
+                    if inner.cancelled():
+                        raise asyncio.CancelledError
+                    return inner.result()
+                if self._cancel_raises():
+                    raise TurnCanceled
+        finally:
+            if not finished:
+                inner.cancel()
+                await asyncio.wait({inner})
+                if not inner.cancelled():
+                    # Retrieved and dropped: the original exit stands.
+                    inner.exception()
+
+    # -- writes ----------------------------------------------------------------------
+
+    async def write(self, change: dict[str, Any]) -> ChatTurn:
+        """Write the turn with ``change``; adopt the copy only on success."""
+
+        expected = self._turn.state_version
+        new = ChatTurn.model_validate(
+            {**self._turn.model_dump(), **change, "state_version": expected + 1}
+        )
+        if not await self._store.replace(new, expected):
+            raise TurnWriteConflict
+        self._turn = new
+        return new
+
+    # -- the run ---------------------------------------------------------------------
+
+    async def run(self, body: Callable[[], Awaitable[None]]) -> None:
+        """Run the turn's body, then end the task's mailbox read.
+
+        A message enqueued after the body's last wait is not applied: the
+        task has ended, and its owner reads the stored turn instead.
+        """
+
+        try:
+            await body()
+        except TurnWriteConflict:
+            await self._fail_after_conflict()
+        finally:
+            get, self._get = self._get, None
+            if get is not None:
+                get.cancel()
+                await asyncio.wait({get})
+
+    async def _fail_after_conflict(self) -> None:
+        """Another writer changed the turn: fail it if it is still open."""
+
+        turn_id = self._turn.turn_id
+        logger.emit(E.CHAT_TURN_WRITE_CONFLICT, turn_id=log_id(turn_id))
+        stored = await self._store.get(turn_id)
+        if stored is None or stored.status not in OPEN_TURN_STATUSES:
+            return
+        failed = ChatTurn.model_validate(
+            {
+                **stored.model_dump(),
+                "status": "failed",
+                "reason": "internal_error",
+                "state_version": stored.state_version + 1,
+                "updated_at": utcnow(),
+            }
+        )
+        if not await self._store.replace(failed, stored.state_version):
+            # Recovery owns the turn now.
+            logger.emit(E.CHAT_TURN_WRITE_CONFLICT, turn_id=log_id(turn_id))
+            return
+        self._turn = failed
+
+
+class LiveTurns:
+    """The turns this process runs: a count of holds per turn id."""
+
+    def __init__(self) -> None:
+        self._holds: Counter[str] = Counter()
+
+    @contextmanager
+    def hold(self, turn_id: str) -> Generator[None]:
+        self._holds[turn_id] += 1
+        try:
+            yield
+        finally:
+            self._holds[turn_id] -= 1
+            if self._holds[turn_id] <= 0:
+                del self._holds[turn_id]
+
+    def __contains__(self, turn_id: object) -> bool:
+        return turn_id in self._holds
+
+
+__all__ = [
+    "LiveTurns",
+    "TurnCancelSignal",
+    "TurnCanceled",
+    "TurnTask",
+    "TurnWriteConflict",
+]

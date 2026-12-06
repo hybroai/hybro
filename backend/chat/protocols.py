@@ -58,4 +58,13 @@ class ChatRooms(Protocol):
     ) -> RoomCenterRoomMessageResponse: ...
 
 
-__all__ = ["ChatRooms"]
+@runtime_checkable
+class ChatOrchestratorPort(Protocol):
+    """Room chat's entry into the bundled orchestrator.
+
+    The rooms routes reach it on ``app.state``; the composition root sets it
+    from PR 3. Methods are added by the PR that first calls them.
+    """
+
+
+__all__ = ["ChatOrchestratorPort", "ChatRooms"]
