@@ -347,3 +347,135 @@ async def test_exception_after_a_failure_envelope_reports_error(caplog):
     [record] = [r for r in caplog.records if r.getMessage() == "http_request_completed"]
     assert record.outcome == "error"
     assert not hasattr(record, "envelope_status")
+
+
+@pytest.mark.asyncio
+async def test_404_413_and_429_log_unmatched_without_caller_path_text(caplog):
+    import httpx
+    from fastapi import Request
+
+    from common.middleware.request_concurrency import (
+        RequestConcurrencyLimitMiddleware,
+    )
+    from common.middleware.request_path import ControlCharacterPathMiddleware
+    from common.middleware.request_size import RequestBodyLimitMiddleware
+
+    application = FastAPI()
+
+    @application.post("/api/v1/sessions/{session_id}/files")
+    async def add_file(session_id: str, request: Request):
+        body = await request.body()
+        return {"session_id": session_id, "size": len(body)}
+
+    pattern = r"^/api/v1/sessions/[^/]+/files$"
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        path="/api/v1/sessions",
+        path_pattern=pattern,
+        method="POST",
+        max_bytes=16,
+    )
+    application.add_middleware(
+        RequestConcurrencyLimitMiddleware,
+        path="/api/v1/sessions",
+        path_pattern=pattern,
+        max_concurrent=1,
+    )
+    stack = RequestLoggingMiddleware(ControlCharacterPathMiddleware(application))
+
+    text_400 = "free-text-400-control-char"
+    text_404 = "free-text-404-secret-path"
+    text_413_header = "free-text-413-content-length"
+    text_413_stream = "free-text-413-streamed-body"
+    text_429 = "free-text-429-concurrency-pool"
+    text_405 = "free-text-405-wrong-method"
+
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def held_body():
+        started.set()
+        await finish.wait()
+        yield b"ok"
+
+    async def oversized_stream():
+        yield b"x" * 32
+
+    transport = httpx.ASGITransport(app=stack)
+    caplog.set_level(logging.INFO, logger="common.middleware.request_logging")
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://hybro.test"
+    ) as client:
+        res_400 = await client.post(
+            f"/api/v1/sessions/{text_400}/files%0A", content=b"ok"
+        )
+        res_404 = await client.get(f"/api/v1/unknown/{text_404}")
+        res_413_header = await client.post(
+            f"/api/v1/sessions/{text_413_header}/files",
+            content=b"",
+            headers={"Content-Length": "64"},
+        )
+        res_413_stream = await client.post(
+            f"/api/v1/sessions/{text_413_stream}/files",
+            content=oversized_stream(),
+        )
+        res_405 = await client.delete(f"/api/v1/sessions/{text_405}/files")
+
+        holder = asyncio.create_task(
+            client.post(
+                "/api/v1/sessions/sess-valid/files",
+                content=held_body(),
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            res_429 = await client.post(
+                f"/api/v1/sessions/{text_429}/files",
+                content=b"ok",
+            )
+        finally:
+            finish.set()
+            res_200 = await holder
+
+    assert res_400.status_code == 400
+    assert res_404.status_code == 404
+    assert res_413_header.status_code == 413
+    assert res_413_stream.status_code == 413
+    assert res_405.status_code == 405
+    assert res_429.status_code == 429
+    assert res_200.status_code == 200
+
+    server_records = [
+        r for r in caplog.records if not r.name.startswith(("httpx", "httpcore"))
+    ]
+    completed = [
+        r for r in server_records if r.getMessage() == "http_request_completed"
+    ]
+    assert [(r.status, r.route) for r in completed] == [
+        (400, "<unmatched>"),
+        (404, "<unmatched>"),
+        (413, "<unmatched>"),
+        (413, "/api/v1/sessions/{session_id}/files"),
+        (405, "/api/v1/sessions/{session_id}/files"),
+        (429, "<unmatched>"),
+        (200, "/api/v1/sessions/{session_id}/files"),
+    ]
+    for record in server_records:
+        raw_text = f"{record.getMessage()} {vars(record)}"
+        json_line = StructuredFormatter(
+            output_format="json", environment="test", service_version="test"
+        ).format(record)
+        logfmt_line = StructuredFormatter(
+            output_format="logfmt", environment="test", service_version="test"
+        ).format(record)
+        for sentinel in (
+            text_400,
+            text_404,
+            text_413_header,
+            text_413_stream,
+            text_429,
+            text_405,
+        ):
+            assert sentinel not in raw_text
+            assert sentinel not in json_line
+            assert sentinel not in logfmt_line

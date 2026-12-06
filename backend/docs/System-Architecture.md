@@ -518,9 +518,9 @@ registered on `events.CATALOG`. Code logs through
   error; a flapping Redis logs once per job per interval.
 - `common.middleware.request_logging` emits one `http_request_completed` per
   HTTP request with `method`, `route` (the route's template when a route
-  matched; else the raw path, as for a 404 or a refusal before routing, such
-  as a 400 from the path check, a 413, a 429 or a pool's token check, with
-  each control character spelled out as `\xNN`), `status`, `outcome`
+  matched; else `<unmatched>`, as for a 404 or a refusal before routing, such
+  as a 400 from the path check, a 413, a 429 or a pool's token check, so no
+  caller path text is logged), `status`, `outcome`
   and `duration_ms`, and binds `request_id` and `trace_id` (the inbound
   `X-Request-ID` when valid, else a new UUID, echoed in the response). A JSON
   200 response whose single body chunk (at most 64 KiB) is a

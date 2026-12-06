@@ -26,6 +26,7 @@ from client.models import ClientRecord
 from client.protocols import NO_TOKEN, ClientIdentity, token_digest
 from common.auth import ClerkUser
 from main import (
+    SESSION_FILE_MAX_BODY_BYTES,
     SESSION_FILE_MAX_CONCURRENT,
     SESSION_MESSAGE_MAX_CONCURRENT,
     create_app,
@@ -1193,12 +1194,15 @@ async def test_with_the_switch_off_a_cookie_request_reads_the_token_refusal():
     assert facade.calls == []
 
 
-async def test_a_refusal_before_admission_logs_the_path_and_no_token(caplog):
+async def test_a_refusal_before_admission_logs_no_path_text_and_no_token(caplog):
     app, facade, _ = make_app(required=True)
     secret = "hybro_client_bogus-value-777003"
+    free_text = "caller-free-text-401-token"
     async with client_for(app) as client:
         with caplog.at_level("DEBUG"):
-            tokenless = await client.post(FILES, files=UPLOAD)
+            tokenless = await client.post(
+                f"{API}/sessions/{free_text}/files", files=UPLOAD
+            )
             bogus = await client.post(SEND, json=BODY, headers=bearer(secret))
 
     assert (tokenless.status_code, bogus.status_code) == (401, 401)
@@ -1207,13 +1211,74 @@ async def test_a_refusal_before_admission_logs_the_path_and_no_token(caplog):
         for record in caplog.records
         if record.getMessage() == "http_request_completed"
     ]
-    # Answered before routing: the raw path, as a 429 or 404 logs it.
+    # Answered before routing: fixed placeholder, with no caller path text.
     assert [(record.status, record.route) for record in completed] == [
-        (401, FILES),
-        (401, SEND),
+        (401, "<unmatched>"),
+        (401, "<unmatched>"),
     ]
     for record in caplog.records:
-        assert secret not in f"{record.getMessage()} {vars(record)}"
+        combined = f"{record.getMessage()} {vars(record)}"
+        assert secret not in combined
+        assert free_text not in combined
+
+
+async def test_404_413_and_429_with_free_text_in_the_path_log_no_caller_text(caplog):
+    from common.observability.logging import StructuredFormatter
+
+    app, _, _ = make_app(required=False)
+    text_404 = "caller-free-text-404-unknown-segment"
+    text_413 = "caller-free-text-413-oversized-file"
+    text_429 = "caller-free-text-429-pool-full"
+
+    async with client_for(app) as client:
+        with caplog.at_level("DEBUG"):
+            not_found = await client.get(f"{API}/unknown/{text_404}/resource")
+            too_large = await client.post(
+                f"{API}/sessions/{text_413}/files",
+                content=b"",
+                headers={"Content-Length": str(SESSION_FILE_MAX_BODY_BYTES + 1)},
+            )
+            async with slow_requests(
+                client,
+                FILES,
+                SESSION_FILE_MAX_CONCURRENT,
+                headers={"Content-Type": MULTIPART_TYPE},
+                body=MULTIPART_BODY,
+            ):
+                pool_full = await client.post(
+                    f"{API}/sessions/{text_429}/files",
+                    files=UPLOAD,
+                )
+
+    assert (
+        not_found.status_code,
+        too_large.status_code,
+        pool_full.status_code,
+    ) == (404, 413, 429)
+
+    completed = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "http_request_completed"
+        and record.status in (404, 413, 429)
+    ]
+    assert [(record.status, record.route) for record in completed] == [
+        (404, "<unmatched>"),
+        (413, "<unmatched>"),
+        (429, "<unmatched>"),
+    ]
+    for record in caplog.records:
+        raw_text = f"{record.getMessage()} {vars(record)}"
+        json_line = StructuredFormatter(
+            output_format="json", environment="test"
+        ).format(record)
+        logfmt_line = StructuredFormatter(
+            output_format="logfmt", environment="test"
+        ).format(record)
+        for sentinel in (text_404, text_413, text_429):
+            assert sentinel not in raw_text
+            assert sentinel not in json_line
+            assert sentinel not in logfmt_line
 
 
 # -- A client Hybro manages --------------------------------------------------------

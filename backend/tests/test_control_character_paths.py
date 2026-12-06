@@ -101,9 +101,13 @@ def test_the_path_check_sits_just_inside_the_request_log():
 
 async def test_the_refusal_is_logged_on_one_line(caplog):
     app, _, _ = make_app()
+    free_text = "caller-free-text-ctrl-7741"
     async with client_for(app) as client:
         with caplog.at_level("INFO"):
-            response = await client.post(f"{SEND}%0A%00%1B%7F", json=BODY)
+            response = await client.post(
+                f"{API}/sessions/{free_text}/files%0A%00%1B%7F",
+                files=UPLOAD,
+            )
 
     assert response.status_code == 400
     [record] = [
@@ -114,12 +118,13 @@ async def test_the_refusal_is_logged_on_one_line(caplog):
     assert (record.status, record.outcome, record.route) == (
         400,
         "client_error",
-        f"{SEND}\\x0a\\x00\\x1b\\x7f",
+        "<unmatched>",
     )
     for output_format in ("json", "logfmt"):
         line = StructuredFormatter(
             output_format=output_format, environment="test"
         ).format(record)
         assert not any(ord(char) < 0x20 or ord(char) == 0x7F for char in line)
+        assert free_text not in line
         if output_format == "json":
-            assert json.loads(line)["route"] == f"{SEND}\\x0a\\x00\\x1b\\x7f"
+            assert json.loads(line)["route"] == "<unmatched>"
