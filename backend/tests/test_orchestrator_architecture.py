@@ -173,6 +173,11 @@ def test_production_entry_points_reach_orchestrator_only_through_routing_seam():
     orchestrator ONLY through ``execution.orchestrator_routing`` (the dual-routing
     seam). Direct runtime/store imports remain forbidden so the dark-launch
     boundary cannot be bypassed. ``jobs`` and ``room`` stay orchestrator-free.
+
+    The bundled orchestrator (``chat/orchestrator/``) is not scanned here: its
+    own boundary test (``tests/test_chat_orchestrator_boundary.py``) holds its
+    imports to the exact in-place entries of ``DOMAIN_IMPORT_DEBT``, which
+    PR 8 of Phase 4 removes.
     """
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
     packages = set(pyproject["tool"]["setuptools"]["packages"])
@@ -188,7 +193,11 @@ def test_production_entry_points_reach_orchestrator_only_through_routing_seam():
         ROOT / "main.py",
         *(ROOT / "api_gateway").rglob("*.py"),
         *(ROOT / "jobs").rglob("*.py"),
-        *(ROOT / "chat").rglob("*.py"),
+        *(
+            path
+            for path in (ROOT / "chat").rglob("*.py")
+            if path.relative_to(ROOT / "chat").parts[0] != "orchestrator"
+        ),
         *(ROOT / "conversation").rglob("*.py"),
         ROOT / "execution" / "facade.py",
     ]

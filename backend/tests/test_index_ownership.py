@@ -46,6 +46,10 @@ def _owners():
         AgentCapabilityIssueMongoRepository,
     )
     from approval.repository import HITLLifecycleStore, HITLRequestStore
+    from chat.orchestrator.repository import (
+        MongoChatTurnStore,
+        MongoRoomSessionLinkStore,
+    )
     from client.repository import MongoClientRepository
     from context_memory.repository import (
         ContentStorageMongoRepository,
@@ -74,6 +78,8 @@ def _owners():
         MongoAccountRepository,
         MongoClientRepository,
         MongoRuleRepository,
+        MongoChatTurnStore,
+        MongoRoomSessionLinkStore,
     )
 
 

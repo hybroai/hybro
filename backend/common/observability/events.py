@@ -360,6 +360,24 @@ HITL_OPEN_PROJECTION_RECOVERY_DEFERRED = define(
     required={"interaction_id", "conversation_id", "run_id"},
 )
 
+# chat
+
+# The bundled orchestrator's client of the Client API cannot reach it. reason
+# is "probe_timeout" or "probe_failed" (logged once, by the first-use probe)
+# or "deadline" (a call's own deadline passed while it waited or retried).
+CHAT_CLIENT_API_UNAVAILABLE = define(
+    "chat_client_api_unavailable", ERROR, required={"reason"}
+)
+# The Client API refused a call that is not retried. route is the route
+# template; code passes through log_id, or is None when the body has none.
+CHAT_CLIENT_API_REFUSED = define(
+    "chat_client_api_refused", WARNING, required={"route", "status", "code"}
+)
+# A turn's write lost its state_version check: another writer changed it.
+CHAT_TURN_WRITE_CONFLICT = define(
+    "chat_turn_write_conflict", ERROR, required={"turn_id"}
+)
+
 # common
 
 REMOVED_CONFIG_FIELDS_IGNORED = define(
