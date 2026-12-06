@@ -1,0 +1,185 @@
+"""MongoDB stores of the chat turn and the room's Session link."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from pymongo.errors import DuplicateKeyError
+
+from chat.orchestrator.turns import (
+    OPEN_TURN_STATUSES,
+    ChatTurn,
+    RoomSessionLink,
+    TurnRequestTaken,
+    TurnRoomBusy,
+)
+from common.protocols import MongoDAL
+
+CHAT_TURNS_COLLECTION = "chat_turns"
+CHAT_ROOM_SESSIONS_COLLECTION = "chat_room_sessions"
+
+_PROJECTION = {"_id": 0}
+
+
+@dataclass(frozen=True, slots=True)
+class _Index:
+    name: str
+    keys: tuple[tuple[str, int], ...]
+    unique: bool = False
+    partial_filter: dict[str, Any] | None = field(default=None)
+
+    def options(self) -> dict[str, Any]:
+        options: dict[str, Any] = {"name": self.name}
+        if self.unique:
+            options["unique"] = True
+        if self.partial_filter is not None:
+            options["partialFilterExpression"] = self.partial_filter
+        return options
+
+
+CHAT_TURN_INDEXES = (
+    _Index("chat_turn_id_unique", (("turn_id", 1),), unique=True),
+    _Index(
+        "chat_turn_client_request_unique",
+        (("room_id", 1), ("client_request_id", 1)),
+        unique=True,
+    ),
+    # One open turn per room.
+    _Index(
+        "chat_turn_open_room_unique",
+        (("room_id", 1),),
+        unique=True,
+        partial_filter={"status": {"$in": list(OPEN_TURN_STATUSES)}},
+    ),
+    _Index("chat_turn_user_message", (("room_id", 1), ("user_message_id", 1))),
+    _Index("chat_turn_room_created", (("room_id", 1), ("created_at", 1))),
+    _Index("chat_turn_status_driver", (("status", 1), ("driver_id", 1))),
+)
+
+CHAT_ROOM_SESSION_INDEXES = (
+    _Index("chat_room_session_room_unique", (("room_id", 1),), unique=True),
+)
+
+
+async def _create(collection: Any, indexes: tuple[_Index, ...]) -> None:
+    for index in indexes:
+        await collection.create_index(list(index.keys), **index.options())
+
+
+class MongoChatTurnStore:
+    def __init__(self, mongo: MongoDAL) -> None:
+        self._turns = mongo.collection(CHAT_TURNS_COLLECTION)
+
+    async def ensure_indexes(self) -> None:
+        await _create(self._turns, CHAT_TURN_INDEXES)
+
+    async def insert(self, turn: ChatTurn) -> ChatTurn:
+        """Insert ``turn``, or explain the conflict by what is stored.
+
+        A stored turn with the same id is the caller's own retry and counts
+        as inserted. Then the same request id raises ``TurnRequestTaken``,
+        and an open turn of the room ``TurnRoomBusy``, each carrying the
+        stored turn. A conflict whose turn is gone by the read (it ended or
+        was deleted) retries the insert once.
+        """
+
+        try:
+            await self._turns.insert_one(turn.model_dump())
+            return turn
+        except DuplicateKeyError:
+            stored = await self._explain_conflict(turn)
+            if stored is not None:
+                return stored
+        # The conflicting turn ended or was deleted before the read: once more.
+        try:
+            await self._turns.insert_one(turn.model_dump())
+        except DuplicateKeyError:
+            stored = await self._explain_conflict(turn)
+            if stored is not None:
+                return stored
+            raise
+        return turn
+
+    async def _explain_conflict(self, turn: ChatTurn) -> ChatTurn | None:
+        """The stored turn of the caller's own retry, else raise the conflict
+        found, else ``None`` when the conflicting turn is gone."""
+
+        own = await self.get(turn.turn_id)
+        if own is not None:
+            return own
+        taken = await self.get_by_request(turn.room_id, turn.client_request_id)
+        if taken is not None:
+            raise TurnRequestTaken(taken)
+        busy = await self._find(
+            {"room_id": turn.room_id, "status": {"$in": list(OPEN_TURN_STATUSES)}}
+        )
+        if busy is not None:
+            raise TurnRoomBusy(busy)
+        return None
+
+    async def get(self, turn_id: str) -> ChatTurn | None:
+        return await self._find({"turn_id": turn_id})
+
+    async def get_by_request(
+        self, room_id: str, client_request_id: str
+    ) -> ChatTurn | None:
+        return await self._find(
+            {"room_id": room_id, "client_request_id": client_request_id}
+        )
+
+    async def replace(self, turn: ChatTurn, expected_version: int) -> bool:
+        """Write ``turn`` whole if the stored version is ``expected_version``.
+
+        ``turn`` already carries the new version; no ``$inc`` beside the
+        ``$set``, which MongoDB refuses for the same path.
+        """
+
+        return await self._turns.update_one(
+            {"turn_id": turn.turn_id, "state_version": expected_version},
+            {"$set": turn.model_dump()},
+        )
+
+    async def _find(self, query: dict[str, Any]) -> ChatTurn | None:
+        document = await self._turns.find_one(query, projection=_PROJECTION)
+        return None if document is None else ChatTurn.model_validate(document)
+
+
+class MongoRoomSessionLinkStore:
+    def __init__(self, mongo: MongoDAL) -> None:
+        self._links = mongo.collection(CHAT_ROOM_SESSIONS_COLLECTION)
+
+    async def ensure_indexes(self) -> None:
+        await _create(self._links, CHAT_ROOM_SESSION_INDEXES)
+
+    async def get(self, room_id: str) -> RoomSessionLink | None:
+        document = await self._links.find_one(
+            {"room_id": room_id}, projection=_PROJECTION
+        )
+        return None if document is None else RoomSessionLink.model_validate(document)
+
+    async def insert_if_absent(self, link: RoomSessionLink) -> RoomSessionLink:
+        """Insert ``link``; return the stored link either way."""
+
+        try:
+            await self._links.insert_one(link.model_dump())
+        except DuplicateKeyError:
+            stored = await self.get(link.room_id)
+            if stored is None:
+                raise
+            return stored
+        return link
+
+    async def replace(self, link: RoomSessionLink, expected_version: int) -> bool:
+        return await self._links.update_one(
+            {"room_id": link.room_id, "state_version": expected_version},
+            {"$set": link.model_dump()},
+        )
+
+
+__all__ = [
+    "CHAT_ROOM_SESSIONS_COLLECTION",
+    "CHAT_TURNS_COLLECTION",
+    "MongoChatTurnStore",
+    "MongoRoomSessionLinkStore",
+]
