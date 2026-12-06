@@ -234,6 +234,13 @@ def apply_observation(
             continuation_attempts=0,
             authorization_refresh_attempts=0,
             next_attempt_at=None,
+            # Every park passes here. A replayed row keeps its first
+            # ``observed_at``, so the mark only moves forward.
+            parked_at=(
+                observation.observed_at
+                if record.parked_at is None
+                else max(record.parked_at, observation.observed_at)
+            ),
             **common,
         )
     if observation.event_kind in {"working", "artifact"}:

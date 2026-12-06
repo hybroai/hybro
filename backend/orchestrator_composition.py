@@ -1062,6 +1062,7 @@ def create_orchestrator_runtime(  # noqa: C901
         auth_references=FailingAuthReferenceVerification(),
         dispatch=dispatch,
         observations=observation_ingress,
+        inbox=observation_inbox,
         hitl_delivery=hitl_delivery,
         run_store=run_store,
         canonical_hitl_control=canonical_hitl_control,

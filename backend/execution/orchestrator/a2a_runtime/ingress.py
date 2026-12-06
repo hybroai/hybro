@@ -440,6 +440,11 @@ class A2AObservationProcessor:
         claimed = await self._renew_and_verify_epoch(claimed, record)
         if claimed is None:
             return "conflict"
+        if _predates_park(record, claimed.observation):
+            # A stream frame received before the call's question: evidence
+            # only. Applied now, it would clear the park or move an answered
+            # call; its artifacts come again with the final Task.
+            return await self._release_inbox(claimed, state="completed")
 
         observation = claimed.observation
         interaction: A2AInteractionSpec | None = None
@@ -723,6 +728,16 @@ class A2AObservationProcessor:
         claimed = await self._renew_and_verify_epoch(claimed, record)
         if claimed is None:
             return "conflict"
+        if observation.event_kind in {"working", "artifact"}:
+            # The call loaded above can predate a park that landed since; an
+            # already-applied frame forces no failed CAS, so check again.
+            try:
+                latest = await self.ledger.load_by_record_id(record.call_record_id)
+            except RecoverableAdapterError:
+                await self._release_inbox(claimed, state="pending")
+                raise
+            if latest is not None and _predates_park(latest, observation):
+                return await self._release_inbox(claimed, state="completed")
         if suspension_checkpointed:
             try:
                 await self.sink.deliver(record.run_id, tool_observation)
@@ -1052,6 +1067,23 @@ def _matches_attached_interaction(
         and record.pending_interaction_id == interaction_id
         and record.interaction_revision == interaction_revision
         and record.interaction_fingerprint == interaction_fingerprint
+    )
+
+
+def _predates_park(
+    record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+) -> bool:
+    """Whether a progress row was observed at or before the call's latest park.
+
+    ``<=`` because stored times are cut to milliseconds, so a frame in the
+    same millisecond as the question compares equal. Terminal and question
+    rows, and rows for a terminal call, never match.
+    """
+    return (
+        observation.event_kind in {"working", "artifact"}
+        and record.state not in TERMINAL_AGENT_CALL_STATES
+        and record.parked_at is not None
+        and observation.observed_at <= record.parked_at
     )
 
 

@@ -3298,6 +3298,21 @@ after `retry_backoff_initial_seconds`, without counting the attempt, so it is
 applied once the pass ends; any other refusal counts and quarantines at
 `max_transport_attempts`.
 
+A streaming Agent's frames are recorded as pending inbox rows, so a
+`working` or `artifact` frame received before the Agent's question can still
+be due after the call parks. Every park passes through the question branch of
+`ledger.apply_observation`, which sets the call's `parked_at` to the
+question's `observed_at` (it only moves forward). The ingress completes a
+`working` or `artifact` row observed at or before `parked_at` as evidence:
+right after the claim's epoch renewal, before any artifact is materialized,
+and again against a fresh ledger read just before delivery to the Run. It is
+not applied, delivered or materialized, and writes nothing to the ledger, so a
+held question stays held and an answer's continuation in flight keeps its
+claim. Its artifacts arrive again in the final `Task` snapshot. Terminal and
+question rows, and rows for a terminal call, keep their path. A call recorded
+before `parked_at` existed has none and keeps the old behavior until its next
+park.
+
 The durable adapter boundary translates only retryable provider persistence
 failures into `RecoverableAdapterError`; checkpoint, authorization, epoch,
 resource, transport, and ambiguous-effect adapters use narrow typed subclasses.
@@ -3581,6 +3596,30 @@ generic prompt.
   proves receipt: if it returns the exact answered interaction and fingerprint,
   the call fails with `agent_interaction_no_progress`. Continuation expiry uses
   the reconciliation decision time.
+- A continuation that cannot be delivered fails its call the way an expired
+  one does: through a terminal inbox row that the ingress delivers to the Run.
+  This covers an `AgentCardContractError`, exhausted transport retries
+  (`agent_card_transport_unavailable`), a denied authorization
+  (`continuation_authorization_denied`) and an exhausted authorization refresh
+  (`continuation_authorization_unavailable`). The row is
+  `continuation-failed-{command_id}` (status `failed`, the error code and a
+  fixed message, `source_kind` `inspection`); on the authorization paths no
+  command exists yet, and the key is the id the command would have had. The
+  coordinator then renews its claim, applies the row to the call and marks the
+  row's outcome; if the observations phase already holds the row, it releases
+  the call's claim and leaves the row to it. A recorded authorization failure
+  is final: `_create_or_replay_command` looks for the row after its room check
+  and finishes the failure from it, never authorizing and sending again. The
+  coordinator takes the inbox store as a required constructor argument for
+  this. A passthrough Step then fails with `agent_failed` (the call's code
+  stays on the ledger record and the tool result); a model-loop Run gets a
+  failed tool result. A client's answer that is refused still returns
+  `answered`, and the Step then reads failed. An inactive room
+  (`continuation_room_inactive`) keeps the direct CAS with no row, because the
+  ingress drops rows for an inactive epoch; the Run ends with its room. If the
+  observations phase takes the row between the call CAS and the outcome mark,
+  the coordinator logs `hitl_continuation_failure_row_taken` and returns the
+  call's final state.
 - `respond-batch` treats a new parked round on the same call (a different
   interaction id or revision) as proof that the answer reached the Agent and
   returns that state instead of `503 HITL_DELIVERY_UNCERTAIN`. When a
@@ -4582,7 +4621,15 @@ cannot stop it and shutdown cancels it. A pass on recorded but not published
 answers 503 `pass_on_pending`; after twice the lifecycle settlement timeout
 times the surface sequence's two awaits it writes a due-now recovery wake,
 and a wake that meets a running pass converges through the Run's version
-fence. A rule's ask and a permission question published without
+fence. The first park's inbox row stays due after the executor path parks the
+call, so the observations phase delivers the same question again. For an
+entry whose `held_interaction_id` is that interaction, with the same
+fingerprint and questions and the entry already in that state, the kernel
+records the observation id and changes nothing else, so the Run stays
+`waiting_external` and a pass on is accepted. The hold's wait checkpoint id,
+`passthrough-wait-client:{call}:{interaction}:{state_version}`, carries the
+Run's state version, so a Run left `running` without a lease reaches
+`waiting_external` on its next drive. A rule's ask and a permission question published without
 being held read `with_owner`. The owner may not answer or cancel an
 interaction of a Run with held kinds until it is published (409), and the
 Inbox lists it only then. A client drops a held or passed-on question by

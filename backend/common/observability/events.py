@@ -887,6 +887,13 @@ HITL_ANSWER_RECONCILE_DEFERRED = define(
 HITL_CONTINUATION_RECOVERY_DEFERRED = define(
     "hitl_continuation_recovery_deferred", WARNING, required={"call_record_id"}
 )
+# The observations phase took a refused continuation's failure row between
+# the call's failure CAS and its outcome mark; it delivers the row.
+HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
+    "hitl_continuation_failure_row_taken",
+    WARNING,
+    required={"call_record_id", "observation_id"},
+)
 HITL_CONTINUATION_CLAIM_REJECTED = define(
     "hitl_continuation_claim_rejected",
     WARNING,

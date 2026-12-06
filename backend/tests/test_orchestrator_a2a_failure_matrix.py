@@ -520,6 +520,7 @@ async def test_continuation_command_survives_ambiguous_send_and_recovers():
         auth_references=AuthReferences(),
         dispatch=dispatch,
         observations=ingress,
+        inbox=ingress.inbox,
     )
     answers = [
         HITLQuestionAnswer.model_validate(
