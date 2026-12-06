@@ -7,13 +7,13 @@ finds those sends in the durable room event log and logs FAILED for each, with
 the same details as a start that failed in-process.
 
 The durable condition decides alone: the send is older than ``min_age``, has
-no Run, and the room logged neither a terminal status for it nor a
-``run_started`` frame for it at or after the send. A ``run_started`` frame
-counts as a started Run: a chat turn of the bundled orchestrator as a client
-has no Run record. It works across workers, since each check reads Mongo. A
-send whose orchestration task still runs in this process is skipped as an
-extra guard. Sends older than ``max_age`` are left alone, so the first sweep
-does not fail old messages that never had a Run record.
+no Run, and the room logged neither a terminal status nor a ``run_started``
+frame for it. A ``run_started`` frame counts as a started Run: a chat turn of
+the bundled orchestrator as a client has no Run record. It works across
+workers, since each check reads Mongo. A send whose orchestration task still
+runs in this process is skipped as an extra guard. Sends older than
+``max_age`` are left alone, so the first sweep does not fail old messages
+that never had a Run record.
 """
 
 from __future__ import annotations
@@ -49,15 +49,13 @@ class AcceptedSendLog(Protocol):
         self, conversation_id: str, message_id: str, statuses: Iterable[str]
     ) -> bool: ...
 
-    async def has_run_started(
-        self, conversation_id: str, message_id: str, since: str
-    ) -> bool:
+    async def has_run_started(self, conversation_id: str, message_id: str) -> bool:
         """Whether the room logged a ``run_started`` frame for ``message_id``.
 
-        ``since`` is the send's own ``ts`` (an ISO string); only a frame
-        stamped at or after it counts. Such a frame counts as a started Run.
-        A writer of ``run_started`` must stamp it no earlier than the send's
-        ``processing`` status, as an aware-UTC ISO string.
+        Such a frame counts as a started Run. It is matched by room and user
+        message, with no time bound, as ``has_status`` is: a started turn logs
+        later ``processing`` rows of its own (after ``run_started``, and after
+        ``run_resumed``), and each is swept as an accepted send.
         """
         ...
 
@@ -126,9 +124,7 @@ class UnstartedSendSweep:
             ):
                 return False
             # Last, so only a send that would otherwise fail pays for it.
-            if await self._sends.has_run_started(
-                conversation_id, message_id, str(record["ts"])
-            ):
+            if await self._sends.has_run_started(conversation_id, message_id):
                 return False
             await emit_room_processing_status(
                 conversation_id=conversation_id,

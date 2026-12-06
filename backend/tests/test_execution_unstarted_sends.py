@@ -45,7 +45,7 @@ class FakeSendLog:
         self.pages: list[tuple[str, str] | None] = []
         # Sends whose turn logged a ``run_started`` frame, and each question.
         self.run_started: set[tuple[str, str]] = set()
-        self.run_started_calls: list[tuple[str, str, str]] = []
+        self.run_started_calls: list[tuple[str, str]] = []
 
     async def list_accepted_sends(self, *, oldest, newest, after=None, limit=200):
         self.pages.append(after)
@@ -61,8 +61,8 @@ class FakeSendLog:
         logged = self.statuses.get((conversation_id, message_id), set())
         return bool(logged & set(statuses))
 
-    async def has_run_started(self, conversation_id, message_id, since) -> bool:
-        self.run_started_calls.append((conversation_id, message_id, since))
+    async def has_run_started(self, conversation_id, message_id) -> bool:
+        self.run_started_calls.append((conversation_id, message_id))
         return (conversation_id, message_id) in self.run_started
 
 
@@ -245,14 +245,14 @@ async def test_run_started_is_asked_last_and_only_for_a_send_that_would_fail():
 
     await sweep.sweep()
 
-    assert log.run_started_calls == [("conv-1", "msg-1", unstarted["ts"])]
+    assert log.run_started_calls == [("conv-1", "msg-1")]
 
 
 @pytest.mark.asyncio
 async def test_a_failed_run_started_check_skips_the_send_until_the_next_sweep():
     log = FakeSendLog([_accepted("msg-1", age=timedelta(minutes=30))])
 
-    async def broken(conversation_id, message_id, since):
+    async def broken(conversation_id, message_id):
         raise RuntimeError("room events unavailable")
 
     log.has_run_started = broken
@@ -348,13 +348,9 @@ async def test_store_checks_a_message_status_within_its_room():
     }
 
 
-RUN_STARTED_SINCE = "2026-11-18T11:30:00+00:00"
-
-
-def _run_started_query(conversation_id: str, message_id: str, since: str) -> dict:
+def _run_started_query(conversation_id: str, message_id: str) -> dict:
     return {
         "room_id": conversation_id,
-        "ts": {"$gte": since},
         "kind": "run_event",
         "payload_public.type": "run_started",
         "payload_public.payload.user_message_id": message_id,
@@ -367,33 +363,27 @@ async def test_store_looks_for_run_started_of_the_send_in_its_room(found):
     mongo = _RecordingMongo(result=found)
     store = MongoRoomEventStore(mongo=mongo)
 
-    assert await store.has_run_started("conv-1", "msg-1", RUN_STARTED_SINCE) is (
-        found is not None
-    )
+    assert await store.has_run_started("conv-1", "msg-1") is (found is not None)
     [(op, query, kwargs)] = mongo.collections["room_events"].calls
     assert op == "find_one"
-    assert query == _run_started_query("conv-1", "msg-1", RUN_STARTED_SINCE)
+    assert query == _run_started_query("conv-1", "msg-1")
     assert kwargs == {"projection": {"_id": 1}}
 
 
 def _matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
-    """Equality and ``$gte`` on dotted paths, the operators the query uses."""
+    """Equality on dotted paths, the only operator the query uses."""
     for path, condition in query.items():
+        assert not isinstance(condition, dict), condition
         value: Any = doc
         for part in path.split("."):
             value = value.get(part) if isinstance(value, dict) else None
-        if isinstance(condition, dict):
-            assert set(condition) == {"$gte"}, condition
-            if value is None or not value >= condition["$gte"]:
-                return False
-        elif value != condition:
+        if value != condition:
             return False
     return True
 
 
-@pytest.mark.asyncio
-async def test_the_run_started_query_matches_the_frame_the_publisher_stores():
-    started_at = datetime(2026, 11, 18, 11, 31, tzinfo=UTC)
+def _run_started_doc(started_at: datetime) -> dict[str, Any]:
+    """The ``room_events`` document the publisher writes for ``run_started``."""
     event = RunEventNotification(
         conversation_id="conv-1",
         event_id="evt-run-1",
@@ -409,7 +399,7 @@ async def test_the_run_started_query_matches_the_frame_the_publisher_stores():
         correlation_id="turn-1",
     )
     frame = to_sse_frame(event, timestamp=started_at)
-    doc = _room_event_doc(
+    return _room_event_doc(
         _id="evt-1",
         conversation_id=event.conversation_id,
         kind=frame["type"],
@@ -420,19 +410,82 @@ async def test_the_run_started_query_matches_the_frame_the_publisher_stores():
         persist_state="settled",
         ts=started_at,
     )
-    mongo = _RecordingMongo()
-    await MongoRoomEventStore(mongo=mongo).has_run_started(
-        "conv-1", "msg-1", RUN_STARTED_SINCE
+
+
+class _MatchingCollection:
+    """A ``room_events`` collection whose ``find_one`` evaluates the query."""
+
+    def __init__(self, docs: list[dict[str, Any]]) -> None:
+        self.docs = docs
+        self.found: list[dict[str, Any] | None] = []
+
+    async def find_one(self, query, **kwargs):
+        doc = next((doc for doc in self.docs if _matches(doc, query)), None)
+        self.found.append(doc)
+        return doc
+
+
+class _MatchingMongo:
+    def __init__(self, docs: list[dict[str, Any]]) -> None:
+        self.events = _MatchingCollection(docs)
+
+    def collection(self, name: str) -> Any:
+        return self.events if name == "room_events" else _RecordingCollection()
+
+
+class _StoreBackedSendLog(FakeSendLog):
+    """Asks the real store's ``run_started`` query over stored documents."""
+
+    def __init__(self, records, docs) -> None:
+        super().__init__(records)
+        mongo = _MatchingMongo(docs)
+        self.store_events = mongo.events
+        self.store = MongoRoomEventStore(mongo=mongo)
+
+    async def has_run_started(self, *args, **kwargs) -> bool:
+        return await self.store.has_run_started(*args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_processing_row_logged_after_run_started_does_not_fail_the_turn():
+    # The send's processing row, then run_started, then the turn's own later
+    # processing rows (after run_started, and after run_resumed when a question
+    # is answered). Each is a separate accepted-send record for the same
+    # message; none of them may fail the started turn.
+    started_at = NOW - timedelta(minutes=29)
+    log = _StoreBackedSendLog(
+        [
+            _accepted("msg-1", age=timedelta(minutes=30)),
+            {
+                **_accepted("msg-1", age=timedelta(minutes=28)),
+                "room_event_id": "evt-msg-1-after-start",
+            },
+            {
+                **_accepted("msg-1", age=timedelta(minutes=15)),
+                "room_event_id": "evt-msg-1-after-resume",
+            },
+        ],
+        [_run_started_doc(started_at)],
     )
+    sweep, publisher = _sweep(log)
+
+    assert await sweep.sweep() == 0
+    assert publisher.events == []
+    # Each row was saved by the stored frame, not by a failed check.
+    assert log.store_events.found == [log.store_events.docs[0]] * 3
+
+
+@pytest.mark.asyncio
+async def test_the_run_started_query_matches_the_frame_the_publisher_stores():
+    doc = _run_started_doc(datetime(2026, 11, 18, 11, 31, tzinfo=UTC))
+    mongo = _RecordingMongo()
+    await MongoRoomEventStore(mongo=mongo).has_run_started("conv-1", "msg-1")
     [(_, query, _kwargs)] = mongo.collections["room_events"].calls
 
     assert _matches(doc, query)
-    # The same frame does not count for another message, room or a later send.
-    assert not _matches(doc, _run_started_query("conv-1", "msg-2", RUN_STARTED_SINCE))
-    assert not _matches(doc, _run_started_query("conv-2", "msg-1", RUN_STARTED_SINCE))
-    assert not _matches(
-        doc, _run_started_query("conv-1", "msg-1", "2026-11-18T11:32:00+00:00")
-    )
+    # The same frame does not count for another message or another room.
+    assert not _matches(doc, _run_started_query("conv-1", "msg-2"))
+    assert not _matches(doc, _run_started_query("conv-2", "msg-1"))
 
 
 @pytest.mark.asyncio

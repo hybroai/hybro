@@ -2979,11 +2979,13 @@ from the root.
    `failed` status for each send with no Run (looked up by room and user
    message id), no terminal `processing_status` in its room, no
    orchestration task in this process, and no `run_started` run event for it
-   in its room stamped at or after the send (`payload.user_message_id` equal
-   to the send's `message_id`, served by `room_id_ts`). A `run_started` frame
-   counts as a started Run, since a turn of a client of the Client API has no
-   Run record; it is asked last, so only a send that would otherwise fail pays
-   for the read. The durable checks decide on their own,
+   in its room (`payload.user_message_id` equal to the send's `message_id`,
+   with no time bound, as for the terminal status: a started turn logs later
+   `processing` rows of its own, after `run_started` and after `run_resumed`,
+   and each is swept as an accepted send). A `run_started` frame counts as a
+   started Run, since a turn of a client of the Client API has no Run record;
+   it is asked last, so only a send that would otherwise fail pays for the
+   read. The durable checks decide on their own,
    so the sweep is safe with several workers, and the logged `failed` status
    is how a later sweep skips the message. A retry with the same
    `client_request_id` then replays the failed message and does not start it;
