@@ -448,8 +448,55 @@ which has no method until then. Its parts so far:
 - `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
   the task applies them in order while it sleeps or waits on a call, and a
   cancel ends the wait after the call's request is cancelled. A lost write
-  fails the turn with `internal_error` if it is still open.
+  fails the turn with `internal_error` if it is still open and has no loop
+  state; a turn with a loop state is left open for recovery.
   `task.LiveTurns` counts the turns this process runs.
+- `driver.run_turn`: one turn's body, run by its task. It builds the loop
+  state from the stored message, room and earlier turns (no HTTP call before
+  it is written; a failure here fails the send with today's start-failure
+  status and the turn `failed` `start_failed`), writes `run_started`, opens
+  the room's Session once (`chat-room:{room_id}:1`, linked in
+  `chat_room_sessions`), reads discovery and freezes the catalog, then runs
+  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. An empty
+  scope ends `failed` `no_agents_in_scope`. A Client API error, the event
+  stream's end and the loop's own ends settle the turn through the host;
+  any other exception leaves it open, logged. A final answer is settled in
+  order, each step recorded on `settlement`: the final message stored
+  through `ConversationMessageWriter` with `memory_answer_text`, the
+  `agent_response` frame, then `run_settled` with the turn's terminal status,
+  then the cancel of any Step still open; a failed step leaves the turn
+  `settling`.
+- `host.ChatTurnHost`: the model loop's `ModelLoopHost` for one turn. Its
+  checkpoints write the loop state into the turn through the task, with the
+  run store's checks (a replayed command writes nothing, a stale version is a
+  lost write, an ended state is never written over), and stop the turn's
+  deadline clock while the turn waits on Steps. Ending without an answer
+  writes the terminal state with the turn `settling`, then `run_settled` and
+  the turn's terminal status, then cancels its open Steps (30 s for all). The
+  provider keys it redacts are read at every use.
+- `steps`: a model turn's tool calls as Steps. The kernel's checks run
+  first (unknown tool, schema, call budget, deadline); the accepted calls and
+  their whole send bodies are stored in one write, then sent at most 3 open
+  at once in `fast` and 4 in `ultimate` (1 when the profile is sequential),
+  each with a 600-s client deadline. The batch waits on the event stream; a
+  Step with no event 60 s after its receipt is read once. The result the
+  model sees comes from the ended Step: the reply, the core's error fields,
+  or a fixed text with `run_not_started`, `step_canceled`, `step_failed`,
+  `session_closed` or `owner_rejected`.
+- `stream.StreamReader`: reads the Session's event stream for one batch,
+  from the link's `stream_cursor`, and hands each `step_state` to the task.
+  It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, or after
+  `Retry-After` on a 429; ten minutes of failure ends the turn
+  `client_api_unavailable`, `unauthorized` ends it
+  `client_api_unauthorized`, and a closed or deleted Session or any other
+  refusal ends it `internal_error`. The batch stops the reader on every exit
+  and writes the cursor back to the link.
+- `memory`: the room's earlier turns of the same epoch as the model's
+  background, through today's window (the last 10 messages, each cut to
+  4,000 characters, starting with a user message), each kept turn with its
+  record of the user's answers.
+- `core_reads.ClientRequestIdResolver`: the core read the start-failure
+  status uses, injected by the composition root.
 - `frames.FrameWriter`: writes a turn's room frames (run events, the control
   and question frames, the final answer, `run_settled` and each
   `processing_status`) with the ids, fields and parents the kernel's writers
@@ -609,7 +656,13 @@ registered on `events.CATALOG`. Code logs through
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
   through `log_id`) and `chat_turn_write_conflict` (`turn_id` through
-  `log_id`), never the client token or a body. Its frame writer reuses
+  `log_id`), never the client token or a body. A turn logs
+  `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
+  `stage`, and the core's `code` through `log_id`), `chat_turn_ended`
+  (`status`, `reason`, and a completion gate's `decision`),
+  `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
+  `chat_step_read_by_id`, `chat_stream_reconnect` (`reason`) and
+  `chat_stream_reader_failed` (`stage`), every id through `log_id`. Its frame writer reuses
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
@@ -1750,6 +1803,7 @@ port, or facade port, update the exact method inventory in
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` (from B1 PR 3) | crosses to `delivery` through the composition root |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` (from B1 PR 3) | crosses to `delivery` through the composition root |
+| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | the conversation message reader the composition root injects (from B1 PR 3 commit 8) | the driver's start-failure status (`execution.events.emit_room_processing_status`) |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |

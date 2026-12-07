@@ -417,6 +417,31 @@ async def test_run_fails_an_open_turn_after_a_lost_write(caplog):
     assert pending_tasks() == set()
 
 
+async def test_run_leaves_a_turn_with_a_loop_state_open_after_a_lost_write(caplog):
+    """O8: a lost write in the middle of a turn can leave an attempt, public
+    text or open tool entries, which only PR 4's recovery closes."""
+
+    from tests._orchestrator_helpers import make_run
+
+    task, store, _ = await _task()
+    other = task.turn.model_copy(
+        update={"status": "waiting", "state_version": 1, "loop_state": make_run()}
+    )
+    assert await store.replace(other, 0)
+
+    async def body() -> None:
+        await task.write({"status": "settling"})
+
+    await task.run(body)
+
+    stored = await store.get(task.turn.turn_id)
+    assert stored is not None
+    assert (stored.status, stored.reason, stored.state_version) == ("waiting", None, 1)
+    [record] = events(caplog, "chat_turn_write_conflict")
+    assert record.turn_id == task.turn.turn_id
+    assert pending_tasks() == set()
+
+
 async def test_run_writes_nothing_when_the_turn_already_ended(caplog):
     task, store, _ = await _task()
     ended = task.turn.model_copy(update={"status": "completed", "state_version": 1})

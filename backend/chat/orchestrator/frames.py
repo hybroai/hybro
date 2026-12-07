@@ -449,6 +449,12 @@ class FrameWriter:
         if emitted not in _STORED:
             raise RuntimeError(f"a processing_status was not stored: status={emitted}")
 
+    async def turn_rows(self, turn: ChatTurn) -> list[dict[str, Any]]:
+        """The turn's room rows, for the host's closure plan: the shape of
+        the kernel's canonical event reader (``container.py``)."""
+
+        return await self._turn_rows(turn)
+
     async def _turn_rows(self, turn: ChatTurn) -> list[dict[str, Any]]:
         """Every room row of the turn's ``run_id``, paged to the end."""
 

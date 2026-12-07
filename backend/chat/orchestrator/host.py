@@ -1,0 +1,1247 @@
+"""The model loop's host on a chat turn.
+
+``ChatTurnHost`` implements ``ModelLoopHost``
+(``execution/orchestrator/ports.py``) on the turn record: the loop's state is
+``turn.loop_state``, every checkpoint is one ``TurnTask.write``, and every
+loop event becomes a room frame through the frame writer. Each method keeps
+the contract of the kernel method of the same name
+(``execution/orchestrator/kernel.py``), without what a turn cannot reach
+before PR 4 and PR 5: recovery, questions and parked interactions.
+
+The imports from ``execution`` are B1 debt, listed in
+``tests/test_module_boundaries.py`` and removed in PR 8.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Any, Literal
+
+from chat.orchestrator import steps
+from chat.orchestrator.catalog import ChatToolCatalog
+from chat.orchestrator.client import ClientApi, ClientApiError
+from chat.orchestrator.core_reads import ClientRequestIdResolver
+from chat.orchestrator.frames import FrameWriter
+from chat.orchestrator.repository import (
+    MongoChatTurnStore,
+    MongoRoomSessionLinkStore,
+)
+from chat.orchestrator.stream import (
+    ENDED_STATES,
+    StreamReader,
+    TurnNotes,
+    stop_reader,
+)
+from chat.orchestrator.task import TurnTask, TurnWriteConflict
+from chat.orchestrator.turns import ChatTurn, TurnCall, TurnSettlement
+from common.dto import MessageRecord, RoomInfo
+from common.observability import events as E
+from common.observability import log_id
+from common.protocols import EventPublisher
+from common.run_status import TERMINAL_RUN_STATUSES
+from common.utils.logger import get_logger
+from conversation.protocols import ConversationMessageWriter
+from execution.orchestrator.budget import (
+    BudgetExceeded,
+    BudgetPolicy,
+    apply_suspension_clock,
+)
+from execution.orchestrator.lifecycle import SessionEvent
+from execution.orchestrator.models import (
+    AssistantMessage,
+    OrchestratorProfile,
+    OrchestratorRunState,
+    PendingTermination,
+    ResolvedTool,
+    SessionNotice,
+    ToolBatchEntry,
+    ToolDefinition,
+    ToolInteractionMessage,
+    ToolResult,
+)
+from execution.orchestrator.ports import CancellationSignal, ModelRuntime
+from execution.orchestrator.run_state import (
+    KernelConflict,
+    KernelLifecycle,
+    KernelRunEnded,
+    KernelRunResult,
+    SystemClock,
+    UUIDFactory,
+    _assistant_text,
+    _batch_internal_turn_id,
+    _canonical_turn_closure,
+    _flush_batch,
+    _new_tool_batch,
+    _outcome_for_status,
+    _result_text,
+    _terminal_closure_is_complete,
+    _terminal_closure_plan,
+    _TurnClosureFacts,
+)
+from execution.orchestrator.settlement import (
+    TerminalCommitRequest,
+    TerminalDecisionFacts,
+    TerminalStatusCommitRequest,
+    commit_terminal_decision,
+    commit_terminal_status,
+)
+from execution.orchestrator.transcript import unresolved_call_ids
+
+logger = get_logger(__name__)
+
+TerminalStatus = Literal["failed", "canceled", "budget_exhausted"]
+CancellationCause = Literal[
+    "user_requested", "room_closed", "shutdown", "policy", "owner_refused"
+]
+
+# All the Step cancels of one end share this deadline.
+CANCEL_DEADLINE_SECONDS = 30.0
+
+
+class HostWriteError(RuntimeError):
+    """A host write refused its value.
+
+    Not a ``ValueError``: the loop terminates ``public_text_oversized`` on
+    any ``ValueError`` from its stream block, and a refused write must leave
+    the turn open instead (O10).
+    """
+
+
+class TurnLeftOpen(RuntimeError):
+    """The turn could not settle; it is left open for PR 4's recovery."""
+
+
+class _MillisecondClock:
+    """UTC now cut to milliseconds, as BSON keeps it."""
+
+    def __init__(self, clock: SystemClock) -> None:
+        self._clock = clock
+
+    def now(self) -> datetime:
+        value = self._clock.now().astimezone(UTC)
+        return value.replace(microsecond=(value.microsecond // 1000) * 1000)
+
+
+class _NoCatalog:
+    """The catalog before discovery: no tools."""
+
+    def list_tools(self, run: OrchestratorRunState) -> list[ToolDefinition]:
+        return []
+
+    def resolve(self, run: OrchestratorRunState, tool_name: str) -> ResolvedTool:
+        raise KeyError(tool_name)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnDeps:
+    """What a turn's driver and host take from the composition root."""
+
+    store: MongoChatTurnStore
+    links: MongoRoomSessionLinkStore
+    frames: FrameWriter
+    client: ClientApi
+    profiles: Callable[[str], OrchestratorProfile]
+    get_room: Callable[[str], Awaitable[RoomInfo | None]]
+    get_user_message: Callable[[str], Awaitable[MessageRecord | None]]
+    message_writer: ConversationMessageWriter
+    event_publisher: EventPublisher
+    request_ids: ClientRequestIdResolver
+    model_runtime: ModelRuntime
+    context_compiler: Any
+    secret_values: Callable[[], tuple[str, ...]]
+    clock: SystemClock | None = None
+    client_clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    id_factory: Any = None
+
+
+class ChatTurnHost:
+    supervisor_hitl = None
+    context_compactor = None
+    artifact_metadata_reader = None
+
+    def __init__(self, task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
+        self.task = task
+        self.notes = notes
+        self.deps = deps
+        self.clock = _MillisecondClock(deps.clock or SystemClock())
+        self.id_factory = deps.id_factory or UUIDFactory()
+        self.budget_policy = BudgetPolicy()
+        self.model_runtime = deps.model_runtime
+        self.context_compiler = deps.context_compiler
+        self.tool_catalog: ChatToolCatalog | _NoCatalog = _NoCatalog()
+        self.client = deps.client
+        self.client_clock = deps.client_clock
+        self.sleep = deps.sleep
+        self.link_cursor: int | None = None
+        self.gate_decision: str | None = None
+        self._written_cursor: int | None = None
+        self._sequence = 0
+
+    # -- the turn ------------------------------------------------------------------
+
+    @property
+    def public_secret_values(self) -> tuple[str, ...]:
+        """Read at every use, so a key rotated after the host was built is
+        redacted too (re-plan 4.7)."""
+
+        return tuple(self.deps.secret_values())
+
+    @property
+    def turn(self) -> ChatTurn:
+        return self.task.turn
+
+    @property
+    def session_id(self) -> str:
+        session_id = self.turn.session_id
+        if session_id is None:
+            raise KernelConflict("the turn has no Session")
+        return session_id
+
+    def active_deadline(self) -> float:
+        """A call's client deadline while the turn runs: now plus what is
+        left of the turn's active time."""
+
+        state = self.turn.loop_state
+        remaining = (
+            0.0
+            if state is None
+            else max(0.0, (state.budget.deadline_at - self.clock.now()).total_seconds())
+        )
+        return self.client_clock() + remaining
+
+    def call(self, call_id: str) -> TurnCall:
+        return next(call for call in self.turn.calls if call.call_id == call_id)
+
+    def calls_with(self, call_id: str, **changes: object) -> list[TurnCall]:
+        return [
+            call.model_copy(update=changes) if call.call_id == call_id else call
+            for call in self.turn.calls
+        ]
+
+    # -- events --------------------------------------------------------------------
+
+    async def lifecycle(
+        self, event_type: str, run: OrchestratorRunState, payload: dict[str, object]
+    ) -> None:
+        """Write one loop event as its room frame, translated with the
+        turn's catalog on every event (``container.py``'s translation)."""
+
+        self._sequence += 1
+        event = SessionEvent(
+            event_type=event_type,  # type: ignore[arg-type]
+            session_id=run.session_id,
+            run_id=run.run_id,
+            causation_id=run.request.user_message_id,
+            sequence=self._sequence,
+            timestamp=self.clock.now(),
+            payload=payload or {"status": run.status},
+            conversation_id=run.conversation_id,
+            user_message_id=run.request.user_message_id,
+            client_request_id=run.client_request_id,
+        )
+        await self.deps.frames.run_event(self.turn, event, run.tool_catalog)
+
+    async def _emit(
+        self,
+        lifecycle: KernelLifecycle | None,
+        event_type: str,
+        run: OrchestratorRunState,
+        payload: dict[str, object],
+    ) -> None:
+        if lifecycle is None:
+            return
+        try:
+            await lifecycle(event_type, run, payload)
+        except ValueError as exc:
+            raise HostWriteError("a room frame was refused") from exc
+
+    # -- the loop state ------------------------------------------------------------
+
+    async def _load(self, run_id: str) -> OrchestratorRunState:
+        state = self.turn.loop_state
+        if state is None or state.run_id != run_id:
+            raise KeyError(run_id)
+        return state
+
+    async def _checkpoint(
+        self,
+        run: OrchestratorRunState,
+        *,
+        updates: dict[str, object],
+        command_id: str,
+    ) -> OrchestratorRunState:
+        return await self._commit(run, updates=updates, command_id=command_id)
+
+    async def _commit(
+        self,
+        run: OrchestratorRunState,
+        *,
+        updates: dict[str, object],
+        command_id: str,
+        turn_changes: dict[str, object] | None = None,
+        status: str | None = None,
+    ) -> OrchestratorRunState:
+        """One checkpoint of the loop state, with any turn fields, in one write.
+
+        As the kernel's ``_checkpoint`` with the run store's checks: a
+        replayed command returns the current state; a stale state is a lost
+        write; an ended state is never written over. The deadline clock
+        stops while the turn waits.
+        """
+
+        current = self.turn.loop_state
+        if current is None:
+            raise KernelConflict("the turn has no loop state")
+        if command_id in current.processed_command_ids:
+            return current
+        if run.state_version != current.state_version:
+            raise TurnWriteConflict
+        if current.status in TERMINAL_RUN_STATUSES:
+            raise KernelRunEnded(current, ())
+        now = self.clock.now()
+        turn_status = status or self.turn.status
+        budget = updates.get("budget", run.budget)
+        clocked = apply_suspension_clock(
+            budget,  # type: ignore[arg-type]
+            suspended=turn_status == "waiting",
+            now=now,
+        )
+        candidate = run.model_copy(
+            update={
+                **updates,
+                "budget": clocked,
+                "processed_command_ids": [*run.processed_command_ids, command_id],
+                "state_version": run.state_version + 1,
+                "updated_at": now,
+            }
+        )
+        await self._write(
+            {
+                **(turn_changes or {}),
+                "loop_state": candidate,
+                "status": turn_status,
+                "updated_at": now,
+            }
+        )
+        state = self.turn.loop_state
+        assert state is not None
+        return state
+
+    async def _write(self, change: dict[str, Any]) -> ChatTurn:
+        try:
+            return await self.task.write(change)
+        except ValueError as exc:
+            raise HostWriteError("the turn's write was refused") from exc
+
+    async def _set_entry(
+        self,
+        run: OrchestratorRunState,
+        batch_index: int,
+        entry_index: int,
+        *,
+        state: str,
+        command: str,
+        result: ToolResult | None = None,
+        public_id: str | None = None,
+        public_terminal_emitted: bool | None = None,
+        turn_changes: dict[str, object] | None = None,
+    ) -> OrchestratorRunState:
+        """Write one tool entry (``kernel.py``'s ``_update_entry``)."""
+
+        batches = list(run.tool_batches)
+        batch = batches[batch_index]
+        entries = list(batch.entries)
+        update: dict[str, object] = {"state": state, "buffered_terminal_result": result}
+        if public_id is not None:
+            update["opaque_public_call_id"] = public_id
+        if public_terminal_emitted is not None:
+            update["public_terminal_emitted"] = public_terminal_emitted
+        entries[entry_index] = entries[entry_index].model_copy(update=update)
+        batches[batch_index] = batch.model_copy(update={"entries": entries})
+        return await self._commit(
+            run,
+            updates={"tool_batches": batches},
+            command_id=command,
+            turn_changes=turn_changes,
+        )
+
+    async def _reserve_tool_budget(
+        self,
+        run: OrchestratorRunState,
+        batch_index: int,
+        entry_index: int,
+        *,
+        command: str,
+    ) -> OrchestratorRunState:
+        batches = list(run.tool_batches)
+        batch = batches[batch_index]
+        entries = list(batch.entries)
+        entries[entry_index] = entries[entry_index].model_copy(
+            update={"budget_reserved": True}
+        )
+        batches[batch_index] = batch.model_copy(update={"entries": entries})
+        return await self._checkpoint(
+            run,
+            updates={
+                "budget": self.budget_policy.record_tool_calls(run.budget, 1),
+                "tool_batches": batches,
+            },
+            command_id=command,
+        )
+
+    # -- the kernel's small rules (re-plan 4.2) -------------------------------------
+
+    @staticmethod
+    def _tool_label(run: OrchestratorRunState, tool_name: str) -> str | None:
+        if run.tool_catalog is None:
+            return None
+        for entry in run.tool_catalog.entries:
+            if entry.definition.name == tool_name:
+                label = entry.definition.label.strip()
+                return label or None
+        return None
+
+    def _stable_id(self, run: OrchestratorRunState, *parts: object) -> str:
+        raw = ":".join([run.run_id, *(str(part) for part in parts)])
+        return sha256(raw.encode()).hexdigest()
+
+    async def _append_assistant(
+        self, run: OrchestratorRunState, assistant: AssistantMessage
+    ) -> OrchestratorRunState:
+        updates: dict[str, object] = {"transcript": [*run.transcript, assistant]}
+        if assistant.tool_calls:
+            updates["tool_batches"] = [
+                *run.tool_batches,
+                _new_tool_batch(
+                    assistant, internal_turn_id=run.active_internal_turn_id
+                ),
+            ]
+        else:
+            updates.update(
+                proposed_final_message_id=assistant.message_id,
+                status="finalizing",
+            )
+        return await self._checkpoint(
+            run, updates=updates, command_id=f"assistant:{assistant.message_id}"
+        )
+
+    async def _ensure_tool_batch(
+        self, run: OrchestratorRunState, assistant: AssistantMessage
+    ) -> OrchestratorRunState:
+        if any(
+            batch.assistant_message_id == assistant.message_id
+            for batch in run.tool_batches
+        ):
+            return run
+        call_ids = {call.call_id for call in assistant.tool_calls}
+        if not call_ids:
+            raise KernelConflict("tool batch reconstruction is inconsistent")
+        presented = {
+            message.call_id
+            for message in run.transcript
+            if isinstance(message, ToolInteractionMessage)
+        }
+        if not call_ids.issubset(unresolved_call_ids(run.transcript) | presented):
+            raise KernelConflict("tool batch reconstruction is inconsistent")
+        return await self._checkpoint(
+            run,
+            updates={
+                "tool_batches": [
+                    *run.tool_batches,
+                    _new_tool_batch(
+                        assistant, internal_turn_id=run.active_internal_turn_id
+                    ),
+                ]
+            },
+            command_id=f"reconstruct-tool-batch:{assistant.message_id}",
+        )
+
+    async def _record_model_event(
+        self,
+        run: OrchestratorRunState,
+        turn_id: str,
+        event: Any,
+        *,
+        message_id: str | None = None,
+    ) -> OrchestratorRunState:
+        attempt = event.attempt or 1
+        attempt_key = (
+            f"{turn_id}:{message_id}:{attempt}"
+            if message_id is not None
+            else f"{turn_id}:{attempt}"
+        )
+        if event.kind == "attempt_started":
+            budget = self.budget_policy.record_provider_attempt(
+                run.budget, run.profile, attempt_key=attempt_key, retry=attempt > 1
+            )
+            return await self._checkpoint(
+                run,
+                updates={"budget": budget},
+                command_id=f"provider-attempt:{attempt_key}",
+            )
+        if event.kind == "usage" and event.usage is not None:
+            budget = self.budget_policy.record_usage_snapshot(
+                run.budget, attempt_key=attempt_key, usage=event.usage
+            )
+            usage_key = (
+                f"{event.usage.input_tokens}:{event.usage.output_tokens}:"
+                f"{event.usage.cache_read_tokens}:{event.usage.cache_write_tokens}"
+            )
+            run = await self._checkpoint(
+                run,
+                updates={"budget": budget},
+                command_id=f"provider-usage:{attempt_key}:{usage_key}",
+            )
+            self.budget_policy.before_token_side_effect(run.budget, run.profile)
+        return run
+
+    async def _reserve_model_retry(
+        self, run: OrchestratorRunState
+    ) -> OrchestratorRunState | KernelRunResult:
+        """As the kernel's, without its recovery of a closure committed just
+        before a crash (PR 4 rebuilds that from the room log)."""
+
+        previous = next(
+            (
+                key
+                for key in reversed(run.budget.provider_attempt_keys)
+                if not key.startswith("kernel-retry:") and key.count(":") >= 2
+            ),
+            None,
+        )
+        if previous is None:
+            return run
+        invocation_key = previous.rsplit(":", 1)[0]
+        if any(
+            isinstance(message, AssistantMessage)
+            and invocation_key.endswith(f":{message.message_id}")
+            for message in run.transcript
+        ):
+            return run
+        if any(
+            isinstance(message, SessionNotice)
+            and message.code == "context_overflow"
+            and message.notice_id.startswith(f"context-overflow:{invocation_key}:")
+            for message in run.transcript
+        ):
+            return run
+        attempt_key = f"kernel-retry:{invocation_key}"
+        try:
+            budget = self.budget_policy.record_provider_attempt(
+                run.budget, run.profile, attempt_key=attempt_key, retry=True
+            )
+        except BudgetExceeded:
+            return await self._terminate(
+                run, status="failed", reason="provider_retries"
+            )
+        if budget is not run.budget:
+            run = await self._checkpoint(
+                run,
+                updates={"budget": budget},
+                command_id=f"provider-attempt:{attempt_key}",
+            )
+        return run
+
+    # -- tools ---------------------------------------------------------------------
+
+    async def _execute_tool_batch(
+        self,
+        run: OrchestratorRunState,
+        assistant: AssistantMessage,
+        signal: CancellationSignal,
+        *,
+        lifecycle: KernelLifecycle | None = None,
+    ) -> KernelRunResult | Literal["retry", "decide"] | None:
+        return await steps.execute_tool_batch(
+            self, run, assistant, signal, lifecycle=lifecycle
+        )
+
+    def tool_end_payload(
+        self,
+        run: OrchestratorRunState,
+        entry: ToolBatchEntry,
+        result: ToolResult,
+        internal_turn_id: str,
+        *,
+        result_text: str | None = None,
+    ) -> dict[str, object]:
+        """The ``tool_execution_completed`` payload of ``kernel.py``'s
+        ``_publish_checkpointed_tool_terminals``."""
+
+        return {
+            "public_event_id": f"public:{run.run_id}:{entry.opaque_public_call_id}:end",
+            "call_id": entry.call_id,
+            "public_call_id": entry.opaque_public_call_id,
+            "internal_turn_id": internal_turn_id,
+            "status": result.status,
+            "result_status": result.status,
+            "result_error_code": result.agent_error_code or result.error_code,
+            "result_error_message": result.agent_error_message or result.error_message,
+            "tool_name": entry.tool_name,
+            "agent_label": self._tool_label(run, entry.tool_name),
+            "duration_ms": 0,
+            "result_text": _result_text(result) if result_text is None else result_text,
+        }
+
+    async def _publish_checkpointed_tool_terminals(
+        self,
+        run: OrchestratorRunState,
+        batch_index: int,
+        *,
+        lifecycle: KernelLifecycle | None,
+        internal_turn_id: str,
+    ) -> OrchestratorRunState:
+        for entry_index in range(len(run.tool_batches[batch_index].entries)):
+            entry = run.tool_batches[batch_index].entries[entry_index]
+            result = entry.buffered_terminal_result
+            if (
+                entry.state != "terminal"
+                or result is None
+                or entry.public_terminal_emitted
+                or entry.opaque_public_call_id is None
+            ):
+                continue
+            await self._emit(
+                lifecycle,
+                "tool_execution_completed",
+                run,
+                self.tool_end_payload(run, entry, result, internal_turn_id),
+            )
+            run = await self._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=result,
+                public_terminal_emitted=True,
+                command=f"public-tool-end:{entry.call_id}",
+            )
+        return run
+
+    # -- ending --------------------------------------------------------------------
+
+    async def _close_active_attempt(  # noqa: C901
+        self,
+        run: OrchestratorRunState,
+        *,
+        disposition: Literal["error", "aborted"],
+        error_summary: str | None = None,
+        termination: PendingTermination | None = None,
+    ) -> tuple[OrchestratorRunState, str | None]:
+        """Close every open part of the turn before it ends.
+
+        As ``kernel.py``'s, reading the room log through the frame writer
+        where the kernel reads its canonical events. Left out: interaction
+        closeouts and parked results (PR 5), which a turn without questions
+        never holds.
+        """
+
+        lifecycle = self.lifecycle
+        active_turn_id = run.active_internal_turn_id
+        records = await self.deps.frames.turn_rows(self.turn)
+        plan = _terminal_closure_plan(
+            run,
+            records,
+            canonical_reader_available=True,
+            public_secret_values=self.public_secret_values,
+        )
+        if plan.interactions:
+            raise KernelConflict("a chat turn holds no parked interaction")
+        if termination is not None and run.pending_termination is None:
+            run = await self._checkpoint(
+                run,
+                updates={"pending_termination": termination},
+                command_id=f"terminate-intent:{run.run_id}",
+            )
+        for public_id in plan.replayed_public_tool_call_ids:
+            found = next(
+                (
+                    (batch_index, entry_index, entry)
+                    for batch_index, batch in enumerate(run.tool_batches)
+                    for entry_index, entry in enumerate(batch.entries)
+                    if entry.opaque_public_call_id == public_id
+                ),
+                None,
+            )
+            if found is None:  # pragma: no cover - the plan proved it
+                raise KernelConflict("canonical Tool end child disappeared")
+            batch_index, entry_index, entry = found
+            run = await self._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=entry.buffered_terminal_result,
+                public_terminal_emitted=True,
+                command=f"recover-public-tool-end:{public_id}",
+            )
+        if plan.active_message_end is not None:
+            owner, message_id = plan.active_message_end
+            payload: dict[str, object] = {
+                "public_event_id": f"public:{run.run_id}:{owner}:{message_id}:message_end",
+                "internal_turn_id": owner,
+                "message_id": message_id,
+                "stop_reason": "error" if disposition == "error" else "aborted",
+                "disposition": disposition,
+                "text": run.active_public_text,
+            }
+            if disposition == "error":
+                payload["error_summary"] = (
+                    error_summary or "The response could not be completed."
+                )
+            await self._emit(lifecycle, "message_completed", run, payload)
+        for batch_index in range(len(run.tool_batches)):
+            run = await self._publish_checkpointed_tool_terminals(
+                run,
+                batch_index,
+                lifecycle=lifecycle,
+                internal_turn_id=_batch_internal_turn_id(run.tool_batches[batch_index]),
+            )
+        for batch_index in range(len(run.tool_batches)):
+            owner = _batch_internal_turn_id(run.tool_batches[batch_index])
+            for entry_index in range(len(run.tool_batches[batch_index].entries)):
+                entry = run.tool_batches[batch_index].entries[entry_index]
+                if entry.state == "terminal":
+                    continue
+                public_child = entry.opaque_public_call_id is not None
+                result = ToolResult(
+                    call_id=entry.call_id,
+                    tool_name=entry.tool_name,
+                    status="canceled" if disposition == "aborted" else "failed",
+                    content=[],
+                    artifact_refs=[],
+                    error_code=(
+                        "run_canceled"
+                        if disposition == "aborted"
+                        else (
+                            "run_failed"
+                            if public_child
+                            else "skipped_due_to_run_terminal"
+                        )
+                    ),
+                    error_message=None,
+                )
+                run = await self._set_entry(
+                    run,
+                    batch_index,
+                    entry_index,
+                    state="terminal",
+                    result=result,
+                    command=f"public-close-tool:{entry.call_id}:{disposition}",
+                )
+                if not public_child:
+                    continue
+                entry = run.tool_batches[batch_index].entries[entry_index]
+                await self._emit(
+                    lifecycle,
+                    "tool_execution_completed",
+                    run,
+                    self.tool_end_payload(run, entry, result, owner, result_text=""),
+                )
+                run = await self._set_entry(
+                    run,
+                    batch_index,
+                    entry_index,
+                    state="terminal",
+                    result=result,
+                    public_terminal_emitted=True,
+                    command=f"public-close-tool-emitted:{entry.call_id}",
+                )
+        for batch_index in range(len(run.tool_batches)):
+            batch = run.tool_batches[batch_index]
+            if batch.results_flushed:
+                continue
+            if not all(entry.state == "terminal" for entry in batch.entries):
+                raise KernelConflict("terminal Tool sweep left an open entry")
+            transcript, flushed = _flush_batch(run.transcript, batch, self.clock.now())
+            batches = list(run.tool_batches)
+            batches[batch_index] = flushed
+            run = await self._checkpoint(
+                run,
+                updates={"tool_batches": batches, "transcript": transcript},
+                command_id=f"public-flush-closed-batch:{batch.assistant_message_id}",
+            )
+        if not _terminal_closure_is_complete(run):
+            raise KernelConflict("terminal Tool closure invariant is incomplete")
+        for turn_plan in plan.turns:
+            closure = _canonical_turn_closure(run, turn_plan.internal_turn_id)
+            expected = _TurnClosureFacts(
+                message_id=turn_plan.message_id,
+                public_tool_call_ids=turn_plan.public_tool_call_ids,
+            )
+            if closure != expected:
+                raise KernelConflict("canonical turn closure inventory changed")
+            if not turn_plan.emit_turn_end:
+                continue
+            await self._emit(
+                lifecycle,
+                "turn_completed",
+                run,
+                {
+                    "public_event_id": (
+                        f"public:{run.run_id}:{turn_plan.internal_turn_id}:"
+                        f"turn_end:{disposition}"
+                    ),
+                    "internal_turn_id": turn_plan.internal_turn_id,
+                    "message_id": turn_plan.message_id,
+                    "tool_call_ids": list(turn_plan.public_tool_call_ids),
+                    "status": disposition,
+                },
+            )
+        if any(
+            (
+                run.active_internal_turn_id,
+                run.active_assistant_message_id,
+                run.active_attempt,
+                run.active_public_text,
+                run.greatest_public_text_offset,
+            )
+        ):
+            run = await self._checkpoint(
+                run,
+                updates={
+                    "active_internal_turn_id": None,
+                    "active_assistant_message_id": None,
+                    "active_attempt": None,
+                    "active_public_text": "",
+                    "greatest_public_text_offset": 0,
+                },
+                command_id=(
+                    f"public-close-attempt:{active_turn_id or 'orphaned'}:{disposition}"
+                ),
+            )
+        return run, active_turn_id or (
+            plan.turns[-1].internal_turn_id if plan.turns else None
+        )
+
+    async def _terminate(
+        self,
+        run: OrchestratorRunState,
+        *,
+        status: TerminalStatus,
+        reason: str,
+        cancellation_cause: CancellationCause | None = None,
+    ) -> KernelRunResult:
+        """End the turn without an answer, in three steps.
+
+        1. Close the active attempt and commit the terminal status; the
+           settled state is written with the turn ``settling``.
+        2. ``run_settled`` and the terminal processing status, then the
+           turn's terminal status and reason, both from the stored state.
+        3. Cancel the turn's Steps still open.
+
+        A failure is logged and leaves the turn open for PR 4's recovery.
+        """
+
+        try:
+            return await self._terminate_steps(
+                status=status, reason=reason, cancellation_cause=cancellation_cause
+            )
+        except (TurnWriteConflict, TurnLeftOpen):
+            raise
+        except Exception as exc:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(self.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="terminate",
+            )
+            raise TurnLeftOpen("the turn could not end") from exc
+
+    async def _terminate_steps(
+        self,
+        *,
+        status: TerminalStatus,
+        reason: str,
+        cancellation_cause: CancellationCause | None,
+    ) -> KernelRunResult:
+        current = self.turn.loop_state
+        if current is None:
+            raise KernelConflict("the turn has no loop state")
+        settlement = self.turn.settlement
+        if current.status in TERMINAL_RUN_STATUSES:
+            if current.status == "completed" or (
+                settlement is not None and settlement.settled_written
+            ):
+                return KernelRunResult(_outcome_for_status(current.status), current)
+            settled = current
+        else:
+            settled = await self._commit_terminal(
+                current,
+                status=status,
+                reason=reason,
+                cancellation_cause=cancellation_cause,
+            )
+        await self.settle_frames(settled)
+        await self.close_open_steps()
+        return KernelRunResult(_outcome_for_status(settled.status), settled)
+
+    async def _commit_terminal(
+        self,
+        run: OrchestratorRunState,
+        *,
+        status: TerminalStatus,
+        reason: str,
+        cancellation_cause: CancellationCause | None,
+    ) -> OrchestratorRunState:
+        if (stored := run.pending_termination) is not None:
+            # A second decision does not override the first.
+            status = stored.status
+            reason = stored.reason
+            cancellation_cause = stored.cancellation_cause
+        run, _ = await self._close_active_attempt(
+            run,
+            termination=PendingTermination(
+                status=status, reason=reason, cancellation_cause=cancellation_cause
+            ),
+            disposition="aborted" if status == "canceled" else "error",
+            error_summary=(
+                "The response exceeded its safe public output limit."
+                if reason == "public_text_oversized"
+                else "The request could not be completed."
+            ),
+        )
+        if not _terminal_closure_is_complete(run):
+            raise KernelConflict("terminal Tool closure invariant is incomplete")
+        sequence = (
+            max((item.event_sequence for item in run.projection_outbox), default=0) + 1
+        )
+        request = TerminalStatusCommitRequest(
+            expected_state_version=run.state_version,
+            command_id=f"terminate:{status}:{run.run_id}:{run.state_version}",
+            event_id=self.id_factory.new_id("event"),
+            event_sequence=sequence,
+            event_intent_id=self.id_factory.new_id("intent-event"),
+            public_run_intent_id=self.id_factory.new_id("intent-run"),
+            public_run_target=run.run_id,
+            status=status,
+            terminal_reason=reason,
+            cancellation_cause=(
+                (cancellation_cause or "user_requested")
+                if status == "canceled"
+                else None
+            ),
+            created_at=self.clock.now(),
+        )
+        committed = commit_terminal_status(run, request=request)
+        if committed.outcome == "replayed":
+            return run
+        if committed.outcome != "accepted":
+            raise KernelConflict("terminal status commit refused")
+        await self._write(
+            {
+                "loop_state": committed.run,
+                "status": "settling",
+                "settlement": TurnSettlement(),
+                "updated_at": self.clock.now(),
+            }
+        )
+        return committed.run
+
+    async def settle_frames(self, settled: OrchestratorRunState) -> None:
+        """``run_settled`` and the terminal status, then the turn's terminal
+        status and reason from the stored state, in one write."""
+
+        await self.deps.frames.settle(self.turn, settled)
+        settlement = self.turn.settlement or TurnSettlement()
+        turn = await self._write(
+            {
+                "settlement": settlement.model_copy(update={"settled_written": True}),
+                "status": settled.status,
+                "reason": settled.terminal_reason,
+                "updated_at": self.clock.now(),
+            }
+        )
+        fields: dict[str, Any] = {}
+        if self.gate_decision is not None:
+            fields["decision"] = self.gate_decision
+        logger.emit(
+            E.CHAT_TURN_ENDED,
+            turn_id=log_id(turn.turn_id),
+            status=turn.status,
+            reason=turn.reason,
+            **fields,
+        )
+
+    async def close_open_steps(self) -> None:
+        """Cancel each started Step that has not ended, best effort.
+
+        All the cancels share one 30-s deadline; a failure is logged and the
+        next goes on. A Step whose send's answer is unknown is canceled too;
+        a 404 counts as done.
+        """
+
+        turn = self.turn
+        state = turn.loop_state
+        if state is None or turn.session_id is None:
+            return
+        started = {
+            entry.opaque_public_call_id
+            for batch in state.tool_batches
+            for entry in batch.entries
+            if entry.opaque_public_call_id is not None
+        }
+        deadline = self.client_clock() + CANCEL_DEADLINE_SECONDS
+        for call in turn.calls:
+            if call.call_id not in started or call.result is not None:
+                continue
+            if call.step_state in ENDED_STATES:
+                continue
+            try:
+                await self.client.cancel_step(
+                    turn.session_id, call.step_id, waits=self.task, deadline=deadline
+                )
+            except ClientApiError as exc:
+                if exc.status == 404:
+                    continue
+                self._cancel_failed(call, exc)
+            except Exception as exc:
+                self._cancel_failed(call, exc)
+
+    def _cancel_failed(self, call: TurnCall, exc: BaseException) -> None:
+        logger.emit(
+            E.CHAT_STEP_CANCEL_FAILED,
+            turn_id=log_id(self.turn.turn_id),
+            step_id=log_id(call.step_id),
+            error_class=type(exc).__name__,
+        )
+
+    async def _finalize_canonical_answer(  # noqa: C901
+        self,
+        run: OrchestratorRunState,
+        assistant: AssistantMessage,
+        *,
+        lifecycle: KernelLifecycle | None,
+    ) -> KernelRunResult:
+        """As the kernel's, with its ``_complete``, without parked
+        interactions; the committed state is written with the turn
+        ``settling``. The driver then runs the settlement list."""
+
+        if assistant.tool_calls:
+            raise KernelConflict("canonical finalization requires a no-tool answer")
+        if run.proposed_final_message_id != assistant.message_id:
+            raise KernelConflict("canonical finalization candidate does not correlate")
+        internal_turn_id = run.active_internal_turn_id
+        if internal_turn_id is None:
+            raise KernelConflict("canonical finalization has no active Turn")
+        if run.active_assistant_message_id != assistant.message_id:
+            raise KernelConflict("canonical finalization has no active message")
+        if any(
+            entry.state != "terminal"
+            for batch in run.tool_batches
+            for entry in batch.entries
+        ):
+            raise KernelConflict("canonical finalization retained an open Tool child")
+        plan = _terminal_closure_plan(
+            run,
+            await self.deps.frames.turn_rows(self.turn),
+            canonical_reader_available=True,
+            public_secret_values=self.public_secret_values,
+        )
+        for batch_index in range(len(run.tool_batches)):
+            run = await self._publish_checkpointed_tool_terminals(
+                run,
+                batch_index,
+                lifecycle=lifecycle,
+                internal_turn_id=_batch_internal_turn_id(run.tool_batches[batch_index]),
+            )
+        for batch_index in range(len(run.tool_batches)):
+            batch = run.tool_batches[batch_index]
+            if batch.results_flushed:
+                continue
+            transcript, flushed = _flush_batch(run.transcript, batch, self.clock.now())
+            batches = list(run.tool_batches)
+            batches[batch_index] = flushed
+            run = await self._checkpoint(
+                run,
+                updates={"tool_batches": batches, "transcript": transcript},
+                command_id=f"final-flush-batch:{batch.assistant_message_id}",
+            )
+        if not _terminal_closure_is_complete(run):
+            raise KernelConflict("canonical final Tool closure is incomplete")
+        active_plan = None
+        for turn_plan in plan.turns:
+            closure = _canonical_turn_closure(run, turn_plan.internal_turn_id)
+            if closure != _TurnClosureFacts(
+                message_id=turn_plan.message_id,
+                public_tool_call_ids=turn_plan.public_tool_call_ids,
+            ):
+                raise KernelConflict("canonical final Turn inventory changed")
+            if turn_plan.internal_turn_id == internal_turn_id:
+                active_plan = turn_plan
+                continue
+            if turn_plan.emit_turn_end:
+                await self._emit(
+                    lifecycle,
+                    "turn_completed",
+                    run,
+                    {
+                        "public_event_id": (
+                            f"public:{run.run_id}:{turn_plan.internal_turn_id}:"
+                            "turn_end:completed"
+                        ),
+                        "internal_turn_id": turn_plan.internal_turn_id,
+                        "message_id": turn_plan.message_id,
+                        "tool_call_ids": list(turn_plan.public_tool_call_ids),
+                        "status": "completed",
+                    },
+                )
+        if active_plan is None or active_plan.message_id != assistant.message_id:
+            raise KernelConflict("canonical final Turn is absent from closeout plan")
+        await self._emit(
+            lifecycle,
+            "message_completed",
+            run,
+            {
+                "public_event_id": (
+                    f"public:{run.run_id}:{internal_turn_id}:"
+                    f"{assistant.message_id}:message_end"
+                ),
+                "internal_turn_id": internal_turn_id,
+                "message_id": assistant.message_id,
+                "stop_reason": "stop",
+                "disposition": "final",
+                # The kernel's text, unstripped: the fold checks it against
+                # the stored deltas.
+                "text": _assistant_text(assistant),
+            },
+        )
+        if active_plan.emit_turn_end:
+            await self._emit(
+                lifecycle,
+                "turn_completed",
+                run,
+                {
+                    "public_event_id": (
+                        f"public:{run.run_id}:{internal_turn_id}:turn_end:completed"
+                    ),
+                    "internal_turn_id": internal_turn_id,
+                    "message_id": assistant.message_id,
+                    "tool_call_ids": list(active_plan.public_tool_call_ids),
+                    "status": "completed",
+                },
+            )
+        run = await self._checkpoint(
+            run,
+            updates={
+                "active_internal_turn_id": None,
+                "active_assistant_message_id": None,
+                "active_attempt": None,
+                "active_public_text": "",
+                "greatest_public_text_offset": 0,
+            },
+            command_id=f"public-final-turn-end:{internal_turn_id}",
+        )
+        return await self._complete(run, assistant)
+
+    async def _complete(
+        self, run: OrchestratorRunState, assistant: AssistantMessage
+    ) -> KernelRunResult:
+        sequence = (
+            max((item.event_sequence for item in run.projection_outbox), default=0) + 1
+        )
+        request = TerminalCommitRequest(
+            expected_state_version=run.state_version,
+            command_id=f"complete:{run.run_id}:{assistant.message_id}",
+            event_id=self.id_factory.new_id("event"),
+            event_sequence=sequence,
+            event_intent_id=self.id_factory.new_id("intent-event"),
+            final_message_intent_id=self.id_factory.new_id("intent-message"),
+            public_run_intent_id=self.id_factory.new_id("intent-run"),
+            final_message_target=run.conversation_id,
+            public_run_target=run.run_id,
+            created_at=self.clock.now(),
+        )
+        committed = commit_terminal_decision(
+            run,
+            facts=TerminalDecisionFacts(final_message_id=assistant.message_id),
+            request=request,
+        )
+        if committed.outcome == "replayed":
+            return KernelRunResult("final_answer", run)
+        if committed.outcome != "accepted":
+            # A fixed code: the gate's reason can hold an artifact ref.
+            self.gate_decision = committed.evaluation.decision
+            return await self._terminate(
+                run, status="failed", reason="completion_gate_refused"
+            )
+        await self._write(
+            {
+                "loop_state": committed.run,
+                "status": "settling",
+                "settlement": TurnSettlement(final_message_id=assistant.message_id),
+                "updated_at": self.clock.now(),
+            }
+        )
+        return KernelRunResult("final_answer", committed.run)
+
+    # -- the stream ----------------------------------------------------------------
+
+    def start_reader(self) -> StreamReader:
+        cursor = (
+            self.notes.cursor if self.notes.cursor is not None else self.link_cursor
+        )
+        reader = StreamReader(
+            client=self.client,
+            session_id=self.session_id,
+            after=cursor,
+            enqueue=self.task.enqueue,
+            generation=self.notes.next_generation(),
+            turn_id=self.turn.turn_id,
+            sleep=self.sleep,
+            clock=self.client_clock,
+        )
+        reader.start()
+        return reader
+
+    async def stop_reader(self, reader: StreamReader | None) -> None:
+        await stop_reader(reader, self.turn.turn_id)
+
+    async def write_cursor(self) -> None:
+        """Store the last applied event id on the room's link, so the next
+        turn does not replay the Session. A failure is logged, not fatal."""
+
+        cursor = self.notes.cursor
+        if cursor is None or cursor == self._written_cursor:
+            return
+        try:
+            link = await self.deps.links.get(self.turn.room_id)
+            if link is None or link.session_id != self.turn.session_id:
+                return
+            if link.stream_cursor is not None and link.stream_cursor >= cursor:
+                self._written_cursor = cursor
+                return
+            written = await self.deps.links.replace(
+                link.model_copy(
+                    update={
+                        "stream_cursor": cursor,
+                        "state_version": link.state_version + 1,
+                    }
+                ),
+                link.state_version,
+            )
+            if not written:
+                raise RuntimeError("the link changed")
+            self._written_cursor = cursor
+        except Exception as exc:
+            logger.emit(
+                E.CHAT_STREAM_READER_FAILED,
+                turn_id=log_id(self.turn.turn_id),
+                stage="cursor_write",
+                error_class=type(exc).__name__,
+            )
+
+
+__all__ = [
+    "CANCEL_DEADLINE_SECONDS",
+    "ChatTurnHost",
+    "HostWriteError",
+    "TurnDeps",
+    "TurnLeftOpen",
+]

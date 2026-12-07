@@ -364,6 +364,9 @@ CONSUMER_PORT_METHODS = {
         "upsert",
     },
     ("chat.orchestrator.client", "TurnWaits"): {"sleep", "wait"},
+    ("chat.orchestrator.core_reads", "ClientRequestIdResolver"): {
+        "resolve_client_request_id"
+    },
     ("chat.orchestrator.frames", "RoomFramePublisher"): {
         "emit_checked",
         "emit_checked_identified",
