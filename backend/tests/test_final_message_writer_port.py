@@ -152,5 +152,6 @@ def test_composition_injects_the_writer():
     source = inspect.getsource(orchestrator_composition)
     assert 'mongo.collection("room_agent_messages")' not in source
     container_source = (BACKEND / "container.py").read_text()
-    # One for the HITL store, one for the orchestrator runtime.
-    assert container_source.count("message_writer=message_store") == 2
+    # One for the HITL store, one for the orchestrator runtime, one for the
+    # bundled orchestrator's final message.
+    assert container_source.count("message_writer=message_store") == 3

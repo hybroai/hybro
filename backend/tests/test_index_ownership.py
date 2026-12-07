@@ -118,6 +118,6 @@ def test_container_only_calls_the_owners():
     source = inspect.getsource(container.ensure_runtime_indexes)
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 12
+    assert source.count("ensure_indexes()") == 14
     assert "ensure_orchestrator_indexes(" in source
     assert "ensure_room_file_indexes(" in source

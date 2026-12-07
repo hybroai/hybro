@@ -1,0 +1,309 @@
+"""The bundled orchestrator at startup and shutdown (plan section 5).
+
+No unit test runs the real lifespan: as ``tests/test_container_clients.py``
+does, the lifespan's order is read from its source.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+import container
+import main
+from chat.orchestrator.facade import ChatOrchestrator, build_chat_orchestrator
+from client import ClientService
+from client.service import MANAGED_CLIENT_ID
+from tests._chat_orchestrator_helpers import (  # noqa: F401
+    NOW,
+    events,
+    five_second_limit,
+)
+from tests.fakes.client import MemoryClientStore
+from tests.fakes.mongo_collection import FakeMongo
+
+SEVERAL_WORKERS = (
+    "Hybro runs as one process: the bundled orchestrator holds a token for this "
+    "process only. Start one uvicorn worker."
+)
+
+
+def _lifespan() -> str:
+    return inspect.getsource(container._runtime_lifespan)  # noqa: SLF001
+
+
+# -- N3: several workers --------------------------------------------------------------
+
+
+def test_several_workers_are_refused_with_a_fixed_text():
+    with pytest.raises(RuntimeError) as refused:
+        container.refuse_several_workers(is_gunicorn=True)
+
+    assert str(refused.value) == SEVERAL_WORKERS
+
+
+def test_one_worker_passes():
+    container.refuse_several_workers(is_gunicorn=False)
+
+
+def test_the_lifespan_refuses_several_workers_before_anything_is_written():
+    source = _lifespan()
+
+    refuse = source.index(
+        "refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)"
+    )
+    assert refuse < source.index("await mongo_dal.connect()")
+    assert refuse < source.index("check_multi_worker_safety(")
+    assert refuse < source.index(".ensure_managed_client()")
+
+
+# -- the managed client and its token ------------------------------------------------
+
+
+def test_the_lifespan_ensures_the_client_then_issues_its_token():
+    source = _lifespan()
+
+    registry = source.index("app.state.client_registry = create_client_registry(")
+    ensure = source.index("await app.state.client_registry.ensure_managed_client()")
+    issue = source.index(
+        "await app.state.client_registry.issue_managed_token(MANAGED_CLIENT_ID)"
+    )
+    build = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
+    ready = source.index(
+        "logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)"
+    )
+    assert registry < ensure < issue < build < ready
+
+
+def test_the_token_goes_only_into_the_client():
+    source = _lifespan()
+    start = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
+    call = source[start : source.index("\n            )\n", start)]
+
+    assert "token=chat_orchestrator_token" in call
+    assert source.count("chat_orchestrator_token") == 2
+    assert "app.state.chat_orchestrator_token" not in source
+
+
+async def test_a_second_startups_token_replaces_the_first():
+    clients = ClientService(MemoryClientStore(), auth_mode="mock")
+    await clients.ensure_managed_client()
+    first = await clients.issue_managed_token(MANAGED_CLIENT_ID)
+
+    second = await clients.issue_managed_token(MANAGED_CLIENT_ID)
+
+    assert await clients.resolve(first) is None
+    resolved = await clients.resolve(second)
+    assert resolved is not None and resolved.client_id == MANAGED_CLIENT_ID
+
+
+# -- the construction -----------------------------------------------------------------
+
+
+def _refusing_transport(asked: list[httpx.Request]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        raise AssertionError("startup made an HTTP request")
+
+    return httpx.MockTransport(handler)
+
+
+def _built(asked: list[httpx.Request]) -> ChatOrchestrator:
+    async def get_room(room_id):
+        return None
+
+    async def get_messages(ids):
+        return []
+
+    return build_chat_orchestrator(
+        mongo=FakeMongo(),  # type: ignore[arg-type]
+        origin="http://127.0.0.1:8000",
+        api_prefix="/api/v1",
+        token="hyb_test",
+        publisher=SimpleNamespace(),  # type: ignore[arg-type]
+        event_publisher=SimpleNamespace(emit=AsyncMock()),  # type: ignore[arg-type]
+        room_events=SimpleNamespace(read_range=AsyncMock(return_value=[])),  # type: ignore[arg-type]
+        processing_status=lambda **kwargs: kwargs,  # type: ignore[arg-type]
+        conversation=SimpleNamespace(),  # type: ignore[arg-type]
+        get_room=get_room,
+        get_messages=get_messages,
+        message_writer=SimpleNamespace(),  # type: ignore[arg-type]
+        profiles=lambda profile_id: None,
+        model_runtime=SimpleNamespace(),
+        context_compiler=SimpleNamespace(),
+        secret_values=lambda: (),
+        pending_questions=SimpleNamespace(get_pending_requests=AsyncMock()),
+        active_runs=SimpleNamespace(get_runs_for_room=AsyncMock()),
+        epochs=SimpleNamespace(read_active=AsyncMock()),
+        request_ids=SimpleNamespace(resolve_client_request_id=AsyncMock()),
+        transport=_refusing_transport(asked),
+    )
+
+
+async def test_building_and_closing_the_orchestrator_makes_no_request():
+    asked: list[httpx.Request] = []
+
+    orchestrator = _built(asked)
+    await orchestrator.aclose()
+
+    assert asked == []
+
+
+def test_each_build_has_its_own_driver_id():
+    first = _built([])
+    second = _built([])
+
+    assert first.driver_id != second.driver_id
+    assert first.driver_id.startswith("driver_")
+
+
+def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
+    source = _lifespan()
+    start = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
+    call = source[start : source.index("\n            )\n", start)]
+
+    for argument in (
+        "mongo=mongo_dal",
+        "origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN",
+        "api_prefix=runtime.settings.api_prefix",
+        "conversation=conversation_runtime",
+        "get_room=_room_facade.get_room",
+        "get_messages=_room_facade.get_messages_by_ids",
+        "message_writer=message_store",
+        "profiles=_orchestrator_runtime.profiles.__getitem__",
+        "secret_values=_orchestrator_runtime.public_secret_values",
+        "pending_questions=hitl_manager",
+        "active_runs=active_runs",
+        "epochs=require_room_epoch_store()",
+        "request_ids=execution_client_request_id_resolver",
+    ):
+        assert argument in call, argument
+    assert "app.state.llm_turn_gateway or llm_provider" in call
+    assert "model_runtime=GatewayModelRuntime(" in call
+    assert "execution_facade.bind_active_run_reader(active_runs)" in source
+    assert source.index("active_runs = _CanonicalActiveRunReader()") < start
+
+
+def test_the_default_origin_is_the_backends_own_address():
+    assert container.DEFAULT_ORCHESTRATOR_ORIGIN == "http://127.0.0.1:8000"
+
+
+def test_the_lifespan_binds_the_dispatching_reader_after_the_build():
+    source = _lifespan()
+    build = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
+    dispatch = source.index(
+        "app.state.canonical_agent_call_detail_reader = DispatchingAgentCallReader("
+    )
+
+    assert build < dispatch
+    assert source.count("_room_facade.bind_agent_call_reader(") == 2
+    assert source.rindex("_room_facade.bind_agent_call_reader(") > dispatch
+
+
+# -- indexes ------------------------------------------------------------------------
+
+
+def test_the_chat_stores_create_their_indexes_with_the_other_owners():
+    source = inspect.getsource(container.ensure_runtime_indexes)
+
+    assert "await MongoChatTurnStore(mongo).ensure_indexes()" in source
+    assert "await MongoRoomSessionLinkStore(mongo).ensure_indexes()" in source
+
+
+# -- bindings and seams --------------------------------------------------------------
+
+
+def test_a_startup_without_the_orchestrator_fails_its_bindings():
+    app = SimpleNamespace(state=SimpleNamespace())
+
+    with pytest.raises(RuntimeError) as refused:
+        container.validate_runtime_bindings(app)
+
+    assert "app.state.chat_orchestrator" in str(refused.value)
+
+
+def test_the_default_app_has_no_test_seams():
+    app = main.create_app()
+
+    assert app.state.llm_turn_gateway is None
+    assert app.state.orchestrator_origin is None
+
+
+def test_the_seams_are_stored():
+    gateway = object()
+
+    app = main.create_app(
+        llm_turn_gateway=gateway, orchestrator_origin="http://127.0.0.1:9"
+    )
+
+    assert app.state.llm_turn_gateway is gateway
+    assert app.state.orchestrator_origin == "http://127.0.0.1:9"
+
+
+def test_production_passes_no_seam():
+    source = inspect.getsource(main)
+
+    assert "app = create_app()" in source
+
+
+# -- shutdown -------------------------------------------------------------------------
+
+
+def test_shutdown_closes_the_orchestrator_before_execution():
+    source = _lifespan()
+    serve = source.index("yield")
+    shutdown = source[serve:]
+
+    close = shutdown.index('("chat-orchestrator", close_chat_orchestrator)')
+    assert close < shutdown.index('("execution", cancel_execution)')
+    startup_failure = source[: source.index("# ── Phase 3")]
+    assert '("chat-orchestrator", close_chat_orchestrator)' in startup_failure
+
+
+async def test_aclose_cancels_running_turns_and_leaves_them_open(monkeypatch):
+    from chat.orchestrator import facade
+    from tests._chat_orchestrator_helpers import make_turn
+
+    started = asyncio.Event()
+    canceled: list[str] = []
+
+    async def body(task, notes, deps):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            canceled.append(task.turn.turn_id)
+            raise
+
+    monkeypatch.setattr(facade, "run_turn", body)
+    asked: list[httpx.Request] = []
+    orchestrator = _built(asked)
+    turn = make_turn(status="accepted")
+    await orchestrator.store.insert(turn)
+    orchestrator._start(turn)  # noqa: SLF001
+    await started.wait()
+
+    await orchestrator.aclose()
+
+    assert canceled == [turn.turn_id]
+    stored = await orchestrator.store.get(turn.turn_id)
+    assert stored is not None and stored.status == "accepted"
+    assert turn.turn_id not in orchestrator.live
+    assert asked == []
+
+
+def test_the_ready_event_names_the_client_state(caplog):
+    caplog.set_level(logging.INFO)
+    from common.observability import events as E
+    from common.utils.logger import get_logger
+
+    get_logger("test").emit(E.CHAT_ORCHESTRATOR_READY, managed_client="kept")
+
+    (record,) = events(caplog, "chat_orchestrator_ready")
+    assert record.managed_client == "kept"

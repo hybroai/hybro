@@ -377,6 +377,11 @@ CHAT_CLIENT_API_REFUSED = define(
 CHAT_TURN_WRITE_CONFLICT = define(
     "chat_turn_write_conflict", ERROR, required={"turn_id"}
 )
+# The bundled orchestrator was built at startup; managed_client is the managed
+# client's state (created, kept or restored).
+CHAT_ORCHESTRATOR_READY = define(
+    "chat_orchestrator_ready", INFO, required={"managed_client"}
+)
 # A chat send was stored and its turn's task started.
 CHAT_TURN_ACCEPTED = define("chat_turn_accepted", INFO, required={"turn_id", "room_id"})
 # A chat send's read of the room's active epoch failed; the send is refused.

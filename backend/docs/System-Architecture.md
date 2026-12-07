@@ -401,7 +401,23 @@ Chat history (`get_history_by_owner`) excludes containers with
 `chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
 chat's planner, a client of the Client API. Its entry is
 `chat.protocols.ChatOrchestratorPort.accept`; the rooms routes do not call
-it yet (B1 PR 7 moves room sends to it). Its parts so far:
+it yet (B1 PR 7 moves room sends to it). The composition root builds it at
+every start (`facade.build_chat_orchestrator`, as
+`app.state.chat_orchestrator`), after the canonical runtime and the
+active-Run reader exist: `ClientService.ensure_managed_client()` makes sure
+the managed client `hybro_orchestrator` ("Hybro Orchestrator Agent") exists,
+live and granted (`chat_orchestrator_ready` logs `created`, `kept` or
+`restored`), and `issue_managed_token` gives it a new token, which goes only
+into the orchestrator's `ClientApi` and replaces the previous start's. The
+client calls this backend at `http://127.0.0.1:8000` (the `create_app`
+argument `orchestrator_origin` overrides it, for tests only, as
+`llm_turn_gateway` replaces the gateway under its model runtime). Startup
+makes no HTTP call. The backend refuses to start under gunicorn
+(`refuse_several_workers`), before anything is written: a second worker's
+token would revoke the first's. Shutdown, before Execution's, cancels each
+running turn's task and closes the client; the turns stay open in MongoDB.
+`validate_runtime_bindings` requires `app.state.chat_orchestrator`. Its
+parts so far:
 
 - `facade.ChatOrchestrator`: the port. It holds the process's live set of
   turns and each turn's task, which runs the driver inside the turn's
@@ -685,7 +701,8 @@ registered on `events.CATALOG`. Code logs through
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
   through `log_id`) and `chat_turn_write_conflict` (`turn_id` through
-  `log_id`), never the client token or a body. `accept` logs
+  `log_id`), never the client token or a body. Startup logs
+  `chat_orchestrator_ready` (`managed_client`). `accept` logs
   `chat_turn_accepted` (`turn_id`, `room_id`), today's
   `pending_hitl_lookup_failed`, `active_run_lookup_failed`,
   `preflight_status_emission_failed` and `preflight_cleanup_failed`, and
@@ -1738,8 +1755,8 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `users`, `user_sessions`, `setup_codes` | `account.repository.mongo.MongoAccountRepository` |
 | `clients`, `client_settings` | `client.repository.mongo.MongoClientRepository` |
 | `rules` | `policy.repository.mongo.MongoRuleRepository` |
-| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 3) |
-| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 3) |
+| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 7) |
+| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 7) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`MessageMongoRepository`, `RoomQuoteMongoRepository`,
@@ -1834,13 +1851,13 @@ port, or facade port, update the exact method inventory in
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
 | `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` (from B1 PR 7) |
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
-| `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` (from B1 PR 3) | crosses to `delivery` through the composition root |
-| `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` (from B1 PR 3) | crosses to `delivery` through the composition root |
-| `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` (from B1 PR 3 commit 8) | the core's side of `readers.DispatchingAgentCallReader` |
-| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | the conversation message reader the composition root injects (from B1 PR 3 commit 8) | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
-| `PendingQuestionReader` | `chat.orchestrator.core_reads` | `execution`'s HITL manager, injected by the composition root (from B1 PR 3 commit 8) | `accept`'s pending-question refusal |
-| `ActiveRunReader` | `chat.orchestrator.core_reads` | the canonical active-Run reader, injected by the composition root (from B1 PR 3 commit 8) | `accept`'s active-Run refusal |
-| `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root (from B1 PR 3 commit 8) | the turn's `room_epoch` at `accept` |
+| `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` | crosses to `delivery` through the composition root; the frame writer's publisher |
+| `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
+| `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | the core's side of `readers.DispatchingAgentCallReader` |
+| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
+| `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |
+| `ActiveRunReader` | `chat.orchestrator.core_reads` | `container._CanonicalActiveRunReader`, injected by the composition root | `accept`'s active-Run refusal |
+| `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |
@@ -5102,9 +5119,9 @@ body that names a person on any other Session is 422 `invalid_request` with
   still cannot finish, or raises, is logged as `session_delete_finish_failed`
   and gets `deleting_at` moved to now, behind the others.
 - Limit: one backend process. Cancel and close of a Step still starting are
-  exact within one backend process (the image runs one uvicorn worker). With
-  several workers (gunicorn with Redis) they can miss a start pending in
-  another process: Execution holds a pending orchestration start only in the
+  exact within one backend process (the image runs one uvicorn worker, and
+  the backend refuses to start under gunicorn). Two backends sharing one
+  database can miss a start pending in the other process: Execution holds a pending orchestration start only in the
   process that scheduled it (`ExecutionFacade._orchestrating`, read by
   `pending_orchestration_message_ids` and the cancel before the Run), so a
   cancel or close handled by another process finds no Run and no start
@@ -5561,8 +5578,8 @@ snapshot's `store` section reports the queue, drops and write failures.
 | Bundled agents | no: plain text that can carry prompts | no |
 | mongod, frontend | no: not produced by the redacting formatter | no |
 
-The image runs one backend worker. With several workers (gunicorn), each has
-its own handler, ring buffer, `job_runs` and flush task and writes to the same
+The image runs one backend worker, and the backend refuses to start under
+gunicorn. Two backends sharing one MongoDB each have their own handler, ring buffer, `job_runs` and flush task and writes to the same
 capped collections with its `instance_id`; `/events` and `/logs` span every
 worker sharing the MongoDB and can be filtered by `instance_id`, while the snapshot and
 `source=memory` describe the worker that served the request
