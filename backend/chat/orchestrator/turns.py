@@ -210,8 +210,12 @@ class TurnRequestTaken(Exception):
         self.turn = turn
 
 
+# A turn's id starts with this, so a reader can tell it from a core Run's.
+TURN_ID_PREFIX = "turn_"
+
+
 def new_turn_id() -> str:
-    return "turn_" + secrets.token_hex(16)
+    return TURN_ID_PREFIX + secrets.token_hex(16)
 
 
 def step_id(turn_id: str, index: int) -> str:
@@ -238,6 +242,7 @@ __all__ = [
     "TurnSettlement",
     "TurnStatus",
     "ToolTarget",
+    "TURN_ID_PREFIX",
     "call_id",
     "new_turn_id",
     "step_id",

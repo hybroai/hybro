@@ -372,6 +372,10 @@ CONSUMER_PORT_METHODS = {
         "emit_checked_identified",
     },
     ("chat.orchestrator.frames", "RoomFrameReader"): {"read_range"},
+    ("chat.orchestrator.readers", "CoreAgentCallReader"): {
+        "agent_call_exists",
+        "get",
+    },
     ("conversation.attachments", "AttachmentMetadataReader"): {"get_for_room_file"},
     ("conversation.deletion", "RoomMemoryCleanupPort"): {"delete_room_memory"},
     ("conversation.deletion", "RoomEventLogCleanupPort"): {"delete_room"},

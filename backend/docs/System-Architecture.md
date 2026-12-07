@@ -497,6 +497,13 @@ which has no method until then. Its parts so far:
   record of the user's answers.
 - `core_reads.ClientRequestIdResolver`: the core read the start-failure
   status uses, injected by the composition root.
+- `readers`: the detail route's and the quote check's reader of a turn's
+  agent calls. `TurnCallDetailReader` applies the core's rule
+  (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
+  `turn_` id answers as a `run-` id does (`None` for an unknown id or
+  another room's turn); `DispatchingAgentCallReader` sends a `turn_` id
+  there and every other id to the core's reader. Returned files are not
+  listed yet.
 - `frames.FrameWriter`: writes a turn's room frames (run events, the control
   and question frames, the final answer, `run_settled` and each
   `processing_status`) with the ids, fields and parents the kernel's writers
@@ -1803,6 +1810,7 @@ port, or facade port, update the exact method inventory in
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` (from B1 PR 3) | crosses to `delivery` through the composition root |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` (from B1 PR 3) | crosses to `delivery` through the composition root |
+| `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` (from B1 PR 3 commit 8) | the core's side of `readers.DispatchingAgentCallReader` |
 | `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | the conversation message reader the composition root injects (from B1 PR 3 commit 8) | the driver's start-failure status (`execution.events.emit_room_processing_status`) |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |

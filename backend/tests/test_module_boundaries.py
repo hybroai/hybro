@@ -81,6 +81,7 @@ DOMAIN_IMPORT_DEBT = frozenset(
         ("chat/orchestrator/memory.py", "context_memory.projection"),
         ("chat/orchestrator/memory.py", "execution.orchestrator.transcript"),
         ("chat/orchestrator/memory.py", "execution.orchestrator_routing"),
+        ("chat/orchestrator/readers.py", "conversation.agent_call_detail"),
         ("execution/model_loop/model_runtime.py", "llm_gateway.error_classification"),
         ("execution/model_loop/model_runtime.py", "llm_gateway.gateway"),
         ("execution/model_loop/model_runtime.py", "llm_gateway.model_registry"),
