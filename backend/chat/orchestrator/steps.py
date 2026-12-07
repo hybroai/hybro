@@ -395,13 +395,9 @@ async def _run_calls(  # noqa: C901
             # await below (a send, a read, a checkpoint) sets it again, so
             # the wait at the end returns at once.
             notes.changed.clear()
-            if notes.failed is not None:
-                run = await host._load(host.turn.turn_id)
-                return await host._terminate(
-                    run, status="failed", reason=notes.failed.reason
-                )
-            # Ended calls are written before any later send: a send that
-            # raises must not let the end close a completed call as open.
+            # Ended calls are written before any later send, and before a
+            # stream failure ends the turn: neither may close a completed
+            # call as open.
             for call in _batch_calls(host, assistant):
                 if call.result is not None:
                     open_calls.discard(call.call_id)
@@ -410,6 +406,11 @@ async def _run_calls(  # noqa: C901
                 if ended is not None:
                     await _end_call(host, call, ended, batch_index)
                     open_calls.discard(call.call_id)
+            if notes.failed is not None:
+                run = await host._load(host.turn.turn_id)
+                return await host._terminate(
+                    run, status="failed", reason=notes.failed.reason
+                )
             while queue and len(open_calls) < limit:
                 call = host.call(queue.pop(0))
                 if await _send(host, call, assistant, batch_index, lifecycle):

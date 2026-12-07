@@ -691,6 +691,29 @@ async def test_queued_calls_have_no_public_id_when_the_turn_ends():
     )
 
 
+async def test_an_end_that_arrives_with_the_stream_failure_is_written_first():
+    """A Step's end and the stream's end applied in one drain: the call is
+    written completed, and the ended Step is not canceled."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"))], core=core)
+    runner = asyncio.create_task(wired.run())
+
+    await until(lambda: len(core.sends) == 1)
+    core.end(core.sends[0]["client_request_id"])
+    core.push(StreamEndItem(reason="deleted"))
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "internal_error"
+    assert stored.calls[0].result is not None
+    (entry,) = stored.loop_state.tool_batches[0].entries
+    assert entry.buffered_terminal_result.status == "completed"
+    assert core.cancels == []
+
+
 async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
     core = FakeCore()
     core.auto_end = None

@@ -696,6 +696,39 @@ async def test_a_terminal_preflight_ends_the_turn_with_todays_statuses(outcome):
     assert wired.started == []
 
 
+async def test_a_failed_terminal_preflight_end_write_keeps_one_terminal_status(
+    caplog,
+):
+    """Preflight completed the send; a raising turn write is logged and the
+    send keeps its ack, with no second terminal status."""
+
+    wired = await _wired()
+    wired.conversation.outcome = "completed"
+    replace = wired.store.replace
+
+    async def fail_terminal(turn, expected_version):
+        if turn.status == "completed":
+            raise RuntimeError("mongo down")
+        return await replace(turn, expected_version)
+
+    wired.store.replace = fail_terminal  # type: ignore[method-assign]
+
+    ack = await accept(_request(), wired.deps)
+
+    assert ack.success
+    assert [body.get("status") for body in _bodies(wired.publisher)] == [
+        "processing",
+        "completed",
+    ]
+    turn = await wired.store.get_by_request(ROOM, "request-1")
+    assert turn is not None
+    assert turn.status == "accepted"
+    (record,) = events(caplog, "chat_turn_failed")
+    assert record.stage == "preflight_terminal"
+    assert record.error_class == "RuntimeError"
+    assert wired.started == []
+
+
 async def test_a_failed_status_write_does_not_fail_the_send(caplog):
     wired = await _wired()
     wired.publisher.fail = True
