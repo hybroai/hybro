@@ -371,8 +371,10 @@ async def _store_and_start(
 async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
     """End the turn of a send preflight ended; its terminal status is out.
 
-    A failed write is logged, not raised: the send was handled, and a
-    second terminal status must not follow the first.
+    A failed write is logged and tried once more from a fresh read, never
+    raised: the send was handled, and a second terminal status must not
+    follow the first. A turn both writes miss stays ``accepted`` for
+    recovery.
     """
 
     try:
@@ -384,7 +386,19 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
             error_class=type(exc).__name__,
             stage="preflight_terminal",
         )
-        return
+        try:
+            stored = await deps.store.get(turn.turn_id)
+            if stored is None or stored.status != "accepted":
+                return
+            ended = await _end(stored, status, deps)
+        except Exception as again:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(turn.turn_id),
+                error_class=type(again).__name__,
+                stage="preflight_terminal",
+            )
+            return
     if not ended:
         logger.emit(E.CHAT_TURN_WRITE_CONFLICT, turn_id=log_id(turn.turn_id))
 

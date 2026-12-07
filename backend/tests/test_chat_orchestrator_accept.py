@@ -723,10 +723,38 @@ async def test_a_failed_terminal_preflight_end_write_keeps_one_terminal_status(
     turn = await wired.store.get_by_request(ROOM, "request-1")
     assert turn is not None
     assert turn.status == "accepted"
-    (record,) = events(caplog, "chat_turn_failed")
-    assert record.stage == "preflight_terminal"
-    assert record.error_class == "RuntimeError"
+    # The write and its one retry from a fresh read.
+    records = events(caplog, "chat_turn_failed")
+    assert [(r.stage, r.error_class) for r in records] == [
+        ("preflight_terminal", "RuntimeError")
+    ] * 2
     assert wired.started == []
+
+
+async def test_a_terminal_preflight_end_write_is_tried_again_from_a_fresh_read():
+    wired = await _wired()
+    wired.conversation.outcome = "completed"
+    replace = wired.store.replace
+    raised: list[str] = []
+
+    async def fail_once(turn, expected_version):
+        if turn.status == "completed" and not raised:
+            raised.append(turn.status)
+            raise RuntimeError("mongo blip")
+        return await replace(turn, expected_version)
+
+    wired.store.replace = fail_once  # type: ignore[method-assign]
+
+    ack = await accept(_request(), wired.deps)
+
+    assert ack.success
+    assert [body.get("status") for body in _bodies(wired.publisher)] == [
+        "processing",
+        "completed",
+    ]
+    turn = await wired.store.get_by_request(ROOM, "request-1")
+    assert turn is not None
+    assert turn.status == "completed"
 
 
 async def test_a_failed_status_write_does_not_fail_the_send(caplog):

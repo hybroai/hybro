@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from chat.orchestrator import steps
-from chat.orchestrator.client import StepRefused, StreamEndItem
+from chat.orchestrator.client import ClientApiUnavailable, StepRefused, StreamEndItem
 from chat.orchestrator.steps import (
     FIXED_TEXT,
     parallel_limit,
@@ -712,6 +712,46 @@ async def test_an_end_that_arrives_with_the_stream_failure_is_written_first():
     (entry,) = stored.loop_state.tool_batches[0].entries
     assert entry.buffered_terminal_result.status == "completed"
     assert core.cancels == []
+
+
+async def test_an_end_that_arrives_during_a_raising_send_is_written_first():
+    """c1's Step ends while c2's send is retrying; the send then gives up.
+    c1 is written completed and only c2's Step is canceled."""
+
+    class SlowSecondSend(FakeCore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.auto_end = None
+            self.release = asyncio.Event()
+
+        async def send_step(self, body, *, waits, deadline):
+            if len(self.sends) == 1:
+                self.sends.append(dict(body))
+                await waits.wait(self.release.wait())
+                raise ClientApiUnavailable("deadline")
+            return await super().send_step(body, waits=waits, deadline=deadline)
+
+    core = SlowSecondSend()
+    wired = await wire([tool_events(task_call("c1"), task_call("c2"))], core=core)
+    runner = asyncio.create_task(wired.run())
+
+    await until(lambda: len(core.sends) == 2)
+    first, second = (send["client_request_id"] for send in core.sends)
+    core.end(first)
+    await until(lambda: first in wired.notes.steps)
+    core.release.set()
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "client_api_unavailable"
+    assert stored.calls[0].result is not None
+    entries = stored.loop_state.tool_batches[0].entries
+    assert [entry.buffered_terminal_result.status for entry in entries] == [
+        "completed",
+        "failed",
+    ]
+    assert [step for step, _ in core.cancels] == [second]
 
 
 async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():

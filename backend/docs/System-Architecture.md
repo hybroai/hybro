@@ -437,7 +437,11 @@ parts so far:
   statuses (a terminal preflight ends the turn with that status), and
   starts the turn's task only while the stored turn is still `accepted`.
   An exception after the store writes today's start-failure status, ends
-  the turn `failed` `start_failed`, and is raised again.
+  the turn `failed` `start_failed`, and is raised again. The one exception
+  is the turn write after a terminal preflight's status: a failure there is
+  logged and the write tried once more from a fresh read, the send keeps
+  its ack, and a turn both writes miss stays `accepted` (its room busy)
+  until recovery.
 
 - `client.ClientApi`: the HTTP client of `POST /sessions` and
   `POST /sessions/messages`, with the client token in the `Authorization`

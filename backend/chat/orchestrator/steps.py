@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from jsonschema import Draft202012Validator
 
 from chat.orchestrator import turns
-from chat.orchestrator.client import StepRefused
+from chat.orchestrator.client import ClientApiError, StepRefused
 from chat.orchestrator.stream import ENDED_STATES
 from chat.orchestrator.turns import TurnCall
 from common.observability import events as E
@@ -398,31 +398,50 @@ async def _run_calls(  # noqa: C901
             # Ended calls are written before any later send, and before a
             # stream failure ends the turn: neither may close a completed
             # call as open.
-            for call in _batch_calls(host, assistant):
-                if call.result is not None:
-                    open_calls.discard(call.call_id)
-                    continue
-                ended = notes.ended(call.step_id)
-                if ended is not None:
-                    await _end_call(host, call, ended, batch_index)
-                    open_calls.discard(call.call_id)
+            await _write_ended(host, assistant, batch_index, open_calls)
             if notes.failed is not None:
                 run = await host._load(host.turn.turn_id)
                 return await host._terminate(
                     run, status="failed", reason=notes.failed.reason
                 )
-            while queue and len(open_calls) < limit:
-                call = host.call(queue.pop(0))
-                if await _send(host, call, assistant, batch_index, lifecycle):
-                    open_calls.add(call.call_id)
-            if all(call.result is not None for call in _batch_calls(host, assistant)):
-                return None
-            timeout = await _read_due(host, assistant, batch_index, read_once)
+            try:
+                while queue and len(open_calls) < limit:
+                    call = host.call(queue.pop(0))
+                    if await _send(host, call, assistant, batch_index, lifecycle):
+                        open_calls.add(call.call_id)
+                if all(
+                    call.result is not None for call in _batch_calls(host, assistant)
+                ):
+                    return None
+                timeout = await _read_due(host, assistant, batch_index, read_once)
+            except ClientApiError:
+                # The turn ends for the error; an end applied while the
+                # send or the read waited is written first.
+                await _write_ended(host, assistant, batch_index, open_calls)
+                raise
             if timeout == 0.0:
                 continue
             await host.task.wait(_wake(notes.changed, timeout, host.sleep))
     finally:
         await host.stop_reader(reader)
+
+
+async def _write_ended(
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    open_calls: set[str],
+) -> None:
+    """Write each call of the batch whose Step the stream reported ended."""
+
+    for call in _batch_calls(host, assistant):
+        if call.result is not None:
+            open_calls.discard(call.call_id)
+            continue
+        ended = host.notes.ended(call.step_id)
+        if ended is not None:
+            await _end_call(host, call, ended, batch_index)
+            open_calls.discard(call.call_id)
 
 
 async def _wake(
