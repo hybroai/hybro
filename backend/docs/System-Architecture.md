@@ -1849,6 +1849,7 @@ port, or facade port, update the exact method inventory in
 | `FileContentStore` | `room_files.content_store` | `room_files.content_store.LocalFileContentStore` | internal to `room_files` |
 | `RoomLifecycleStore` | `room_files.ports` | `conversation.repository.mongo.RoomMongoRepository` | crosses to composition root; `conversation` |
 | `RoomStateOwner` | `room_files.service` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore`, `approval.repository.hitl_store.HITLRequestStore`, `context_memory.repository.mongo.ContentStorageMongoRepository`, `context_memory.repository.mongo.MemoryMongoRepository`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `approval`; `context_memory`; `conversation` |
+| `StaleRoomDeletionFinisher` | `room_files.service` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
 | `ConversationEventsPort` | `session.protocols` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `ConversationWakeups` | `session.protocols` | `delivery.sse.manager.SSETransportImpl` | crosses to `delivery` |
 | `WakeupSubscription` | `session.protocols` | `delivery.sse.listener.RoomListener` | crosses to `delivery` |
