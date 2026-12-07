@@ -132,6 +132,8 @@ class StreamReader:
         self._sleep = sleep
         self._clock = clock
         self._ended = False
+        # Whether the current connection delivered an item.
+        self._delivered = False
         self.task: asyncio.Task[None] | None = None
 
     def start(self) -> asyncio.Task[None]:
@@ -157,13 +159,13 @@ class StreamReader:
         backoff = _FIRST_BACKOFF
         failing_since: float | None = None
         while True:
-            delay = backoff
+            self._delivered = False
             try:
                 reason = await self._read()
             except StreamLimited as exc:
-                reason, delay = "stream_limit", exc.retry_after
+                reason, retry_after = "stream_limit", exc.retry_after
             except StreamDropped:
-                reason = "dropped"
+                reason, retry_after = "dropped", None
             except ClientApiUnauthorized:
                 return self._end("client_api_unauthorized")
             except ClientApiError:
@@ -184,6 +186,12 @@ class StreamReader:
                 await self._sleep(delay)
                 backoff = min(backoff * 2, _MAX_BACKOFF)
                 continue
+            if self._delivered:
+                # A connection that delivered was not failing: the
+                # failure clock and the backoff start again.
+                failing_since = None
+                backoff = _FIRST_BACKOFF
+            delay = backoff if retry_after is None else retry_after
             now = self._clock()
             if failing_since is None:
                 failing_since = now
@@ -205,6 +213,7 @@ class StreamReader:
         return "ended"
 
     def _take(self, item: StreamItem) -> str | None:
+        self._delivered = True
         if isinstance(item, StepStateItem):
             if item.event_id is not None:
                 self._after = item.event_id

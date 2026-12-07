@@ -188,6 +188,46 @@ async def test_ten_minutes_of_failure_ends_client_api_unavailable():
     assert _failures(notes) == ["client_api_unavailable"]
 
 
+async def test_a_connection_that_delivered_restarts_the_failure_clock(caplog):
+    """Two drops more than ten minutes apart, with events between them, are
+    not continuous failure; the backoff starts again too."""
+
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+
+    class Healthy(Source):
+        async def events(self, session_id: str, *, after: str | None):
+            async for item in super().events(session_id, after=after):
+                yield item
+                if item.event_id == 2:
+                    # Events flow for eleven minutes before the next drop.
+                    clock.now += 660.0
+
+    source = Healthy(
+        [StreamDropped()],
+        [StreamDropped()],
+        [_item("s1", 1), _item("s1", 2), StreamDropped()],
+        [StreamDropped()],
+        [],
+    )
+    reader, notes, _clock = _reader(source, clock=clock)
+    task = reader.start()
+
+    delays = []
+    for _ in range(4):
+        await until(lambda: task.done() or clock.parked_count == 1)
+        if task.done():
+            break
+        before = clock.now
+        delays.append(clock.advance_to_next() - before)
+
+    assert _failures(notes) == []
+    await until(lambda: len(source.afters) == 5)
+    assert not task.done()
+    assert delays == [0.5, 1.0, 0.5, 1.0]
+    await stop_reader(reader, TURN)
+
+
 @pytest.mark.parametrize(
     ("ending", "reason"),
     [
