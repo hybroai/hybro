@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from pymongo.errors import DuplicateKeyError
@@ -11,8 +12,10 @@ from chat.orchestrator.turns import (
     OPEN_TURN_STATUSES,
     ChatTurn,
     RoomSessionLink,
+    TurnMemory,
     TurnRequestTaken,
     TurnRoomBusy,
+    validate_transcript,
 )
 from common.protocols import MongoDAL
 
@@ -20,6 +23,17 @@ CHAT_TURNS_COLLECTION = "chat_turns"
 CHAT_ROOM_SESSIONS_COLLECTION = "chat_room_sessions"
 
 _PROJECTION = {"_id": 0}
+_MEMORY_PROJECTION = {
+    "_id": 0,
+    "turn_id": 1,
+    "user_message_id": 1,
+    "memory_user_text": 1,
+    "memory_answer_text": 1,
+    "room_epoch": 1,
+    "created_at": 1,
+}
+# The history window keeps at most 10 messages, so 10 turns at most.
+MAX_TRANSCRIPT_TURNS = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +153,68 @@ class MongoChatTurnStore:
             {"turn_id": turn.turn_id, "state_version": expected_version},
             {"$set": turn.model_dump()},
         )
+
+    async def delete(self, turn_id: str, expected_version: int) -> bool:
+        """Delete a turn whose message was never stored, if it is unchanged.
+
+        ``accept`` deletes its own claim when the message is not stored; the
+        condition on ``user_message_id`` keeps a turn with a message.
+        """
+
+        return await self._turns.delete_one(
+            {
+                "turn_id": turn_id,
+                "state_version": expected_version,
+                "user_message_id": None,
+            }
+        )
+
+    async def history(
+        self, room_id: str, *, room_epoch: int, before: datetime, limit: int
+    ) -> list[TurnMemory]:
+        """The room's last ``limit`` turns of ``room_epoch`` with a user text,
+        created before ``before``, oldest first.
+
+        Bounded by ``limit`` over the ``chat_turn_room_created`` index.
+        """
+
+        documents = await self._turns.find(
+            {
+                "room_id": room_id,
+                "room_epoch": room_epoch,
+                "memory_user_text": {"$type": "string"},
+                "created_at": {"$lt": before},
+            },
+            projection=_MEMORY_PROJECTION,
+            sort=[("created_at", -1)],
+            limit=limit,
+        )
+        return [TurnMemory.model_validate(document) for document in documents][::-1]
+
+    async def transcripts(self, turn_ids: list[str]) -> dict[str, list[Any]]:
+        """The ``loop_state.transcript`` of at most 10 turns, as typed messages.
+
+        A turn with no loop state is left out.
+        """
+
+        if len(turn_ids) > MAX_TRANSCRIPT_TURNS:
+            raise ValueError("at most 10 transcripts are read at once")
+        if not turn_ids:
+            return {}
+        documents = await self._turns.find(
+            {"turn_id": {"$in": list(turn_ids)}, "loop_state": {"$ne": None}},
+            projection={"_id": 0, "turn_id": 1, "loop_state.transcript": 1},
+            limit=MAX_TRANSCRIPT_TURNS,
+        )
+        found: dict[str, list[Any]] = {}
+        for document in documents:
+            state = document.get("loop_state")
+            if not isinstance(state, dict):
+                continue
+            found[document["turn_id"]] = validate_transcript(
+                state.get("transcript", [])
+            )
+        return found
 
     async def _find(self, query: dict[str, Any]) -> ChatTurn | None:
         document = await self._turns.find_one(query, projection=_PROJECTION)

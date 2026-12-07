@@ -35,6 +35,7 @@ _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$in": lambda value, operand: value is not _MISSING and value in operand,
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
+    "$lt": lambda value, operand: _present(value) and value < operand,
     "$gte": lambda value, operand: _present(value) and value >= operand,
     "$lte": lambda value, operand: _present(value) and value <= operand,
     "$type": lambda value, operand: (
@@ -118,6 +119,11 @@ class FakeCollection:
             return doc
         kept = {key for key, flag in projection.items() if flag and key != "_id"}
         projected = {key: value for key, value in doc.items() if key in kept}
+        # One level of a dotted path, such as ``loop_state.transcript``.
+        for path in kept:
+            head, dot, tail = path.partition(".")
+            if dot and isinstance(doc.get(head), dict) and tail in doc[head]:
+                projected.setdefault(head, {})[tail] = doc[head][tail]
         if projection.get("_id", 1):
             projected["_id"] = doc["_id"]
         return projected
@@ -139,6 +145,13 @@ class FakeCollection:
         return len([row for row in self.rows if matches(row, query)])
 
     # -- writes ----------------------------------------------------------------
+
+    async def delete_one(self, query: dict) -> bool:
+        for index, row in enumerate(self.rows):
+            if matches(row, query):
+                del self.rows[index]
+                return True
+        return False
 
     async def delete_many(self, query: dict) -> int:
         before = len(self.rows)

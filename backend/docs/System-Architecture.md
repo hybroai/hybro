@@ -416,7 +416,17 @@ which has no method until then. Its parts so far:
   partial unique index) and `RoomSessionLink` (`chat_room_sessions`, one per
   room), and the deterministic Step and tool call ids; `repository.mongo`
   holds their stores, each with `ensure_indexes`, and conditional replaces on
-  `state_version`.
+  `state_version`. A turn also holds the model loop's state (`loop_state`, an
+  `OrchestratorRunState`), one `tool_targets` row per catalog tool (agent,
+  skill, label), and `settlement`, whose flags record how far the
+  settlement got; each call records the model's call id, its assistant
+  message and when the core's receipt arrived. Every datetime in a turn,
+  nested ones included, is made UTC and cut to milliseconds before it is
+  validated, so a written copy equals what a read returns. The turn store
+  adds `delete` (only an unchanged turn with no stored message), `history`
+  (the room's last turns of one epoch with a user text, before a time,
+  oldest first) and `transcripts` (the typed transcripts of at most 10
+  turns).
 - `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
   the task applies them in order while it sleeps or waits on a call, and a
   cancel ends the wait after the call's request is cancelled. A lost write

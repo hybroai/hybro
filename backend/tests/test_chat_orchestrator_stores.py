@@ -356,3 +356,225 @@ async def test_link_replace_is_conditional_on_the_state_version():
         await store.replace(stored.model_copy(update={"state_version": 1}), 0) is False
     )
     assert await store.get("room-1") == closed
+
+
+# -- B3: the turn's loop state, targets, settlement and reads ------------------------
+
+
+def _loop_state(**updates):
+    """A full run state whose datetimes carry microseconds, as
+    ``_run_user_message`` stamps them, with a frozen catalog holding the
+    ``$schema`` key (``catalog_assembler.py``)."""
+    from execution.orchestrator.models import (
+        FrozenToolCatalogEntry,
+        FrozenToolCatalogSnapshot,
+        ToolBindingRef,
+        ToolDefinition,
+    )
+    from tests._orchestrator_helpers import make_run
+
+    run = make_run()
+    micro = datetime(2030, 1, 1, 12, 0, 0, 123_456, tzinfo=UTC)
+    user = run.transcript[0].model_copy(update={"created_at": micro})
+    catalog = FrozenToolCatalogSnapshot(
+        catalog_id="catalog-1",
+        created_at=micro,
+        entries=[
+            FrozenToolCatalogEntry(
+                definition=ToolDefinition(
+                    name="agent_a",
+                    label="Agent A",
+                    description="Does A.",
+                    input_schema={
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "type": "object",
+                        "properties": {"task": {"type": "string"}},
+                        "required": ["task"],
+                        "additionalProperties": False,
+                    },
+                    execution_mode="parallel",
+                    side_effect_level="external",
+                ),
+                binding=ToolBindingRef(binding_id="b-1", binding_digest="d-1"),
+                input_modes=["text"],
+                agent_display_name="Agent A",
+            )
+        ],
+    )
+    return run.model_copy(
+        update={
+            "transcript": [user],
+            "tool_catalog": catalog,
+            "created_at": micro,
+            "updated_at": micro,
+            **updates,
+        }
+    )
+
+
+def test_a_turn_holds_its_loop_state_targets_and_settlement():
+    from chat.orchestrator.turns import ToolTarget, TurnSettlement
+
+    state = _loop_state()
+    record = turn(
+        loop_state=state,
+        tool_targets=[
+            ToolTarget(tool_name="agent_a", agent_id="a", skill_id=None, label="A")
+        ],
+        settlement=TurnSettlement(final_message_id="m-1"),
+        calls=[
+            TurnCall(
+                call_id="inv_x_0",
+                tool_name="agent_a",
+                step_id="turn_x:0",
+                model_call_id="call-1",
+                assistant_message_id="assistant-1",
+                receipt_at=datetime(2030, 1, 1, 12, 0, 0, 999_999),
+            )
+        ],
+    )
+
+    assert record.settlement == TurnSettlement(
+        final_message_id="m-1",
+        final_stored=False,
+        answer_written=False,
+        settled_written=False,
+    )
+    assert record.calls[0].receipt_at == datetime(
+        2030, 1, 1, 12, 0, 0, 999_000, tzinfo=UTC
+    )
+    # Every nested datetime is UTC and cut to milliseconds.
+    assert record.loop_state.created_at.microsecond == 123_000
+    assert record.loop_state.transcript[0].created_at.microsecond == 123_000
+    assert record.loop_state.tool_catalog.created_at.microsecond == 123_000
+    with pytest.raises(ValueError):
+        ToolTarget(tool_name="t", agent_id="a", label="A", extra=1)
+
+
+def test_a_loop_state_instance_is_validated_again_by_the_turn():
+    """``model_copy`` does not validate: the turn's write must refuse a state
+    that breaks the run state's own rules (``models.py`` aggregate check)."""
+    from pydantic import ValidationError
+
+    broken = _loop_state().model_copy(
+        update={"status": "completed", "active_attempt": 1}
+    )
+
+    with pytest.raises(ValidationError):
+        turn(loop_state=broken)
+    with pytest.raises(ValidationError):
+        ChatTurn.model_validate({**turn().model_dump(), "loop_state": broken})
+
+
+def test_a_model_instance_validates_to_the_normalized_copy():
+    """``task.write`` passes a dict; a model instance is accepted too."""
+    record = turn(loop_state=_loop_state())
+
+    assert ChatTurn.model_validate(record) == record
+    assert ChatTurn.model_validate(record.model_dump()) == record
+
+
+async def test_a_full_loop_state_round_trips_equal_through_the_store():
+    mongo, store = await _turn_store()
+    record = await store.insert(turn(loop_state=_loop_state()))
+
+    stored = await store.get(record.turn_id)
+
+    assert stored == record
+    assert (
+        stored.loop_state.tool_catalog.entries[0]
+        .definition.input_schema["$schema"]
+        .startswith("https://")
+    )
+
+
+async def test_delete_removes_only_an_unchanged_turn_without_a_message():
+    mongo, store = await _turn_store()
+    record = await store.insert(turn())
+    with_message = await store.insert(turn(room_id="room-2", user_message_id="user-2"))
+
+    assert await store.delete(record.turn_id, 1) is False
+    assert await store.delete(with_message.turn_id, 0) is False
+    assert await store.delete(record.turn_id, 0) is True
+    assert await store.get(record.turn_id) is None
+    assert await store.get(with_message.turn_id) == with_message
+    assert await store.delete(record.turn_id, 0) is False
+
+
+async def test_history_returns_the_epochs_turns_with_memory_oldest_first():
+    mongo, store = await _turn_store()
+    for index in range(55):
+        await store.insert(
+            turn(
+                client_request_id=f"request-{index}",
+                status="completed",
+                user_message_id=f"user-{index}",
+                memory_user_text=f"question {index}",
+                memory_answer_text=None if index % 2 else f"answer {index}",
+                created_at=NOW + timedelta(seconds=index),
+                updated_at=NOW + timedelta(seconds=index),
+            )
+        )
+    # No memory, another epoch, another room, and one after ``before``.
+    await store.insert(
+        turn(client_request_id="no-memory", status="failed", created_at=NOW)
+    )
+    await store.insert(
+        turn(
+            client_request_id="old-epoch",
+            status="completed",
+            room_epoch=2,
+            memory_user_text="other epoch",
+            created_at=NOW,
+        )
+    )
+    await store.insert(
+        turn(
+            room_id="room-2",
+            status="completed",
+            memory_user_text="other room",
+            created_at=NOW,
+        )
+    )
+
+    history = await store.history(
+        "room-1",
+        room_epoch=1,
+        before=NOW + timedelta(seconds=54),
+        limit=50,
+    )
+
+    assert [item.memory_user_text for item in history] == [
+        f"question {index}" for index in range(4, 54)
+    ]
+    assert history[0].memory_answer_text == "answer 4"
+    assert history[1].memory_answer_text is None
+    assert {item.room_epoch for item in history} == {1}
+    assert history[0].user_message_id == "user-4"
+
+
+async def test_transcripts_return_typed_messages_of_at_most_ten_turns():
+    from execution.orchestrator.models import UserMessage
+
+    mongo, store = await _turn_store()
+    ids = []
+    for index in range(12):
+        record = await store.insert(
+            turn(
+                client_request_id=f"request-{index}",
+                status="completed",
+                loop_state=_loop_state(),
+            )
+        )
+        ids.append(record.turn_id)
+    no_state = await store.insert(turn(client_request_id="none", status="failed"))
+
+    found = await store.transcripts(ids[:9] + [no_state.turn_id])
+
+    assert set(found) == set(ids[:9])
+    for messages in found.values():
+        assert len(messages) == 1
+        assert isinstance(messages[0], UserMessage)
+        assert messages[0].created_at.tzinfo is not None
+    with pytest.raises(ValueError):
+        await store.transcripts(ids)
