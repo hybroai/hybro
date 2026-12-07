@@ -437,6 +437,14 @@ which has no method until then. Its parts so far:
   (the room's last turns of one epoch with a user text, before a time,
   oldest first) and `transcripts` (the typed transcripts of at most 10
   turns).
+- `catalog`: the turn's tool catalog from one discovery read. The scope
+  keeps the mentioned agents (`mention`), the room's (`room_default`), or
+  every listed one (`all_agents`, and `saved_group`, whose read names the
+  group). Each agent gives one tool per skill, or one whole-agent tool, named
+  by `deterministic_tool_name` and labelled and described as today's
+  assembler does, with today's input schema less the ref fields: `task` only,
+  at most 10,000 characters and not blank. `ChatToolCatalog` is the
+  `ToolCatalog` the model loop reads.
 - `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
   the task applies them in order while it sleeps or waits on a call, and a
   cancel ends the wait after the call's request is cancelled. A lost write
