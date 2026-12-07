@@ -188,6 +188,74 @@ async def test_ten_minutes_of_failure_ends_client_api_unavailable():
     assert _failures(notes) == ["client_api_unavailable"]
 
 
+async def test_empty_restarts_for_ten_minutes_end_client_api_unavailable():
+    """A core that ends every new stream at once with ``restart`` delivers
+    nothing: that is failure, with the doubling backoff and the bound."""
+
+    source = Source(*[[StreamEndItem("restart")] for _ in range(400)])
+    reader, notes, clock = _reader(source)
+    task = reader.start()
+
+    delays = []
+    while not task.done():
+        await until(lambda: task.done() or clock.parked_count == 1)
+        if task.done():
+            break
+        before = clock.now
+        delays.append(clock.advance_to_next() - before)
+
+    assert delays[:6] == [0.5, 1.0, 2.0, 4.0, 8.0, 8.0]
+    assert clock.now >= FAILING_LIMIT_SECONDS
+    assert _failures(notes) == ["client_api_unavailable"]
+
+
+async def test_a_quiet_connection_that_stayed_open_restarts_the_failure_clock():
+    """The core's heartbeats keep a quiet connection open; the client skips
+    them, so a connection that stayed open past a dead one's 45 s was not
+    failing, though it delivered nothing."""
+
+    clock = ManualClock()
+    quiet = object()
+
+    class Quiet(Source):
+        async def events(self, session_id: str, *, after: str | None):
+            self.afters.append(after)
+            if not self.connections:
+                await asyncio.Event().wait()
+            for item in self.connections.pop(0):
+                if item is quiet:
+                    clock.now += 660.0
+                    continue
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+            if not self.connections:
+                await asyncio.Event().wait()
+
+    source = Quiet(
+        [StreamDropped()],
+        [quiet, StreamEndItem("restart")],
+        [StreamDropped()],
+        [],
+    )
+    reader, notes, _clock = _reader(source, clock=clock)
+    task = reader.start()
+
+    delays = []
+    for _ in range(3):
+        await until(lambda: task.done() or clock.parked_count == 1)
+        if task.done():
+            break
+        before = clock.now
+        delays.append(clock.advance_to_next() - before)
+
+    assert _failures(notes) == []
+    await until(lambda: len(source.afters) == 4)
+    assert not task.done()
+    assert delays == [0.5, 0.5, 1.0]
+    await stop_reader(reader, TURN)
+
+
 async def test_a_connection_that_delivered_restarts_the_failure_clock(caplog):
     """Two drops more than ten minutes apart, with events between them, are
     not continuous failure; the backoff starts again too."""

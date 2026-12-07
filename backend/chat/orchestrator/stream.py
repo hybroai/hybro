@@ -45,6 +45,10 @@ _MAX_BACKOFF = 8.0
 # Continuous failure this long ends the turn (old 5.10's bound while the
 # turn's clock is stopped).
 FAILING_LIMIT_SECONDS = 600.0
+# A connection open this long was alive, though it delivered nothing: the
+# core's 15-s heartbeats (which the client skips) kept it open, and the
+# client drops a connection silent for 45 s.
+HEALTHY_CONNECTION_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +136,7 @@ class StreamReader:
         self._sleep = sleep
         self._clock = clock
         self._ended = False
-        # Whether the current connection delivered an item.
+        # Whether the current connection delivered a ``step_state``.
         self._delivered = False
         self.task: asyncio.Task[None] | None = None
 
@@ -160,6 +164,7 @@ class StreamReader:
         failing_since: float | None = None
         while True:
             self._delivered = False
+            opened = self._clock()
             try:
                 reason = await self._read()
             except StreamLimited as exc:
@@ -177,22 +182,16 @@ class StreamReader:
                     return self._end("internal_error")
                 if reason == "unauthorized":
                     return self._end("client_api_unauthorized")
-                # restart, replaced, or the core closed the stream: a
-                # successful read, so the failure clock starts again.
-                failing_since = None
-                backoff = _FIRST_BACKOFF
-                delay = backoff
-                self._reconnecting(reason)
-                await self._sleep(delay)
-                backoff = min(backoff * 2, _MAX_BACKOFF)
-                continue
-            if self._delivered:
-                # A connection that delivered was not failing: the
-                # failure clock and the backoff start again.
+                # restart, replaced, or the core closed the stream.
+                retry_after = None
+            now = self._clock()
+            if self._delivered or now - opened >= HEALTHY_CONNECTION_SECONDS:
+                # A connection that delivered, or stayed open, was not
+                # failing: the failure clock and the backoff start again.
+                # One that ended at once with nothing counts as failure.
                 failing_since = None
                 backoff = _FIRST_BACKOFF
             delay = backoff if retry_after is None else retry_after
-            now = self._clock()
             if failing_since is None:
                 failing_since = now
             elif now - failing_since >= FAILING_LIMIT_SECONDS:
@@ -213,8 +212,8 @@ class StreamReader:
         return "ended"
 
     def _take(self, item: StreamItem) -> str | None:
-        self._delivered = True
         if isinstance(item, StepStateItem):
+            self._delivered = True
             if item.event_id is not None:
                 self._after = item.event_id
             self._enqueue(StepNote(self._generation, item.event_id, item.event))
