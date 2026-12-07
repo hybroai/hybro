@@ -238,6 +238,7 @@ call back on a few routes with a credential of their own.
 |---|---|---|
 | The owner, in a browser | The owner account's sign-in | The Panel and every route not named below |
 | A client | Its client token | The Client API only |
+| The bundled orchestrator | A client token Hybro gives its own client, in memory, on each start | The Client API only |
 | The owner at the machine, through the `hybro` command | A token the entrypoint writes inside the container on each start | The machine-only routes: create the owner, issue a setup link, reset the password, create a client |
 | The `hybro` command, for `hybro doctor` | A second token of the same kind | The diagnostics routes, which the owner's sign-in opens too |
 | A bundled agent | The internal credential the entrypoint gives it | The model proxy, `/internal/llm` |
@@ -257,6 +258,9 @@ container.
   hash of it and its last four characters, never the token itself. It finds
   the client from the hash and records that client on every Step. A token
   never opens the Panel or the settings.
+  Hybro creates one client of its own, "Hybro Orchestrator Agent", for the
+  bundled orchestrator; the owner sees it and cannot rename, rotate, revoke or
+  ungrant it.
 - **A token is required by default,** on every install, for a program on the
   same machine as well as one on another machine. The rule does not depend on
   how the instance was started or where a request comes from.
@@ -418,7 +422,7 @@ repeats from 2, and no new Session opens.
 | Step path | `execution` | Runs one Agent call to the end: queue, send, wait, retry, recover, cancel, and take in the result. | Agent call |
 | Foundation | `events` | Keeps the log of every step, streams it live to clients and the Panel, and gives other modules publish and subscribe for work that does not finish at once. | Event |
 | Foundation | `agent` | Registry, discovery, search and groups. | Agent, Group |
-| Foundation | `llm` | The optional helper. It picks an agent for `routing` and judges a result for `evaluation`. | nothing |
+| Foundation | `llm` | The optional helper. It picks an agent for `routing` and judges a result for `evaluation`. It also gives model access to the bundled agents and the bundled orchestrator. | nothing |
 | Foundation | `scheduler` | The queue and limits for running calls. Timers that start work come later. | nothing yet |
 | Foundation | `settings` | Instance-level configuration, set by the owner. | the configuration file |
 | Foundation | `dal` | Database connections and generic clients. Each module keeps its own repository on top of it. | nothing |

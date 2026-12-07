@@ -558,6 +558,24 @@ parts so far:
   `delivery`. Its imports of `execution.orchestrator` are listed debt
   (`tests/test_module_boundaries.py`), removed by B1 PR 8.
 
+- `repository.mongo`: the turn store (`chat_turns`) and the room's Session
+  link (`chat_room_sessions`). Besides the turn's status, calls and memory
+  text, a turn record holds the model loop's state (`loop_state`), the
+  catalog's targets (`tool_targets`), the settlement's progress
+  (`settlement`), and each call's model call id, assistant message and
+  receipt time. `MongoChatTurnStore` adds `get_by_request`, a `delete` that
+  removes only an unchanged turn with no stored message, `history` (at most
+  50 earlier turns of the room's epoch with memory text, oldest first) and
+  `transcripts`.
+
+The scenario rig (`backend/tests/chat_scenarios/`) drives one turn end to
+end: the app in a subprocess against a replica-set MongoDB, fake agents, and
+a scripted model given through `create_app(llm_turn_gateway=...)`. Its
+test-only route, `POST /test/chat/rooms/{room_id}/messages`, takes the rooms
+send route's body and calls `app.state.chat_orchestrator.accept`; only the
+rig's `serve.py` mounts it, and B1 PR 7 removes it when the rooms route
+moves to the orchestrator.
+
 The package imports only `chat`, `common`, `conversation`, `dal`,
 `llm_gateway`, `models` and `room_files`, plus that debt, and only the
 composition root imports it (`tests/test_chat_orchestrator_boundary.py`).
