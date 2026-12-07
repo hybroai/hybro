@@ -1135,7 +1135,16 @@ token: it writes the new hash, last four and `updated_at` in one write while
 the client is not revoked (`live_only`), so the previous token stops at once,
 and returns the raw token to its caller, the composition root, without
 storing or logging it. A missing, unmanaged or revoked client is
-`ClientNotFound`.
+`ClientNotFound`. `ClientService.ensure_managed_client()`, also on the
+concrete service only, makes sure the bundled orchestrator's client
+(`hybro_orchestrator`, "Hybro Orchestrator Agent", managed, granted) exists:
+it inserts the record through `ClientStore.insert_if_absent` (the Mongo store
+maps a duplicate key to `False`, so a second start or a race keeps the stored
+record) and returns `created` or `kept`. A stored managed record that was
+revoked or lost its grant, which only an older checkout on the same database
+can do, is restored in one write (`revoked_at` cleared, `answer_grant` true,
+the name) and the result is `restored`. A stored client with that id that is
+not managed stops startup.
 
 The grant (`answer_grant`) lets a client answer permission questions in its
 own sessions (see [Sessions](#sessions)). It is a flag per client, so any number of clients may hold it.

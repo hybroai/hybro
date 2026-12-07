@@ -158,3 +158,17 @@ async def test_the_managed_by_field_is_stored_and_read_back():
     collection.find_one.return_value = old
     found = await repository.get("client_1")
     assert found is not None and found.managed_by is None
+
+
+async def test_insert_if_absent_maps_a_duplicate_key_to_false():
+    from pymongo.errors import DuplicateKeyError
+
+    repository, collection = _repository()
+    record = _record(client_id="hybro_orchestrator", managed_by="hybro")
+
+    assert await repository.insert_if_absent(record) is True
+    assert collection.insert_one.await_args.args[0]["client_id"] == (
+        "hybro_orchestrator"
+    )
+    collection.insert_one.side_effect = DuplicateKeyError("dup")
+    assert await repository.insert_if_absent(record) is False

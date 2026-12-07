@@ -294,6 +294,7 @@ EXPECTED_METHODS = {
             "get_by_token_hash",
             "get_requirement",
             "insert",
+            "insert_if_absent",
             "list_all",
             "list_by_ids",
             "seed_requirement",
