@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -23,6 +24,10 @@ class RoomDeletionLifecycle(Protocol):
     async def cleanup_room_owned_data(self, conversation_id: str) -> Any: ...
 
     async def delete_room(self, conversation_id: str, owner_id: str) -> bool: ...
+
+    async def delete_room_in_deletion(
+        self, conversation_id: str, deletion_id: str
+    ) -> bool: ...
 
 
 class RoomFileDeletionLifecycle(Protocol):
@@ -115,11 +120,10 @@ class RoomDeletionService:
         """Delete a Session's container and all its data; True once done.
 
         A room that still exists goes through the whole room deletion. A room
-        already removed (the room-files recovery finishes a stale deletion
-        without the orchestrator cleanup or the event log) is finished here:
-        its epoch row is deactivated under ``deletion_id`` if still active,
-        then the epoch's orchestrator data and the event log go. The caller
-        has found no active Run, so nothing still needs the epoch.
+        already removed before this sweep runs is finished here: its epoch row
+        is deactivated under ``deletion_id`` if still active, then the epoch's
+        orchestrator data and the event log go. The caller has found no active
+        Run, so nothing still needs the epoch.
         """
         owner_id = await self._room_lifecycle.get_room_owner(conversation_id)
         if owner_id is not None:
@@ -158,6 +162,19 @@ class RoomDeletionService:
         ok = await self._delete_orchestrator_epoch(conversation_id, deletion_id, epoch)
         return await self._delete_event_log(conversation_id, deletion_id) and ok
 
+    async def finish_stale_deletion(
+        self, conversation_id: str, deletion_id: str
+    ) -> bool:
+        """Finish a room deletion left in ``deleting`` past the recovery cutoff."""
+        response = await self._run_fenced_deletion(
+            conversation_id,
+            deletion_id,
+            finalize=lambda: self._room_lifecycle.delete_room_in_deletion(
+                conversation_id, deletion_id
+            ),
+        )
+        return response.success
+
     async def _delete_room_with_file_lifecycle(
         self, conversation_id: str, actual_owner_id: str
     ) -> RoomCenterRoomSettingResponse:
@@ -172,6 +189,21 @@ class RoomDeletionService:
                 error="Room deletion could not be started",
                 status_code=409,
             )
+        return await self._run_fenced_deletion(
+            conversation_id,
+            deletion_id,
+            finalize=lambda: self._room_lifecycle.delete_room(
+                conversation_id, actual_owner_id
+            ),
+        )
+
+    async def _run_fenced_deletion(
+        self,
+        conversation_id: str,
+        deletion_id: str,
+        *,
+        finalize: Callable[[], Awaitable[bool]],
+    ) -> RoomCenterRoomSettingResponse:
         if not await self._file_lifecycle.wait_for_room_writes(conversation_id):
             return RoomCenterRoomSettingResponse(
                 conversation_id=conversation_id,
@@ -215,10 +247,7 @@ class RoomDeletionService:
         await self._file_lifecycle.set_deletion_phase(
             conversation_id, deletion_id, "finalizing"
         )
-        success = await self._room_lifecycle.delete_room(
-            conversation_id, actual_owner_id
-        )
-        if not success:
+        if not await finalize():
             return RoomCenterRoomSettingResponse(
                 conversation_id=conversation_id,
                 room=None,
@@ -253,9 +282,12 @@ class RoomDeletionService:
         if record is None:
             return True, None
         epoch = int(record.epoch)
+        if not deletion_id and not record.active:
+            return True, epoch
+        fence_id = deletion_id or f"recovery:{conversation_id}"
         try:
             outcome, _ = await self._epoch_store.deactivate(
-                conversation_id, epoch, deletion_id, deactivated_at=utcnow()
+                conversation_id, epoch, fence_id, deactivated_at=utcnow()
             )
         except Exception as exc:
             logger.emit(

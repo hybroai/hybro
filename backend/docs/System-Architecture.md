@@ -707,13 +707,19 @@ preflight, quotes, deletion, and candidate scope.
 - `deletion.RoomDeletionService`: owner validation, file-write draining, phased
   cleanup, Context Memory cleanup, orchestrator epoch deactivation and cleanup,
   the room event log (`RoomEventLogCleanupPort`, after the owned data), and
-  final deletion. `delete_container` is the Session's port
+  final deletion. `finish_stale_deletion` implements `room_files`'s
+  `StaleRoomDeletionFinisher` over the same fenced sequence — draining file
+  writes, deactivating the room's epoch row if still active (replaying the
+  existing tombstone when already deactivated under `deletion_id`), running
+  Context Memory, file, room-state owner, orchestrator epoch (including HITL
+  interactions and recovery leases), and event-log cleanup, then removing the
+  `deleting` room document through `delete_room_in_deletion` while preserving
+  the epoch tombstone row. `delete_container` is the Session's port
   (`SessionContainerDeletion`): a room that still exists goes through that
-  whole deletion; a room the room-files recovery already removed (it skips the
-  orchestrator cleanup and the event log) is finished here: its epoch row is
-  deactivated under the Session's deletion id `session:{session_id}` if still
-  active (a retry replays it; a row the room's own deletion deactivated is
-  left as it is), then the epoch's orchestrator data and the event log go.
+  whole deletion; a room already removed before `delete_container` runs is
+  finished there by deactivating its epoch row under `session:{session_id}` if
+  still active (a retry replays it; a row the room's own deletion deactivated is
+  left as it is), then deleting the epoch's orchestrator data and the event log.
 - `agent_call_detail.CanonicalAgentCallDetailService`: the room-authorized
   private output of one canonical Agent call (see
   [Room stream](#room-stream-and-delivery)).
@@ -1055,9 +1061,11 @@ the `room_files` deletion lifecycle through a narrow port.
   `get_for_room_files`, the ready files of a room among the ids given, in one
   read); declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (Approval,
-  Context Memory, and Conversation stores), and `RoomLifecycleStore`
-  (`room_files.ports`), implemented by Conversation's `RoomMongoRepository`.
-- Consumes: `MongoDAL` and `RoomLifecycleStore`.
+  Context Memory, and Conversation stores), `StaleRoomDeletionFinisher`
+  (`RoomFiles.bind_stale_room_deletion`, implemented by
+  `RoomDeletionService`), and `RoomLifecycleStore` (`room_files.ports`),
+  implemented by Conversation's `RoomMongoRepository`.
+- Consumes: `MongoDAL`, `RoomLifecycleStore`, and `StaleRoomDeletionFinisher`.
 
 ### `session`
 
@@ -5313,10 +5321,17 @@ deletion fencing always wins. An interrupted agent-artifact write resumes by its
 deterministic origin key.
 
 `RoomFiles.recover`, run by `orphaned_upload_cleaner`, compensates stale pending
-writes, finishes pending deletions, deletes ready uploads that nothing
-references, deletes superseded agent artifacts, and removes local content that
-has no metadata. It never tombstones ready metadata only because the current
-process cannot see the file.
+writes, finishes pending file deletions, hands rooms stuck in `deleting` for
+more than five minutes (`list_stale_deletions`) to
+`RoomDeletionService.finish_stale_deletion` (which runs the full room-deletion
+sequence: write-lease drain, epoch deactivation from the room's epoch row if
+still active, file and room-state owner cleanup, epoch-scoped orchestrator
+cleanup including HITL interactions and recovery leases, room event-log
+deletion, and compare-and-set removal of the `deleting` room document while
+keeping the epoch row), deletes ready uploads that nothing references, deletes
+superseded agent artifacts, and removes local content that has no metadata. It
+never tombstones ready metadata only because the current process cannot see the
+file.
 
 An agent artifact not updated for 24 hours is superseded, and deleted, unless
 its source message in `room_agent_messages` lists it or it has a committed
