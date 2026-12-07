@@ -493,8 +493,12 @@ parts so far:
   status and the turn `failed` `start_failed`), writes `run_started`, opens
   the room's Session once (`chat-room:{room_id}:1`, linked in
   `chat_room_sessions`), reads discovery and freezes the catalog, then runs
-  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. An empty
-  scope ends `failed` `no_agents_in_scope`. A Client API error, the event
+  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. The
+  send's scope is read from preflight's envelope on the stored message
+  (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
+  `candidate_scope_group_id` for `saved_group`), since preflight replaces the
+  `agent_scope` the send stored. An empty scope, or a saved group without its
+  id, ends `failed` `no_agents_in_scope`. A Client API error, the event
   stream's end and the loop's own ends settle the turn through the host;
   any other exception leaves it open, logged. A final answer is settled in
   order, each step recorded on `settlement`: the final message stored

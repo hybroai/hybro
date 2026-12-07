@@ -273,6 +273,28 @@ class TurnClock:
         return NOW + timedelta(seconds=self.manual.now) + self.extra
 
 
+def preflight_envelope(scope: dict[str, Any], mode: str) -> dict[str, Any]:
+    """The stored message's ``extend_info`` once preflight has run: its
+    envelope replaces the ``agent_scope`` the send stored
+    (``conversation/preflight.py``, ``prepare_orchestration_envelope``)."""
+
+    source = scope["source"]
+    envelope: dict[str, Any] = {
+        "orchestration": True,
+        "execution_mode": mode,
+        "orchestration_run_id": USER_MESSAGE,
+        "orchestration_status": "created",
+        "candidate_scope_source": source,
+        "candidate_scope_mode": source,
+        "candidate_agent_ids": list(scope.get("agent_ids") or []),
+        "mentioned_agent_ids": list(scope.get("agent_ids") or []),
+        "client_request_id": REQUEST,
+    }
+    if source == "saved_group":
+        envelope["candidate_scope_group_id"] = scope.get("group_id")
+    return envelope
+
+
 def user_message(
     text: str = "hello", *, scope: dict[str, Any] | None = None, mode: str = "direct"
 ) -> MessageRecord:
@@ -285,10 +307,9 @@ def user_message(
         sender_id=OWNER,
         metadata={
             "client_request_id": REQUEST,
-            "extend_info": {
-                "execution_mode": mode,
-                "agent_scope": scope or {"source": "room_default"},
-            },
+            "extend_info": preflight_envelope(
+                scope or {"source": "room_default"}, mode
+            ),
         },
     )
 

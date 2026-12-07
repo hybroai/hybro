@@ -181,12 +181,39 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
     return loop_state
 
 
+_SCOPE_SOURCES = frozenset({"mention", "room_default", "all_agents", "saved_group"})
+
+
 def _scope(message: MessageRecord) -> dict[str, Any]:
+    """The send's scope from preflight's envelope on the stored message.
+
+    Preflight replaces the ``agent_scope`` the send stored with its envelope
+    (``conversation/preflight.py``, ``prepare_orchestration_envelope``), so
+    the scope is read from the envelope's keys: ``candidate_scope_source``,
+    ``mentioned_agent_ids`` for a mention and ``candidate_scope_group_id``
+    for a saved group. A message without them reads as ``room_default``.
+    """
+
     extend_info = message.metadata.get("extend_info")
-    scope = extend_info.get("agent_scope") if isinstance(extend_info, dict) else None
-    if not isinstance(scope, dict) or not isinstance(scope.get("source"), str):
+    info = extend_info if isinstance(extend_info, dict) else {}
+    source = info.get("candidate_scope_source")
+    if source not in _SCOPE_SOURCES:
         return {"source": "room_default"}
-    return scope
+    if source == "mention":
+        mentioned = info.get("mentioned_agent_ids")
+        agent_ids = [
+            agent_id
+            for agent_id in (mentioned if isinstance(mentioned, list) else [])
+            if isinstance(agent_id, str) and agent_id
+        ]
+        return {"source": source, "agent_ids": agent_ids}
+    if source == "saved_group":
+        group_id = info.get("candidate_scope_group_id")
+        return {
+            "source": source,
+            "group_id": group_id if isinstance(group_id, str) else None,
+        }
+    return {"source": source}
 
 
 def _known_ids(scope: dict[str, Any], room: RoomInfo) -> list[str]:
@@ -318,6 +345,10 @@ async def _catalog(host: ChatTurnHost) -> bool:
         raise ValueError("the turn's message or room is missing")
     scope = _scope(message)
     source = scope["source"]
+    if source == "saved_group" and not scope.get("group_id"):
+        # Without its id a group would read as every agent: fail closed.
+        await host._terminate(state, status="failed", reason="no_agents_in_scope")
+        return False
     listing = await deps.client.discover(
         scope.get("group_id") if source == "saved_group" else None,
         waits=host.task,

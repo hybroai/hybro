@@ -331,6 +331,62 @@ async def test_discovery_is_read_once_with_the_group(scope, group):
     assert [target.tool_name for target in targets] == [tool_name()]
 
 
+async def test_a_mention_send_keeps_only_the_mentioned_agent():
+    # The scope comes from preflight's envelope on the stored message
+    # (candidate_scope_source, mentioned_agent_ids): its stored agent_scope
+    # is replaced by preflight (plan correction to 7.1).
+    core = FakeCore(agents=[agent("agent-a"), agent("agent-b")])
+    wired = await wire(
+        [final_events("hi")],
+        core=core,
+        room_agents=["agent-a", "agent-b"],
+        scope={"source": "mention", "agent_ids": ["agent-b"]},
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert [target.agent_id for target in stored.tool_targets] == ["agent-b"]
+    assert stored.loop_state.candidate_scope.source == "mention"
+    assert stored.loop_state.candidate_scope.agent_ids == ["agent-b"]
+    (request,) = wired.runtime.requests
+    assert [tool.name for tool in request.tools] == [tool_name("agent-b")]
+
+
+async def test_a_saved_group_send_lists_its_group():
+    core = FakeCore(agents=[agent("agent-b"), agent("agent-c")])
+    wired = await wire(
+        [final_events("hi")],
+        core=core,
+        room_agents=["agent-a"],
+        scope={"source": "saved_group", "group_id": "group-1"},
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert [read["group_id"] for read in core.discoveries] == ["group-1"]
+    assert stored.loop_state.candidate_scope.source == "saved_group"
+    assert stored.loop_state.candidate_scope.group_id == "group-1"
+    assert [target.agent_id for target in stored.tool_targets] == [
+        "agent-b",
+        "agent-c",
+    ]
+
+
+async def test_a_saved_group_without_its_id_ends_no_agents_in_scope():
+    # The envelope's candidate_scope_group_id is null.
+    wired = await wire([final_events("hi")], scope={"source": "saved_group"})
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "no_agents_in_scope"
+    assert wired.core.discoveries == []
+    assert wired.runtime.requests == []
+
+
 async def test_an_addressed_agent_reaches_the_users_message():
     core = FakeCore(agents=[agent("agent-a", name="Atlas")])
     wired = await wire(
