@@ -1,0 +1,151 @@
+"""The rig's scripted model: an ``LLMTurnGateway`` that answers from scripts.
+
+A script is chosen by a marker in the latest user message that is not a
+runtime notice (a notice is a user message starting ``[runtime:``):
+``[scenario:<name>:<n>]``, where the test makes ``n`` unique per send. The
+model-turn index is the number of distinct ``turn_id`` values seen earlier
+with the same marker, so a provider retry (the same ``turn_id``) gets the
+same step. Each request is appended to the record file as one JSON line.
+
+A script is a function of the step index and the request's tools that
+returns a ``Step``; scripts live in ``tests/chat_scenarios/scripts.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import re
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from llm_gateway.errors import ProviderNotConfigured
+from llm_gateway.turn_types import GatewayTurnEvent, GatewayTurnRequest, GatewayUsage
+
+MARKER = re.compile(r"\[scenario:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)\]")
+
+
+@dataclass(frozen=True)
+class Call:
+    """A tool call: a tool of the request by its index, or a name as given."""
+
+    tool: int | str
+    arguments: dict[str, Any] = field(default_factory=lambda: {"task": "do it"})
+
+
+@dataclass(frozen=True)
+class Step:
+    """One model turn's answer.
+
+    ``deltas`` are streamed as text; ``calls`` follow as tool calls. ``fail``
+    raises before any event: ``"retry_once"`` a retryable provider error on
+    the turn's first request only, ``"provider_not_configured"`` always.
+    """
+
+    deltas: tuple[str, ...] = ()
+    calls: tuple[Call, ...] = ()
+    fail: str | None = None
+
+
+Script = Callable[[int, list[str]], Step]
+
+
+class _RetryableProviderError(Exception):
+    """A provider 503: retryable by the model runtime's classification."""
+
+    status_code = 503
+
+
+class ScriptedGateway:
+    def __init__(self, module: str, record: Path) -> None:
+        self._scripts: dict[str, Script] = importlib.import_module(module).SCRIPTS
+        self._record = record
+        self._turns: dict[str, list[str]] = {}
+        self._requests: dict[str, int] = {}
+        self._lock = asyncio.Lock()
+
+    async def stream_turn_once(
+        self,
+        request: GatewayTurnRequest,
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[GatewayTurnEvent]:
+        marker, name = _marker(request)
+        tools = [tool.name for tool in request.tools]
+        async with self._lock:
+            turn_ids = self._turns.setdefault(marker, [])
+            if request.turn_id not in turn_ids:
+                turn_ids.append(request.turn_id)
+            index = turn_ids.index(request.turn_id)
+            attempt = self._requests.get(request.turn_id, 0) + 1
+            self._requests[request.turn_id] = attempt
+            self._write(request, marker, index, attempt)
+        step = self._scripts[name](index, tools)
+        if step.fail == "provider_not_configured":
+            raise ProviderNotConfigured("provider_not_configured")
+        if step.fail == "retry_once" and attempt == 1:
+            raise _RetryableProviderError("provider unavailable")
+        for delta in step.deltas:
+            yield GatewayTurnEvent(kind="text_delta", delta=delta)
+        for position, call in enumerate(step.calls):
+            call_id = f"call_{request.turn_id[-12:]}_{position}"
+            tool_name = tools[call.tool] if isinstance(call.tool, int) else call.tool
+            yield GatewayTurnEvent(
+                kind="tool_call_start",
+                tool_index=position,
+                call_id=call_id,
+                tool_name=tool_name,
+            )
+            yield GatewayTurnEvent(
+                kind="tool_call_arguments_delta",
+                tool_index=position,
+                call_id=call_id,
+                delta=json.dumps(call.arguments),
+            )
+            yield GatewayTurnEvent(
+                kind="tool_call_end", tool_index=position, call_id=call_id
+            )
+        yield GatewayTurnEvent(
+            kind="usage", usage=GatewayUsage(input_tokens=10, output_tokens=5)
+        )
+        yield GatewayTurnEvent(
+            kind="finish", finish_reason="tool_calls" if step.calls else "stop"
+        )
+
+    def _write(
+        self, request: GatewayTurnRequest, marker: str, index: int, attempt: int
+    ) -> None:
+        line = {
+            "marker": marker,
+            "turn_index": index,
+            "turn_id": request.turn_id,
+            "attempt": attempt,
+            "tools": [tool.model_dump() for tool in request.tools],
+            "tool_choice": request.tool_choice,
+            "messages": [message.model_dump() for message in request.messages],
+        }
+        with self._record.open("a", encoding="utf-8") as record:
+            record.write(json.dumps(line) + "\n")
+
+
+def _marker(request: GatewayTurnRequest) -> tuple[str, str]:
+    """The latest user message's marker that is not a runtime notice."""
+
+    for message in reversed(request.messages):
+        if message.role != "user":
+            continue
+        text = "".join(
+            part.text for part in message.parts if getattr(part, "kind", "") == "text"
+        )
+        if text.lstrip().startswith("[runtime:"):
+            continue
+        found = MARKER.search(text)
+        if found is not None:
+            return found.group(0), found.group(1)
+    raise RuntimeError("the request has no scenario marker")
+
+
+__all__ = ["Call", "ScriptedGateway", "Step"]
