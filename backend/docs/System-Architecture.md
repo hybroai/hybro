@@ -411,7 +411,17 @@ which has no method until then. Its parts so far:
   are retried at 0.5 s doubling to 8 s until the caller's deadline, a 429
   after `Retry-After`; every other status maps to one error class carrying
   the status and the core's error code, never body text. Every wait runs
-  through the caller's `TurnWaits`.
+  through the caller's `TurnWaits`. It also reads `GET /agents/discovery`
+  (with `group_id` for a saved group), reads and cancels one Step
+  (`GET /sessions/{id}/steps/{step_id}`, `POST .../cancel`) with the same
+  rules, and returns a send's receipt with its `step_id` and `state`.
+  `events` reads `GET /sessions/{id}/events` as server-sent events, with
+  `Last-Event-ID` when it has a cursor, a 45-s read timeout over the core's
+  15-s heartbeat and 30 s to connect: it yields `step_state`,
+  `session_closed` and `stream_end`, and skips comments, `question` and the
+  `retry:` block. A refusal raises its error (429 `StreamLimited` with its
+  `Retry-After`), a failed or silent connection `StreamDropped`; the caller
+  reconnects.
 - `turns`: the stored `ChatTurn` (`chat_turns`, one open turn per room by a
   partial unique index) and `RoomSessionLink` (`chat_room_sessions`, one per
   room), and the deterministic Step and tool call ids; `repository.mongo`

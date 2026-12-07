@@ -481,7 +481,9 @@ async def test_a_send_retry_applies_messages_during_the_backoff_and_the_attempt(
             raise httpx.ConnectError("refused", request=request)
         await release.wait()
         attempts.append(list(applied))
-        return httpx.Response(200, json={"step_id": "turn_x:0", "x": 1})
+        return httpx.Response(
+            200, json={"step_id": "turn_x:0", "state": "working", "x": 1}
+        )
 
     api = ClientApi(
         origin="http://127.0.0.1:9",
@@ -509,7 +511,7 @@ async def test_a_send_retry_applies_messages_during_the_backoff_and_the_attempt(
     await until(lambda: applied == ["during-backoff", "during-attempt"])
     release.set()
 
-    assert await sending == "turn_x:0"
+    assert (await sending).step_id == "turn_x:0"
     assert attempts[2] == ["during-backoff", "during-attempt"]
     await api.aclose()
     await _stop(task)
