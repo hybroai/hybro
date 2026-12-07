@@ -352,20 +352,23 @@ async def _store_and_start(
                 deps,
                 details=ack.preflight_details or ack.error,
             )
-            await _end_terminal(turn, terminal.value, deps)
+        else:
+            stored = await deps.store.get(turn.turn_id)
+            if stored is not None and stored.status == "accepted":
+                deps.start(stored)
+                logger.emit(
+                    E.CHAT_TURN_ACCEPTED,
+                    turn_id=log_id(turn.turn_id),
+                    room_id=log_id(turn.room_id),
+                )
             return ack
-        stored = await deps.store.get(turn.turn_id)
-        if stored is not None and stored.status == "accepted":
-            deps.start(stored)
-            logger.emit(
-                E.CHAT_TURN_ACCEPTED,
-                turn_id=log_id(turn.turn_id),
-                room_id=log_id(turn.room_id),
-            )
-        return ack
     except BaseException as exc:
         await _start_failed(send, turn, persisted_ack, context, exc, deps)
         raise
+    # The terminal status is out: nothing after it, a cancel included, may
+    # reach the start-failure path and send a second one.
+    await _end_terminal(turn, terminal.value, deps)
+    return ack
 
 
 async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:

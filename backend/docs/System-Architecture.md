@@ -441,7 +441,7 @@ parts so far:
   is the turn write after a terminal preflight's status: a failure there is
   logged and the write tried once more from a fresh read, the send keeps
   its ack, and a turn both writes miss stays `accepted` (its room busy)
-  until recovery.
+  until recovery. A cancel there propagates with no second status.
 
 - `client.ClientApi`: the HTTP client of `POST /sessions` and
   `POST /sessions/messages`, with the client token in the `Authorization`

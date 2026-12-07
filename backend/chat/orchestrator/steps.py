@@ -24,6 +24,7 @@ from jsonschema import Draft202012Validator
 from chat.orchestrator import turns
 from chat.orchestrator.client import ClientApiError, StepRefused
 from chat.orchestrator.stream import ENDED_STATES
+from chat.orchestrator.task import TurnWriteConflict
 from chat.orchestrator.turns import TurnCall
 from common.observability import events as E
 from common.observability import log_id
@@ -414,10 +415,10 @@ async def _run_calls(  # noqa: C901
                 ):
                     return None
                 timeout = await _read_due(host, assistant, batch_index, read_once)
-            except ClientApiError:
-                # The turn ends for the error; an end applied while the
-                # send or the read waited is written first.
-                await _write_ended(host, assistant, batch_index, open_calls)
+            except ClientApiError as error:
+                # The turn ends for the error; an end applied, or still
+                # queued, while the send or the read waited is written first.
+                await _write_ended_for(host, assistant, batch_index, open_calls, error)
                 raise
             if timeout == 0.0:
                 continue
@@ -432,8 +433,10 @@ async def _write_ended(
     batch_index: int,
     open_calls: set[str],
 ) -> None:
-    """Write each call of the batch whose Step the stream reported ended."""
+    """Write each call of the batch whose Step the stream reported ended,
+    after applying every note still queued."""
 
+    host.task.drain()
     for call in _batch_calls(host, assistant):
         if call.result is not None:
             open_calls.discard(call.call_id)
@@ -442,6 +445,43 @@ async def _write_ended(
         if ended is not None:
             await _end_call(host, call, ended, batch_index)
             open_calls.discard(call.call_id)
+
+
+async def _write_ended_for(
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    open_calls: set[str],
+    error: ClientApiError,
+) -> None:
+    """``_write_ended`` before ``error`` ends the turn.
+
+    A failed write is logged and ``error`` still ends the turn, so the end
+    and its log name the Client API error. A lost write is raised, since
+    the turn now has another writer, after a log that names ``error``.
+    """
+
+    try:
+        await _write_ended(host, assistant, batch_index, open_calls)
+    except TurnWriteConflict:
+        fields: dict[str, Any] = {}
+        if error.code is not None:
+            fields["code"] = log_id(error.code)
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(error).__name__,
+            stage="write_ended",
+            **fields,
+        )
+        raise
+    except Exception as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="write_ended",
+        )
 
 
 async def _wake(

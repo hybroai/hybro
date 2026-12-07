@@ -757,6 +757,49 @@ async def test_a_terminal_preflight_end_write_is_tried_again_from_a_fresh_read()
     assert turn.status == "completed"
 
 
+@pytest.mark.parametrize("at", ["write", "fresh_read"])
+async def test_a_cancel_during_a_terminal_preflight_end_sends_no_second_status(
+    at, caplog
+):
+    """The terminal status is out; a cancel during the turn's end write, or
+    during the retry's fresh read, propagates without the start-failure
+    path's status."""
+
+    wired = await _wired()
+    wired.conversation.outcome = "completed"
+    replace = wired.store.replace
+    get = wired.store.get
+    write_failed: list[bool] = []
+
+    async def end_write(turn, expected_version):
+        if turn.status == "completed":
+            if at == "write":
+                raise asyncio.CancelledError
+            write_failed.append(True)
+            raise RuntimeError("mongo blip")
+        return await replace(turn, expected_version)
+
+    async def fresh_read(turn_id):
+        if write_failed:
+            raise asyncio.CancelledError
+        return await get(turn_id)
+
+    wired.store.replace = end_write  # type: ignore[method-assign]
+    wired.store.get = fresh_read  # type: ignore[method-assign]
+
+    with pytest.raises(asyncio.CancelledError):
+        await accept(_request(), wired.deps)
+
+    assert [body.get("status") for body in _bodies(wired.publisher)] == [
+        "processing",
+        "completed",
+    ]
+    assert events(caplog, "chat_turn_start_failed") == []
+    turn = await wired.store.get_by_request(ROOM, "request-1")
+    assert turn is not None
+    assert turn.status == "accepted"
+
+
 async def test_a_failed_status_write_does_not_fail_the_send(caplog):
     wired = await _wired()
     wired.publisher.fail = True

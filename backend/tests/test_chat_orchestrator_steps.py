@@ -4,30 +4,44 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import pytest
 
 from chat.orchestrator import steps
-from chat.orchestrator.client import ClientApiUnavailable, StepRefused, StreamEndItem
+from chat.orchestrator.client import (
+    ClientApiError,
+    ClientApiUnavailable,
+    StepRefused,
+    StepStateItem,
+    StreamEndItem,
+)
 from chat.orchestrator.steps import (
     FIXED_TEXT,
     parallel_limit,
     refused_tool_result,
     step_tool_result,
 )
+from chat.orchestrator.task import TurnWriteConflict
 from execution.orchestrator.models import StoredStepResult, TextPart, ToolResult
 from execution.orchestrator.run_state import (
     _AGENT_CALL_DENIED_TEXT,
     AGENT_CALL_DENIED,
 )
 from execution.orchestrator_routing import step_result_from_stored
-from models.session import SessionStepError, SessionStepStatus
+from models.session import SessionStepError, SessionStepEvent, SessionStepStatus
 from session import projection
-from tests._chat_orchestrator_helpers import NOW, five_second_limit, until  # noqa: F401
+from tests._chat_orchestrator_helpers import (  # noqa: F401
+    NOW,
+    events,
+    five_second_limit,
+    until,
+)
 from tests._chat_turn_harness import (
     FakeCore,
     agent,
+    ended,
     profiles_for,
     task_call,
     tool_name,
@@ -752,6 +766,132 @@ async def test_an_end_that_arrives_during_a_raising_send_is_written_first():
         "failed",
     ]
     assert [step for step, _ in core.cancels] == [second]
+
+
+class _SecondSendGivesUp(FakeCore):
+    """The second send waits through the task, as the client's retries do,
+    then raises ``error``; before it raises, ``on_release`` runs."""
+
+    def __init__(self, error: ClientApiError) -> None:
+        super().__init__()
+        self.auto_end = None
+        self.error = error
+        self.release = asyncio.Event()
+        self.on_release: Any = None
+
+    async def send_step(self, body, *, waits, deadline):
+        if len(self.sends) != 1:
+            return await super().send_step(body, waits=waits, deadline=deadline)
+        self.sends.append(dict(body))
+
+        async def give_up():
+            await self.release.wait()
+            if self.on_release is not None:
+                await self.on_release()
+            raise self.error
+
+        return await waits.wait(give_up())
+
+
+async def test_an_end_queued_behind_another_note_is_written_before_the_turn_ends():
+    """c1's ``working`` and ``completed`` notes are both queued when c2's send
+    gives up: the task applies one, and the rest is drained before the
+    ended calls are written."""
+
+    core = _SecondSendGivesUp(ClientApiUnavailable("deadline"))
+    wired = await wire([tool_events(task_call("c1"), task_call("c2"))], core=core)
+    queued: list[object] = []
+    enqueue = wired.task.enqueue
+
+    def counting(message: object) -> None:
+        queued.append(message)
+        enqueue(message)
+
+    wired.task.enqueue = counting  # type: ignore[method-assign]
+
+    async def both_queued() -> None:
+        first = core.sends[0]["client_request_id"]
+        working = SessionStepEvent(
+            session_id="session-1",
+            step_id=first,
+            client_request_id=first,
+            state="working",
+        )
+        core.push(StepStateItem(event=working, event_id=100))
+        core.push(StepStateItem(event=ended(first, "completed"), event_id=101))
+        while len(queued) < 2:
+            await asyncio.sleep(0)
+
+    core.on_release = both_queued
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+    second = core.sends[1]["client_request_id"]
+    core.release.set()
+    await runner
+
+    stored = await wired.stored()
+    assert stored.reason == "client_api_unavailable"
+    entries = stored.loop_state.tool_batches[0].entries
+    assert [entry.buffered_terminal_result.status for entry in entries] == [
+        "completed",
+        "failed",
+    ]
+    assert [step for step, _ in core.cancels] == [second]
+
+
+async def _a_failing_end_write(monkeypatch, error: Exception, caplog):
+    """c1 ends during c2's retrying send; c2's send then raises a Client API
+    error with a code, and writing c1's end raises ``error``."""
+
+    caplog.set_level(logging.INFO)
+    core = _SecondSendGivesUp(ClientApiError(502, "core_unavailable"))
+    wired = await wire([tool_events(task_call("c1"), task_call("c2"))], core=core)
+
+    async def failing_end_call(*args: Any, **kwargs: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(steps, "_end_call", failing_end_call)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+    first = core.sends[0]["client_request_id"]
+    core.end(first)
+    await until(lambda: first in wired.notes.steps)
+    core.release.set()
+    await asyncio.wait({runner})
+    return wired, runner
+
+
+async def test_a_failing_end_write_keeps_the_client_api_error(monkeypatch, caplog):
+    wired, runner = await _a_failing_end_write(
+        monkeypatch, RuntimeError("write failed"), caplog
+    )
+
+    assert runner.exception() is None
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "internal_error"
+    failed = [
+        (r.error_class, getattr(r, "stage", None), getattr(r, "code", None))
+        for r in events(caplog, "chat_turn_failed")
+    ]
+    assert failed == [
+        ("RuntimeError", "write_ended", None),
+        ("ClientApiError", None, "core_unavailable"),
+    ]
+
+
+async def test_a_lost_end_write_still_names_the_client_api_error(monkeypatch, caplog):
+    wired, _runner = await _a_failing_end_write(
+        monkeypatch, TurnWriteConflict(), caplog
+    )
+
+    stored = await wired.stored()
+    assert stored.status not in {"failed", "completed"}
+    failed = [
+        (r.error_class, getattr(r, "stage", None), getattr(r, "code", None))
+        for r in events(caplog, "chat_turn_failed")
+    ]
+    assert ("ClientApiError", "write_ended", "core_unavailable") in failed
 
 
 async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
