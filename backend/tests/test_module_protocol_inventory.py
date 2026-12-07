@@ -170,7 +170,7 @@ EXPECTED_METHODS = {
     },
     "chat.protocols": {
         # Methods are added by the B1 PR that first calls them.
-        "ChatOrchestratorPort": set(),
+        "ChatOrchestratorPort": {"accept"},
         "ChatRooms": {
             "create_room",
             "delete_room",
@@ -364,6 +364,9 @@ CONSUMER_PORT_METHODS = {
         "upsert",
     },
     ("chat.orchestrator.client", "TurnWaits"): {"sleep", "wait"},
+    ("chat.orchestrator.core_reads", "ActiveRunReader"): {"get_runs_for_room"},
+    ("chat.orchestrator.core_reads", "PendingQuestionReader"): {"get_pending_requests"},
+    ("chat.orchestrator.core_reads", "RoomEpochReader"): {"read_active"},
     ("chat.orchestrator.core_reads", "ClientRequestIdResolver"): {
         "resolve_client_request_id"
     },

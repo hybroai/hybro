@@ -399,9 +399,29 @@ Chat history (`get_history_by_owner`) excludes containers with
 `owner_product="session"`, and chat writes refuse them (see [`session`](#session)).
 
 `chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
-chat's planner, a client of the Client API. Nothing reaches it yet; B1 PR 3
-wires it to the rooms routes through `chat.protocols.ChatOrchestratorPort`,
-which has no method until then. Its parts so far:
+chat's planner, a client of the Client API. Its entry is
+`chat.protocols.ChatOrchestratorPort.accept`; the rooms routes do not call
+it yet (B1 PR 7 moves room sends to it). Its parts so far:
+
+- `facade.ChatOrchestrator`: the port. It holds the process's live set of
+  turns and each turn's task, which runs the driver inside the turn's
+  `TurnTask`; the live set holds the turn until the task ends.
+- `accept`: a chat send into a turn, as `ExecutionFacade.execute` takes a
+  send today, with its texts and status frames. It refuses a mode other
+  than `direct` or `supervisor`, a missing or too long `client_request_id`,
+  a missing room and a Session's room; replays a stored message (a
+  different body with the same id is 409); refuses a pending question, a
+  Run that has not ended and a room with no active epoch (a failed read is
+  503) before it inserts anything. The insert of the `accepted` turn is the
+  room's claim: the partial unique index allows one open turn per room and
+  one turn per `client_request_id`, and a lost insert replays, waiting up
+  to 2 s when it met its own request's claim with no message yet. It then
+  stores the message (a refused store, or no preflight, deletes the turn),
+  writes the message id and memory text, runs preflight with today's
+  statuses (a terminal preflight ends the turn with that status), and
+  starts the turn's task only while the stored turn is still `accepted`.
+  An exception after the store writes today's start-failure status, ends
+  the turn `failed` `start_failed`, and is raised again.
 
 - `client.ClientApi`: the HTTP client of `POST /sessions` and
   `POST /sessions/messages`, with the client token in the `Authorization`
@@ -495,8 +515,10 @@ which has no method until then. Its parts so far:
   background, through today's window (the last 10 messages, each cut to
   4,000 characters, starting with a user message), each kept turn with its
   record of the user's answers.
-- `core_reads.ClientRequestIdResolver`: the core read the start-failure
-  status uses, injected by the composition root.
+- `core_reads`: the core reads the composition root injects, each typed
+  by a Protocol here: `ClientRequestIdResolver` for the processing
+  statuses, and `PendingQuestionReader`, `ActiveRunReader` and
+  `RoomEpochReader` for `accept`'s refusals and the turn's epoch.
 - `readers`: the detail route's and the quote check's reader of a turn's
   agent calls. `TurnCallDetailReader` applies the core's rule
   (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
@@ -663,8 +685,12 @@ registered on `events.CATALOG`. Code logs through
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
   through `log_id`) and `chat_turn_write_conflict` (`turn_id` through
-  `log_id`), never the client token or a body. A turn logs
-  `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
+  `log_id`), never the client token or a body. `accept` logs
+  `chat_turn_accepted` (`turn_id`, `room_id`), today's
+  `pending_hitl_lookup_failed`, `active_run_lookup_failed`,
+  `preflight_status_emission_failed` and `preflight_cleanup_failed`, and
+  `chat_room_epoch_lookup_failed`, each with the error class and ids
+  through `log_id`. A turn logs `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
   `stage`, and the core's `code` through `log_id`), `chat_turn_ended`
   (`status`, `reason`, and a completion gate's `decision`),
   `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
@@ -1806,12 +1832,15 @@ port, or facade port, update the exact method inventory in
 | `HITLPersistencePort` | `approval.protocols` | the `hitl_runtime_store` `SimpleNamespace` port in `container.py` | crosses to composition root |
 | `HITLTerminalLifecyclePort` | `approval.protocols` | `approval.adapters.HITLTerminalLifecycleAdapter` | internal to `approval` |
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
-| `ChatOrchestratorPort` | `chat.protocols` | none yet; B1 PR 3 adds the bundled orchestrator's facade | crosses to `api_gateway` (from B1 PR 3) |
+| `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` (from B1 PR 7) |
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` (from B1 PR 3) | crosses to `delivery` through the composition root |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` (from B1 PR 3) | crosses to `delivery` through the composition root |
 | `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` (from B1 PR 3 commit 8) | the core's side of `readers.DispatchingAgentCallReader` |
-| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | the conversation message reader the composition root injects (from B1 PR 3 commit 8) | the driver's start-failure status (`execution.events.emit_room_processing_status`) |
+| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | the conversation message reader the composition root injects (from B1 PR 3 commit 8) | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
+| `PendingQuestionReader` | `chat.orchestrator.core_reads` | `execution`'s HITL manager, injected by the composition root (from B1 PR 3 commit 8) | `accept`'s pending-question refusal |
+| `ActiveRunReader` | `chat.orchestrator.core_reads` | the canonical active-Run reader, injected by the composition root (from B1 PR 3 commit 8) | `accept`'s active-Run refusal |
+| `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root (from B1 PR 3 commit 8) | the turn's `room_epoch` at `accept` |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |

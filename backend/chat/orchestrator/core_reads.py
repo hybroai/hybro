@@ -6,7 +6,29 @@ package declares, so nothing here imports a core facade, store or service.
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
+
+
+class PendingQuestionReader(Protocol):
+    """The room's pending questions, as ``execution``'s HITL manager reads them."""
+
+    async def get_pending_requests(self, conversation_id: str) -> list[Any]: ...
+
+
+class ActiveRunReader(Protocol):
+    """The room's Runs that have not ended, as the canonical reader lists them."""
+
+    async def get_runs_for_room(self, conversation_id: str) -> list[Any]: ...
+
+
+class RoomEpochReader(Protocol):
+    """The room's active epoch record, whose ``epoch`` is an ``int`` of at
+    least 1; ``None`` for a room being deleted or one older than epochs.
+
+    Typed ``Any``: naming the record's class would add a debt import.
+    """
+
+    async def read_active(self, conversation_id: str) -> Any: ...
 
 
 class ClientRequestIdResolver(Protocol):
@@ -20,4 +42,9 @@ class ClientRequestIdResolver(Protocol):
     ) -> str | None: ...
 
 
-__all__ = ["ClientRequestIdResolver"]
+__all__ = [
+    "ActiveRunReader",
+    "ClientRequestIdResolver",
+    "PendingQuestionReader",
+    "RoomEpochReader",
+]

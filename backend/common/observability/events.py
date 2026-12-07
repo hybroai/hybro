@@ -377,6 +377,12 @@ CHAT_CLIENT_API_REFUSED = define(
 CHAT_TURN_WRITE_CONFLICT = define(
     "chat_turn_write_conflict", ERROR, required={"turn_id"}
 )
+# A chat send was stored and its turn's task started.
+CHAT_TURN_ACCEPTED = define("chat_turn_accepted", INFO, required={"turn_id", "room_id"})
+# A chat send's read of the room's active epoch failed; the send is refused.
+CHAT_ROOM_EPOCH_LOOKUP_FAILED = define(
+    "chat_room_epoch_lookup_failed", WARNING, required={"conversation_id"}
+)
 # A turn could not start: no run frame exists, so the room shows a failed send.
 CHAT_TURN_START_FAILED = define(
     "chat_turn_start_failed", ERROR, required={"turn_id", "error_class"}
