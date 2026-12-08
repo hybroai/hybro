@@ -70,6 +70,10 @@ def _retry(index: int, tools: list[str]) -> Step:
     return Step(deltas=("After a retry.",), fail="retry_once")
 
 
+def _retry_always(index: int, tools: list[str]) -> Step:
+    return Step(fail="retry_always")
+
+
 def _no_provider(index: int, tools: list[str]) -> Step:
     return Step(fail="provider_not_configured")
 
@@ -82,5 +86,6 @@ SCRIPTS: dict[str, Script] = {
     "unknown_tool": _unknown_tool,
     "budget": _budget,
     "retry": _retry,
+    "retry_always": _retry_always,
     "no_provider": _no_provider,
 }

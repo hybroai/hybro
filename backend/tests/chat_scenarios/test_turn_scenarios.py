@@ -384,6 +384,21 @@ async def test_a_provider_retry_asks_the_model_twice_for_one_turn(rig):
     assert done.answer()["message_content"]["message_text"] == "After a retry."
 
 
+async def test_used_up_provider_retries_fail_the_turn_with_ordered_run_events(rig):
+    agent_id, _agent = await rig.add_agent()
+    room_id = await rig.create_room([agent_id])
+    tag = marker("retry_always")
+
+    request_id, _ack = await _send(rig, room_id, f"retry always {tag}")
+    # ``finished`` checks that the run events' seqs rise, run_settled's too.
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert len(done.requests) > 1
+    assert done.turn["status"] == "failed"
+    assert done.run_events[-1]["type"] == "run_settled"
+    assert done.statuses()[-1] == "failed"
+
+
 async def test_no_model_provider_fails_the_turn(rig):
     agent_id, _agent = await rig.add_agent()
     room_id = await rig.create_room([agent_id])

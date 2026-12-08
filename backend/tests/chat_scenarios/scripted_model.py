@@ -42,7 +42,8 @@ class Step:
 
     ``deltas`` are streamed as text; ``calls`` follow as tool calls. ``fail``
     raises before any event: ``"retry_once"`` a retryable provider error on
-    the turn's first request only, ``"provider_not_configured"`` always.
+    the turn's first request only, ``"retry_always"`` one on every request,
+    ``"provider_not_configured"`` always.
     """
 
     deltas: tuple[str, ...] = ()
@@ -86,7 +87,7 @@ class ScriptedGateway:
         step = self._scripts[name](index, tools)
         if step.fail == "provider_not_configured":
             raise ProviderNotConfigured("provider_not_configured")
-        if step.fail == "retry_once" and attempt == 1:
+        if step.fail == "retry_always" or (step.fail == "retry_once" and attempt == 1):
             raise _RetryableProviderError("provider unavailable")
         for delta in step.deltas:
             yield GatewayTurnEvent(kind="text_delta", delta=delta)

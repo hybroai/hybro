@@ -559,7 +559,10 @@ parts so far:
   turn id is the frames' `run_id`. It refuses a room that is not a chat room,
   writes one frame per room at a time, reads the parent back from the room
   log when it has none, and drops and logs any frame after the turn's
-  `run_settled`. The publisher, the room-event reader and the
+  `run_settled`. A control frame and `run_settled` take the turn's state
+  version as their `seq`, or one past the turn's last run event when the
+  loop's numbering (which also counts the events the translator drops) has
+  passed it, so a turn's run-event `seq` values rise. The publisher, the room-event reader and the
   processing-status builder are injected, so nothing under `chat/` imports
   `delivery`. Its imports of `execution.orchestrator` are listed debt
   (`tests/test_module_boundaries.py`), removed by B1 PR 8.
