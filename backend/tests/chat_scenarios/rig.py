@@ -4,7 +4,10 @@ test's event loop.
 
 The subprocess gets a fresh ``HYBRO_HOME`` and its own database, no model
 provider, no bundled agents and no Redis. The rig reads only that home's
-``run/machine.json``, and only its token, never ``~/.hybro``.
+``run/machine.json``, and only its token, never ``~/.hybro``. The app's
+bundled orchestrator reaches its own port through the rig's fault proxy
+(``proxy.py``); ``restart`` stops the app and starts it again on the same
+home, database, port and agents.
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ from typing import Any
 import httpx
 import uvicorn
 
+from tests.chat_scenarios.proxy import FaultProxy
+from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
 from tests.fakes.a2a_v1_agent import A2A10AgentStub, completed_task_payload
 
@@ -36,6 +41,9 @@ LOG_TAIL_BYTES = 20_000
 SCRIPT_MODULE = "tests.chat_scenarios.scripts"
 TURN_END_SECONDS = 60.0
 OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
+# The core's worker and the chat recovery pass run this often in the rig.
+WORKER_INTERVAL_SECONDS = 2
+HOLD_SECONDS = 30.0
 
 
 def free_port() -> int:
@@ -268,6 +276,7 @@ class Rig:
         self.record_path = home / "model-requests.jsonl"
         self.port = free_port()
         self.origin = f"http://127.0.0.1:{self.port}"
+        self.proxy = FaultProxy(self.port, free_port())
         self.api_prefix = API_PREFIX
         self.api_url = self.origin + API_PREFIX
         self.database = f"hybro_rig_{secrets.token_hex(8)}"
@@ -283,7 +292,21 @@ class Rig:
 
     async def start(self) -> None:
         self._write_home()
+        await self.proxy.start()
         self._log_file = self.log_path.open("wb")
+        await self._launch()
+        await self._set_up()
+
+    async def restart(self, *, kill: bool) -> None:
+        """Stop the app (SIGKILL when ``kill``, else SIGTERM and its graceful
+        window) and start it again with the same home, database, port and
+        agents; the owner stays signed in."""
+
+        await self._stop_process(kill=kill)
+        (self.home / "run" / "machine.json").unlink(missing_ok=True)
+        await self._launch()
+
+    async def _launch(self) -> None:
         self._process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -294,13 +317,29 @@ class Rig:
             SCRIPT_MODULE,
             "--record",
             str(self.record_path),
+            "--orchestrator-origin",
+            self.proxy.origin,
             cwd=BACKEND,
             env=self._environment(),
             stdout=self._log_file,
             stderr=asyncio.subprocess.STDOUT,
         )
         await self._wait_ready()
-        await self._set_up()
+
+    async def _stop_process(self, *, kill: bool) -> None:
+        process = self._process
+        if process is None or process.returncode is not None:
+            return
+        process.send_signal(signal.SIGKILL if kill else signal.SIGTERM)
+        try:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+
+    @property
+    def process(self) -> asyncio.subprocess.Process | None:
+        return self._process
 
     async def stop(self) -> None:
         for agent in self._agents:
@@ -312,14 +351,8 @@ class Rig:
         if self.owner is not None:
             await self.owner.aclose()
             self.owner = None
-        process = self._process
-        if process is not None and process.returncode is None:
-            process.send_signal(signal.SIGTERM)
-            try:
-                await asyncio.wait_for(process.wait(), STOP_SECONDS)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
+        await self._stop_process(kill=False)
+        await self.proxy.stop()
         if self._log_file is not None:
             self._log_file.close()
             self._log_file = None
@@ -331,6 +364,25 @@ class Rig:
         except OSError:
             return "(no app log)"
         return data[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
+
+    # -- the scripted model's holds ------------------------------------------------
+
+    async def held(self, marker: str, *, seconds: float = HOLD_SECONDS) -> None:
+        """Wait until the model holds the send marked ``marker``."""
+
+        held = self.record_path.parent / "holds" / f"{hold_key(marker)}.held"
+        deadline = time.monotonic() + seconds
+        while not held.exists():
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    f"the model never held {marker}\n{self.log_tail()}"
+                )
+            await asyncio.sleep(0.05)
+
+    def release(self, marker: str) -> None:
+        holds = self.record_path.parent / "holds"
+        holds.mkdir(exist_ok=True)
+        (holds / f"{hold_key(marker)}.go").touch()
 
     # -- agents ----------------------------------------------------------------------
 
@@ -392,6 +444,7 @@ class Rig:
                 "mongodb_db_name": self.database,
                 "frontend_origins": [self.origin],
                 "bundled_agents_manifest": "",
+                "orchestrator_worker_interval_seconds": WORKER_INTERVAL_SECONDS,
                 # Room files stay in the rig's home, not the user-data dir.
                 "hybro_file_dir": str(self.home / "files"),
             },

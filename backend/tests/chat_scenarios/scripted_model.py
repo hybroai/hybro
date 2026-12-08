@@ -43,12 +43,15 @@ class Step:
     ``deltas`` are streamed as text; ``calls`` follow as tool calls. ``fail``
     raises before any event: ``"retry_once"`` a retryable provider error on
     the turn's first request only, ``"retry_always"`` one on every request,
-    ``"provider_not_configured"`` always.
+    ``"provider_not_configured"`` always. ``hold`` stops the stream after
+    the deltas until the test releases it (``Rig.release``); the hold's key
+    is the marker's second part, so each send holds on its own.
     """
 
     deltas: tuple[str, ...] = ()
     calls: tuple[Call, ...] = ()
     fail: str | None = None
+    hold: bool = False
 
 
 Script = Callable[[int, list[str]], Step]
@@ -91,6 +94,8 @@ class ScriptedGateway:
             raise _RetryableProviderError("provider unavailable")
         for delta in step.deltas:
             yield GatewayTurnEvent(kind="text_delta", delta=delta)
+        if step.hold:
+            await self._hold(marker)
         for position, call in enumerate(step.calls):
             call_id = f"call_{request.turn_id[-12:]}_{position}"
             tool_name = tools[call.tool] if isinstance(call.tool, int) else call.tool
@@ -116,6 +121,18 @@ class ScriptedGateway:
             kind="finish", finish_reason="tool_calls" if step.calls else "stop"
         )
 
+    async def _hold(self, marker: str) -> None:
+        """Mark the hold, then wait until the test releases it. A released
+        hold stays released, so a retry or a restart passes through."""
+
+        key = hold_key(marker)
+        holds = self._record.parent / "holds"
+        holds.mkdir(exist_ok=True)
+        (holds / f"{key}.held").touch()
+        release = holds / f"{key}.go"
+        while not release.exists():
+            await asyncio.sleep(0.05)
+
     def _write(
         self, request: GatewayTurnRequest, marker: str, index: int, attempt: int
     ) -> None:
@@ -130,6 +147,15 @@ class ScriptedGateway:
         }
         with self._record.open("a", encoding="utf-8") as record:
             record.write(json.dumps(line) + "\n")
+
+
+def hold_key(marker: str) -> str:
+    """The hold's key: the marker's second part."""
+
+    found = MARKER.fullmatch(marker)
+    if found is None:
+        raise ValueError("not a scenario marker")
+    return found.group(2)
 
 
 def _marker(request: GatewayTurnRequest) -> tuple[str, str]:
@@ -149,4 +175,4 @@ def _marker(request: GatewayTurnRequest) -> tuple[str, str]:
     raise RuntimeError("the request has no scenario marker")
 
 
-__all__ = ["Call", "ScriptedGateway", "Step"]
+__all__ = ["Call", "ScriptedGateway", "Step", "hold_key"]

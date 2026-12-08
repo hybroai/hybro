@@ -1098,3 +1098,46 @@ async def test_events_yield_the_opened_item_only_after_a_2xx_head():
     assert isinstance(items[0], StreamOpenedItem)
     assert len(items) == 2
     await api.aclose()
+
+
+# -- B4: deleting a Session ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("response", "done"),
+    [
+        (ok({"session_id": "session-1", "deleted": True}), True),
+        (coded(404, "session_not_found"), True),
+        (coded(503, "session_delete_incomplete"), True),
+        (httpx.Response(404, json={"detail": "Not Found"}), False),
+        (coded(503, "clients_unavailable"), False),
+        (httpx.Response(500), False),
+        (coded(401, "unauthorized"), False),
+        (httpx.ConnectError("refused"), False),
+    ],
+)
+async def test_delete_session_is_one_attempt_and_says_whether_it_is_done(
+    response, done
+):
+    clock = ManualClock()
+    server = Server(response)
+    api = make_api(server, clock)
+
+    assert await api.delete_session("session/1") is done
+
+    [request] = server.requests
+    assert request.method == "DELETE"
+    assert request.url.raw_path == b"/api/v1/sessions/session%2F1"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert clock.parked_count == 0
+    await api.aclose()
+
+
+async def test_delete_session_on_a_closed_client_is_not_done():
+    clock = ManualClock()
+    server = Server(ok({}))
+    api = make_api(server, clock)
+    await api.aclose()
+
+    assert await api.delete_session("session-1") is False
+    assert server.requests == []

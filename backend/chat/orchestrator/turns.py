@@ -141,6 +141,9 @@ class ChatTurn(_Record):
     loop_state: OrchestratorRunState | None = None
     tool_targets: list[ToolTarget] = Field(default_factory=list)
     settlement: TurnSettlement | None = None
+    # Set, best effort, when the turn's own task left it open (B3 O8, O10):
+    # recovery then closes the turn instead of resuming it.
+    left_open_at: datetime | None = None
     state_version: int = Field(ge=0)
     created_at: datetime
     updated_at: datetime

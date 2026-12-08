@@ -69,6 +69,8 @@ CHAT_TURN_INDEXES = (
     _Index("chat_turn_user_message", (("room_id", 1), ("user_message_id", 1))),
     _Index("chat_turn_room_created", (("room_id", 1), ("created_at", 1))),
     _Index("chat_turn_status_driver", (("status", 1), ("driver_id", 1))),
+    # The recovery pass pages the open turns by turn id.
+    _Index("chat_turn_status_turn", (("status", 1), ("turn_id", 1))),
 )
 
 CHAT_ROOM_SESSION_INDEXES = (
@@ -169,6 +171,53 @@ class MongoChatTurnStore:
             }
         )
 
+    async def open_page(self, after: str | None, limit: int) -> list[dict[str, Any]]:
+        """Up to ``limit`` open turns after the turn id ``after``, in turn-id
+        order, as raw documents: the recovery pass validates each on its own.
+        """
+
+        query: dict[str, Any] = {"status": {"$in": list(OPEN_TURN_STATUSES)}}
+        if after is not None:
+            query["turn_id"] = {"$gt": after}
+        return await self._turns.find(
+            query, projection=_PROJECTION, sort=[("turn_id", 1)], limit=limit
+        )
+
+    async def claim(
+        self, turn: ChatTurn, driver_id: str, now: datetime
+    ) -> ChatTurn | None:
+        """Write ``driver_id`` on ``turn`` if its stored version is unchanged;
+        the claimed copy, or ``None`` when another writer moved it."""
+
+        claimed = ChatTurn.model_validate(
+            {
+                **turn.model_dump(),
+                "driver_id": driver_id,
+                "state_version": turn.state_version + 1,
+                "updated_at": now,
+            }
+        )
+        if not await self.replace(claimed, turn.state_version):
+            return None
+        return claimed
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete every turn of a room being deleted."""
+
+        return await self._turns.delete_many({"room_id": room_id})
+
+    async def end_frameless_raw(self, turn_id: str, now: datetime) -> bool:
+        """End an open turn ``failed`` ``interrupted`` without reading it.
+
+        Only for a stored document that no longer validates as a
+        ``ChatTurn`` and has reached the recovery cap.
+        """
+
+        return await self._turns.update_one(
+            {"turn_id": turn_id, "status": {"$in": list(OPEN_TURN_STATUSES)}},
+            {"$set": {"status": "failed", "reason": "interrupted", "updated_at": now}},
+        )
+
     async def history(
         self, room_id: str, *, room_epoch: int, before: datetime, limit: int
     ) -> list[TurnMemory]:
@@ -251,6 +300,11 @@ class MongoRoomSessionLinkStore:
             {"room_id": link.room_id, "state_version": expected_version},
             {"$set": link.model_dump()},
         )
+
+    async def delete(self, room_id: str) -> bool:
+        """Delete the link of a room being deleted."""
+
+        return await self._links.delete_one({"room_id": room_id})
 
 
 __all__ = [

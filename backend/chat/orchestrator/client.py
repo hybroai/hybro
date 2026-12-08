@@ -56,6 +56,12 @@ _DISCOVERY_ROUTE = "GET /agents/discovery"
 _STEP_ROUTE = "GET /sessions/{session_id}/steps/{step_id}"
 _CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
 _EVENTS_ROUTE = "GET /sessions/{session_id}/events"
+_DELETE_ROUTE = "DELETE /sessions/{session_id}"
+# The answers that end a Session's delete: gone, already gone, or one Hybro
+# finishes on its own.
+_DELETE_DONE = frozenset(
+    {(404, "session_not_found"), (503, "session_delete_incomplete")}
+)
 
 
 class TurnWaits(Protocol):
@@ -329,6 +335,33 @@ class ClientApi:
             waits=waits,
             deadline=deadline,
         )
+
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete a Session, once: whether the delete is done.
+
+        Not through ``_request``'s retry: one attempt, its 30-s timeout, no
+        backoff. A 2xx, 404 ``session_not_found`` and 503
+        ``session_delete_incomplete`` (Hybro finishes it) are done; any other
+        answer, a 404 with no code included, or no answer is not.
+        """
+
+        try:
+            await self._ready(DirectWaits(), self._clock() + _TIMEOUT_SECONDS)
+            response = await self._try(
+                "DELETE",
+                f"/sessions/{quote(session_id, safe='')}",
+                None,
+                None,
+                DirectWaits(),
+            )
+        except ClientApiError:
+            return False
+        if response is None:
+            return False
+        if 200 <= response.status_code < 300:
+            return True
+        refusal = self._refusal(_DELETE_ROUTE, response)
+        return (refusal.status, refusal.code) in _DELETE_DONE
 
     async def events(
         self, session_id: str, *, after: str | None

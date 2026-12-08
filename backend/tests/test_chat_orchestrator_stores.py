@@ -155,6 +155,7 @@ async def test_ensure_indexes_declares_the_turn_indexes():
         (("room_id", 1), ("user_message_id", 1)): {},
         (("room_id", 1), ("created_at", 1)): {},
         (("status", 1), ("driver_id", 1)): {},
+        (("status", 1), ("turn_id", 1)): {},
     }
 
 
@@ -578,3 +579,109 @@ async def test_transcripts_return_typed_messages_of_at_most_ten_turns():
         assert messages[0].created_at.tzinfo is not None
     with pytest.raises(ValueError):
         await store.transcripts(ids)
+
+
+# -- B4: recovery's reads and writes ------------------------------------------------
+
+
+async def _store() -> MongoChatTurnStore:
+    store = MongoChatTurnStore(FakeMongo())
+    await store.ensure_indexes()
+    return store
+
+
+def test_left_open_at_is_optional_and_normalized():
+    assert turn().left_open_at is None
+    marked = turn(left_open_at=datetime(2030, 1, 1, 12, 0, 0, 123_456))
+    assert marked.left_open_at == datetime(2030, 1, 1, 12, 0, 0, 123_000, tzinfo=UTC)
+
+
+async def test_the_open_turn_page_is_ordered_by_turn_id_and_pages_to_the_end():
+    store = await _store()
+    ids = sorted(new_turn_id() for _ in range(5))
+    for index, turn_id in enumerate(ids):
+        await store.insert(
+            turn(
+                turn_id=turn_id,
+                room_id=f"room-{index}",
+                client_request_id=f"r-{index}",
+                status="completed" if index == 2 else "running",
+            )
+        )
+
+    first = await store.open_page(None, limit=2)
+    second = await store.open_page(first[-1]["turn_id"], limit=2)
+    third = await store.open_page(second[-1]["turn_id"], limit=2)
+
+    assert [doc["turn_id"] for doc in first + second] == [
+        ids[0],
+        ids[1],
+        ids[3],
+        ids[4],
+    ]
+    assert third == []
+    assert all("_id" not in doc for doc in first + second)
+
+
+async def test_ensure_indexes_adds_the_status_turn_index():
+    mongo = FakeMongo()
+    store = MongoChatTurnStore(mongo)
+    await store.ensure_indexes()
+    info = await mongo.collection("chat_turns").index_information()
+    assert info["chat_turn_status_turn"]["key"] == [("status", 1), ("turn_id", 1)]
+
+
+async def test_claim_writes_the_driver_on_the_stored_version_only():
+    store = await _store()
+    stored = await store.insert(turn(status="running", driver_id="driver_old"))
+
+    claimed = await store.claim(stored, "driver_new", NOW + timedelta(seconds=5))
+    assert claimed is not None
+    assert claimed.driver_id == "driver_new"
+    assert claimed.state_version == stored.state_version + 1
+    assert claimed.updated_at == NOW + timedelta(seconds=5)
+    assert await store.get(stored.turn_id) == claimed
+    # A second claim from the old copy loses.
+    assert await store.claim(stored, "driver_other", NOW) is None
+
+
+async def test_delete_room_removes_every_turn_of_the_room_only():
+    store = await _store()
+    await store.insert(turn(room_id="room-1", status="completed"))
+    await store.insert(turn(room_id="room-1", client_request_id="r-2"))
+    kept = await store.insert(turn(room_id="room-2"))
+
+    assert await store.delete_room("room-1") == 2
+    assert [t.turn_id for t in await _all(store)] == [kept.turn_id]
+
+
+async def _all(store: MongoChatTurnStore) -> list[ChatTurn]:
+    return [ChatTurn.model_validate(doc) for doc in await store.open_page(None, 100)]
+
+
+async def test_the_raw_frameless_end_sets_failed_interrupted_on_an_open_turn():
+    mongo = FakeMongo()
+    store = MongoChatTurnStore(mongo)
+    await store.ensure_indexes()
+    collection = mongo.collection("chat_turns")
+    # A document that no longer validates as a ChatTurn.
+    await collection.insert_one(
+        {"turn_id": "turn_bad", "room_id": "room-9", "status": "running", "x": 1}
+    )
+    await store.insert(turn(turn_id="turn_done", status="completed"))
+
+    assert await store.end_frameless_raw("turn_bad", NOW) is True
+    assert await store.end_frameless_raw("turn_bad", NOW) is False
+    assert await store.end_frameless_raw("turn_done", NOW) is False
+    raw = await collection.find_one({"turn_id": "turn_bad"})
+    assert (raw["status"], raw["reason"]) == ("failed", "interrupted")
+
+
+async def test_link_delete_removes_the_rooms_link():
+    links = MongoRoomSessionLinkStore(FakeMongo())
+    await links.ensure_indexes()
+    await links.insert_if_absent(link())
+
+    assert await links.delete("room-1") is True
+    assert await links.get("room-1") is None
+    assert await links.delete("room-1") is False
