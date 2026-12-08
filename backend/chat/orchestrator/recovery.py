@@ -109,6 +109,12 @@ async def recover_turn(
         await _recover(host, recovery)
     except TurnLeftOpen:
         return
+    except Exception:
+        if task.cancel_cause is not None:
+            # A canceled turn is closed by the next recovery, never resumed,
+            # should its cause not reach it (plan 2.3).
+            await host.mark_left_open()
+        raise
 
 
 async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa: C901
@@ -470,10 +476,19 @@ class Recoveries:
         error = finished.exception()
         # The turn stays held with no task until the check below hands it
         # over or releases it: its slot takes a cancel meanwhile (plan 2.3).
-        carried = task.pending_cause
+        # The task's cause even when its runner took it (``begin_cancel``)
+        # and then failed: the turn is still open, and the cancel goes on.
+        carried = task.cancel_cause
         self.slots[turn_id] = carried
         check = traced_create_task(
-            self._after(turn_id, hold, error, trigger, carried=carried is not None),
+            self._after(
+                turn_id,
+                hold,
+                error,
+                trigger,
+                carried=carried is not None,
+                fresh=carried is not None and not task.started_with_cause,
+            ),
             name=f"chat-turn-check:{turn_id}",
         )
         self._checks.add(check)
@@ -487,6 +502,7 @@ class Recoveries:
         trigger: str,
         *,
         carried: bool,
+        fresh: bool,
     ) -> None:
         handed = False
         try:
@@ -506,10 +522,11 @@ class Recoveries:
                 )
             if self.closing:
                 return
-            # Once per turn from here, unless a cancel reached the slot during
-            # this check. A cause the runner itself left pending does not
-            # count, or a recovery that cannot apply it relaunches at once.
-            arrived = not carried and self.slots.get(turn_id) is not None
+            # Once per turn from here, unless a cancel is new: asked of the
+            # runner after its launch, or reaching the slot during this
+            # check. A cause the runner was launched with does not count, or
+            # a recovery that cannot apply it relaunches at once.
+            arrived = fresh or (not carried and self.slots.get(turn_id) is not None)
             if turn_id in self._called_back and not arrived:
                 return
             self._called_back.add(turn_id)

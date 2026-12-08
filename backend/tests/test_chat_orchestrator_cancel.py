@@ -712,3 +712,102 @@ async def test_a_cancel_that_a_recovery_leaves_pending_is_not_relaunched_at_once
     # The cancel's recovery and the done-callback's one.
     assert count == 2
     assert wired.turn.turn_id not in orchestrator.live
+
+
+async def test_a_cancel_recovery_that_raises_after_taking_the_cancel_keeps_its_cause(
+    monkeypatch,
+):
+    """Review round 3: the cancel row takes the cancel (``begin_cancel``),
+    then its repair fails once. The done-callback's recovery still runs the
+    cancel; the turn is not resumed."""
+
+    monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
+    core = _held_core()
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    turn_rows = wired.writer.turn_rows
+    reads: list[int] = []
+
+    async def failing(turn):
+        reads.append(1)
+        if len(reads) == 2:
+            raise RuntimeError("room log blip")
+        return await turn_rows(turn)
+
+    wired.writer.turn_rows = failing  # type: ignore[method-assign]
+    orchestrator = await _orchestrator(wired)
+
+    await _cancel(orchestrator, cause="room_closed")
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert stored.status == "canceled"
+    assert stored.loop_state.cancellation_cause == "room_closed"
+    assert await wired.folded() == "canceled"
+
+
+async def test_a_live_runner_with_a_new_cancel_hands_it_over_after_an_earlier_end():
+    """Review round 3: a runner launched with no cause whose cancel write
+    fails hands the cause over, even when an earlier runner of the turn
+    already ended open in this process."""
+
+    model = HeldModel()
+    wired = await wire([])
+    wired.deps = dataclasses.replace(wired.deps, model_runtime=model)
+    orchestrator = await _orchestrator(wired)
+    replace = wired.store.replace
+    failed: list[int] = []
+
+    async def failing(turn, expected):
+        if turn.status == "canceling" and not failed:
+            failed.append(1)
+            raise RuntimeError("store down")
+        return await replace(turn, expected)
+
+    wired.store.replace = failing  # type: ignore[method-assign]
+    orchestrator.recoveries._called_back.add(wired.turn.turn_id)  # noqa: SLF001
+    await _live(wired, orchestrator)
+    await model.started.wait()
+
+    await _cancel(orchestrator, cause="room_closed")
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert stored.loop_state.cancellation_cause == "room_closed"
+
+
+async def test_a_cancel_recovery_that_fails_twice_is_closed_by_the_pass(monkeypatch):
+    """Review round 3: when neither recovery can apply the cancel, the turn
+    is marked left open, so the next pass closes it and never resumes it."""
+
+    monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
+    core = _held_core()
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    turn_rows = wired.writer.turn_rows
+    broken = [True]
+    reads: list[int] = []
+
+    async def failing(turn):
+        reads.append(1)
+        if broken[0] and len(reads) > 1:
+            raise RuntimeError("room log down")
+        return await turn_rows(turn)
+
+    wired.writer.turn_rows = failing  # type: ignore[method-assign]
+    orchestrator = await _orchestrator(wired)
+
+    await _cancel(orchestrator, cause="room_closed")
+    await settle(orchestrator)
+    stored = await wired.stored()
+    assert stored.status == "waiting"
+    assert stored.left_open_at is not None
+
+    broken[0] = False
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert await wired.folded() == "failed"
