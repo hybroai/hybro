@@ -222,4 +222,166 @@ describe('RegisterAgentPage', () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Register agent' })).not.toBeInTheDocument()
   })
+
+  it('clears the loaded card and hides Register when the Agent URL is edited after loading', async () => {
+    const user = userEvent.setup()
+    mockGetAgentCardFromUrl
+      .mockResolvedValueOnce({ success: true, card: makeCard({ name: 'agent-a' }) })
+      .mockResolvedValueOnce({ success: true, card: makeCard({ name: 'agent-b' }) })
+    mockInspectAgentCard
+      .mockResolvedValueOnce({
+        agent_url: 'https://a.example',
+        result: [],
+        status_code: 200,
+      })
+      .mockResolvedValueOnce({
+        agent_url: 'https://b.example',
+        result: [],
+        status_code: 200,
+      })
+    mockRegisterAgent.mockResolvedValue({ success: true })
+
+    render(<RegisterAgentPage />)
+
+    const urlInput = screen.getByLabelText('Agent URL')
+    await user.type(urlInput, 'https://a.example')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+
+    expect(await screen.findByText('agent-a')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Register agent' })).toBeInTheDocument()
+
+    const refreshedUrlInput = screen.getByLabelText('Agent URL')
+    await user.clear(refreshedUrlInput)
+    await user.type(refreshedUrlInput, 'https://b.example')
+
+    expect(screen.queryByText('agent-a')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Register agent' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Load agent' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+    expect(await screen.findByText('agent-b')).toBeInTheDocument()
+
+    await user.click(await screen.findByRole('button', { name: 'Register agent' }))
+    await waitFor(() => {
+      expect(mockRegisterAgent).toHaveBeenCalledWith({
+        agent_url: 'https://b.example',
+      })
+    })
+  })
+
+  it('caps the Test message input at 10,000 characters and does not auto-scroll past Inspection on card validation', async () => {
+    const user = userEvent.setup()
+    mockGetAgentCardFromUrl.mockResolvedValue({ success: true, card: makeCard() })
+    mockInspectAgentCard.mockResolvedValue({
+      agent_url: 'http://127.0.0.1:7201',
+      result: [],
+      status_code: 200,
+    })
+
+    render(<RegisterAgentPage />)
+
+    await user.type(screen.getByLabelText('Agent URL'), 'http://127.0.0.1:7201')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+
+    await screen.findByRole('button', { name: 'Register agent' })
+    const probeInput = screen.getByLabelText('Test message') as HTMLInputElement
+    expect(probeInput.maxLength).toBe(10000)
+
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets in-flight inspection loading flags and ignores stale responses on URL edit or reload', async () => {
+    const user = userEvent.setup()
+
+    type ConnectionResult = {
+      agent_url: string
+      is_valid: boolean
+      result: string[]
+      status_code: number
+    }
+    let resolveFirstProbe!: (value: ConnectionResult) => void
+    let resolveSecondProbe!: (value: ConnectionResult) => void
+
+    mockGetAgentCardFromUrl
+      .mockResolvedValueOnce({ success: true, card: makeCard({ name: 'agent-a' }) })
+      .mockResolvedValueOnce({ success: true, card: makeCard({ name: 'agent-b' }) })
+      .mockResolvedValueOnce({ success: true, card: makeCard({ name: 'agent-b-reloaded' }) })
+    mockInspectAgentCard
+      .mockResolvedValueOnce({ agent_url: 'https://a.example', result: [], status_code: 200 })
+      .mockResolvedValueOnce({ agent_url: 'https://b.example', result: [], status_code: 200 })
+      .mockResolvedValueOnce({ agent_url: 'https://b.example', result: [], status_code: 200 })
+    mockInspectA2AConnection
+      .mockImplementationOnce(
+        () =>
+          new Promise<ConnectionResult>((resolve) => {
+            resolveFirstProbe = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ConnectionResult>((resolve) => {
+            resolveSecondProbe = resolve
+          })
+      )
+      .mockResolvedValueOnce({
+        agent_url: 'https://b.example',
+        is_valid: true,
+        result: ['fresh probe ok'],
+        status_code: 200,
+      })
+
+    render(<RegisterAgentPage />)
+
+    await user.type(screen.getByLabelText('Agent URL'), 'https://a.example')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+    await screen.findByRole('button', { name: 'Register agent' })
+
+    // Start connection probe on agent-a and leave it in flight.
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(screen.getByLabelText('Test message')).toBeDisabled()
+
+    // 1) Edit the URL while the probe is still in flight, then load agent-b.
+    const editedUrlInput = screen.getByLabelText('Agent URL')
+    await user.clear(editedUrlInput)
+    await user.type(editedUrlInput, 'https://b.example')
+    await user.click(screen.getByRole('button', { name: 'Load agent' }))
+
+    expect(await screen.findByText('agent-b')).toBeInTheDocument()
+    await screen.findByRole('button', { name: 'Register agent' })
+    expect(screen.getByLabelText('Test message')).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Test connection' })).not.toBeDisabled()
+
+    // Late completion from agent-a's stale probe must be ignored.
+    resolveFirstProbe({
+      agent_url: 'https://a.example',
+      is_valid: false,
+      result: ['stale-probe-from-agent-a'],
+      status_code: 500,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(screen.queryByText('stale-probe-from-agent-a')).not.toBeInTheDocument()
+
+    // 2) Start another probe on agent-b, then click Reload agent while in flight.
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(screen.getByLabelText('Test message')).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Reload agent' }))
+    expect(await screen.findByText('agent-b-reloaded')).toBeInTheDocument()
+    await screen.findByRole('button', { name: 'Register agent' })
+    expect(screen.getByLabelText('Test message')).not.toBeDisabled()
+
+    resolveSecondProbe({
+      agent_url: 'https://b.example',
+      is_valid: false,
+      result: ['stale-probe-before-reload'],
+      status_code: 500,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(screen.queryByText('stale-probe-before-reload')).not.toBeInTheDocument()
+
+    // Controls remain usable for a fresh probe after reload.
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(await screen.findByText('fresh probe ok')).toBeInTheDocument()
+  })
 })

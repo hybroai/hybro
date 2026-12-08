@@ -59,7 +59,10 @@ async def test_inspection_service_allows_a2a_check_without_validator_use(
         InspectionCenterRequest(agent_url="https://agent.example")
     )
 
-    inspect_a2a_connection.assert_awaited_once_with("https://agent.example")
+    inspect_a2a_connection.assert_awaited_once_with(
+        "https://agent.example",
+        probe_text=None,
+    )
     validator.assert_not_awaited()
     assert response.result == ["connected"]
 
