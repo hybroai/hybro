@@ -29,6 +29,7 @@ from chat.orchestrator.client import (
     ClientApiUnavailable,
     SessionGone,
 )
+from chat.orchestrator.frames import RoomDeleting
 from chat.orchestrator.host import (
     CANCEL_REASON,
     ChatTurnHost,
@@ -75,8 +76,17 @@ def _cut(value: Any) -> Any:
     return value.replace(microsecond=(value.microsecond // 1000) * 1000)
 
 
-async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  # noqa: C901
+async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
     host = ChatTurnHost(task, notes, deps)
+    try:
+        await _run(host)
+    except RoomDeleting:
+        # Raised from inside an ``except`` clause too (``_end_for``), so it
+        # is caught out here (plan 2.6).
+        await host.end_deleting()
+
+
+async def _run(host: ChatTurnHost) -> None:
     try:
         state = await _initial_state(host)
     except TurnWriteConflict:
@@ -102,9 +112,17 @@ async def resume_turn(host: ChatTurnHost) -> None:
     open with no marker; the recovery counts the attempt and resumes it
     again. Any other exception leaves it open too, marked left open only
     when the resume had tried a write (a send, a checkpoint or a frame), so
-    a fault before any write is resumed again and one after is closed.
+    a fault before any write is resumed again and one after is closed. A
+    room being deleted gets the frameless end, with no marker.
     """
 
+    try:
+        await _resume(host)
+    except RoomDeleting:
+        await host.end_deleting()
+
+
+async def _resume(host: ChatTurnHost) -> None:
     try:
         result = await host.resume_batch()
     except TurnWriteConflict:
@@ -125,6 +143,8 @@ async def resume_turn(host: ChatTurnHost) -> None:
     except ClientApiError as exc:
         await _end_for(host, exc)
         return
+    except RoomDeleting:
+        raise
     except Exception as exc:
         if host.wrote:
             await _left_open(host, exc)
@@ -162,6 +182,8 @@ async def _drive(host: ChatTurnHost, body: Callable[[], Awaitable[Any]]) -> None
     except _StartError as start:
         await _end_for(host, start.__cause__ or start)
         return
+    except RoomDeleting:
+        raise
     except Exception as exc:
         await _left_open(host, exc)
         return
@@ -195,7 +217,7 @@ async def _cancel_end(host: ChatTurnHost) -> None:
             if cause is None or not await host.mark_canceling(cause):
                 raise RuntimeError("a cancel ended a wait the turn cannot cancel")
         await host.cancel_finish()
-    except TurnWriteConflict:
+    except (TurnWriteConflict, RoomDeleting):
         raise
     except TurnLeftOpen:
         return
@@ -385,6 +407,7 @@ async def room_status(
     is logged and reported as False."""
 
     turn = host.turn
+    host.check_not_deleting()
     try:
         await emit_room_processing_status(
             conversation_id=turn.room_id,
@@ -422,7 +445,7 @@ async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
         )
         await _session(host)
         return await _catalog(host)
-    except (TurnWriteConflict, TurnLeftOpen, TurnCanceled):
+    except (TurnWriteConflict, TurnLeftOpen, TurnCanceled, RoomDeleting):
         raise
     except Exception as exc:
         raise _StartError("the turn could not start") from exc
@@ -431,6 +454,7 @@ async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
 async def _session(host: ChatTurnHost) -> None:
     deps = host.deps
     turn = host.turn
+    host.check_not_deleting()
     link = await deps.links.get(turn.room_id)
     if link is None:
         session_id = await deps.client.open_session(
@@ -449,12 +473,17 @@ async def _session(host: ChatTurnHost) -> None:
                 state_version=0,
             )
         )
+        if turn.room_id in deps.deleting:
+            # The room's deletion began while the Session opened: its owner
+            # may have read the link before this insert.
+            await deps.client.delete_session(session_id)
+            raise RoomDeleting()
     if link.state == "closed":
         # An idle close, learned by an earlier turn (D26): the next Session.
         link = await host.open_next_session(link, deadline=host.active_deadline())
     elif link.state != "open":
         # The room is being deleted.
-        raise SessionGone()
+        raise RoomDeleting()
     host.link_cursor = link.stream_cursor
     await host.task.write(
         {"session_id": link.session_id, "updated_at": host.clock.now()}
@@ -655,6 +684,8 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     )
     text = answer_text(final)
     if not settlement.final_stored:
+        # The message writer is outside the frame writer's check.
+        host.check_not_deleting()
         try:
             outcome = await deps.message_writer.persist_final_agent_message(
                 final_message_document(state, final)

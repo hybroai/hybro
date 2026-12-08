@@ -442,6 +442,23 @@ class Rig:
         )
         response.raise_for_status()
 
+    async def delete_room(self, room_id: str) -> int:
+        """Delete a room through the owner's route; the HTTP status."""
+
+        assert self.owner is not None
+        response = await self.owner.delete(
+            f"{self.api_url}/rooms/{room_id}", timeout=120.0
+        )
+        return response.status_code
+
+    async def remove(self, name: str, query: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._delete, name, query)
+
+    async def update(
+        self, name: str, query: dict[str, Any], change: dict[str, Any]
+    ) -> None:
+        await asyncio.to_thread(self._update, name, query, change)
+
     async def insert(self, name: str, document: dict[str, Any]) -> None:
         await asyncio.to_thread(self._insert, name, document)
 
@@ -749,6 +766,15 @@ class Rig:
         try:
             result = client[self.database][name].update_one(query, change)
             assert result.matched_count == 1, query
+        finally:
+            client.close()
+
+    def _delete(self, name: str, query: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client[self.database][name].delete_many(query)
         finally:
             client.close()
 

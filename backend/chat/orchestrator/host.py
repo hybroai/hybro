@@ -26,7 +26,7 @@ from chat.orchestrator import steps
 from chat.orchestrator.catalog import ChatToolCatalog
 from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
-from chat.orchestrator.frames import FrameWriter
+from chat.orchestrator.frames import FrameWriter, RoomDeleting
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
     MongoRoomSessionLinkStore,
@@ -194,6 +194,9 @@ class TurnDeps:
     # recovery closes them instead of resuming (B3 O8, O10), even when the
     # ``left_open_at`` write failed.
     ran_here: set[str] = field(default_factory=set)
+    # The rooms being deleted in this process (plan 2.8), shared with the
+    # frame writer and ``accept``.
+    deleting: set[str] = field(default_factory=set)
 
 
 class ChatTurnHost:
@@ -932,7 +935,7 @@ class ChatTurnHost:
             return await self._terminate_steps(
                 status=status, reason=reason, cancellation_cause=cancellation_cause
             )
-        except (TurnWriteConflict, TurnLeftOpen):
+        except (TurnWriteConflict, TurnLeftOpen, RoomDeleting):
             raise
         except Exception as exc:
             logger.emit(
@@ -1001,6 +1004,8 @@ class ChatTurnHost:
 
         turn = self.turn
         link = await self.deps.links.get(turn.room_id)
+        if link is not None and link.state == "deleting":
+            raise RoomDeleting()
         if link is not None and link.state == "open":
             if link.session_id != turn.session_id:
                 await self._move_to(link)
@@ -1087,6 +1092,37 @@ class ChatTurnHost:
         self.link_cursor = None
         self._written_cursor = None
         self._cursor_reset = True
+
+    async def end_deleting(self) -> None:
+        """The room is being deleted (plan 2.6, 2.8): end the turn ``failed``
+        ``interrupted`` with no frame and no ``left_open_at``; the room's
+        owner deletes the turn. A failed write is logged."""
+
+        try:
+            await self.task.write(
+                {
+                    "status": "failed",
+                    "reason": "interrupted",
+                    "updated_at": self.clock.now(),
+                }
+            )
+        except Exception as exc:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(self.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="room_deleting",
+            )
+            return
+        logger.emit(
+            E.CHAT_TURN_ENDED_FRAMELESS,
+            turn_id=log_id(self.turn.turn_id),
+            cause="room_deleting",
+        )
+
+    def check_not_deleting(self) -> None:
+        if self.turn.room_id in self.deps.deleting:
+            raise RoomDeleting()
 
     async def mark_left_open(self) -> None:
         """Set ``left_open_at``, best effort: recovery then closes the turn

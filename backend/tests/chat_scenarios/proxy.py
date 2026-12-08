@@ -38,7 +38,8 @@ _REASONS = {
 class Fault:
     """Answer requests whose method is ``method`` and whose path matches
     ``path`` (a regular expression, matched whole) with ``status`` and
-    ``body`` as JSON; ``reset`` resets the connection instead. ``times``
+    ``body`` as JSON; ``reset`` resets the connection instead; ``hold``
+    holds the request until the event is set, then passes it on. ``times``
     bounds how many requests it answers (``None``: every one)."""
 
     method: str
@@ -47,6 +48,7 @@ class Fault:
     body: Any = None
     headers: dict[str, str] = field(default_factory=dict)
     reset: bool = False
+    hold: asyncio.Event | None = None
     times: int | None = None
     hits: int = 0
 
@@ -140,7 +142,10 @@ class FaultProxy:
         path = urlsplit(target).path
         self.requests.append((method, path))
         fault = next((f for f in self.faults if f.matches(method, path)), None)
-        if fault is not None:
+        if fault is not None and fault.hold is not None:
+            fault.hits += 1
+            await fault.hold.wait()
+        elif fault is not None:
             fault.hits += 1
             await _drain_body(reader, rest)
             if fault.reset:

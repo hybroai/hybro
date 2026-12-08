@@ -230,31 +230,6 @@ async def test_a_client_error_at_start_settles_the_turn(call, error, reason, cap
     assert record.error_class == type(error).__name__
 
 
-async def test_a_deleting_link_fails_the_turn_session_closed():
-    """A closed link opens the next Session (``test_chat_orchestrator_close``);
-    a room being deleted gets none."""
-
-    wired = await wire([])
-    await wired.links.insert_if_absent(
-        RoomSessionLink(
-            room_id=ROOM,
-            session_id=SESSION,
-            session_count=1,
-            state="deleting",
-            opened_at=NOW,
-            state_version=0,
-        )
-    )
-
-    await wired.run()
-
-    stored = await wired.stored()
-    assert stored.status == "failed"
-    assert stored.reason == "session_closed"
-    assert wired.core.sessions == []
-    assert (await wired.kinds())[-2] == "run_settled"
-
-
 async def test_a_client_error_during_a_batch_settles_the_turn():
     wired = await wire([tool_events(task_call("c1"))])
     wired.core.fail["send_step"] = ClientApiUnavailable("deadline")

@@ -120,6 +120,7 @@ class ChatOrchestrator:
             request_ids=turn_deps.request_ids,
             live=self.live,
             slots=self.recoveries.slots,
+            deleting=turn_deps.deleting,
             driver_id=driver_id,
             start=self._start,
             now=now,
@@ -222,6 +223,75 @@ class ChatOrchestrator:
 
         self.recoveries.start()
 
+    async def delete_room_state(self, room_id: str) -> bool:
+        """Delete a chat room's turns, link and Sessions (plan 2.8, O3).
+
+        Marks the room first, so no frame, status or start follows; stops
+        the room's open turn (its runner cancelled, a hold waited for);
+        deletes every Session of the link, read again after the stop; then
+        the rows. Not done keeps the rows and the mark for the retry.
+        """
+
+        deps = self._turn_deps
+        deps.deleting.add(room_id)
+        error: dict[str, str] = {}
+        try:
+            done = await self._delete_room(room_id)
+        except Exception as exc:
+            error["error_class"] = type(exc).__name__
+            done = False
+        if done:
+            deps.deleting.discard(room_id)
+        logger.emit(
+            E.CHAT_ROOM_STATE_DELETED, room_id=log_id(room_id), done=done, **error
+        )
+        return done
+
+    async def _delete_room(self, room_id: str) -> bool:
+        deps = self._turn_deps
+        link = await deps.links.get(room_id)
+        if link is not None and link.state != "deleting":
+            marked = link.model_copy(
+                update={
+                    "state": "deleting",
+                    "state_version": link.state_version + 1,
+                }
+            )
+            if not await deps.links.replace(marked, link.state_version):
+                return False
+        if not await self._stop_room(room_id):
+            return False
+        link = await deps.links.get(room_id)
+        if link is not None:
+            sessions = [link.session_id, *link.past_session_ids]
+            results = [await deps.client.delete_session(s) for s in sessions]
+            if not all(results):
+                return False
+        await deps.store.delete_room(room_id)
+        await deps.links.delete(room_id)
+        return True
+
+    async def _stop_room(self, room_id: str) -> bool:
+        """Stop the room's open turns in this process: a runner is cancelled
+        (no cancel finish: the Session's delete cancels its Steps), a hold
+        without a runner is waited for. False when one outlasts the wait."""
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CANCEL_WAIT_SECONDS
+        for turn in await self.store.open_in_rooms([room_id]):
+            while turn.turn_id in self.live:
+                left = deadline - loop.time()
+                if left <= 0:
+                    return False
+                runner = self._runner_of.get(turn.turn_id)
+                if runner is not None:
+                    runner.cancel()
+                    await asyncio.wait({runner}, timeout=left)
+                    await asyncio.sleep(0)
+                else:
+                    await asyncio.sleep(min(CANCEL_POLL_SECONDS, left))
+        return True
+
     async def aclose(self) -> None:
         """Stop every trigger and the pass, cancel and await every runner,
         then close the HTTP client.
@@ -243,7 +313,7 @@ class ChatOrchestrator:
         it ends. While the orchestrator closes, the turn stays ``accepted``
         for the next start."""
 
-        if self.recoveries.closing:
+        if self.recoveries.closing or turn.room_id in self._turn_deps.deleting:
             return
         self._launch(turn, Hold(self.live, turn.turn_id), "run", "accept")
 
@@ -350,6 +420,8 @@ def build_chat_orchestrator(
         return records[0] if records else None
 
     store = MongoChatTurnStore(mongo)
+    # The rooms being deleted: one set for the writer, the turns and accept.
+    deleting: set[str] = set()
     turn_deps = TurnDeps(
         store=store,
         links=MongoRoomSessionLinkStore(mongo),
@@ -359,6 +431,7 @@ def build_chat_orchestrator(
             processing_status=processing_status,
             get_room=get_room,
             secret_values=secret_values,
+            deleting=deleting,
         ),
         client=ClientApi(
             origin=origin, api_prefix=api_prefix, token=token, transport=transport
@@ -372,10 +445,13 @@ def build_chat_orchestrator(
         model_runtime=model_runtime,
         context_compiler=context_compiler,
         secret_values=secret_values,
+        deleting=deleting,
     )
     return ChatOrchestrator(
         turn_deps=turn_deps,
-        recovery=RecoveryDeps(statuses=message_statuses, find_message=find_message),
+        recovery=RecoveryDeps(
+            statuses=message_statuses, find_message=find_message, epochs=epochs
+        ),
         conversation=conversation,
         get_messages=get_messages,
         pending_questions=pending_questions,

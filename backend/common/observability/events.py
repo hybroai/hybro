@@ -441,6 +441,11 @@ CHAT_TURN_ENDED_FRAMELESS = define(
 CHAT_SESSION_REOPENED = define(
     "chat_session_reopened", INFO, required={"room_id", "session_count"}
 )
+# The chat orchestrator's state of a deleted room: its turns, its link and
+# its Sessions. done is False when the deletion is to be retried.
+CHAT_ROOM_STATE_DELETED = define(
+    "chat_room_state_deleted", INFO, required={"room_id", "done"}
+)
 # A turn's cancel moved on; phase is a fixed code.
 CHAT_TURN_CANCEL = define("chat_turn_cancel", INFO, required={"turn_id", "phase"})
 # One pass of the chat recovery failed; the next runs at the next interval.

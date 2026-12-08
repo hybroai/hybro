@@ -13,7 +13,7 @@ The imports from ``execution.orchestrator`` are B1 debt, listed in
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Container
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -88,6 +88,16 @@ class NotAChatRoom(Exception):
         super().__init__("the turn's room is not a chat room")
 
 
+class RoomDeleting(Exception):  # noqa: N818
+    """The room is being deleted: no frame is written for it.
+
+    Not a ``ValueError``: ``_emit`` turns those into ``HostWriteError``,
+    which the loop reads as a text too long while streaming."""
+
+    def __init__(self) -> None:
+        super().__init__("the room is being deleted")
+
+
 @dataclass(slots=True)
 class _RoomLock:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -104,8 +114,11 @@ class FrameWriter:
         get_room: Callable[[str], Awaitable[RoomInfo | None]],
         secret_values: SecretValuesSource = (),
         now: Callable[[], datetime] = utcnow,
+        deleting: Container[str] = frozenset(),
     ) -> None:
         self._publisher = publisher
+        # The rooms being deleted (plan 2.8), checked under the room lock.
+        self._deleting = deleting
         self._room_events = room_events
         self._processing_status = processing_status
         self._get_room = get_room
@@ -400,6 +413,8 @@ class FrameWriter:
 
         if not turn.user_message_id:
             raise ValueError("a turn writes frames only after its user message")
+        if turn.room_id in self._deleting:
+            raise RoomDeleting()
         if turn.turn_id in self._checked:
             return
         room = await self._get_room(turn.room_id)
@@ -409,7 +424,9 @@ class FrameWriter:
 
     @asynccontextmanager
     async def _room_lock(self, room_id: str) -> AsyncGenerator[None]:
-        """One frame write per room at a time; dropped when unused."""
+        """One frame write per room at a time; dropped when unused. A room
+        marked deleting is refused here too, so a writer already past
+        ``_check_room`` writes nothing after the mark."""
 
         entry = self._locks.get(room_id)
         if entry is None:
@@ -417,6 +434,8 @@ class FrameWriter:
         entry.users += 1
         try:
             async with entry.lock:
+                if room_id in self._deleting:
+                    raise RoomDeleting()
                 yield
         finally:
             entry.users -= 1
@@ -540,4 +559,10 @@ def _final_message_end_id(rows: list[dict[str, Any]], message_id: str) -> str | 
     return None
 
 
-__all__ = ["FrameWriter", "NotAChatRoom", "RoomFramePublisher", "RoomFrameReader"]
+__all__ = [
+    "FrameWriter",
+    "NotAChatRoom",
+    "RoomDeleting",
+    "RoomFramePublisher",
+    "RoomFrameReader",
+]

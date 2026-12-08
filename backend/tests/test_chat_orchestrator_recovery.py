@@ -82,6 +82,7 @@ def restart(wired: Wired) -> None:
         get_room=wired.deps.get_room,
         secret_values=wired.deps.secret_values,
         now=lambda: NOW,
+        deleting=wired.deps.deleting,
     )
     wired.writer = writer
     wired.deps = dataclasses.replace(wired.deps, frames=writer, ran_here=set())

@@ -13,7 +13,7 @@ The imports from ``execution`` are B1 debt, listed in
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Container
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -102,6 +102,9 @@ class AcceptDeps:
     live: LiveTurns
     # The cancel slots of held turns without a task (shared with recovery).
     slots: dict[str, CancelCause | None]
+    # The rooms being deleted (plan 2.8): refused, and no status after the
+    # mark.
+    deleting: Container[str]
     driver_id: str
     # Starts the turn's task; called only for a stored turn still accepted.
     start: Callable[[ChatTurn], None]
@@ -188,7 +191,7 @@ async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | Execu
     if client_request_id != raw:
         request = request.model_copy(update={"client_request_id": client_request_id})
     room = await deps.get_room(request.conversation_id)
-    if room is None:
+    if room is None or request.conversation_id in deps.deleting:
         return _refusal(request, 404, ROOM_NOT_FOUND)
     if room.owner_product != "chat":
         return _refusal(request, 409, CHAT_ROOM_ONLY)
@@ -367,7 +370,11 @@ async def _store_and_start(
             )
         else:
             stored = await deps.store.get(turn.turn_id)
-            if stored is not None and stored.status == "accepted":
+            if (
+                stored is not None
+                and stored.status == "accepted"
+                and turn.room_id not in deps.deleting
+            ):
                 deps.start(stored)
                 logger.emit(
                     E.CHAT_TURN_ACCEPTED,
@@ -479,7 +486,7 @@ async def _status(
     """A preflight status, as the facade writes it; a failed write is logged
     and does not fail the send."""
 
-    if not ack.message_id:
+    if not ack.message_id or send.request.conversation_id in deps.deleting:
         return
     try:
         await emit_room_processing_status(
@@ -552,6 +559,8 @@ async def _start_failed(
             client_request_id=log_id(send.client_request_id),
             error_class=type(cleanup).__name__,
         )
+    if send.request.conversation_id in deps.deleting:
+        return
     try:
         await emit_room_processing_status(
             conversation_id=send.request.conversation_id,

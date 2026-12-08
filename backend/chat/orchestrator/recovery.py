@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from chat.orchestrator.core_reads import MessageStatusReader
+from chat.orchestrator.core_reads import MessageStatusReader, RoomEpochReader
 from chat.orchestrator.driver import (
     end_unstarted,
     resume_turn,
@@ -75,6 +75,9 @@ class RecoveryDeps:
     # The room's user message stored under a client_request_id, as
     # ``ConversationFacade.get_user_message_by_idempotency_key`` returns it.
     find_message: Callable[[str, str], Awaitable[dict[str, Any] | None]]
+    # The rooms' active epochs: a deletion deactivates it first, so a room
+    # with none is being deleted, by this process or an earlier one.
+    epochs: RoomEpochReader | None = None
 
 
 # -- the table ---------------------------------------------------------------------
@@ -112,6 +115,9 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     deps = host.deps
     cause = host.task.pending_cause
     room = await deps.get_room(host.turn.room_id)
+    if await _room_deleting(host, recovery, room_exists=room is not None):
+        # Its owner deletes the turn (plan 2.8).
+        return
     if room is None:
         await end_frameless(host, recovery, cause="room_gone", room_exists=False)
         return
@@ -184,6 +190,23 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     await host._terminate(
         host.turn.loop_state or run, status="failed", reason="interrupted"
     )
+
+
+async def _room_deleting(
+    host: ChatTurnHost, recovery: RecoveryDeps, *, room_exists: bool
+) -> bool:
+    """The in-memory mark, a ``deleting`` link, or a room with no active
+    epoch (a deletion an earlier process started deactivates it first)."""
+
+    room_id = host.turn.room_id
+    if room_id in host.deps.deleting:
+        return True
+    link = await host.deps.links.get(room_id)
+    if link is not None and link.state == "deleting":
+        return True
+    if not room_exists or recovery.epochs is None:
+        return False
+    return await recovery.epochs.read_active(room_id) is None
 
 
 async def _adopt_message(

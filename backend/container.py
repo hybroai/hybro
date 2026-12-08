@@ -29,6 +29,7 @@ from api_gateway.machine_handoff import (
     remove_checkout_handoff,
 )
 from chat import ChatFacade
+from chat.orchestrator.deletion import ChatRoomStateOwner
 from chat.orchestrator.facade import build_chat_orchestrator
 from chat.orchestrator.readers import DispatchingAgentCallReader
 from chat.orchestrator.repository import (
@@ -676,6 +677,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     redis_kv_ready = False
     redis_streams_ready = False
     app.state.chat_orchestrator = None
+    # Bound before the orchestrator is built; a deletion waits for the attach.
+    chat_room_state_owner = ChatRoomStateOwner()
 
     async def close_chat_orchestrator() -> None:
         chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
@@ -1042,8 +1045,11 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
             # Room deletion asks each owning module to delete its own rows.
             # Orchestrator collections are cleaned per room epoch instead.
+            # The chat orchestrator's turns, link and Sessions go first,
+            # through an owner it is attached to once built (B4 2.8).
             file_storage.bind_room_state_owners(
                 (
+                    chat_room_state_owner,
                     _room_deps.message_repository,
                     RoomQuoteMongoRepository(mongo_dal),
                     MemoryMongoRepository(mongo=mongo_dal),
@@ -2338,10 +2344,15 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # makes the orchestrator's first own-port call, whose probe waits
         # for the listener.
         chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
-        if chat_orchestrator is not None:
+        if chat_orchestrator is None:
+            chat_room_state_owner.fail()
+        else:
+            chat_room_state_owner.attach(chat_orchestrator.delete_room_state)
             chat_orchestrator.start()
 
     except BaseException:
+        # A room deletion waiting for the chat orchestrator is not done.
+        chat_room_state_owner.fail()
         # Startup cleanup never replaces the original failure. Every opened
         # stage is attempted even if an earlier close fails.
         startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []

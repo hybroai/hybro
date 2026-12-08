@@ -138,6 +138,8 @@ class FakeCore:
         # Sessions the core closed: a call naming one answers 409
         # ``session_closed``.
         self.closed_sessions: set[str] = set()
+        self.deleted_sessions: list[str] = []
+        self.delete_done = True
         self._ids = itertools.count(1)
 
     def _check_open(self, session_id: object) -> None:
@@ -225,6 +227,10 @@ class FakeCore:
             yield item
             if isinstance(item, StreamEndItem):
                 return
+
+    async def delete_session(self, session_id: str) -> bool:
+        self.deleted_sessions.append(session_id)
+        return self.delete_done
 
     async def aclose(self) -> None:
         self.closed = True
@@ -439,6 +445,8 @@ async def wire(
     rooms = Rooms(room_agents if room_agents is not None else ["agent-a"])
     secret_list = secrets if isinstance(secrets, list) else []
     live = secrets if callable(secrets) else (lambda: tuple(secret_list))
+    # The rooms being deleted, shared by the writer and the turn (B4 2.8).
+    deleting: set[str] = set()
     writer = FrameWriter(
         publisher=publisher,
         room_events=room_events,
@@ -446,6 +454,7 @@ async def wire(
         get_room=rooms.get_room,
         secret_values=live,
         now=lambda: NOW,
+        deleting=deleting,
     )
     core = core or FakeCore()
     runtime = ScriptedModelRuntime(scripts)
@@ -472,6 +481,7 @@ async def wire(
         clock=clock,
         client_clock=lambda: manual.now,
         sleep=manual.sleep,
+        deleting=deleting,
     )
     return Wired(
         task=task,
