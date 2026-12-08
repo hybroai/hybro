@@ -282,12 +282,9 @@ class RoomDeletionService:
         if record is None:
             return True, None
         epoch = int(record.epoch)
-        if not deletion_id and not record.active:
-            return True, epoch
-        fence_id = deletion_id or f"recovery:{conversation_id}"
         try:
             outcome, _ = await self._epoch_store.deactivate(
-                conversation_id, epoch, fence_id, deactivated_at=utcnow()
+                conversation_id, epoch, deletion_id, deactivated_at=utcnow()
             )
         except Exception as exc:
             logger.emit(
