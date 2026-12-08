@@ -229,6 +229,33 @@ async def test_empty_restarts_for_ten_minutes_end_client_api_unavailable():
     assert _failures(notes) == ["client_api_unavailable"]
 
 
+async def test_a_slow_server_error_never_restarts_the_failure_clock():
+    """A 5xx answered 61 s after the reader asked (a slow connect, then the
+    answer) is a failed connection, not one that stayed open."""
+
+    clock = ManualClock()
+
+    class Slow(Source):
+        async def events(self, session_id: str, *, after: str | None):
+            self.afters.append(after)
+            clock.now += 61.0
+            raise StreamDropped(503)
+            yield  # an async generator
+
+    source = Slow()
+    reader, notes, _clock = _reader(source, clock=clock)
+    task = reader.start()
+
+    for _ in range(40):
+        await until(lambda: task.done() or clock.parked_count == 1)
+        if task.done():
+            break
+        clock.advance_to_next()
+
+    assert _failures(notes) == ["client_api_unavailable"]
+    assert len(source.afters) < 40
+
+
 async def test_a_quiet_connection_that_stayed_open_restarts_the_failure_clock():
     """The core's heartbeats keep a quiet connection open; the client skips
     them, so a connection that stayed open past a dead one's 45 s was not

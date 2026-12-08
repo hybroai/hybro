@@ -165,7 +165,7 @@ class StreamReader:
         failing_since: float | None = None
         while True:
             self._delivered = False
-            opened = self._clock()
+            opened: float | None = self._clock()
             try:
                 reason = await self._read()
             except StreamLimited as exc:
@@ -173,11 +173,17 @@ class StreamReader:
             except StreamDropped as exc:
                 reason = "dropped" if exc.status is None else "server_error"
                 retry_after = None
+                if exc.status is not None:
+                    # A 5xx is an answer, not an open connection, however
+                    # long the connect and the answer took.
+                    opened = None
             except ClientApiUnauthorized:
                 return self._end("client_api_unauthorized")
             except ClientApiUnavailable:
-                # The client's probe gave up, or it is closed: neither
-                # changes, so a reconnect cannot help.
+                # The client's probe gave up or the client is closed, which
+                # never change. (A probe still running past its 60-s wait is
+                # the third cause; the Session was opened after the probe
+                # answered, so a reader does not meet it.)
                 return self._end("client_api_unavailable")
             except ClientApiError:
                 # session_closed, session_not_found, cursor_ahead, a response
@@ -191,7 +197,9 @@ class StreamReader:
                 # restart, replaced, or the core closed the stream.
                 retry_after = None
             now = self._clock()
-            if self._delivered or now - opened >= HEALTHY_CONNECTION_SECONDS:
+            if self._delivered or (
+                opened is not None and now - opened >= HEALTHY_CONNECTION_SECONDS
+            ):
                 # A connection that delivered, or stayed open, was not
                 # failing: the failure clock and the backoff start again.
                 # One that ended at once with nothing counts as failure.
