@@ -938,7 +938,7 @@ src/lib/api/
 |-- agent-call-detail.ts       # canonical Agent call detail request and parsing
 |-- canonical-agent-call-detail-query.ts # shared TanStack Query identity for call detail
 |-- room.ts
-|-- session.ts                 # owner session list, record, Steps (`GET /sessions/{id}/steps`), owner close (`POST /sessions/{id}/record/close`)
+|-- session.ts                 # owner session list, record, Steps (`GET /sessions/{id}/steps`), owner close (`POST /sessions/{id}/record/close`), owner delete (`DELETE /sessions/{id}/record`)
 |-- sse.ts
 |-- inspection.ts
 |-- files.ts
@@ -1074,7 +1074,12 @@ segment.
   (`SessionRecordView`) shows the title, a chronological record, and a
   Details panel (status, client, agents, created, updated, closed, request
   count, copyable session ID, Close session with confirmation, which calls the
-  owner route `POST /sessions/{id}/record/close`). The client column
+  owner route `POST /sessions/{id}/record/close`, and Delete session with a
+  confirmation that the data can't be recovered, which calls the owner route
+  `DELETE /sessions/{id}/record` (`deleteSession`)). After a delete the page
+  returns to the list with a toast; a 503 `session_delete_incomplete` says the
+  delete will finish in the background, and a 404 that it was already
+  deleted, and both return to the list too. The client column
   names the session's client (`sessionClientName`; "No token" for a session
   opened without a token). Its `client_label`, when it differs, shows beside
   it in quotes as text the client gave, marked not verified (`ClientLabel`,

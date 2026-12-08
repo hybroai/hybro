@@ -1,6 +1,6 @@
-// Owner-side session API: list, read the record and its Steps, close.
+// Owner-side session API: list, read the record and its Steps, close, delete.
 import { getApiUrl } from '../utils'
-import { apiGet, apiPost } from '../api-client'
+import { apiDelete, apiGet, apiPost } from '../api-client'
 
 export type SessionState =
   | 'open'
@@ -136,6 +136,11 @@ export interface SessionClosed {
   status: 'open' | 'closed'
 }
 
+export interface SessionDeleted {
+  session_id: string
+  status: 'deleted'
+}
+
 const sessionUrl = (sessionId: string, suffix = '') =>
   getApiUrl(`sessions/${encodeURIComponent(sessionId)}${suffix}`)
 
@@ -168,4 +173,15 @@ export function closeSession(
   getToken?: () => Promise<string | null>,
 ): Promise<SessionClosed> {
   return apiPost<SessionClosed>(sessionUrl(sessionId, '/record/close'), undefined, getToken)
+}
+
+/**
+ * Delete the session and all its data as its owner, permanently. A 503
+ * `session_delete_incomplete` means the delete finishes in the background.
+ */
+export function deleteSession(
+  sessionId: string,
+  getToken?: () => Promise<string | null>,
+): Promise<SessionDeleted> {
+  return apiDelete<SessionDeleted>(sessionUrl(sessionId, '/record'), getToken)
 }

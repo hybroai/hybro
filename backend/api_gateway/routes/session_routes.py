@@ -3,7 +3,7 @@
 The Client API routes (open, send, check, close, delete, add a file, read and
 cancel one step, the answer to a permission question, and the event stream)
 take a client token; the owner's views (the list, the record, the steps, and the owner's
-close) take the owner.
+close and delete) take the owner.
 """
 
 import json
@@ -916,6 +916,37 @@ async def close_session_record(
     has not ended."""
     try:
         return await sessions.close(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.delete(
+    "/sessions/{session_id}/record",
+    responses={
+        **_ERRORS,
+        **_OWNER_AUTH,
+        503: {
+            "model": SessionErrorResponse,
+            "description": (
+                "The owner is not known yet, or the delete is not finished "
+                "yet (session_delete_incomplete)"
+            ),
+        },
+    },
+)
+async def delete_session_record(
+    session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
+) -> SessionDeleted:
+    """Delete any client's session and all its data as the owner, permanently.
+
+    Works like the client's delete: the session is closed first, then its
+    data is deleted. While a step's run is still stopping the delete returns
+    503 `session_delete_incomplete`; retry later, or leave it: Hybro
+    finishes it. A delete of a session that is already gone is
+    `session_not_found`.
+    """
+    try:
+        return await sessions.delete(session_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
 

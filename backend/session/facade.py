@@ -1595,7 +1595,18 @@ class SessionFacade:
         delete that cannot finish yet (a Run still active, or the container's
         deletion refused) keeps the mark; a retry, or the sweep, finishes it.
         """
-        record = await self._reachable(session_id, owner, client, deleting=True)
+        return await self._delete(
+            await self._reachable(session_id, owner, client, deleting=True)
+        )
+
+    async def delete_for_owner(
+        self, session_id: str, *, owner: SessionOwner
+    ) -> SessionDeleted:
+        """Delete any client's session as the owner, like the client's delete."""
+        return await self._delete(await self._owned(session_id, owner, deleting=True))
+
+    async def _delete(self, record: SessionRecord) -> SessionDeleted:
+        session_id = record.session_id
         if record.deleting_at is None:
             await self._close(record)
         marked = await self._store.mark_deleting(session_id, self._now())
@@ -1996,11 +2007,15 @@ class SessionFacade:
             )
         )
 
-    async def _owned(self, session_id: str, owner: SessionOwner) -> SessionRecord:
+    async def _owned(
+        self, session_id: str, owner: SessionOwner, *, deleting: bool = False
+    ) -> SessionRecord:
+        """The owner's session; a deleting one reads as gone, except to the
+        delete (``deleting``)."""
         record = await self._store.get(session_id)
         if (
             record is None
-            or record.deleting_at is not None
+            or (record.deleting_at is not None and not deleting)
             or record.owner_user_id != owner.user_id
         ):
             raise _error("session_not_found", "Session not found")

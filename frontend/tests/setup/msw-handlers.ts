@@ -53,6 +53,11 @@ export const handlers = [
     status: 'closed',
   })),
 
+  http.delete(`${sessions}/:id/record`, ({ params }) => HttpResponse.json({
+    session_id: params.id,
+    status: 'deleted',
+  })),
+
   // Room API handlers
   http.post(rooms, async ({ request }) => {
     const body = await request.json() as Record<string, unknown>

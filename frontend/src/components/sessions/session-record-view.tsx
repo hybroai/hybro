@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Bot, Check, Copy, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -27,8 +28,10 @@ import {
   respondToHitlBatch,
   type HitlPendingRequest,
 } from '@/lib/api/hitl'
+import { ApiError } from '@/lib/api-client'
 import {
   closeSession,
+  deleteSession,
   getSessionRecord,
   getSessionSteps,
   type SessionRecord,
@@ -399,11 +402,13 @@ function CopySessionId({ value }: { value: string }) {
   )
 }
 
-function DetailsPanel({ record, requests, closing, onClose }: {
+function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }: {
   record: SessionRecord
   requests: number
   closing: boolean
   onClose: () => void
+  deleting: boolean
+  onDelete: () => void
 }) {
   return (
     <aside aria-labelledby="session-details" className="flex h-fit flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-6">
@@ -445,6 +450,26 @@ function DetailsPanel({ record, requests, closing, onClose }: {
           </AlertDialogContent>
         </AlertDialog>
       ) : null}
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button variant="danger" disabled={deleting} className="w-full">
+            {deleting ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
+            Delete session
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this session?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The session is closed first, so any pending question or running request is canceled. Then its messages, requests, replies, questions, answers and files are deleted. The data can&apos;t be recovered.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep session</AlertDialogCancel>
+            <AlertDialogAction onClick={onDelete} className={buttonVariants({ variant: 'destructive' })}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </aside>
   )
 }
@@ -454,6 +479,7 @@ function DetailsPanel({ record, requests, closing, onClose }: {
 export function SessionRecordView({ sessionId }: { sessionId: string }) {
   const { getToken } = useAuth()
   const queryClient = useQueryClient()
+  const router = useRouter()
   const backHref = useSyncExternalStore(noSubscription, listHref, () => routes.sessions)
   const cardRef = useRef<HTMLDivElement>(null)
   const scrolledToCard = useRef(false)
@@ -536,6 +562,28 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     onError: () => toast.error("The session couldn't be closed. Try again."),
   })
 
+  // The session reads as gone from the start of the delete, also when it
+  // finishes in the background (503) or another delete finished it (404),
+  // so each goes back to the list.
+  const leave = (message: string) => {
+    toast.success(message)
+    void queryClient.invalidateQueries({ queryKey: ['sessions'] })
+    router.replace(backHref)
+  }
+  const remove = useMutation({
+    mutationFn: () => deleteSession(sessionId, getToken),
+    onSuccess: () => leave('Session deleted.'),
+    onError: error => {
+      if (error instanceof ApiError && error.status === 503) {
+        leave('The session is being deleted. The delete will finish in the background.')
+      } else if (error instanceof ApiError && error.status === 404) {
+        leave('The session was already deleted.')
+      } else {
+        toast.error("The session couldn't be deleted. Try again.")
+      }
+    },
+  })
+
   const back = (
     <Link href={backHref} className="inline-flex w-fit items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
       <ArrowLeft className="size-4" aria-hidden="true" />Inbox
@@ -595,7 +643,14 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
             </div>
           ) : null}
         </section>
-        <DetailsPanel record={data} requests={sessionSteps.length} closing={close.isPending} onClose={() => close.mutate()} />
+        <DetailsPanel
+          record={data}
+          requests={sessionSteps.length}
+          closing={close.isPending}
+          onClose={() => close.mutate()}
+          deleting={remove.isPending || remove.isSuccess}
+          onDelete={() => remove.mutate()}
+        />
       </div>
     </div>
   )
