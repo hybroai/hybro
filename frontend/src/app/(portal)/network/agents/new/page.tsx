@@ -79,6 +79,9 @@ export default function RegisterAgentPage() {
     if (newUrl !== url) {
       urlEpochRef.current += 1
       shouldAutoInspect.current = false
+      setLoading(false)
+      setInspectingCard(false)
+      setInspecting(false)
       setLoadedUrl(null)
       setAgentData(null)
       setCardInspectionData(null)
@@ -152,6 +155,8 @@ export default function RegisterAgentPage() {
     const targetUrl = url
     const epoch = ++urlEpochRef.current
     setLoading(true)
+    setInspectingCard(false)
+    setInspecting(false)
     setLoadedUrl(null)
     setAgentData(null)
     setCardInspectionData(null) // Reset card inspection data when loading new agent
