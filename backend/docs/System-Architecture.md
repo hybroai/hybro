@@ -420,12 +420,45 @@ makes no HTTP call. The backend refuses to start under gunicorn
 (`refuse_several_workers`), before anything is written: a second worker's
 token would revoke the first's. Shutdown, before Execution's, cancels each
 running turn's task and closes the client; the turns stay open in MongoDB.
+The start's last step starts the recovery pass (`recovery.Recoveries`): it
+runs at once and then every `orchestrator_worker_interval_seconds`, at most
+300 s apart, and pages the open turns no task of this process holds. A
+turn's own task ending with the turn still open triggers a recovery too, as
+does a cancel of a turn with no task. Recovery ends each turn as its stored
+state says (`recovery._recover`): a turn whose room is gone gets the
+frameless end (`failed` `interrupted`, no frame); an unstarted one ends
+from the room log's terminal status or as a failed start; a `canceling`
+one gets the cancel finish; a `finalizing` one is completed and settled; a
+`settling` one finishes its settlement; a `waiting` turn not run by this
+process resumes its batch (`ChatTurnHost.resume_batch`: the stored calls'
+Steps are read, unsent ones sent, and the loop goes on); a decided
+termination is finished as decided; any other open turn, or one marked
+`left_open_at`, settles `failed` `interrupted`, or `canceled` when a cancel
+reached it first. A turn
+whose recovery failed six times over at least 600 s gets the frameless end.
+A room being deleted is left to its owner.
 `validate_runtime_bindings` requires `app.state.chat_orchestrator`. Its
 parts so far:
 
 - `facade.ChatOrchestrator`: the port. It holds the process's live set of
   turns and each turn's task, which runs the driver inside the turn's
-  `TurnTask`; the live set holds the turn until the task ends.
+  `TurnTask`; the live set holds the turn until the task ends. A cancel
+  marks the turn `canceling` (never inside a batch, whose Steps are
+  canceled and their ends written first), then ends it `canceled` with
+  `run_settled`, the canceled status and the cancel of its open Steps; a
+  turn already `finalizing` or `settling` finishes instead.
+  `delete_room_state` deletes a room's chat state for
+  `deletion.ChatRoomStateOwner`, the `RoomStateOwner` bound first, which
+  forwards to it once the composition root attaches it before the recovery
+  pass starts (a deletion waits up to 60 s for the attach; a failed start
+  answers not done). It marks the room deleting in memory and on its link,
+  so the frame writer, `accept` and the turn's Session open, status writes
+  and final store write nothing more for it (`frames.RoomDeleting`; the
+  turn ends `failed` `interrupted` with no frame); cancels the room's
+  runner, or waits for a hold without one, up to 10 s; deletes the
+  link's current and past Sessions (`DELETE /sessions/{id}`), read again
+  after the stop; then deletes the room's turns and link. Any step not done
+  answers not done, and the room deletion is retried.
 - `accept`: a chat send into a turn, as `ExecutionFacade.execute` takes a
   send today, with its texts and status frames. It refuses a mode other
   than `direct` or `supervisor`, a missing or too long `client_request_id`,
@@ -541,9 +574,19 @@ parts so far:
   and the backoff, and one that ended at once with nothing, or answered
   5xx, counts as failure. A client whose first-use probe gave up, or that is
   closed, ends it `client_api_unavailable` at once. `unauthorized` ends it
-  `client_api_unauthorized`, and a closed or deleted Session or any other
-  refusal ends it `internal_error`. The batch stops the reader on every exit
-  and writes the cursor back to the link.
+  `client_api_unauthorized`; a closed or deleted Session (`session_closed`
+  event, a `stream_end` of `closed` or `deleted`, or a 409
+  `session_closed` / 404 `session_not_found`) gives `session_closed`; a
+  cursor the core no longer holds gives `cursor_ahead`, on which the batch
+  reads each open Step once and restarts the stream from the start; a
+  malformed event gives `internal_error`, and a 5xx or a refusal with no
+  code `client_api_unavailable`. A Session closed under the room before
+  the batch's first receipt moves the turn to the room's next Session
+  (`chat-room:{room_id}:{n}`, logged `chat_session_reopened`) and resends
+  the batch there; after a receipt the turn ends `failed`
+  `session_closed`, and the room's next turn opens the next Session. The
+  batch stops the reader on every exit and writes the cursor back to the
+  link.
 - `memory`: the room's earlier turns of the same epoch as the model's
   background, through today's window (the last 10 messages, each cut to
   4,000 characters, starting with a user message), each kept turn with its
@@ -754,7 +797,13 @@ registered on `events.CATALOG`. Code logs through
   (`status`, `reason`, and a completion gate's `decision`),
   `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
   `chat_step_read_by_id`, `chat_stream_reconnect` (`reason`) and
-  `chat_stream_reader_failed` (`stage`), every id through `log_id`. Its frame writer reuses
+  `chat_stream_reader_failed` (`stage`, and a refusal's `status`), every id
+  through `log_id`. B4 adds `chat_turn_cancel` (`phase`: `requested`,
+  `canceling` or `finish`), `chat_turn_recovered` (`status`, `trigger`),
+  `chat_turn_recovery_failed` (the error class, `attempt`),
+  `chat_turn_ended_frameless` (`cause`), `chat_recovery_pass_failed`,
+  `chat_session_reopened` (`room_id`, `session_count`) and
+  `chat_room_state_deleted` (`room_id`, `done`). Its frame writer reuses
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
@@ -1233,8 +1282,9 @@ the `room_files` deletion lifecycle through a narrow port.
   Session's `SessionFiles` (`upload`, `get_for_room_file`, and
   `get_for_room_files`, the ready files of a room among the ids given, in one
   read); declares `RoomStateOwner`,
-  which `RoomFiles.delete_room_state` calls for every bound owner (Approval,
-  Context Memory, and Conversation stores), `StaleRoomDeletionFinisher`
+  which `RoomFiles.delete_room_state` calls for every bound owner (the chat
+  orchestrator's owner first, then Approval, Context Memory, and
+  Conversation stores), `StaleRoomDeletionFinisher`
   (`RoomFiles.bind_stale_room_deletion`, implemented by
   `RoomDeletionService`), and `RoomLifecycleStore` (`room_files.ports`),
   implemented by Conversation's `RoomMongoRepository`.
@@ -1809,7 +1859,8 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 7) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
-`RoomStateOwner` (`MessageMongoRepository`, `RoomQuoteMongoRepository`,
+`RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
+`MessageMongoRepository`, `RoomQuoteMongoRepository`,
 `MemoryMongoRepository`, `ContentStorageMongoRepository`, `HITLRequestStore`,
 `HITLLifecycleStore`) and succeeds only if all report that no rows remain.
 `orchestrator_runs`, `orchestrator_run_events`,

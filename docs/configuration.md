@@ -287,6 +287,12 @@ Sessions:
 |---|---|---|
 | `backend.session_run_start_grace_seconds` | `10` | Seconds after a send without any lifecycle event for the request before the session reports `failed` with `run_not_started`, unless this process is still running the task that starts the run. Must be greater than 0. |
 
+Background passes:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `backend.orchestrator_worker_interval_seconds` | `30` | Seconds between passes of the core's Run recovery, projection and canary workers, and of the chat orchestrator's recovery pass, which runs at least every 300 seconds whatever this value. Must be greater than 0. |
+
 Local agent discovery (the image scans the Docker host for A2A Agents):
 
 | Field | Default | Meaning |
