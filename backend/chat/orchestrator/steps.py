@@ -457,13 +457,17 @@ async def _write_ended_for(
     """``_write_ended`` before ``error`` ends the turn.
 
     A failed write is logged and ``error`` still ends the turn, so the end
-    and its log name the Client API error. A lost write is raised, since
-    the turn now has another writer, after a log that names ``error``.
+    and its log name the Client API error. A lost write (the turn has
+    another writer) or a refused one (which leaves the turn open, O10) is
+    raised after a log that names ``error``.
     """
+
+    # host.py imports this module.
+    from chat.orchestrator.host import HostWriteError
 
     try:
         await _write_ended(host, assistant, batch_index, open_calls)
-    except TurnWriteConflict:
+    except (TurnWriteConflict, HostWriteError):
         fields: dict[str, Any] = {}
         if error.code is not None:
             fields["code"] = log_id(error.code)

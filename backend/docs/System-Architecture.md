@@ -503,8 +503,9 @@ parts so far:
   `candidate_scope_group_id` for `saved_group`), since preflight replaces the
   `agent_scope` the send stored. An empty scope, or a saved group without its
   id, ends `failed` `no_agents_in_scope`. A Client API error, the event
-  stream's end and the loop's own ends settle the turn through the host;
-  any other exception leaves it open, logged. A final answer is settled in
+  stream's end and the loop's own ends settle the turn through the host,
+  after the batch's calls that ended are written; any other exception, a
+  refused write among those included, leaves it open, logged. A final answer is settled in
   order, each step recorded on `settlement`: the final message stored
   through `ConversationMessageWriter` with `memory_answer_text`, the
   `agent_response` frame, then `run_settled` with the turn's terminal status,

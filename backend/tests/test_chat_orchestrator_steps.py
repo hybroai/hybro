@@ -17,6 +17,7 @@ from chat.orchestrator.client import (
     StepStateItem,
     StreamEndItem,
 )
+from chat.orchestrator.host import HostWriteError
 from chat.orchestrator.steps import (
     FIXED_TEXT,
     parallel_limit,
@@ -892,6 +893,28 @@ async def test_a_lost_end_write_still_names_the_client_api_error(monkeypatch, ca
         for r in events(caplog, "chat_turn_failed")
     ]
     assert ("ClientApiError", "write_ended", "core_unavailable") in failed
+
+
+async def test_a_refused_end_write_leaves_the_turn_open(monkeypatch, caplog):
+    """A refused host write leaves the turn open (O10), the Client API error
+    or not: no end and no Step cancel."""
+
+    wired, runner = await _a_failing_end_write(
+        monkeypatch, HostWriteError("the turn's write was refused"), caplog
+    )
+
+    assert runner.exception() is None
+    stored = await wired.stored()
+    assert stored.status not in {"failed", "completed"}
+    assert wired.core.cancels == []
+    failed = [
+        (r.error_class, getattr(r, "stage", None), getattr(r, "code", None))
+        for r in events(caplog, "chat_turn_failed")
+    ]
+    assert failed == [
+        ("ClientApiError", "write_ended", "core_unavailable"),
+        ("HostWriteError", None, None),
+    ]
 
 
 async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
