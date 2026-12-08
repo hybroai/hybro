@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from common.dto import ExecutionAck, ExecutionRequest
+from common.dto import CancellationAck, ExecutionAck, ExecutionRequest, RunInfo
+from common.dto.execution import OwnerCancelCause
 from common.json_types import JsonValue
 from models.response import (
     RoomCenterRoomMessageResponse,
@@ -64,12 +65,28 @@ class ChatOrchestratorPort(Protocol):
     """Room chat's entry into the bundled orchestrator.
 
     The rooms routes reach it on ``app.state``; the composition root sets it
-    from PR 3. Methods are added by the PR that first calls them.
+    from PR 3. Methods are added by the PR that first needs them; PR 7 calls
+    ``cancel`` and ``active_turns``.
     """
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
         """Store a chat send and start its turn, or refuse it as the room's
         send does today."""
+        ...
+
+    async def cancel(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        requested_by_user_id: str,
+        cause: OwnerCancelCause = "user_requested",
+    ) -> CancellationAck | None:
+        """Cancel the turn of a room message; ``None`` when it has none."""
+        ...
+
+    async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
+        """The open turns of the rooms, mapped as the canonical Runs are."""
         ...
 
 

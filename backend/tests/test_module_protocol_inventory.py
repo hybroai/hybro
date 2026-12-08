@@ -169,8 +169,9 @@ EXPECTED_METHODS = {
         },
     },
     "chat.protocols": {
-        # Methods are added by the B1 PR that first calls them.
-        "ChatOrchestratorPort": {"accept"},
+        # Methods are added by the PR that first needs them; PR 7 calls
+        # ``cancel`` and ``active_turns``.
+        "ChatOrchestratorPort": {"accept", "active_turns", "cancel"},
         "ChatRooms": {
             "create_room",
             "delete_room",

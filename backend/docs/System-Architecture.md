@@ -399,9 +399,13 @@ Chat history (`get_history_by_owner`) excludes containers with
 `owner_product="session"`, and chat writes refuse them (see [`session`](#session)).
 
 `chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
-chat's planner, a client of the Client API. Its entry is
-`chat.protocols.ChatOrchestratorPort.accept`; the rooms routes do not call
-it yet (B1 PR 7 moves room sends to it). The composition root builds it at
+chat's planner, a client of the Client API. Its entries are
+`chat.protocols.ChatOrchestratorPort.accept`, `cancel` (a turn by its room
+message: the live task's cancel, the cause in the slot of a turn held
+without a task, or a recovery with the cancel; it answers a
+`CancellationAck` read from the stored turn after up to 10 s) and
+`active_turns` (the rooms' open turns as `RunInfo`); the rooms routes do
+not call them yet (B1 PR 7 moves room sends and cancels to them). The composition root builds it at
 every start (`facade.build_chat_orchestrator`, as
 `app.state.chat_orchestrator`), after the canonical runtime and the
 active-Run reader exist: `ClientService.ensure_managed_client()` makes sure

@@ -37,7 +37,13 @@ from chat.orchestrator.stream import (
     TurnNotes,
     stop_reader,
 )
-from chat.orchestrator.task import CancelCause, TurnTask, TurnWriteConflict
+from chat.orchestrator.task import (
+    CANCEL_REASON,
+    CancelCause,
+    TurnCanceled,
+    TurnTask,
+    TurnWriteConflict,
+)
 from chat.orchestrator.turns import ChatTurn, TurnCall, TurnSettlement
 from common.dto import MessageRecord, RoomInfo
 from common.observability import events as E
@@ -111,7 +117,6 @@ CANCEL_DEADLINE_SECONDS = 30.0
 MARKABLE_STATUSES = frozenset(
     {"queued", "running", "waiting_external", "awaiting_user"}
 )
-CANCEL_REASON = "cancellation requested"
 
 
 class HostWriteError(RuntimeError):
@@ -199,6 +204,10 @@ class ChatTurnHost:
         self._sequence = 0
         # Whether this host tried a write: a turn write, a frame or a send.
         self.wrote = False
+        # Set while ``execute_tool_batch`` runs: ``_load`` does not mark there.
+        self.in_batch = False
+        # Set while ``_terminate`` runs: its writes go on over a cancel.
+        self._terminating = False
 
     # -- the turn ------------------------------------------------------------------
 
@@ -274,6 +283,7 @@ class ChatTurnHost:
     ) -> None:
         if lifecycle is None:
             return
+        self._refuse_canceling()
         try:
             await lifecycle(event_type, run, payload)
         except ValueError as exc:
@@ -282,10 +292,47 @@ class ChatTurnHost:
     # -- the loop state ------------------------------------------------------------
 
     async def _load(self, run_id: str) -> OrchestratorRunState:
+        """The loop state; a cancel asked of the task is stored first.
+
+        Outside the batch and ``_terminate``, a set signal moves the turn
+        to ``canceling`` (``mark_canceling``), so the loop finds it, as the
+        kernel's load finds a canceled Run. A runner being cancelled (a
+        shutdown or a deletion) stops here instead.
+        """
+
+        _stop_if_cancelled()
         state = self.turn.loop_state
         if state is None or state.run_id != run_id:
             raise KeyError(run_id)
+        cause = self.task.pending_cause
+        if (
+            self.task.cancel_signal.cancelled
+            and cause is not None
+            and not self.in_batch
+            and not self._terminating
+            and self.turn.status != "canceling"
+        ):
+            await self.mark_canceling(cause)
+            state = self.turn.loop_state
+            assert state is not None
         return state
+
+    @staticmethod
+    def cancellation_pending(state: OrchestratorRunState) -> KernelRunResult:
+        """The loop's result for a turn its cancel stopped."""
+
+        return KernelRunResult("cancellation_pending", state)
+
+    def _refuse_canceling(self) -> None:
+        """Once ``canceling`` is stored, only the cancel finish writes
+        (``kernel.py``'s ``KernelCancellationPending``)."""
+
+        if (
+            self.turn.status == "canceling"
+            and not self.task.cancel_handled
+            and not self._terminating
+        ):
+            raise TurnCanceled
 
     async def _checkpoint(
         self,
@@ -313,6 +360,7 @@ class ChatTurnHost:
         stops while the turn waits.
         """
 
+        self._refuse_canceling()
         current = self.turn.loop_state
         if current is None:
             raise KernelConflict("the turn has no loop state")
@@ -861,6 +909,7 @@ class ChatTurnHost:
         ``left_open_at`` and leaves it open for recovery.
         """
 
+        self._terminating = True
         try:
             return await self._terminate_steps(
                 status=status, reason=reason, cancellation_cause=cancellation_cause
@@ -876,6 +925,8 @@ class ChatTurnHost:
             )
             await self.mark_left_open()
             raise TurnLeftOpen("the turn could not end") from exc
+        finally:
+            self._terminating = False
 
     async def mark_left_open(self) -> None:
         """Set ``left_open_at``, best effort: recovery then closes the turn
@@ -1245,6 +1296,7 @@ class ChatTurnHost:
         never once the turn is ``settling`` or its cancel has begun.
         """
 
+        _stop_if_cancelled()
         if self.task.cancel_handled:
             return False
         return await self.write_canceling(cause)
@@ -1282,6 +1334,7 @@ class ChatTurnHost:
     async def cancel_finish(self) -> KernelRunResult:
         """End a ``canceling`` turn ``canceled`` with its stored cause."""
 
+        _stop_if_cancelled()
         self.task.begin_cancel()
         run = self.turn.loop_state
         if run is None or run.status != "canceling":
@@ -1648,6 +1701,16 @@ class ChatTurnHost:
                 stage="cursor_write",
                 error_class=type(exc).__name__,
             )
+
+
+def _stop_if_cancelled() -> None:
+    """Re-raise a cancel of the running task (``aclose`` or a deletion):
+    the model loop swallows ``CancelledError`` when the turn's signal is
+    set, which must not turn a stop into the cancel finish."""
+
+    current = asyncio.current_task()
+    if current is not None and current.cancelling():
+        raise asyncio.CancelledError
 
 
 @dataclass

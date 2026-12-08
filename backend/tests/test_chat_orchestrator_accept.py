@@ -222,6 +222,7 @@ async def _wired(**overrides) -> Wired:
         "event_publisher": publisher,
         "request_ids": request_ids,
         "live": live,
+        "slots": {},
         "driver_id": "driver-1",
         "start": start,
         "now": lambda: NOW,

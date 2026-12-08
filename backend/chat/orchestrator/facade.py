@@ -44,14 +44,18 @@ from chat.orchestrator.repository import (
 )
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import LiveTurns, TurnTask
-from chat.orchestrator.turns import ChatTurn
+from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn
 from common.dto import (
+    CancellationAck,
     ExecutionAck,
     ExecutionRequest,
     MessageRecord,
     ProcessingStatusEvent,
     RoomInfo,
+    RunInfo,
+    RunState,
 )
+from common.dto.execution import OwnerCancelCause
 from common.observability import events as E
 from common.observability import log_id, traced_create_task
 from common.protocols import EventPublisher, MongoDAL
@@ -61,6 +65,10 @@ from conversation import ConversationRuntime
 from conversation.protocols import ConversationMessageWriter
 
 logger = get_logger(__name__)
+
+# How long ``cancel`` waits for the turn to end before it answers.
+CANCEL_WAIT_SECONDS = 10.0
+CANCEL_POLL_SECONDS = 0.1
 
 
 class ChatOrchestrator:
@@ -89,6 +97,7 @@ class ChatOrchestrator:
         self.live = LiveTurns()
         self._tasks: dict[str, TurnTask] = {}
         self._runners: set[asyncio.Task[None]] = set()
+        self._runner_of: dict[str, asyncio.Task[None]] = {}
         self.recoveries = Recoveries(
             store=turn_deps.store,
             live=self.live,
@@ -110,6 +119,7 @@ class ChatOrchestrator:
             event_publisher=turn_deps.event_publisher,
             request_ids=turn_deps.request_ids,
             live=self.live,
+            slots=self.recoveries.slots,
             driver_id=driver_id,
             start=self._start,
             now=now,
@@ -118,6 +128,93 @@ class ChatOrchestrator:
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
         return await accept(request, self._accept)
+
+    async def cancel(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        requested_by_user_id: str,
+        cause: OwnerCancelCause = "user_requested",
+    ) -> CancellationAck | None:
+        """Cancel the turn of ``message_id`` (plan 2.3); ``None`` when the
+        message has no turn here.
+
+        A turn held without a task gets the cause in its slot; a live task
+        is asked; an open turn not held here is recovered with the cancel.
+        A ``settling`` or ended turn is left as it is. The answer is read
+        from the stored turn after a wait of at most 10 s.
+        """
+
+        request_id = await self._turn_deps.request_ids.resolve_client_request_id(
+            message_id, None
+        )
+        if not request_id:
+            return None
+        turn = await self.store.get_by_request(conversation_id, request_id)
+        if turn is None or turn.user_message_id not in {None, message_id}:
+            return None
+        turn_id = turn.turn_id
+        logger.emit(E.CHAT_TURN_CANCEL, turn_id=log_id(turn_id), phase="requested")
+        if turn.status in OPEN_TURN_STATUSES and turn.status != "settling":
+            await self._ask(turn, cause)
+            await self._wait(turn_id)
+            turn = await self.store.get(turn_id) or turn
+        return _answer(turn)
+
+    async def _ask(self, turn: ChatTurn, cause: OwnerCancelCause) -> None:
+        turn_id = turn.turn_id
+        task = self._tasks.get(turn_id)
+        if task is not None:
+            task.cancel(cause)
+            return
+        slots = self.recoveries.slots
+        if turn_id in slots:
+            if slots[turn_id] is None:
+                slots[turn_id] = cause
+            return
+        hold = self.recoveries.take(turn_id, cause)
+        if hold is not None:
+            await self.recoveries.claim_and_launch(turn, hold, "cancel")
+
+    async def _wait(self, turn_id: str) -> None:
+        """Wait up to ``CANCEL_WAIT_SECONDS`` for the turn to end here: its
+        runner, or the stored turn while it is held without one."""
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CANCEL_WAIT_SECONDS
+        while (left := deadline - loop.time()) > 0:
+            runner = self._runner_of.get(turn_id)
+            if runner is not None:
+                await asyncio.wait({runner}, timeout=left)
+                # A recovery may follow at once from the runner's end.
+                await asyncio.sleep(0)
+                continue
+            if turn_id not in self.live:
+                return
+            stored = await self.store.get(turn_id)
+            if stored is None or stored.status not in OPEN_TURN_STATUSES:
+                return
+            await asyncio.sleep(min(CANCEL_POLL_SECONDS, left))
+
+    async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
+        """The open turns of ``room_ids``, as the canonical reader maps Runs
+        (plan 2.9)."""
+
+        return [
+            RunInfo(
+                run_id=turn.turn_id,
+                conversation_id=turn.room_id,
+                state=(
+                    "canceling" if turn.status == "canceling" else RunState.PROCESSING
+                ),
+                trigger_message_id=turn.user_message_id,
+                seq=turn.state_version,
+                created_at=turn.created_at,
+                updated_at=turn.updated_at,
+            )
+            for turn in await self.store.open_in_rooms(room_ids)
+        ]
 
     def start(self) -> None:
         """Start the recovery pass: the lifespan's last startup step. Its
@@ -181,21 +278,36 @@ class ChatOrchestrator:
             hold.release()
             raise
         self._runners.add(runner)
+        self._runner_of[turn_id] = runner
+        runner.add_done_callback(
+            lambda finished: self._ended(turn_id, finished, hold, task, trigger)
+        )
 
-        def done(finished: asyncio.Task[None]) -> None:
-            self._runners.discard(finished)
-            self._tasks.pop(turn_id, None)
-            if not finished.cancelled():
-                exc = finished.exception()
-                if exc is not None:
-                    logger.emit(
-                        E.CHAT_TURN_FAILED,
-                        turn_id=log_id(turn_id),
-                        error_class=type(exc).__name__,
-                    )
-            self.recoveries.runner_ended(turn_id, finished, hold, task, trigger)
+    def _ended(
+        self,
+        turn_id: str,
+        finished: asyncio.Task[None],
+        hold: Hold,
+        task: TurnTask,
+        trigger: Trigger | str,
+    ) -> None:
+        """A runner's done-callback: forget it, log what it raised, then let
+        recovery check the stored turn."""
 
-        runner.add_done_callback(done)
+        self._runners.discard(finished)
+        if self._tasks.get(turn_id) is task:
+            del self._tasks[turn_id]
+        if self._runner_of.get(turn_id) is finished:
+            del self._runner_of[turn_id]
+        if not finished.cancelled():
+            exc = finished.exception()
+            if exc is not None:
+                logger.emit(
+                    E.CHAT_TURN_FAILED,
+                    turn_id=log_id(turn_id),
+                    error_class=type(exc).__name__,
+                )
+        self.recoveries.runner_ended(turn_id, finished, hold, task, trigger)
 
 
 def build_chat_orchestrator(
@@ -272,6 +384,38 @@ def build_chat_orchestrator(
         # One id per process, made once at startup.
         driver_id="driver_" + secrets.token_hex(8),
         interval_seconds=interval_seconds,
+    )
+
+
+def _answer(turn: ChatTurn) -> CancellationAck:
+    """The cancel's answer from the stored turn (plan 2.3): an open turn
+    not ``finalizing`` is ``cancellation_pending``, its cause stored or
+    still in its task or slot."""
+
+    state = turn.loop_state
+    if turn.status == "canceled":
+        return CancellationAck(
+            status="canceled", cancellation_applied=True, reconciled=True
+        )
+    if turn.status == "settling":
+        status = state.status if state is not None else "settling"
+        return CancellationAck(
+            status=status, cancellation_applied=False, reconciled=True
+        )
+    if turn.status in OPEN_TURN_STATUSES:
+        if (
+            turn.status != "canceling"
+            and state is not None
+            and state.status == "finalizing"
+        ):
+            return CancellationAck(
+                status="finalizing", cancellation_applied=False, reconciled=True
+            )
+        return CancellationAck(
+            status="cancellation_pending", cancellation_applied=True, reconciled=False
+        )
+    return CancellationAck(
+        status=turn.status, cancellation_applied=False, reconciled=True
     )
 
 

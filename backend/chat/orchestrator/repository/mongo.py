@@ -183,6 +183,22 @@ class MongoChatTurnStore:
             query, projection=_PROJECTION, sort=[("turn_id", 1)], limit=limit
         )
 
+    async def open_in_rooms(self, room_ids: list[str]) -> list[ChatTurn]:
+        """The open turn of each room in ``room_ids``: at most one per room
+        (the ``chat_turn_open_room_unique`` index)."""
+
+        if not room_ids:
+            return []
+        documents = await self._turns.find(
+            {
+                "room_id": {"$in": list(room_ids)},
+                "status": {"$in": list(OPEN_TURN_STATUSES)},
+            },
+            projection=_PROJECTION,
+            limit=len(room_ids),
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
     async def claim(
         self, turn: ChatTurn, driver_id: str, now: datetime
     ) -> ChatTurn | None:

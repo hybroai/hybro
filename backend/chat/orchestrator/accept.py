@@ -26,7 +26,7 @@ from chat.orchestrator.core_reads import (
 )
 from chat.orchestrator.memory import memory_user_text
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.task import LiveTurns
+from chat.orchestrator.task import CANCEL_REASON, CancelCause, LiveTurns
 from chat.orchestrator.turns import (
     ChatTurn,
     TurnRequestTaken,
@@ -100,6 +100,8 @@ class AcceptDeps:
     event_publisher: EventPublisher
     request_ids: ClientRequestIdResolver
     live: LiveTurns
+    # The cancel slots of held turns without a task (shared with recovery).
+    slots: dict[str, CancelCause | None]
     driver_id: str
     # Starts the turn's task; called only for a stored turn still accepted.
     start: Callable[[ChatTurn], None]
@@ -165,7 +167,11 @@ async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
     except (TurnRoomBusy, TurnRequestTaken) as lost:
         return await _after_lost_claim(send, lost.turn, deps)
     with deps.live.hold(turn.turn_id):
-        return await _store_and_start(send, turn, deps)
+        deps.slots[turn.turn_id] = None
+        try:
+            return await _store_and_start(send, turn, deps)
+        finally:
+            deps.slots.pop(turn.turn_id, None)
 
 
 async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | ExecutionAck:
@@ -338,13 +344,20 @@ async def _store_and_start(
     if context is None:
         await _drop_claim(turn, deps)
         return persisted_ack
+    reason: str | None = None
     try:
         turn = await _write_message(send, turn, persisted_ack, deps)
         await _status(send, persisted_ack, SSEProcessingStatus.PROCESSING, deps)
         response = await deps.conversation.run_message_preflight_to_room(context)
         ack = room_response_to_execution_ack(response)
         terminal = _terminal_status(ack)
-        if terminal is not None:
+        cause = deps.slots.pop(turn.turn_id, None)
+        if terminal is None and cause is not None:
+            # Canceled before its task: a terminal status, as preflight's.
+            terminal = SSEProcessingStatus.CANCELED
+            reason = CANCEL_REASON
+            await _status(send, ack, terminal, deps)
+        elif terminal is not None:
             await _status(
                 send,
                 ack,
@@ -367,11 +380,13 @@ async def _store_and_start(
         raise
     # The terminal status is out: nothing after it, a cancel included, may
     # reach the start-failure path and send a second one.
-    await _end_terminal(turn, terminal.value, deps)
+    await _end_terminal(turn, terminal.value, deps, reason=reason)
     return ack
 
 
-async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
+async def _end_terminal(
+    turn: ChatTurn, status: str, deps: AcceptDeps, *, reason: str | None = None
+) -> None:
     """End the turn of a send preflight ended; its terminal status is out.
 
     A failed write is logged and tried once more from a fresh read, never
@@ -381,7 +396,7 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
     """
 
     try:
-        ended = await _end(turn, status, deps)
+        ended = await _end(turn, status, deps, reason=reason)
     except Exception as exc:
         logger.emit(
             E.CHAT_TURN_FAILED,
@@ -393,7 +408,7 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
             stored = await deps.store.get(turn.turn_id)
             if stored is None or stored.status != "accepted":
                 return
-            ended = await _end(stored, status, deps)
+            ended = await _end(stored, status, deps, reason=reason)
         except Exception as again:
             logger.emit(
                 E.CHAT_TURN_FAILED,

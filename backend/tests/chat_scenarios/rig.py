@@ -608,6 +608,28 @@ class Rig:
         )
         return {"http_status": response.status_code, **response.json()}
 
+    async def cancel(
+        self, room_id: str, message_id: str, *, cause: str = "user_requested"
+    ) -> dict[str, Any]:
+        """Cancel through the test route; its status and body."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/test/chat/messages/{message_id}/cancel",
+            json={"room_id": room_id, "cause": cause},
+            timeout=30.0,
+        )
+        return {"http_status": response.status_code, **response.json()}
+
+    async def active(self, room_ids: list[str]) -> list[dict[str, Any]]:
+        assert self.owner is not None
+        response = await self.owner.get(
+            f"{self.api_url}/test/chat/rooms/active",
+            params=[("room_id", room_id) for room_id in room_ids],
+        )
+        response.raise_for_status()
+        return response.json()
+
     async def turn(self, room_id: str, client_request_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(
             self._find_one,

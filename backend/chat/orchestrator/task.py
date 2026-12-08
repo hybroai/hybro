@@ -27,6 +27,9 @@ T = TypeVar("T")
 
 CancelCause = Literal["user_requested", "room_closed"]
 
+# The reason a canceled turn ends with.
+CANCEL_REASON = "cancellation requested"
+
 
 class TurnCanceled(Exception):
     """The turn's cancel ended a wait; the driver then calls ``begin_cancel``."""
@@ -334,6 +337,7 @@ class LiveTurns:
 
 
 __all__ = [
+    "CANCEL_REASON",
     "CancelCause",
     "LiveTurns",
     "TurnCancelSignal",

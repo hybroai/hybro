@@ -34,7 +34,7 @@ from chat.orchestrator.host import (
 )
 from chat.orchestrator.memory import ANSWER_AGENT_ID, turn_history
 from chat.orchestrator.stream import TurnNotes
-from chat.orchestrator.task import TurnTask, TurnWriteConflict
+from chat.orchestrator.task import TurnCanceled, TurnTask, TurnWriteConflict
 from chat.orchestrator.turns import RoomSessionLink, TurnSettlement
 from common.dto import MessageRecord, RoomInfo
 from common.observability import events as E
@@ -64,7 +64,9 @@ logger = get_logger(__name__)
 
 # The room's first Session's client_request_id.
 _SESSION_TITLE_LIMIT = 120
-_OUTCOMES = frozenset({"final_answer", "failed", "aborted", "budget_exhausted"})
+_OUTCOMES = frozenset(
+    {"final_answer", "failed", "aborted", "budget_exhausted", "cancellation_pending"}
+)
 
 
 def _cut(value: Any) -> Any:
@@ -111,6 +113,9 @@ async def resume_turn(host: ChatTurnHost) -> None:
         raise
     except TurnLeftOpen:
         return
+    except TurnCanceled:
+        await _cancel_end(host)
+        return
     except ClientApiUnavailable as exc:
         logger.emit(
             E.CHAT_TURN_FAILED,
@@ -134,8 +139,7 @@ async def resume_turn(host: ChatTurnHost) -> None:
             )
         return
     if result is not None:
-        if result.outcome == "final_answer":
-            await settle_answer(host)
+        await _result(host, result)
         return
     await _drive(host, lambda: _loop(host))
 
@@ -151,6 +155,9 @@ async def _drive(host: ChatTurnHost, body: Callable[[], Awaitable[Any]]) -> None
         raise
     except TurnLeftOpen:
         return
+    except TurnCanceled:
+        await _cancel_end(host)
+        return
     except ClientApiError as exc:
         await _end_for(host, exc)
         return
@@ -160,10 +167,42 @@ async def _drive(host: ChatTurnHost, body: Callable[[], Awaitable[Any]]) -> None
     except Exception as exc:
         await _left_open(host, exc)
         return
-    if result is None:
+    if result is not None:
+        await _result(host, result)
+
+
+async def _result(host: ChatTurnHost, result: Any) -> None:
+    """Settle the loop's result: a final answer, or the task's cancel."""
+
+    if result.outcome == "cancellation_pending":
+        await _cancel_end(host)
+    elif result.outcome == "final_answer":
+        try:
+            await settle_answer(host)
+        except TurnCanceled:
+            await _cancel_end(host)
+
+
+async def _cancel_end(host: ChatTurnHost) -> None:
+    """The task's own cancel finish (plan 2.3): mark the turn ``canceling``
+    if a wait ended before it was, then end it ``canceled``.
+
+    A failed mark or finish leaves the turn open, marked left open; the
+    pending cause goes to the recovery with the hold.
+    """
+
+    try:
+        if host.turn.status != "canceling":
+            cause = host.task.pending_cause
+            if cause is None or not await host.mark_canceling(cause):
+                raise RuntimeError("a cancel ended a wait the turn cannot cancel")
+        await host.cancel_finish()
+    except TurnWriteConflict:
+        raise
+    except TurnLeftOpen:
         return
-    if result.outcome == "final_answer":
-        await settle_answer(host)
+    except Exception as exc:
+        await _left_open(host, exc)
 
 
 class _StartError(Exception):
@@ -385,7 +424,7 @@ async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
         )
         await _session(host)
         return await _catalog(host)
-    except (TurnWriteConflict, TurnLeftOpen):
+    except (TurnWriteConflict, TurnLeftOpen, TurnCanceled):
         raise
     except Exception as exc:
         raise _StartError("the turn could not start") from exc
@@ -499,7 +538,10 @@ async def _loop(host: ChatTurnHost) -> Any:
     turn_id = host.turn.turn_id
     host.deps.ran_here.add(turn_id)
     while True:
+        # The load marks a cancel asked of the task before each step.
         state = await host._load(turn_id)
+        if state.status == "canceling":
+            return host.cancellation_pending(state)
         result = await loop.step(
             state, signal=host.task.cancel_signal, lifecycle=host.lifecycle
         )

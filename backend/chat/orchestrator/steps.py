@@ -24,7 +24,7 @@ from jsonschema import Draft202012Validator
 from chat.orchestrator import turns
 from chat.orchestrator.client import ClientApiError, StepRefused
 from chat.orchestrator.stream import ENDED_STATES
-from chat.orchestrator.task import TurnWriteConflict
+from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
 from chat.orchestrator.turns import TurnCall
 from common.observability import events as E
 from common.observability import log_id
@@ -185,13 +185,63 @@ def _entry_index(run: OrchestratorRunState, batch_index: int, call_id: str) -> i
     )
 
 
-async def execute_tool_batch(  # noqa: C901
+async def execute_tool_batch(
     host: ChatTurnHost,
     run: OrchestratorRunState,
     assistant: AssistantMessage,
     signal: CancellationSignal,
     *,
     lifecycle: KernelLifecycle | None = None,
+) -> KernelRunResult | Literal["retry"] | None:
+    """Run one batch. A cancel that ends one of its waits writes the calls
+    whose end was already applied, then marks the turn ``canceling`` and
+    returns ``cancellation_pending`` for the task's cancel finish."""
+
+    host.in_batch = True
+    try:
+        return await _execute(host, run, assistant, signal, lifecycle=lifecycle)
+    except TurnCanceled:
+        await _write_applied(host, assistant)
+        host.in_batch = False
+        # Outside the batch, the load marks the turn canceling.
+        current = await host._load(host.turn.turn_id)
+        return KernelRunResult("cancellation_pending", current)
+    finally:
+        host.in_batch = False
+
+
+async def _write_applied(host: ChatTurnHost, assistant: AssistantMessage) -> None:
+    """Write each call of the batch whose Step end a drain applied, so a
+    cancel does not close a completed Step as canceled. Best effort, as
+    ``_write_ended_for``: a lost or refused write is raised, another
+    failure logged."""
+
+    # host.py imports this module.
+    from chat.orchestrator.host import HostWriteError
+
+    batch_index = _batch_index(host.turn.loop_state, assistant)  # type: ignore[arg-type]
+    if batch_index is None:
+        return
+    try:
+        await _write_ended(host, assistant, batch_index, set())
+    except (TurnWriteConflict, HostWriteError):
+        raise
+    except Exception as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="write_ended",
+        )
+
+
+async def _execute(  # noqa: C901
+    host: ChatTurnHost,
+    run: OrchestratorRunState,
+    assistant: AssistantMessage,
+    signal: CancellationSignal,
+    *,
+    lifecycle: KernelLifecycle | None,
 ) -> KernelRunResult | Literal["retry"] | None:
     batch_index = _batch_index(run, assistant)
     if batch_index is None:
