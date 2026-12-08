@@ -118,6 +118,7 @@ class FrameWriter:
         # Turn id -> state, for the turn's life in this process.
         self._checked: set[str] = set()
         self._last_ids: dict[str, str] = {}
+        self._last_seqs: dict[str, int] = {}
         # Turn id -> the terminal status written with its run_settled; kept
         # for the life of the process.
         self._settled: dict[str, str] = {}
@@ -152,7 +153,8 @@ class FrameWriter:
             conversation_id=turn.room_id,
             event_id=public.event_id,
             run_id=turn.turn_id,
-            seq=public.seq,
+            # The loop's numbering can fall behind a control frame's seq.
+            seq=max(public.seq, self._last_seqs.get(turn.turn_id, 0) + 1),
             run_event_type=public.kind,
             payload=public.payload,
             correlation_id=turn.client_request_id,
@@ -163,6 +165,7 @@ class FrameWriter:
                 return
             parent = None if started else await self._parent(turn)
             status = await self._emit_chained(turn, notification, parent)
+            self._last_seqs[turn.turn_id] = notification.seq
             if started and status == DeliveryEmitStatus.DELIVERED:
                 await self._processing(turn, "processing")
 
@@ -198,7 +201,7 @@ class FrameWriter:
             conversation_id=turn.room_id,
             event_id=f"public:{turn.turn_id}:{kind}:{interaction_id}",
             run_id=turn.turn_id,
-            seq=turn.state_version,
+            seq=self._seq(turn),
             run_event_type=kind,
             payload=payload,
             correlation_id=turn.client_request_id,
@@ -207,6 +210,7 @@ class FrameWriter:
             if self._dropped(turn, kind):
                 return
             await self._emit_chained(turn, notification, await self._parent(turn))
+            self._last_seqs[turn.turn_id] = notification.seq
             await self._processing(
                 turn,
                 "awaiting_input" if kind == "run_waiting_input" else "processing",
@@ -335,7 +339,7 @@ class FrameWriter:
             event_id=f"public:{turn.turn_id}:run_settled",
             delivery_id=f"orchestrator:{turn.turn_id}:run_settled",
             run_id=turn.turn_id,
-            seq=turn.state_version,
+            seq=self._seq(turn),
             run_event_type="run_settled",
             payload=canonical_settlement_payload(run_state),
             correlation_id=turn.client_request_id,
@@ -345,6 +349,7 @@ class FrameWriter:
             self._settled[turn.turn_id] = run_state.status
             self._checked.discard(turn.turn_id)
             self._last_ids.pop(turn.turn_id, None)
+            self._last_seqs.pop(turn.turn_id, None)
             await self._processing(
                 turn,
                 "failed"
@@ -412,6 +417,16 @@ class FrameWriter:
             if entry.users == 0:
                 del self._locks[room_id]
 
+    def _seq(self, turn: ChatTurn) -> int:
+        """A control or settle frame's seq: the turn's state version, or one
+        past the turn's last frame when the loop's numbering (which counts
+        the events the translator drops) has passed it. A run event takes
+        the loop's number or one past the last frame, whichever is higher.
+        The last seq is kept in memory only; in a new process it is the
+        state version, and a run event the loop's number."""
+
+        return max(turn.state_version, self._last_seqs.get(turn.turn_id, 0) + 1)
+
     async def _parent(self, turn: ChatTurn) -> str | None:
         """The turn's last frame id; read back from the log when unknown."""
 
@@ -448,6 +463,12 @@ class FrameWriter:
         )
         if emitted not in _STORED:
             raise RuntimeError(f"a processing_status was not stored: status={emitted}")
+
+    async def turn_rows(self, turn: ChatTurn) -> list[dict[str, Any]]:
+        """The turn's room rows, for the host's closure plan: the shape of
+        the kernel's canonical event reader (``container.py``)."""
+
+        return await self._turn_rows(turn)
 
     async def _turn_rows(self, turn: ChatTurn) -> list[dict[str, Any]]:
         """Every room row of the turn's ``run_id``, paged to the end."""

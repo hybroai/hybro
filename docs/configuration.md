@@ -227,6 +227,12 @@ A checkout reached by a name other than `localhost` lists it in
 `backend.frontend_origins`. A name with characters such as `ß` is configured
 in its punycode form (`xn--...`).
 
+Hybro runs as one process: the backend refuses to start under gunicorn,
+because the bundled orchestrator's client token is made for this process on
+each start. The bundled orchestrator calls the backend at
+`http://127.0.0.1:8000`, so a checkout started on another port fails its chat
+turns once chat moves to the orchestrator (B1 PR 7).
+
 ## Behind a reverse proxy
 
 | Field | Default | Meaning |

@@ -1,0 +1,792 @@
+"""A model turn's batch of agent calls, sent as Steps of the room's Session.
+
+The host's ``_execute_tool_batch``. The checks before sending keep the
+kernel's rules (``execution/orchestrator/kernel.py``, ``_execute_tool_batch``)
+for a turn without questions; each accepted call is then stored with its
+whole send body, sent as a Step, and waited for in the turn's task until
+every Step of the batch has ended. The result the model sees comes from the
+ended Step (``step_tool_result``).
+
+The imports from ``execution.orchestrator`` are B1 debt, listed in
+``tests/test_module_boundaries.py`` and removed in PR 8.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
+
+from jsonschema import Draft202012Validator
+
+from chat.orchestrator import turns
+from chat.orchestrator.client import ClientApiError, StepRefused
+from chat.orchestrator.stream import ENDED_STATES
+from chat.orchestrator.task import TurnWriteConflict
+from chat.orchestrator.turns import TurnCall
+from common.observability import events as E
+from common.observability import log_id
+from common.utils.logger import get_logger
+from execution.orchestrator.budget import BudgetExceeded
+from execution.orchestrator.models import (
+    AssistantMessage,
+    OrchestratorProfile,
+    OrchestratorRunState,
+    TextPart,
+    ToolCall,
+    ToolResult,
+)
+from execution.orchestrator.run_state import (
+    _AGENT_CALL_DENIED_TEXT,
+    AGENT_CALL_DENIED,
+    KernelConflict,
+    KernelRunResult,
+    _canonical_turn_closure,
+    _flush_batch,
+    _tool_error,
+    _tool_schema_validation_message,
+)
+from execution.orchestrator.tools import validate_tool_result_correlation
+from models.session import SessionStepEvent, SessionStepStatus
+
+if TYPE_CHECKING:
+    from chat.orchestrator.host import ChatTurnHost
+    from execution.orchestrator.ports import CancellationSignal
+    from execution.orchestrator.run_state import KernelLifecycle
+
+logger = get_logger(__name__)
+
+# At most this many Steps of a turn are open at once, per profile (D20),
+# capped to the profile's call budget.
+MAX_PARALLEL_CALLS = {"fast": 3, "ultimate": 4}
+# A send or read while the turn waits (its clock stopped): old 5.10's bound.
+WAITING_CALL_SECONDS = 600.0
+# A Step with no stream event this long after its receipt is read once.
+READ_AFTER = timedelta(seconds=60)
+# The fixed text of a call that did not succeed, as the core gives it.
+FIXED_TEXT = "Hybro could not complete the call to the agent."
+# The codes this file names, apart from the core's ``agent_<status>`` codes.
+STEP_RESULT_CODES = (
+    "run_not_started",
+    "step_canceled",
+    "step_failed",
+    "session_closed",
+    "owner_rejected",
+)
+
+StepView = SessionStepEvent | SessionStepStatus
+
+# The core's reason for a Step whose Run never started
+# (``session/projection.py`` ``RUN_NOT_STARTED``; a test holds them equal).
+RUN_NOT_STARTED = "run_not_started"
+
+
+def parallel_limit(profile: OrchestratorProfile) -> int:
+    if profile.tool_execution == "sequential":
+        return 1
+    return max(
+        1, min(MAX_PARALLEL_CALLS.get(profile.profile_id, 1), profile.max_agent_calls)
+    )
+
+
+def _failed(
+    model_call_id: str,
+    tool_name: str,
+    status: Literal["failed", "canceled"],
+    code: str,
+) -> ToolResult:
+    return ToolResult(
+        call_id=model_call_id,
+        tool_name=tool_name,
+        status=status,
+        content=[TextPart(text=FIXED_TEXT)],
+        artifact_refs=[],
+        error_code=code,
+        error_message=FIXED_TEXT,
+    )
+
+
+def refused_tool_result(
+    model_call_id: str, tool_name: str, code: str | None
+) -> ToolResult:
+    """A send the core refused (404 ``agent_not_found``, 409 ``agent_unavailable``)."""
+
+    return _failed(model_call_id, tool_name, "failed", code or "step_failed")
+
+
+def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> ToolResult:
+    """The result the model sees for an ended Step (old 5.6 step 5, A4 D5).
+
+    The fixed reasons win over ``error``: a ``canceled:<code>`` Step carries
+    an error too. A ``failed`` Step's reason can be free text, so it is
+    matched against the fixed reasons and never copied into a code.
+    """
+
+    state = step.state
+    reply = getattr(step, "reply", None)
+    if state == "completed":
+        return ToolResult(
+            call_id=model_call_id,
+            tool_name=tool_name,
+            status="completed",
+            content=[TextPart(text=reply)] if reply else [],
+            artifact_refs=[],
+        )
+    if state == "denied":
+        return _tool_error(
+            ToolCall(call_id=model_call_id, tool_name=tool_name, arguments={}),
+            AGENT_CALL_DENIED,
+            _AGENT_CALL_DENIED_TEXT,
+        )
+    if state == "rejected":
+        return _failed(model_call_id, tool_name, "canceled", "owner_rejected")
+    if state == "closed":
+        return _failed(model_call_id, tool_name, "canceled", "session_closed")
+    reason = step.reason
+    if reason == RUN_NOT_STARTED:
+        return _failed(model_call_id, tool_name, "failed", "run_not_started")
+    if reason is not None and (reason == "canceled" or reason.startswith("canceled:")):
+        return _failed(model_call_id, tool_name, "canceled", "step_canceled")
+    error = getattr(step, "error", None)
+    if error is not None:
+        return ToolResult(
+            call_id=model_call_id,
+            tool_name=tool_name,
+            status="failed",
+            content=[TextPart(text=error.message)] if error.message else [],
+            artifact_refs=[],
+            error_code=error.code,
+            error_message=error.message,
+            agent_error_code=error.agent_code,
+            agent_error_message=error.agent_message,
+        )
+    return _failed(model_call_id, tool_name, "failed", "step_failed")
+
+
+def _batch_index(run: OrchestratorRunState, assistant: AssistantMessage) -> int | None:
+    return next(
+        (
+            index
+            for index, batch in enumerate(run.tool_batches)
+            if batch.assistant_message_id == assistant.message_id
+            and not batch.results_flushed
+        ),
+        None,
+    )
+
+
+def _entry_index(run: OrchestratorRunState, batch_index: int, call_id: str) -> int:
+    return next(
+        index
+        for index, entry in enumerate(run.tool_batches[batch_index].entries)
+        if entry.call_id == call_id
+    )
+
+
+async def execute_tool_batch(  # noqa: C901
+    host: ChatTurnHost,
+    run: OrchestratorRunState,
+    assistant: AssistantMessage,
+    signal: CancellationSignal,
+    *,
+    lifecycle: KernelLifecycle | None = None,
+) -> KernelRunResult | Literal["retry"] | None:
+    batch_index = _batch_index(run, assistant)
+    if batch_index is None:
+        run = await host._ensure_tool_batch(run, assistant)
+        batch_index = _batch_index(run, assistant)
+        assert batch_index is not None
+    rejected = False
+    recoverable_declaration_failed = False
+    accepted: list[ToolCall] = []
+    for call in assistant.tool_calls:
+        run = await host._load(run.run_id)
+        entry_index = _entry_index(run, batch_index, call.call_id)
+        entry = run.tool_batches[batch_index].entries[entry_index]
+        if (
+            entry.state == "terminal"
+            and entry.acceptance is None
+            and entry.buffered_terminal_result is not None
+        ):
+            code = entry.buffered_terminal_result.error_code
+            if code == "invalid_tool_call":
+                recoverable_declaration_failed = True
+                rejected = True
+            elif code == "skipped_due_to_prior_rejection":
+                rejected = True
+            continue
+        if rejected and entry.state == "pending":
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(
+                    call,
+                    "skipped_due_to_prior_rejection",
+                    "Skipped after an earlier declaration was rejected.",
+                ),
+                command=f"skip-tool:{call.call_id}",
+            )
+            continue
+        if entry.state != "pending":
+            # Only PR 4's recovery finds a started call here.
+            raise KernelConflict(f"unsupported recoverable tool state {entry.state}")
+        try:
+            resolved = host.tool_catalog.resolve(run, call.tool_name)
+        except KeyError:
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(
+                    call,
+                    "invalid_tool_call",
+                    "Unknown tool. Choose a tool from the current catalog and retry.",
+                ),
+                command=f"invalid-tool:{call.call_id}",
+            )
+            rejected = True
+            recoverable_declaration_failed = True
+            continue
+        errors = list(
+            Draft202012Validator(resolved.definition.input_schema).iter_errors(
+                cast(Any, call.arguments)
+            )
+        )
+        if errors:
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(
+                    call,
+                    "invalid_tool_call",
+                    _tool_schema_validation_message(errors[0]),
+                ),
+                command=f"invalid-tool:{call.call_id}",
+            )
+            rejected = True
+            recoverable_declaration_failed = True
+            continue
+        try:
+            host.budget_policy.before_tool_call(
+                run.budget, run.profile, now=host.clock.now()
+            )
+        except BudgetExceeded as exc:
+            if exc.reason != "tool_calls":
+                return await host._terminate(
+                    run, status="budget_exhausted", reason=exc.reason
+                )
+            if not entry.budget_reserved:
+                run = await host._set_entry(
+                    run,
+                    batch_index,
+                    entry_index,
+                    state="terminal",
+                    result=_tool_error(call, "tool_call_budget_exhausted", exc.reason),
+                    command=f"tool-budget-exhausted:{call.call_id}",
+                )
+                continue
+        if not entry.budget_reserved:
+            run = await host._reserve_tool_budget(
+                run,
+                batch_index,
+                entry_index,
+                command=f"tool-budget-reserve:{assistant.message_id}:{call.call_id}",
+            )
+        accepted.append(call)
+
+    if accepted:
+        run = await _store_calls(host, run, assistant, accepted)
+        ended = await _run_calls(host, assistant, batch_index, lifecycle)
+        if ended is not None:
+            return ended
+    return await _end_batch(
+        host,
+        assistant,
+        batch_index,
+        lifecycle,
+        recoverable_declaration_failed=recoverable_declaration_failed,
+    )
+
+
+async def _store_calls(
+    host: ChatTurnHost,
+    run: OrchestratorRunState,
+    assistant: AssistantMessage,
+    accepted: list[ToolCall],
+) -> OrchestratorRunState:
+    """One checkpoint with every accepted call and its whole send body; the
+    turn waits from here (its clock stops)."""
+
+    turn = host.turn
+    targets = {target.tool_name: target for target in turn.tool_targets}
+    remaining = (run.budget.deadline_at - host.clock.now()).total_seconds()
+    time_limit = max(1, math.floor(remaining))
+    calls = list(turn.calls)
+    for call in accepted:
+        index = len(calls)
+        target = targets[call.tool_name]
+        step_id = turns.step_id(turn.turn_id, index)
+        body: dict[str, object] = {
+            "session_id": turn.session_id,
+            "agent_id": target.agent_id,
+            "text": call.arguments["task"],
+            "client_request_id": step_id,
+            "time_limit_seconds": time_limit,
+        }
+        if target.skill_id is not None:
+            body["skill_id"] = target.skill_id
+        calls.append(
+            TurnCall(
+                call_id=turns.call_id(turn.turn_id, index),
+                tool_name=call.tool_name,
+                arguments=dict(call.arguments),
+                step_id=step_id,
+                agent_id=target.agent_id,
+                skill_id=target.skill_id,
+                send_body=body,
+                model_call_id=call.call_id,
+                assistant_message_id=assistant.message_id,
+            )
+        )
+    return await host._commit(
+        run,
+        updates={},
+        command_id=f"chat-store:{assistant.message_id}",
+        turn_changes={"calls": calls},
+        status="waiting",
+    )
+
+
+def _batch_calls(host: ChatTurnHost, assistant: AssistantMessage) -> list[TurnCall]:
+    return [
+        call
+        for call in host.turn.calls
+        if call.assistant_message_id == assistant.message_id
+    ]
+
+
+async def _run_calls(  # noqa: C901
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    lifecycle: KernelLifecycle | None,
+) -> KernelRunResult | None:
+    """Send the batch's calls as slots free and wait until every Step ended.
+
+    Returns the turn's end when the stream fails, else ``None``.
+    """
+
+    notes = host.notes
+    queue = [call.call_id for call in _batch_calls(host, assistant)]
+    notes.watch.update(call.step_id for call in _batch_calls(host, assistant))
+    limit = parallel_limit((await host._load(host.turn.turn_id)).profile)
+    open_calls: set[str] = set()
+    read_once: set[str] = set()
+    reader = host.start_reader()
+    try:
+        while True:
+            # Cleared before the notes are read: a note applied during any
+            # await below (a send, a read, a checkpoint) sets it again, so
+            # the wait at the end returns at once.
+            notes.changed.clear()
+            # Ended calls are written before any later send, and before a
+            # stream failure ends the turn: neither may close a completed
+            # call as open.
+            await _write_ended(host, assistant, batch_index, open_calls)
+            if notes.failed is not None:
+                run = await host._load(host.turn.turn_id)
+                return await host._terminate(
+                    run, status="failed", reason=notes.failed.reason
+                )
+            try:
+                while queue and len(open_calls) < limit:
+                    call = host.call(queue.pop(0))
+                    if await _send(host, call, assistant, batch_index, lifecycle):
+                        open_calls.add(call.call_id)
+                if all(
+                    call.result is not None for call in _batch_calls(host, assistant)
+                ):
+                    return None
+                timeout = await _read_due(host, assistant, batch_index, read_once)
+            except ClientApiError as error:
+                # The turn ends for the error; an end applied, or still
+                # queued, while the send or the read waited is written first.
+                await _write_ended_for(host, assistant, batch_index, open_calls, error)
+                raise
+            if timeout == 0.0:
+                continue
+            await host.task.wait(_wake(notes.changed, timeout, host.sleep))
+    finally:
+        await host.stop_reader(reader)
+
+
+async def _write_ended(
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    open_calls: set[str],
+) -> None:
+    """Write each call of the batch whose Step the stream reported ended,
+    after applying every note still queued."""
+
+    host.task.drain()
+    for call in _batch_calls(host, assistant):
+        if call.result is not None:
+            open_calls.discard(call.call_id)
+            continue
+        ended = host.notes.ended(call.step_id)
+        if ended is not None:
+            await _end_call(host, call, ended, batch_index)
+            open_calls.discard(call.call_id)
+
+
+async def _write_ended_for(
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    open_calls: set[str],
+    error: ClientApiError,
+) -> None:
+    """``_write_ended`` before ``error`` ends the turn.
+
+    A failed write is logged and ``error`` still ends the turn, so the end
+    and its log name the Client API error. A lost write (the turn has
+    another writer) or a refused one (which leaves the turn open, O10) is
+    raised after a log that names ``error``.
+    """
+
+    # host.py imports this module.
+    from chat.orchestrator.host import HostWriteError
+
+    try:
+        await _write_ended(host, assistant, batch_index, open_calls)
+    except (TurnWriteConflict, HostWriteError):
+        fields: dict[str, Any] = {}
+        if error.code is not None:
+            fields["code"] = log_id(error.code)
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(error).__name__,
+            stage="write_ended",
+            **fields,
+        )
+        raise
+    except Exception as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="write_ended",
+        )
+
+
+async def _wake(
+    changed: asyncio.Event,
+    timeout: float | None,
+    sleep: Callable[[float], Awaitable[None]],
+) -> None:
+    """Return when ``changed`` is set or after ``timeout`` seconds."""
+
+    waiter = asyncio.ensure_future(changed.wait())
+    waits: set[asyncio.Future[Any]] = {waiter}
+    timer = None if timeout is None else asyncio.ensure_future(sleep(timeout))
+    if timer is not None:
+        waits.add(timer)
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for future in waits:
+            future.cancel()
+        await asyncio.wait(waits)
+
+
+async def _read_due(
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    read_once: set[str],
+) -> float | None:
+    """Read each Step due for its 60-s read; return the wait to the next one.
+
+    Returns 0 when a read ended a call, so the loop runs again at once.
+    """
+
+    now = host.clock.now()
+    next_due: float | None = None
+    for call in _batch_calls(host, assistant):
+        if (
+            call.result is not None
+            or call.receipt_at is None
+            or call.call_id in read_once
+            or call.step_id in host.notes.steps
+        ):
+            continue
+        due = call.receipt_at + READ_AFTER
+        if due > now:
+            wait = (due - now).total_seconds()
+            next_due = wait if next_due is None else min(next_due, wait)
+            continue
+        read_once.add(call.call_id)
+        logger.emit(
+            E.CHAT_STEP_READ_BY_ID,
+            turn_id=log_id(host.turn.turn_id),
+            step_id=log_id(call.step_id),
+        )
+        status = await host.client.read_step(
+            host.session_id,
+            call.step_id,
+            waits=host.task,
+            deadline=host.client_clock() + WAITING_CALL_SECONDS,
+        )
+        if status.state in ENDED_STATES:
+            await _end_call(host, call, status, batch_index)
+            return 0.0
+    return next_due
+
+
+async def _send(
+    host: ChatTurnHost,
+    call: TurnCall,
+    assistant: AssistantMessage,
+    batch_index: int,
+    lifecycle: KernelLifecycle | None,
+) -> bool:
+    """Start one call: its checkpoint, its start frame, its send.
+
+    Returns whether its Step is open after the receipt.
+    """
+
+    assert call.model_call_id is not None and call.send_body is not None
+    run = await host._load(host.turn.turn_id)
+    entry_index = _entry_index(run, batch_index, call.model_call_id)
+    run = await host._set_entry(
+        run,
+        batch_index,
+        entry_index,
+        state="accepted",
+        public_id=call.call_id,
+        command=f"chat-accept:{call.call_id}",
+    )
+    await host._emit(
+        lifecycle,
+        "tool_execution_started",
+        run,
+        {
+            "call_id": call.model_call_id,
+            "public_call_id": call.call_id,
+            "internal_turn_id": run.active_internal_turn_id or assistant.message_id,
+            "tool_name": call.tool_name,
+            "agent_label": host._tool_label(run, call.tool_name),
+            "arguments": call.arguments,
+        },
+    )
+    try:
+        receipt = await host.client.send_step(
+            call.send_body,
+            waits=host.task,
+            deadline=host.client_clock() + WAITING_CALL_SECONDS,
+        )
+    except StepRefused as exc:
+        await _end_result(
+            host,
+            call,
+            refused_tool_result(call.model_call_id, call.tool_name, exc.code),
+            "refused",
+            batch_index,
+        )
+        return False
+    run = await host._load(host.turn.turn_id)
+    await host._commit(
+        run,
+        updates={},
+        command_id=f"chat-receipt:{call.call_id}",
+        turn_changes={
+            "calls": host.calls_with(
+                call.call_id, receipt_at=host.clock.now(), step_state=receipt.state
+            )
+        },
+    )
+    if receipt.state in ENDED_STATES:
+        # The receipt carries no result: read the Step at once.
+        status = await host.client.read_step(
+            host.session_id,
+            call.step_id,
+            waits=host.task,
+            deadline=host.client_clock() + WAITING_CALL_SECONDS,
+        )
+        if status.state in ENDED_STATES:
+            await _end_call(host, host.call(call.call_id), status, batch_index)
+            return False
+    return True
+
+
+async def _end_call(
+    host: ChatTurnHost, call: TurnCall, step: StepView, batch_index: int
+) -> None:
+    assert call.model_call_id is not None
+    await _end_result(
+        host,
+        call,
+        step_tool_result(call.model_call_id, call.tool_name, step),
+        step.state,
+        batch_index,
+    )
+
+
+async def _end_result(
+    host: ChatTurnHost,
+    call: TurnCall,
+    result: ToolResult,
+    state: str,
+    batch_index: int,
+) -> None:
+    """Checkpoint an ended call: its Step's state and result, and the batch
+    entry's terminal result. Its end frame is written when the batch ends."""
+
+    assert call.model_call_id is not None
+    validate_tool_result_correlation(
+        ToolCall(call_id=call.model_call_id, tool_name=call.tool_name, arguments={}),
+        result,
+    )
+    run = await host._load(host.turn.turn_id)
+    entry_index = _entry_index(run, batch_index, call.model_call_id)
+    await host._set_entry(
+        run,
+        batch_index,
+        entry_index,
+        state="terminal",
+        result=result,
+        command=f"chat-ended:{call.call_id}",
+        turn_changes={
+            "calls": host.calls_with(
+                call.call_id,
+                step_state=state,
+                result=result.model_dump(mode="json"),
+            )
+        },
+    )
+
+
+async def _end_batch(
+    host: ChatTurnHost,
+    assistant: AssistantMessage,
+    batch_index: int,
+    lifecycle: KernelLifecycle | None,
+    *,
+    recoverable_declaration_failed: bool,
+) -> Literal["retry"] | None:
+    """Flush the batch, restart the clock, then write its end frames."""
+
+    run = await host._load(host.turn.turn_id)
+    batches = list(run.tool_batches)
+    transcript, flushed = _flush_batch(
+        run.transcript, batches[batch_index], host.clock.now()
+    )
+    batches[batch_index] = flushed
+    run = await host._commit(
+        run,
+        updates={"tool_batches": batches, "transcript": transcript},
+        command_id=f"chat-batch-end:{assistant.message_id}",
+        status="running",
+    )
+    await host.write_cursor()
+    internal_turn_id = run.active_internal_turn_id or assistant.message_id
+    for entry_index, entry in enumerate(run.tool_batches[batch_index].entries):
+        result = entry.buffered_terminal_result
+        if (
+            entry.opaque_public_call_id is None
+            or result is None
+            or entry.public_terminal_emitted
+        ):
+            continue
+        await host._emit(
+            lifecycle,
+            "tool_execution_completed",
+            run,
+            host.tool_end_payload(run, entry, result, internal_turn_id),
+        )
+        run = await host._set_entry(
+            run,
+            batch_index,
+            entry_index,
+            state="terminal",
+            result=result,
+            public_terminal_emitted=True,
+            command=f"chat-end-emitted:{entry.call_id}",
+        )
+    for entry in run.tool_batches[batch_index].entries:
+        await host._emit(
+            lifecycle,
+            "message_completed",
+            run,
+            {
+                "call_id": entry.call_id,
+                "message_kind": "tool_result",
+                "agent_label": host._tool_label(
+                    run, entry.buffered_terminal_result.tool_name
+                )
+                if entry.buffered_terminal_result is not None
+                else None,
+            },
+        )
+    if not recoverable_declaration_failed:
+        return None
+    closure = _canonical_turn_closure(run, internal_turn_id)
+    if closure is None:
+        return "retry"
+    await host._emit(
+        lifecycle,
+        "turn_completed",
+        run,
+        {
+            "internal_turn_id": internal_turn_id,
+            "message_id": closure.message_id,
+            "tool_call_ids": list(closure.public_tool_call_ids),
+            "status": "error",
+        },
+    )
+    await host._emit(
+        lifecycle,
+        "model_retry_scheduled",
+        run,
+        {
+            "public_event_id": (
+                f"public:{run.run_id}:{internal_turn_id}:retry:tool_failure"
+            ),
+            "internal_turn_id": internal_turn_id,
+            "attempt": 2,
+            "error_class": "tool_failure",
+            "retry_delay_ms": 0,
+        },
+    )
+    await host._checkpoint(
+        run,
+        updates={
+            "active_internal_turn_id": None,
+            "active_assistant_message_id": None,
+            "active_attempt": None,
+        },
+        command_id=f"public-turn-error:{assistant.message_id}",
+    )
+    return "retry"
+
+
+__all__ = [
+    "FIXED_TEXT",
+    "MAX_PARALLEL_CALLS",
+    "READ_AFTER",
+    "STEP_RESULT_CODES",
+    "WAITING_CALL_SECONDS",
+    "execute_tool_batch",
+    "parallel_limit",
+    "refused_tool_result",
+    "step_tool_result",
+]

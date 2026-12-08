@@ -1,0 +1,600 @@
+"""A chat turn's body: its start, the model loop over Steps, and its end.
+
+``run_turn`` is what ``TurnTask.run`` runs. Every Client API call and every
+wait goes through the task; the turn's writes go through ``task.write``.
+Once the loop state exists, a turn ends through the host's ``_terminate``
+only where the loop state and the room log agree (O10): a Client API error,
+the stream's end, the loop's own ends, and turn start before the first
+model turn. Any other exception leaves the turn open, logged, for PR 4's
+recovery.
+
+The imports from ``execution`` are B1 debt, listed in
+``tests/test_module_boundaries.py`` and removed in PR 8.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from hashlib import sha256
+from typing import Any
+
+from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
+from chat.orchestrator.client import (
+    ClientApiError,
+    ClientApiUnauthorized,
+    ClientApiUnavailable,
+    SessionGone,
+)
+from chat.orchestrator.host import ChatTurnHost, TurnDeps, TurnLeftOpen
+from chat.orchestrator.memory import ANSWER_AGENT_ID, turn_history
+from chat.orchestrator.stream import TurnNotes
+from chat.orchestrator.task import TurnTask, TurnWriteConflict
+from chat.orchestrator.turns import RoomSessionLink, TurnSettlement
+from common.dto import MessageRecord, RoomInfo
+from common.observability import events as E
+from common.observability import log_id
+from common.utils.context_utils import split_agent_mentions
+from common.utils.logger import get_logger
+from context_memory.projection import extract_raw_message_text
+from execution.events import START_FAILED_DETAILS, emit_room_processing_status
+from execution.model_loop import model_loop_for
+from execution.orchestrator.models import (
+    AssistantMessage,
+    BudgetState,
+    OrchestratorRunState,
+    RecoveryClaim,
+    RunRequestSnapshot,
+    TextPart,
+    UserMessage,
+)
+from execution.orchestrator_routing import (
+    MODE_PROFILE_MAP,
+    RoomMessageEnvelope,
+    _build_candidate_scope,
+    _run_user_message,
+)
+
+logger = get_logger(__name__)
+
+# The room's first Session's client_request_id.
+_SESSION_TITLE_LIMIT = 120
+_OUTCOMES = frozenset({"final_answer", "failed", "aborted", "budget_exhausted"})
+
+
+def _cut(value: Any) -> Any:
+    return value.replace(microsecond=(value.microsecond // 1000) * 1000)
+
+
+def session_request_id(room_id: str) -> str:
+    return f"chat-room:{room_id}:1"
+
+
+async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  # noqa: C901
+    host = ChatTurnHost(task, notes, deps)
+    try:
+        state = await _initial_state(host)
+    except TurnWriteConflict:
+        await _start_failed_status(host)
+        raise
+    except Exception as exc:
+        await _start_failed(host, exc)
+        return
+    try:
+        if not await _open(host, state):
+            return
+        result = await _loop(host)
+    except TurnWriteConflict:
+        raise
+    except TurnLeftOpen:
+        return
+    except ClientApiError as exc:
+        await _end_for(host, exc)
+        return
+    except _StartError as start:
+        await _end_for(host, start.__cause__ or start)
+        return
+    except Exception as exc:
+        _left_open(host, exc)
+        return
+    if result is None:
+        return
+    if result.outcome == "final_answer":
+        await settle_answer(host)
+
+
+class _StartError(Exception):
+    """A failure at turn start after the loop state was written."""
+
+
+# -- turn start --------------------------------------------------------------------
+
+
+async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
+    """Step 1: the loop state from what ``accept`` stored and MongoDB reads
+    only, written with the turn ``running``. No HTTP call happens here."""
+
+    deps = host.deps
+    turn = host.turn
+    if turn.user_message_id is None:
+        raise ValueError("the turn has no user message")
+    message = await deps.get_user_message(turn.user_message_id)
+    if message is None or message.sender_id is None:
+        raise ValueError("the turn's user message is missing")
+    room = await deps.get_room(turn.room_id)
+    if room is None:
+        raise ValueError("the turn's room is missing")
+    profile = deps.profiles(MODE_PROFILE_MAP[turn.mode])
+    background = await turn_history(deps.store, turn)
+    scope = _scope(message)
+    now = host.clock.now()
+    user_message = _user_message(turn.user_message_id, message, ())
+    fingerprint = sha256(
+        (
+            f"{turn.room_id}:{turn.room_epoch}:"
+            f"{message.sender_id}:{user_message.model_dump_json()}"
+        ).encode()
+    ).hexdigest()
+    state = OrchestratorRunState(
+        run_id=turn.turn_id,
+        session_id=turn.turn_id,
+        conversation_id=turn.room_id,
+        client_request_id=turn.client_request_id,
+        request=RunRequestSnapshot(
+            request_fingerprint=fingerprint,
+            room_epoch=turn.room_epoch,
+            requesting_subject_id=message.sender_id,
+            user_message_id=turn.user_message_id,
+        ),
+        profile=profile,
+        candidate_scope=_build_candidate_scope(
+            conversation_id=turn.room_id,
+            agent_ids=_known_ids(scope, room),
+            scope_source=scope["source"],
+            group_id=scope.get("group_id"),
+            requesting_subject_id=message.sender_id,
+        ),
+        status="running",
+        transcript=[user_message],
+        background_context=background,
+        tool_catalog=None,
+        resource_manifest=None,
+        tool_batches=[],
+        artifact_refs=[],
+        budget=BudgetState(
+            deadline_at=now + timedelta(seconds=profile.deadline_seconds)
+        ),
+        proposed_final_message_id=None,
+        terminal_reason=None,
+        projection_state="pending",
+        recovery_claim=RecoveryClaim(
+            next_attempt_at=now + timedelta(seconds=profile.deadline_seconds)
+        ),
+        projection_outbox=[],
+        processed_command_ids=[],
+        state_version=0,
+        created_at=now,
+        updated_at=now,
+    )
+    await host.task.write({"loop_state": state, "status": "running", "updated_at": now})
+    loop_state = host.turn.loop_state
+    assert loop_state is not None
+    return loop_state
+
+
+_SCOPE_SOURCES = frozenset({"mention", "room_default", "all_agents", "saved_group"})
+
+
+def _scope(message: MessageRecord) -> dict[str, Any]:
+    """The send's scope from preflight's envelope on the stored message.
+
+    Preflight replaces the ``agent_scope`` the send stored with its envelope
+    (``conversation/preflight.py``, ``prepare_orchestration_envelope``), so
+    the scope is read from the envelope's keys: ``candidate_scope_source``,
+    ``mentioned_agent_ids`` for a mention and ``candidate_scope_group_id``
+    for a saved group. A message without them reads as ``room_default``.
+    """
+
+    extend_info = message.metadata.get("extend_info")
+    info = extend_info if isinstance(extend_info, dict) else {}
+    source = info.get("candidate_scope_source")
+    if source not in _SCOPE_SOURCES:
+        return {"source": "room_default"}
+    if source == "mention":
+        mentioned = info.get("mentioned_agent_ids")
+        agent_ids = [
+            agent_id
+            for agent_id in (mentioned if isinstance(mentioned, list) else [])
+            if isinstance(agent_id, str) and agent_id
+        ]
+        return {"source": source, "agent_ids": agent_ids}
+    if source == "saved_group":
+        group_id = info.get("candidate_scope_group_id")
+        return {
+            "source": source,
+            "group_id": group_id if isinstance(group_id, str) else None,
+        }
+    return {"source": source}
+
+
+def _known_ids(scope: dict[str, Any], room: RoomInfo) -> list[str]:
+    """The ids known without discovery: the mention's, the room's, or none."""
+
+    if scope["source"] == "mention":
+        return [str(agent_id) for agent_id in scope.get("agent_ids") or []]
+    if scope["source"] == "room_default":
+        return list(room.agent_set)
+    return []
+
+
+def _user_message(
+    message_id: str, message: MessageRecord, addressed: tuple[str, ...]
+) -> UserMessage:
+    text = extract_raw_message_text(message.content)
+    model_text, _ = split_agent_mentions(text)
+    built = _run_user_message(
+        message_id,
+        RoomMessageEnvelope(
+            message_text=text,
+            mode="",
+            candidate_agent_ids=[],
+            model_text=model_text,
+            addressed_agents=addressed,
+        ),
+    )
+    return built.model_copy(update={"created_at": _cut(built.created_at)})
+
+
+async def _start_failed(host: ChatTurnHost, exc: BaseException) -> None:
+    """Step 1 failed: today's failed send, and the turn ``failed``."""
+
+    logger.emit(
+        E.CHAT_TURN_START_FAILED,
+        turn_id=log_id(host.turn.turn_id),
+        error_class=type(exc).__name__,
+    )
+    await _start_failed_status(host)
+    await host.task.write(
+        {"status": "failed", "reason": "start_failed", "updated_at": host.clock.now()}
+    )
+
+
+async def _start_failed_status(host: ChatTurnHost) -> None:
+    turn = host.turn
+    try:
+        await emit_room_processing_status(
+            conversation_id=turn.room_id,
+            status="failed",
+            message_id=turn.user_message_id,
+            event_publisher=host.deps.event_publisher,
+            client_request_id_resolver=host.deps.request_ids,
+            client_request_id=turn.client_request_id,
+            details=START_FAILED_DETAILS,
+        )
+    except Exception as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="start_status",
+        )
+
+
+async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
+    """Steps 2 to 4: ``run_started``, the Session, discovery and the catalog.
+
+    A failure here ends the turn (``_StartError``): no child frame exists
+    yet. Returns False when the turn ended (an empty scope).
+    """
+
+    try:
+        await host._emit(
+            host.lifecycle,
+            "run_started",
+            state,
+            {"status": state.status, "mode": state.profile.profile_id},
+        )
+        await _session(host)
+        return await _catalog(host)
+    except (TurnWriteConflict, TurnLeftOpen):
+        raise
+    except Exception as exc:
+        raise _StartError("the turn could not start") from exc
+
+
+async def _session(host: ChatTurnHost) -> None:
+    deps = host.deps
+    turn = host.turn
+    link = await deps.links.get(turn.room_id)
+    if link is None:
+        room = await deps.get_room(turn.room_id)
+        title = (room.room_name.strip() if room is not None else "")[
+            :_SESSION_TITLE_LIMIT
+        ] or None
+        session_id = await deps.client.open_session(
+            client_request_id=session_request_id(turn.room_id),
+            title=title,
+            waits=host.task,
+            deadline=host.active_deadline(),
+        )
+        link = await deps.links.insert_if_absent(
+            RoomSessionLink(
+                room_id=turn.room_id,
+                session_id=session_id,
+                session_count=1,
+                state="open",
+                opened_at=host.clock.now(),
+                state_version=0,
+            )
+        )
+    if link.state != "open":
+        # A closed or deleted Session is PR 4's.
+        raise SessionGone()
+    host.link_cursor = link.stream_cursor
+    await host.task.write(
+        {"session_id": link.session_id, "updated_at": host.clock.now()}
+    )
+
+
+async def _catalog(host: ChatTurnHost) -> bool:
+    deps = host.deps
+    turn = host.turn
+    state = await host._load(turn.turn_id)
+    message = await deps.get_user_message(state.request.user_message_id)
+    room = await deps.get_room(turn.room_id)
+    if message is None or room is None:
+        raise ValueError("the turn's message or room is missing")
+    scope = _scope(message)
+    source = scope["source"]
+    if source == "saved_group" and not scope.get("group_id"):
+        # Without its id a group would read as every agent: fail closed.
+        await host._terminate(state, status="failed", reason="no_agents_in_scope")
+        return False
+    listing = await deps.client.discover(
+        scope.get("group_id") if source == "saved_group" else None,
+        waits=host.task,
+        deadline=host.active_deadline(),
+    )
+    known = _known_ids(scope, room)
+    resolved = (
+        known
+        if source in {"mention", "room_default"}
+        else [agent.agent_id for agent in listing.agents]
+    )
+    if not resolved:
+        await host._terminate(state, status="failed", reason="no_agents_in_scope")
+        return False
+    ids = scope_agent_ids(
+        source,
+        listing.agents,
+        mention_ids=known if source == "mention" else [],
+        room_agent_ids=known if source == "room_default" else [],
+    )
+    listed = [agent for agent in listing.agents if agent.agent_id in set(ids)]
+    catalog = build_catalog(turn.turn_id, listed, created_at=host.clock.now())
+    _, mentions = split_agent_mentions(extract_raw_message_text(message.content))
+    addressed = tuple(
+        dict.fromkeys(name for agent_id, name in mentions if str(agent_id) in set(ids))
+    )
+    first = state.transcript[0]
+    rebuilt = _user_message(state.request.user_message_id, message, addressed)
+    rebuilt = rebuilt.model_copy(update={"created_at": first.created_at})  # type: ignore[union-attr]
+    await host._commit(
+        state,
+        updates={
+            "tool_catalog": catalog.snapshot,
+            "candidate_scope": _build_candidate_scope(
+                conversation_id=turn.room_id,
+                agent_ids=ids,
+                scope_source=source,
+                group_id=scope.get("group_id"),
+                requesting_subject_id=state.request.requesting_subject_id,
+            ),
+            "transcript": [rebuilt, *state.transcript[1:]],
+        },
+        command_id=f"chat-catalog:{turn.turn_id}",
+        turn_changes={"tool_targets": catalog.targets},
+    )
+    host.tool_catalog = ChatToolCatalog(catalog.snapshot, turn.turn_id)
+    return True
+
+
+# -- the loop ----------------------------------------------------------------------
+
+
+async def _loop(host: ChatTurnHost) -> Any:
+    """As the kernel's ``_run_normal`` for a fast or ultimate Run, without
+    recovery (PR 4) or presented interactions (PR 5)."""
+
+    loop = model_loop_for(host)  # type: ignore[arg-type]
+    turn_id = host.turn.turn_id
+    while True:
+        state = await host._load(turn_id)
+        result = await loop.step(
+            state, signal=host.task.cancel_signal, lifecycle=host.lifecycle
+        )
+        if result is None:
+            continue
+        if result.outcome not in _OUTCOMES:
+            raise RuntimeError(f"unexpected loop outcome {result.outcome}")
+        return result
+
+
+def _reason(exc: BaseException) -> str:
+    if isinstance(exc, ClientApiUnavailable):
+        return "client_api_unavailable"
+    if isinstance(exc, ClientApiUnauthorized):
+        return "client_api_unauthorized"
+    return "internal_error"
+
+
+async def _end_for(host: ChatTurnHost, exc: BaseException) -> None:
+    """End the turn ``failed`` for ``exc``; the log carries its class and
+    the core's code, never a body."""
+
+    fields: dict[str, Any] = {}
+    code = getattr(exc, "code", None)
+    if isinstance(exc, ClientApiError) and code is not None:
+        fields["code"] = log_id(code)
+    logger.emit(
+        E.CHAT_TURN_FAILED,
+        turn_id=log_id(host.turn.turn_id),
+        error_class=type(exc).__name__,
+        **fields,
+    )
+    try:
+        state = await host._load(host.turn.turn_id)
+        await host._terminate(state, status="failed", reason=_reason(exc))
+    except TurnLeftOpen:
+        return
+
+
+def _left_open(host: ChatTurnHost, exc: BaseException) -> None:
+    logger.emit(
+        E.CHAT_TURN_FAILED,
+        turn_id=log_id(host.turn.turn_id),
+        error_class=type(exc).__name__,
+    )
+
+
+# -- the answer --------------------------------------------------------------------
+
+
+def answer_text(message: AssistantMessage) -> str:
+    """The stored answer's text: the text parts joined with no separator,
+    then stripped (``execution/repository/orchestrator/projection.py``)."""
+
+    return "".join(
+        part.text
+        for part in message.content
+        if isinstance(part, TextPart) and part.text
+    ).strip()
+
+
+def final_message_document(
+    state: OrchestratorRunState, final: AssistantMessage
+) -> dict[str, Any]:
+    """The final message as today's projection stores it."""
+
+    return {
+        "room_id": state.conversation_id,
+        "message_id": final.message_id,
+        "message_type": "agent",
+        "agent_id": ANSWER_AGENT_ID,
+        "message_content": {"message_text": answer_text(final)},
+        "message_created_at": final.created_at,
+        "client_request_id": state.client_request_id,
+        "related_message_id": state.request.user_message_id,
+        "run_id": state.run_id,
+        "extend_info": {
+            "orchestrator_run_id": state.run_id,
+            "terminal_reason": state.terminal_reason,
+        },
+    }
+
+
+async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
+    """The settlement list of a completed turn (old 5.6 "Finalize").
+
+    Each step is recorded on ``turn.settlement`` before the next; a failure
+    leaves the turn ``settling``, logged, for PR 4's recovery to finish.
+    """
+
+    deps = host.deps
+    turn = host.turn
+    state = turn.loop_state
+    settlement = turn.settlement
+    if state is None or settlement is None or settlement.final_message_id is None:
+        raise RuntimeError("the turn has no answer to settle")
+    final = next(
+        message
+        for message in state.transcript
+        if isinstance(message, AssistantMessage)
+        and message.message_id == settlement.final_message_id
+    )
+    text = answer_text(final)
+    if not settlement.final_stored:
+        try:
+            outcome = await deps.message_writer.persist_final_agent_message(
+                final_message_document(state, final)
+            )
+        except Exception as exc:
+            _final_store_failed(host, type(exc).__name__)
+            return
+        if outcome == "conflict":
+            _final_store_failed(host, "conflict")
+            return
+        if not await _settled_step(
+            host,
+            "finalize_memory",
+            {
+                "settlement": _with(host, final_stored=True),
+                "memory_answer_text": text,
+            },
+        ):
+            return
+    if not _flag(host, "answer_written"):
+        try:
+            await deps.frames.final_answer(host.turn, final.message_id, text)
+        except TurnWriteConflict:
+            raise
+        except Exception as exc:
+            _stage_failed(host, "final_answer", exc)
+            return
+        if not await _settled_step(
+            host, "final_answer", {"settlement": _with(host, answer_written=True)}
+        ):
+            return
+    if not _flag(host, "settled_written"):
+        try:
+            await host.settle_frames(state)
+        except TurnWriteConflict:
+            raise
+        except Exception as exc:
+            _stage_failed(host, "settle", exc)
+            return
+    await host.close_open_steps()
+
+
+def _flag(host: ChatTurnHost, name: str) -> bool:
+    settlement = host.turn.settlement
+    return settlement is not None and bool(getattr(settlement, name))
+
+
+def _with(host: ChatTurnHost, **flags: bool) -> TurnSettlement:
+    settlement = host.turn.settlement or TurnSettlement()
+    return settlement.model_copy(update=flags)
+
+
+async def _settled_step(host: ChatTurnHost, stage: str, change: dict[str, Any]) -> bool:
+    try:
+        await host.task.write({**change, "updated_at": host.clock.now()})
+    except TurnWriteConflict:
+        raise
+    except Exception as exc:
+        _stage_failed(host, stage, exc)
+        return False
+    return True
+
+
+def _stage_failed(host: ChatTurnHost, stage: str, exc: BaseException) -> None:
+    logger.emit(
+        E.CHAT_TURN_FAILED,
+        turn_id=log_id(host.turn.turn_id),
+        error_class=type(exc).__name__,
+        stage=stage,
+    )
+
+
+def _final_store_failed(host: ChatTurnHost, outcome: str) -> None:
+    logger.emit(
+        E.CHAT_FINAL_STORE_FAILED, turn_id=log_id(host.turn.turn_id), outcome=outcome
+    )
+
+
+__all__ = [
+    "answer_text",
+    "final_message_document",
+    "run_turn",
+    "session_request_id",
+    "settle_answer",
+]

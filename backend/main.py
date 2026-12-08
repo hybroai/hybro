@@ -139,6 +139,8 @@ def create_app(
     platform_facade_factory=None,
     agent_rate_limiter_factory=None,
     extra_routes=None,
+    llm_turn_gateway=None,
+    orchestrator_origin=None,
 ) -> FastAPI:
     app = _RequestLoggingFastAPI(
         lifespan=lifespan,
@@ -147,6 +149,10 @@ def create_app(
 
     app.state.platform_facade_factory = platform_facade_factory
     app.state.agent_rate_limiter_factory = agent_rate_limiter_factory
+    # Test seams for the bundled orchestrator: the gateway under its model
+    # runtime only, and the Client API's address. Production passes neither.
+    app.state.llm_turn_gateway = llm_turn_gateway
+    app.state.orchestrator_origin = orchestrator_origin
     app.state.session_event_slots = StreamSlots(
         per_session=SESSION_EVENTS_MAX_PER_SESSION,
         per_instance=SESSION_EVENTS_MAX_STREAMS,

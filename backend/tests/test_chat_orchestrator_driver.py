@@ -1,0 +1,738 @@
+"""A chat turn's body: start, failures, finalize (plan section 7)."""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from chat.orchestrator.client import (
+    ClientApiUnauthorized,
+    ClientApiUnavailable,
+    RequestConflict,
+    SessionGone,
+)
+from chat.orchestrator.driver import answer_text, final_message_document
+from chat.orchestrator.turns import RoomSessionLink
+from execution.events import START_FAILED_DETAILS
+from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, TextPart
+from tests._chat_orchestrator_helpers import (  # noqa: F401
+    NOW,
+    events,
+    five_second_limit,
+    pending_tasks,
+    until,
+)
+from tests._chat_turn_harness import (
+    ROOM,
+    SESSION,
+    FakeCore,
+    agent,
+    task_call,
+    tool_name,
+    wire,
+)
+from tests._orchestrator_helpers import final_events, tool_events
+
+
+async def _run_events(wired) -> list[dict[str, Any]]:
+    return [
+        {"type": row["payload_public"]["type"], **row["payload_public"]["payload"]}
+        for row in await wired.rows()
+        if row["kind"] == "run_event"
+    ]
+
+
+# -- turn start (7.1) ----------------------------------------------------------------
+
+
+async def test_no_client_call_happens_before_run_started():
+    core = FakeCore()
+    wired = await wire([final_events("hi")], core=core)
+    seen: list[tuple[str, bool, list[str]]] = []
+    open_session = core.open_session
+
+    async def first(**kwargs):
+        stored = await wired.stored()
+        seen.append(
+            ("open_session", stored.loop_state is not None, await wired.kinds())
+        )
+        return await open_session(**kwargs)
+
+    core.open_session = first  # type: ignore[method-assign]
+
+    await wired.run()
+
+    ((name, has_state, kinds),) = seen
+    assert name == "open_session"
+    assert has_state
+    assert kinds[0] == "run_started"
+
+
+@pytest.mark.parametrize(
+    ("mode", "profile_id"), [("direct", "fast"), ("supervisor", "ultimate")]
+)
+async def test_run_started_mode_is_the_profile_id(mode, profile_id):
+    wired = await wire([final_events("hi")], mode=mode)
+
+    await wired.run()
+
+    started = (await _run_events(wired))[0]
+    assert started["type"] == "run_started"
+    assert started["mode"] == profile_id
+    assert (await wired.stored()).loop_state.profile.profile_id == profile_id
+
+
+async def test_the_session_is_opened_once_and_linked():
+    wired = await wire([final_events("hi")])
+
+    await wired.run()
+
+    assert wired.core.sessions == [
+        {
+            "client_request_id": f"chat-room:{ROOM}:1",
+            "title": "Planning room",
+            "deadline": 120.0,
+        }
+    ]
+    link = await wired.links.get(ROOM)
+    assert link is not None and link.session_id == SESSION
+    assert (await wired.stored()).session_id == SESSION
+
+
+async def test_an_existing_link_is_used_and_its_cursor_read():
+    core = FakeCore()
+    core._ids = itertools.count(42)  # noqa: SLF001
+    wired = await wire([tool_events(task_call("c1")), final_events("hi")], core=core)
+    await wired.links.insert_if_absent(
+        RoomSessionLink(
+            room_id=ROOM,
+            session_id=SESSION,
+            session_count=1,
+            state="open",
+            stream_cursor=41,
+            opened_at=NOW,
+            state_version=0,
+        )
+    )
+
+    await wired.run()
+
+    assert wired.core.sessions == []
+    assert wired.core.streams == ["41"]
+    link = await wired.links.get(ROOM)
+    assert link is not None and link.stream_cursor == 42
+
+
+async def test_the_loop_state_round_trips_equal_to_the_tasks_copy():
+    wired = await wire([tool_events(task_call("c1")), final_events("hi")])
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.loop_state == wired.turn.loop_state
+    first = stored.loop_state.transcript[0]
+    assert first.created_at.microsecond % 1000 == 0
+
+
+# -- start failure (7.1 step 1) ------------------------------------------------------
+
+
+def _profiles_fail(profile_id):
+    raise KeyError(profile_id)
+
+
+@pytest.mark.parametrize("where", ["profile", "history", "message"])
+async def test_a_start_failure_fails_the_send_with_no_run_frame(where, caplog):
+    wired = await wire([])
+    if where == "profile":
+        object.__setattr__(wired.deps, "profiles", _profiles_fail)
+    elif where == "history":
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("mongo down")
+
+        wired.store.history = broken  # type: ignore[method-assign]
+    else:
+        wired.messages.fail = RuntimeError("mongo down")
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "start_failed"
+    assert stored.loop_state is None
+    rows = await wired.rows()
+    assert [row["kind"] for row in rows] == ["processing_status"]
+    assert rows[0]["payload_public"]["status"] == "failed"
+    assert rows[0]["payload_public"]["details"] == {"message": START_FAILED_DETAILS}
+    assert events(caplog, "chat_turn_start_failed")
+    assert wired.core.sessions == []
+
+
+async def test_a_lost_first_write_writes_the_status_and_b2_fails_the_turn(caplog):
+    wired = await wire([])
+
+    async def lost(turn, expected_version):
+        return False
+
+    wired.store.replace = lost  # type: ignore[method-assign]
+
+    await wired.run()
+
+    rows = await wired.rows()
+    assert [row["payload_public"]["details"] for row in rows] == [
+        {"message": START_FAILED_DETAILS}
+    ]
+    assert events(caplog, "chat_turn_write_conflict")
+
+
+# -- failures after run_started (7.1 steps 2 to 4, 7.4) -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "reason"),
+    [
+        ("open_session", SessionGone(404, "session_not_found"), "internal_error"),
+        ("open_session", ClientApiUnavailable("deadline"), "client_api_unavailable"),
+        ("discover", ClientApiUnavailable("deadline"), "client_api_unavailable"),
+        (
+            "discover",
+            ClientApiUnauthorized(401, "unauthorized"),
+            "client_api_unauthorized",
+        ),
+        ("discover", RequestConflict(409, "x"), "internal_error"),
+    ],
+)
+async def test_a_client_error_at_start_settles_the_turn(call, error, reason, caplog):
+    wired = await wire([])
+    wired.core.fail[call] = error
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == reason
+    kinds = await wired.kinds()
+    assert kinds[0] == "run_started"
+    assert kinds[-2:] == ["run_settled", "processing_status:failed"]
+    assert await wired.folded() == "failed"
+    (record,) = events(caplog, "chat_turn_failed")
+    assert record.error_class == type(error).__name__
+
+
+async def test_a_link_that_is_not_open_fails_the_turn():
+    wired = await wire([])
+    await wired.links.insert_if_absent(
+        RoomSessionLink(
+            room_id=ROOM,
+            session_id=SESSION,
+            session_count=1,
+            state="closed",
+            opened_at=NOW,
+            state_version=0,
+        )
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "internal_error"
+    assert (await wired.kinds())[-2] == "run_settled"
+
+
+async def test_a_client_error_during_a_batch_settles_the_turn():
+    wired = await wire([tool_events(task_call("c1"))])
+    wired.core.fail["send_step"] = ClientApiUnavailable("deadline")
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "client_api_unavailable"
+    kinds = await wired.kinds()
+    assert "tool_execution_start" in kinds
+    assert kinds[-2:] == ["run_settled", "processing_status:failed"]
+    assert await wired.folded() == "failed"
+
+
+async def test_the_processing_status_failing_after_run_started_settles_the_room():
+    wired = await wire([final_events("hi")])
+    processing = wired.writer._processing
+
+    async def broken(turn, status):
+        if status == "processing":
+            raise RuntimeError("publisher down")
+        return await processing(turn, status)
+
+    wired.writer._processing = broken  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert (await wired.kinds())[0] == "run_started"
+    assert "run_settled" in await wired.kinds()
+    assert await wired.folded() == "failed"
+
+
+async def test_an_empty_scope_ends_no_agents_in_scope():
+    wired = await wire([], scope={"source": "all_agents"}, core=FakeCore(agents=[]))
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "no_agents_in_scope"
+    settled = [e for e in await _run_events(wired) if e["type"] == "run_settled"]
+    assert settled[0]["failure_code"] == "internal_error"
+    statuses = [
+        row["payload_public"]
+        for row in await wired.rows()
+        if row["kind"] == "processing_status"
+    ]
+    assert statuses[-1]["status"] == "failed"
+    assert statuses[-1]["details"] is None
+    assert wired.runtime.requests == []
+
+
+async def test_a_mention_that_discovery_does_not_list_runs_with_no_tools():
+    wired = await wire(
+        [final_events("hi")],
+        scope={"source": "mention", "agent_ids": ["agent-gone"]},
+    )
+
+    await wired.run()
+
+    (request,) = wired.runtime.requests
+    assert list(request.tools) == []
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize(
+    ("scope", "group"),
+    [
+        ({"source": "room_default"}, None),
+        ({"source": "all_agents"}, None),
+        ({"source": "saved_group", "group_id": "group-1"}, "group-1"),
+    ],
+)
+async def test_discovery_is_read_once_with_the_group(scope, group):
+    wired = await wire([final_events("hi")], scope=scope)
+
+    await wired.run()
+
+    assert [read["group_id"] for read in wired.core.discoveries] == [group]
+    targets = (await wired.stored()).tool_targets
+    assert [target.tool_name for target in targets] == [tool_name()]
+
+
+async def test_a_mention_send_keeps_only_the_mentioned_agent():
+    # The scope comes from preflight's envelope on the stored message
+    # (candidate_scope_source, mentioned_agent_ids): its stored agent_scope
+    # is replaced by preflight (plan correction to 7.1).
+    core = FakeCore(agents=[agent("agent-a"), agent("agent-b")])
+    wired = await wire(
+        [final_events("hi")],
+        core=core,
+        room_agents=["agent-a", "agent-b"],
+        scope={"source": "mention", "agent_ids": ["agent-b"]},
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert [target.agent_id for target in stored.tool_targets] == ["agent-b"]
+    assert stored.loop_state.candidate_scope.source == "mention"
+    assert stored.loop_state.candidate_scope.agent_ids == ["agent-b"]
+    (request,) = wired.runtime.requests
+    assert [tool.name for tool in request.tools] == [tool_name("agent-b")]
+
+
+async def test_a_saved_group_send_lists_its_group():
+    core = FakeCore(agents=[agent("agent-b"), agent("agent-c")])
+    wired = await wire(
+        [final_events("hi")],
+        core=core,
+        room_agents=["agent-a"],
+        scope={"source": "saved_group", "group_id": "group-1"},
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert [read["group_id"] for read in core.discoveries] == ["group-1"]
+    assert stored.loop_state.candidate_scope.source == "saved_group"
+    assert stored.loop_state.candidate_scope.group_id == "group-1"
+    assert [target.agent_id for target in stored.tool_targets] == [
+        "agent-b",
+        "agent-c",
+    ]
+
+
+async def test_a_saved_group_without_its_id_ends_no_agents_in_scope():
+    # The envelope's candidate_scope_group_id is null.
+    wired = await wire([final_events("hi")], scope={"source": "saved_group"})
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "no_agents_in_scope"
+    assert wired.core.discoveries == []
+    assert wired.runtime.requests == []
+
+
+async def test_an_addressed_agent_reaches_the_users_message():
+    core = FakeCore(agents=[agent("agent-a", name="Atlas")])
+    wired = await wire(
+        [final_events("hi")],
+        core=core,
+        text="<@agent-a|Atlas> plan it",
+        scope={"source": "mention", "agent_ids": ["agent-a"]},
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    first = stored.loop_state.transcript[0]
+    rebuilt_text = "".join(part.text for part in first.content if hasattr(part, "text"))
+    assert "plan it" in rebuilt_text
+    assert "[Explicitly addressed by the user: Atlas]" in rebuilt_text
+    assert "<@agent-a|Atlas>" not in rebuilt_text
+    assert stored.loop_state.candidate_scope.agent_ids == ["agent-a"]
+
+
+# -- client deadlines (7.4) ----------------------------------------------------------
+
+
+async def test_client_deadlines():
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"), task_call("c2"))], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+    wired.manual.now = 5.0
+    from chat.orchestrator.client import StreamEndItem
+
+    core.push(StreamEndItem("closed"))
+    await runner
+
+    # While the turn runs: now plus the active time left (120 s at start).
+    assert wired.core.sessions[0]["deadline"] == 120.0
+    assert wired.core.discoveries[0]["deadline"] == 120.0
+    # While it waits: 600 s per send.
+    assert core.send_deadlines == [600.0, 600.0]
+    # The cancels share one 30-s deadline.
+    assert [deadline for _, deadline in core.cancels] == [35.0, 35.0]
+
+
+# -- finalize (7.5) --------------------------------------------------------------------
+
+
+async def test_finalize_stores_the_proposed_final_message_in_order():
+    wired = await wire([tool_events(task_call("c1")), final_events("The answer.")])
+    log: list[str] = []
+    replace = wired.store.replace
+
+    async def logged(turn, expected_version):
+        settlement = turn.settlement
+        if settlement is not None:
+            log.append(
+                ",".join(
+                    name
+                    for name in ("final_stored", "answer_written", "settled_written")
+                    if getattr(settlement, name)
+                )
+            )
+        return await replace(turn, expected_version)
+
+    wired.store.replace = logged  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.reason == "completed"
+    assert log == [
+        "",
+        "final_stored",
+        "final_stored,answer_written",
+        "final_stored,answer_written,settled_written",
+    ]
+    (document,) = wired.message_writer.documents
+    final_id = stored.loop_state.proposed_final_message_id
+    assert document["message_id"] == final_id
+    assert document["message_content"] == {"message_text": "The answer."}
+    assert stored.memory_answer_text == "The answer."
+    assert stored.settlement.final_message_id == final_id
+    kinds = await wired.kinds()
+    assert kinds[-3:] == [
+        "agent_response",
+        "run_settled",
+        "processing_status:completed",
+    ]
+    assert await wired.folded() == "completed"
+
+
+async def test_a_reply_with_spaces_keeps_them_in_message_end_only():
+    wired = await wire([final_events("  spaced answer \n")])
+
+    await wired.run()
+
+    ends = [e for e in await _run_events(wired) if e["type"] == "message_end"]
+    assert ends[-1]["text"] == "  spaced answer \n"
+    (document,) = wired.message_writer.documents
+    assert document["message_content"]["message_text"] == "spaced answer"
+    assert (await wired.stored()).memory_answer_text == "spaced answer"
+    assert await wired.folded() == "completed"
+
+
+async def test_an_empty_final_answer_completes_as_the_kernels_does():
+    """Pinned (re-plan 11's open question): the gates accept an answer with
+    no text, on the kernel and on the turn alike, and the stored message is
+    empty."""
+
+    from tests._orchestrator_helpers import NeverCancelled, make_kernel
+
+    script = [
+        ModelStreamEvent(kind="attempt_started", attempt=1),
+        ModelStreamEvent(kind="finish", attempt=1, finish_reason="stop"),
+    ]
+    kernel, store, _runtime, _tools = await make_kernel([list(script)])
+    expected = await kernel.run(next(iter(store.runs)), signal=NeverCancelled())
+    wired = await wire([list(script)])
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert expected.outcome == "final_answer"
+    assert stored.status == expected.run.status == "completed"
+    (document,) = wired.message_writer.documents
+    assert document["message_content"] == {"message_text": ""}
+    assert stored.memory_answer_text == ""
+    assert await wired.folded() == "completed"
+
+
+@pytest.mark.parametrize("failure", ["conflict", "raises"])
+async def test_a_failed_final_store_leaves_the_turn_settling(failure, caplog):
+    wired = await wire([final_events("hi")])
+    if failure == "conflict":
+        wired.message_writer.outcome = "conflict"
+    else:
+        wired.message_writer.fail = RuntimeError("mongo down")
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "settling"
+    assert not stored.settlement.final_stored
+    (record,) = events(caplog, "chat_final_store_failed")
+    assert record.outcome == ("conflict" if failure == "conflict" else "RuntimeError")
+    assert "run_settled" not in await wired.kinds()
+
+
+async def test_a_failed_answer_frame_leaves_the_turn_settling(caplog):
+    wired = await wire([final_events("hi")])
+
+    async def broken(turn, message_id, content):
+        raise RuntimeError("room store down")
+
+    wired.writer.final_answer = broken  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "settling"
+    assert stored.settlement.final_stored
+    assert not stored.settlement.answer_written
+    (record,) = events(caplog, "chat_turn_failed")
+    assert record.stage == "final_answer"
+    assert "run_settled" not in await wired.kinds()
+    assert await wired.folded() == "active"
+
+
+async def test_open_steps_are_canceled_after_settled_and_a_failed_cancel_goes_on(
+    caplog,
+):
+    from chat.orchestrator.client import ClientApiError, StreamEndItem
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        [tool_events(task_call("c1"), task_call("c2"), task_call("c3"))], core=core
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 3)
+    steps = [send["client_request_id"] for send in core.sends]
+    core.cancel_errors[steps[0]] = RuntimeError("down")
+    core.cancel_errors[steps[1]] = ClientApiError(404, "step_not_found")
+    cancels_at_settle: list[int] = []
+    settle = wired.writer.settle
+
+    async def counted(turn, run):
+        cancels_at_settle.append(len(core.cancels))
+        return await settle(turn, run)
+
+    wired.writer.settle = counted  # type: ignore[method-assign]
+    core.push(StreamEndItem("closed"))
+    await runner
+
+    assert cancels_at_settle == [0]
+    assert [step for step, _ in core.cancels] == steps
+    (record,) = events(caplog, "chat_step_cancel_failed")
+    assert record.error_class == "RuntimeError"
+    assert (await wired.stored()).settlement.settled_written
+
+
+# -- open on doubt (O10) ---------------------------------------------------------------
+
+
+class _Strict(BaseModel):
+    value: int
+
+
+def _validation_error() -> ValidationError:
+    try:
+        _Strict.model_validate({"value": "x"})
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("unreachable")
+
+
+ERRORS = {
+    "validation": _validation_error,
+    "value": lambda: ValueError("refused"),
+    "other": lambda: RuntimeError("bug"),
+}
+
+
+@pytest.mark.parametrize("kind", list(ERRORS))
+async def test_a_failed_turn_started_frame_leaves_the_turn_open(kind, caplog):
+    wired = await wire([final_events("hi")])
+    run_event = wired.writer.run_event
+    failed = []
+
+    async def once(turn, event, catalog):
+        if event.event_type == "turn_started" and not failed:
+            failed.append(True)
+            raise ERRORS[kind]()
+        return await run_event(turn, event, catalog)
+
+    wired.writer.run_event = once  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "running"
+    assert events(caplog, "chat_turn_failed")
+    assert "run_settled" not in await wired.kinds()
+    assert await wired.folded() == "active"
+    assert pending_tasks() == set()
+
+
+@pytest.mark.parametrize("kind", list(ERRORS))
+async def test_a_failed_tool_start_frame_leaves_the_turn_open(kind, caplog):
+    wired = await wire([tool_events(task_call("c1")), final_events("hi")])
+    run_event = wired.writer.run_event
+    failed = []
+
+    async def once(turn, event, catalog):
+        if event.event_type == "tool_execution_started" and not failed:
+            failed.append(True)
+            raise ERRORS[kind]()
+        return await run_event(turn, event, catalog)
+
+    wired.writer.run_event = once  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "waiting"
+    assert wired.core.sends == []
+    assert events(caplog, "chat_turn_failed")
+    assert "tool_execution_end" not in await wired.kinds()
+    assert await wired.folded() == "active"
+    assert pending_tasks() == set()
+
+
+@pytest.mark.parametrize("kind", list(ERRORS))
+async def test_a_checkpoint_failing_after_a_delta_leaves_the_turn_open(kind, caplog):
+    wired = await wire([final_events("hello there")])
+    replace = wired.store.replace
+    failed = []
+
+    async def once(turn, expected_version):
+        state = turn.loop_state
+        if state is not None and state.active_public_text and not failed:
+            failed.append(True)
+            raise ERRORS[kind]()
+        return await replace(turn, expected_version)
+
+    wired.store.replace = once  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert failed
+    assert stored.status == "running"
+    assert events(caplog, "chat_turn_failed")
+    assert "run_settled" not in await wired.kinds()
+    assert await wired.folded() == "active"
+
+
+async def test_a_lost_write_while_a_model_attempt_is_open_leaves_the_turn_open(caplog):
+    wired = await wire([final_events("hello there")])
+    replace = wired.store.replace
+
+    async def lost(turn, expected_version):
+        state = turn.loop_state
+        if state is not None and state.active_public_text:
+            return False
+        return await replace(turn, expected_version)
+
+    wired.store.replace = lost  # type: ignore[method-assign]
+
+    await wired.run()
+
+    assert (await wired.stored()).status == "running"
+    assert events(caplog, "chat_turn_write_conflict")
+    assert await wired.folded() == "active"
+
+
+# -- the answer's text ------------------------------------------------------------------
+
+
+def _assistant(*texts: str) -> AssistantMessage:
+    return AssistantMessage(
+        message_id="assistant-1",
+        created_at=NOW,
+        content=[TextPart(text=text) for text in texts],
+        tool_calls=[],
+        finish_reason="stop",
+        usage=None,
+    )
+
+
+def test_answer_text_matches_the_projection():
+    from execution.repository.orchestrator.projection import (
+        _final_message_document,
+    )
+    from tests._orchestrator_helpers import make_run
+
+    run = make_run().model_copy(update={"terminal_reason": "completed"})
+    for texts in [("a", "b"), ("  lead", "trail  "), ("",), ()]:
+        message = _assistant(*texts)
+        run_with = run.model_copy(
+            update={
+                "transcript": [*run.transcript, message],
+                "proposed_final_message_id": message.message_id,
+            }
+        )
+        expected = _final_message_document(run_with, message)
+        assert answer_text(message) == expected["message_content"]["message_text"]
+        assert final_message_document(run_with, message) == expected

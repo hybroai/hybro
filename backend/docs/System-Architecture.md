@@ -399,9 +399,49 @@ Chat history (`get_history_by_owner`) excludes containers with
 `owner_product="session"`, and chat writes refuse them (see [`session`](#session)).
 
 `chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
-chat's planner, a client of the Client API. Nothing reaches it yet; B1 PR 3
-wires it to the rooms routes through `chat.protocols.ChatOrchestratorPort`,
-which has no method until then. Its parts so far:
+chat's planner, a client of the Client API. Its entry is
+`chat.protocols.ChatOrchestratorPort.accept`; the rooms routes do not call
+it yet (B1 PR 7 moves room sends to it). The composition root builds it at
+every start (`facade.build_chat_orchestrator`, as
+`app.state.chat_orchestrator`), after the canonical runtime and the
+active-Run reader exist: `ClientService.ensure_managed_client()` makes sure
+the managed client `hybro_orchestrator` ("Hybro Orchestrator Agent") exists,
+live and granted (`chat_orchestrator_ready` logs `created`, `kept` or
+`restored`), and `issue_managed_token` gives it a new token, which goes only
+into the orchestrator's `ClientApi` and replaces the previous start's. The
+client calls this backend at `http://127.0.0.1:8000` (the `create_app`
+argument `orchestrator_origin` overrides it, for tests only, as
+`llm_turn_gateway` replaces the gateway under its model runtime). Startup
+makes no HTTP call. The backend refuses to start under gunicorn
+(`refuse_several_workers`), before anything is written: a second worker's
+token would revoke the first's. Shutdown, before Execution's, cancels each
+running turn's task and closes the client; the turns stay open in MongoDB.
+`validate_runtime_bindings` requires `app.state.chat_orchestrator`. Its
+parts so far:
+
+- `facade.ChatOrchestrator`: the port. It holds the process's live set of
+  turns and each turn's task, which runs the driver inside the turn's
+  `TurnTask`; the live set holds the turn until the task ends.
+- `accept`: a chat send into a turn, as `ExecutionFacade.execute` takes a
+  send today, with its texts and status frames. It refuses a mode other
+  than `direct` or `supervisor`, a missing or too long `client_request_id`,
+  a missing room and a Session's room; replays a stored message (a
+  different body with the same id is 409); refuses a pending question, a
+  Run that has not ended and a room with no active epoch (a failed read is
+  503) before it inserts anything. The insert of the `accepted` turn is the
+  room's claim: the partial unique index allows one open turn per room and
+  one turn per `client_request_id`, and a lost insert replays, waiting up
+  to 2 s when it met its own request's claim with no message yet. It then
+  stores the message (a refused store, or no preflight, deletes the turn),
+  writes the message id and memory text, runs preflight with today's
+  statuses (a terminal preflight ends the turn with that status), and
+  starts the turn's task only while the stored turn is still `accepted`.
+  An exception after the store writes today's start-failure status, ends
+  the turn `failed` `start_failed`, and is raised again. The one exception
+  is the turn write after a terminal preflight's status: a failure there is
+  logged and the write tried once more from a fresh read, the send keeps
+  its ack, and a turn both writes miss stays `accepted` (its room busy)
+  until recovery. A cancel there propagates with no second status.
 
 - `client.ClientApi`: the HTTP client of `POST /sessions` and
   `POST /sessions/messages`, with the client token in the `Authorization`
@@ -411,28 +451,144 @@ which has no method until then. Its parts so far:
   are retried at 0.5 s doubling to 8 s until the caller's deadline, a 429
   after `Retry-After`; every other status maps to one error class carrying
   the status and the core's error code, never body text. Every wait runs
-  through the caller's `TurnWaits`.
+  through the caller's `TurnWaits`. It also reads `GET /agents/discovery`
+  (with `group_id` for a saved group), reads and cancels one Step
+  (`GET /sessions/{id}/steps/{step_id}`, `POST .../cancel`) with the same
+  rules, and returns a send's receipt with its `step_id` and `state`.
+  `events` reads `GET /sessions/{id}/events` as server-sent events, with
+  `Last-Event-ID` when it has a cursor, a 45-s read timeout over the core's
+  15-s heartbeat and 30 s to connect: it yields `step_state`,
+  `session_closed` and `stream_end`, and skips comments, `question` and the
+  `retry:` block. A refusal raises its error (429 `StreamLimited` with its
+  `Retry-After`), a failed or silent connection `StreamDropped`; the caller
+  reconnects.
 - `turns`: the stored `ChatTurn` (`chat_turns`, one open turn per room by a
   partial unique index) and `RoomSessionLink` (`chat_room_sessions`, one per
   room), and the deterministic Step and tool call ids; `repository.mongo`
   holds their stores, each with `ensure_indexes`, and conditional replaces on
-  `state_version`.
+  `state_version`. A turn also holds the model loop's state (`loop_state`, an
+  `OrchestratorRunState`), one `tool_targets` row per catalog tool (agent,
+  skill, label), and `settlement`, whose flags record how far the
+  settlement got; each call records the model's call id, its assistant
+  message and when the core's receipt arrived. Every datetime in a turn,
+  nested ones included, is made UTC and cut to milliseconds before it is
+  validated, so a written copy equals what a read returns. The turn store
+  adds `delete` (only an unchanged turn with no stored message), `history`
+  (the room's last turns of one epoch with a user text, before a time,
+  oldest first) and `transcripts` (the typed transcripts of at most 10
+  turns).
+- `catalog`: the turn's tool catalog from one discovery read. The scope
+  keeps the mentioned agents (`mention`), the room's (`room_default`), or
+  every listed one (`all_agents`, and `saved_group`, whose read names the
+  group). Each agent gives one tool per skill, or one whole-agent tool, named
+  by `deterministic_tool_name` and labelled and described as today's
+  assembler does, with today's input schema less the ref fields: `task` only,
+  at most 10,000 characters and not blank. `ChatToolCatalog` is the
+  `ToolCatalog` the model loop reads.
 - `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
   the task applies them in order while it sleeps or waits on a call, and a
   cancel ends the wait after the call's request is cancelled. A lost write
-  fails the turn with `internal_error` if it is still open.
+  fails the turn with `internal_error` if it is still open and has no loop
+  state; a turn with a loop state is left open for recovery.
   `task.LiveTurns` counts the turns this process runs.
+- `driver.run_turn`: one turn's body, run by its task. It builds the loop
+  state from the stored message, room and earlier turns (no HTTP call before
+  it is written; a failure here fails the send with today's start-failure
+  status and the turn `failed` `start_failed`), writes `run_started`, opens
+  the room's Session once (`chat-room:{room_id}:1`, linked in
+  `chat_room_sessions`), reads discovery and freezes the catalog, then runs
+  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. The send's
+  scope is read from preflight's envelope on the stored message
+  (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
+  `candidate_scope_group_id` for `saved_group`), since preflight replaces the
+  `agent_scope` the send stored. An empty scope, or a saved group without its
+  id, ends `failed` `no_agents_in_scope`. A Client API error, the event
+  stream's end and the loop's own ends settle the turn through the host, after
+  it tries to write the batch's calls that ended (a failed write is logged);
+  any other exception, a refused write among those included, leaves it open,
+  logged. A final answer is settled in order, each step recorded on
+  `settlement`: the final message stored through `ConversationMessageWriter`
+  with `memory_answer_text`, the `agent_response` frame, then `run_settled`
+  with the turn's terminal status, then the cancel of any Step still open; a
+  failed step leaves the turn `settling`.
+- `host.ChatTurnHost`: the model loop's `ModelLoopHost` for one turn. Its
+  checkpoints write the loop state into the turn through the task, with the
+  run store's checks (a replayed command writes nothing, a stale version is a
+  lost write, an ended state is never written over), and stop the turn's
+  deadline clock while the turn waits on Steps. Ending without an answer
+  writes the terminal state with the turn `settling`, then `run_settled` and
+  the turn's terminal status, then cancels its open Steps (30 s for all). The
+  provider keys it redacts are read at every use.
+- `steps`: a model turn's tool calls as Steps. The kernel's checks run
+  first (unknown tool, schema, call budget, deadline); the accepted calls and
+  their whole send bodies are stored in one write, then sent at most 3 open
+  at once in `fast` and 4 in `ultimate` (1 when the profile is sequential),
+  each with a 600-s client deadline. The batch waits on the event stream; a
+  Step with no event 60 s after its receipt is read once. The result the
+  model sees comes from the ended Step: the reply, the core's error fields,
+  or a fixed text with `run_not_started`, `step_canceled`, `step_failed`,
+  `session_closed` or `owner_rejected`.
+- `stream.StreamReader`: reads the Session's event stream for one batch,
+  from the link's `stream_cursor`, and hands each `step_state` to the task.
+  It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a
+  dropped connection or a 5xx, or after `Retry-After` on a 429. Ten minutes
+  of continuous failure ends the turn `client_api_unavailable`: a connection
+  that delivered a `step_state`, or stayed open 60 s, restarts that clock
+  and the backoff, and one that ended at once with nothing, or answered
+  5xx, counts as failure. A client whose first-use probe gave up, or that is
+  closed, ends it `client_api_unavailable` at once. `unauthorized` ends it
+  `client_api_unauthorized`, and a closed or deleted Session or any other
+  refusal ends it `internal_error`. The batch stops the reader on every exit
+  and writes the cursor back to the link.
+- `memory`: the room's earlier turns of the same epoch as the model's
+  background, through today's window (the last 10 messages, each cut to
+  4,000 characters, starting with a user message), each kept turn with its
+  record of the user's answers.
+- `core_reads`: the core reads the composition root injects, each typed
+  by a Protocol here: `ClientRequestIdResolver` for the processing
+  statuses, and `PendingQuestionReader`, `ActiveRunReader` and
+  `RoomEpochReader` for `accept`'s refusals and the turn's epoch.
+- `readers`: the detail route's and the quote check's reader of a turn's
+  agent calls. `TurnCallDetailReader` applies the core's rule
+  (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
+  `turn_` id answers as a `run-` id does (`None` for an unknown id or
+  another room's turn); `DispatchingAgentCallReader` sends a `turn_` id
+  there and every other id to the core's reader. Returned files are not
+  listed yet.
 - `frames.FrameWriter`: writes a turn's room frames (run events, the control
   and question frames, the final answer, `run_settled` and each
   `processing_status`) with the ids, fields and parents the kernel's writers
-  use, so the snapshot fold reads the turn as it reads a kernel Run. The
-  turn id is the frames' `run_id`. It refuses a room that is not a chat room,
-  writes one frame per room at a time, reads the parent back from the room
-  log when it has none, and drops and logs any frame after the turn's
-  `run_settled`. The publisher, the room-event reader and the
-  processing-status builder are injected, so nothing under `chat/` imports
-  `delivery`. Its imports of `execution.orchestrator` are listed debt
+  use, so the snapshot fold reads the turn as it reads a kernel Run. The turn
+  id is the frames' `run_id`. It refuses a room that is not a chat room,
+  writes one frame per room at a time, reads the parent back from the room log
+  when it has none, and drops and logs any frame after the turn's
+  `run_settled`. A control frame and `run_settled` take the turn's state
+  version as their `seq`, or one past the turn's last frame when the loop's
+  numbering (which also counts the events the translator drops) has passed it;
+  a run event takes the loop's number or one past the turn's last frame,
+  whichever is higher. So a turn's run-event `seq` values rise. The publisher,
+  the room-event reader and the processing-status builder are injected, so
+  nothing under `chat/` imports `delivery`. Its imports of
+  `execution.orchestrator` are listed debt
   (`tests/test_module_boundaries.py`), removed by B1 PR 8.
+
+- `repository.mongo`: the turn store (`chat_turns`) and the room's Session
+  link (`chat_room_sessions`). Besides the turn's status, calls and memory
+  text, a turn record holds the model loop's state (`loop_state`), the
+  catalog's targets (`tool_targets`), the settlement's progress
+  (`settlement`), and each call's model call id, assistant message and
+  receipt time. `MongoChatTurnStore` adds `get_by_request`, a `delete` that
+  removes only an unchanged turn with no stored message, `history` (at most
+  50 earlier turns of the room's epoch with memory text, oldest first) and
+  `transcripts`.
+
+The scenario rig (`backend/tests/chat_scenarios/`) drives one turn end to
+end: the app in a subprocess against a replica-set MongoDB, fake agents, and
+a scripted model given through `create_app(llm_turn_gateway=...)`. Its
+test-only route, `POST /test/chat/rooms/{room_id}/messages`, takes the rooms
+send route's body and calls `app.state.chat_orchestrator.accept`; only the
+rig's `serve.py` mounts it, and B1 PR 7 removes it when the rooms route
+moves to the orchestrator.
 
 The package imports only `chat`, `common`, `conversation`, `dal`,
 `llm_gateway`, `models` and `room_files`, plus that debt, and only the
@@ -581,7 +737,18 @@ registered on `events.CATALOG`. Code logs through
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
   through `log_id`) and `chat_turn_write_conflict` (`turn_id` through
-  `log_id`), never the client token or a body. Its frame writer reuses
+  `log_id`), never the client token or a body. Startup logs
+  `chat_orchestrator_ready` (`managed_client`). `accept` logs
+  `chat_turn_accepted` (`turn_id`, `room_id`), today's
+  `pending_hitl_lookup_failed`, `active_run_lookup_failed`,
+  `preflight_status_emission_failed` and `preflight_cleanup_failed`, and
+  `chat_room_epoch_lookup_failed`, each with the error class and ids
+  through `log_id`. A turn logs `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
+  `stage`, and the core's `code` through `log_id`), `chat_turn_ended`
+  (`status`, `reason`, and a completion gate's `decision`),
+  `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
+  `chat_step_read_by_id`, `chat_stream_reconnect` (`reason`) and
+  `chat_stream_reader_failed` (`stage`), every id through `log_id`. Its frame writer reuses
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
@@ -1143,7 +1310,16 @@ token: it writes the new hash, last four and `updated_at` in one write while
 the client is not revoked (`live_only`), so the previous token stops at once,
 and returns the raw token to its caller, the composition root, without
 storing or logging it. A missing, unmanaged or revoked client is
-`ClientNotFound`.
+`ClientNotFound`. `ClientService.ensure_managed_client()`, also on the
+concrete service only, makes sure the bundled orchestrator's client
+(`hybro_orchestrator`, "Hybro Orchestrator Agent", managed, granted) exists:
+it inserts the record through `ClientStore.insert_if_absent` (the Mongo store
+maps a duplicate key to `False`, so a second start or a race keeps the stored
+record) and returns `created` or `kept`. A stored managed record that was
+revoked or lost its grant, which only an older checkout on the same database
+can do, is restored in one write (`revoked_at` cleared, `answer_grant` true,
+the name) and the result is `restored`. A stored client with that id that is
+not managed stops startup.
 
 The grant (`answer_grant`) lets a client answer permission questions in its
 own sessions (see [Sessions](#sessions)). It is a flag per client, so any number of clients may hold it.
@@ -1623,8 +1799,8 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `users`, `user_sessions`, `setup_codes` | `account.repository.mongo.MongoAccountRepository` |
 | `clients`, `client_settings` | `client.repository.mongo.MongoClientRepository` |
 | `rules` | `policy.repository.mongo.MongoRuleRepository` |
-| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 3) |
-| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 3) |
+| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 7) |
+| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 7) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`MessageMongoRepository`, `RoomQuoteMongoRepository`,
@@ -1717,10 +1893,15 @@ port, or facade port, update the exact method inventory in
 | `HITLPersistencePort` | `approval.protocols` | the `hitl_runtime_store` `SimpleNamespace` port in `container.py` | crosses to composition root |
 | `HITLTerminalLifecyclePort` | `approval.protocols` | `approval.adapters.HITLTerminalLifecycleAdapter` | internal to `approval` |
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
-| `ChatOrchestratorPort` | `chat.protocols` | none yet; B1 PR 3 adds the bundled orchestrator's facade | crosses to `api_gateway` (from B1 PR 3) |
+| `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` (from B1 PR 7) |
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
-| `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` (from B1 PR 3) | crosses to `delivery` through the composition root |
-| `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` (from B1 PR 3) | crosses to `delivery` through the composition root |
+| `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` | crosses to `delivery` through the composition root; the frame writer's publisher |
+| `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
+| `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | the core's side of `readers.DispatchingAgentCallReader` |
+| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
+| `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |
+| `ActiveRunReader` | `chat.orchestrator.core_reads` | `container._CanonicalActiveRunReader`, injected by the composition root | `accept`'s active-Run refusal |
+| `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |
@@ -4983,9 +5164,9 @@ body that names a person on any other Session is 422 `invalid_request` with
   still cannot finish, or raises, is logged as `session_delete_finish_failed`
   and gets `deleting_at` moved to now, behind the others.
 - Limit: one backend process. Cancel and close of a Step still starting are
-  exact within one backend process (the image runs one uvicorn worker). With
-  several workers (gunicorn with Redis) they can miss a start pending in
-  another process: Execution holds a pending orchestration start only in the
+  exact within one backend process (the image runs one uvicorn worker, and
+  the backend refuses to start under gunicorn). Two backends sharing one
+  database can miss a start pending in the other process: Execution holds a pending orchestration start only in the
   process that scheduled it (`ExecutionFacade._orchestrating`, read by
   `pending_orchestration_message_ids` and the cancel before the Run), so a
   cancel or close handled by another process finds no Run and no start
@@ -5449,8 +5630,8 @@ snapshot's `store` section reports the queue, drops and write failures.
 | Bundled agents | no: plain text that can carry prompts | no |
 | mongod, frontend | no: not produced by the redacting formatter | no |
 
-The image runs one backend worker. With several workers (gunicorn), each has
-its own handler, ring buffer, `job_runs` and flush task and writes to the same
+The image runs one backend worker, and the backend refuses to start under
+gunicorn. Two backends sharing one MongoDB each have their own handler, ring buffer, `job_runs` and flush task and writes to the same
 capped collections with its `instance_id`; `/events` and `/logs` span every
 worker sharing the MongoDB and can be filtered by `instance_id`, while the snapshot and
 `source=memory` describe the worker that served the request

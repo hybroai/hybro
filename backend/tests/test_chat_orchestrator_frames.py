@@ -884,6 +884,69 @@ async def test_settle_maps_budget_exhausted_to_failed():
     assert kind(all_rows[-1]) == "processing_status:failed"
 
 
+def run_seqs(all_rows) -> list[int]:
+    return [
+        row["payload_public"]["seq"] for row in all_rows if row["kind"] == "run_event"
+    ]
+
+
+async def test_control_and_settle_frames_follow_the_last_run_events_seq():
+    """The loop numbers events the translator drops too, so its seq can pass
+    the turn's state_version (a provider retry that is used up)."""
+
+    room_events = InMemoryRoomEventStore()
+    writer = writer_for(room_events)
+    turn = chat_turn(state_version=3)
+    ev = Events()
+    await write_first_model_turn(writer, turn, ev, question=False, updates=False)
+    last = max(run_seqs(await rows(room_events)))
+    assert last > turn.state_version
+
+    await ask_question(writer, turn)
+    await answer_question(writer, turn)
+    await writer.settle(turn, run_state("failed", None))
+
+    seqs = run_seqs(await rows(room_events))
+    assert seqs == sorted(set(seqs))
+    assert seqs[-3:] == [last + 1, last + 2, last + 3]
+
+
+@pytest.mark.parametrize("state_version", [3, 40])
+async def test_run_events_after_a_control_frame_keep_rising(state_version):
+    """The loop's own numbering continues below a control frame's seq: at
+    its next number when the control frame followed the last run event, or
+    far below when the state version was ahead."""
+
+    room_events = InMemoryRoomEventStore()
+    writer = writer_for(room_events)
+    turn = chat_turn(state_version=state_version)
+    ev = Events()
+    await write_first_model_turn(writer, turn, ev, question=False, updates=False)
+    await ask_question(writer, turn)
+    await answer_question(writer, turn)
+    for event in model_turn(ev, "it-2", "m-2", FINAL, final=True):
+        await writer.run_event(turn, event, CATALOG)
+    await writer.settle(turn, run_state())
+
+    seqs = run_seqs(await rows(room_events))
+    assert seqs == sorted(set(seqs))
+
+
+async def test_control_and_settle_frames_keep_a_later_state_version():
+    room_events = InMemoryRoomEventStore()
+    writer = writer_for(room_events)
+    turn = chat_turn(state_version=40)
+    ev = Events()
+    await write_first_model_turn(writer, turn, ev, question=False, updates=False)
+
+    await ask_question(writer, turn)
+    resumed = turn.model_copy(update={"state_version": 41})
+    await answer_question(writer, resumed)
+    await writer.settle(resumed.model_copy(update={"state_version": 45}), run_state())
+
+    assert run_seqs(await rows(room_events))[-3:] == [40, 41, 45]
+
+
 @pytest.mark.parametrize("room_id", ["session-room", "missing-room"])
 async def test_a_room_that_is_not_a_chat_room_is_refused(room_id):
     room_events = InMemoryRoomEventStore()

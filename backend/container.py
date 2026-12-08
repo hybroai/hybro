@@ -29,8 +29,15 @@ from api_gateway.machine_handoff import (
     remove_checkout_handoff,
 )
 from chat import ChatFacade
+from chat.orchestrator.facade import build_chat_orchestrator
+from chat.orchestrator.readers import DispatchingAgentCallReader
+from chat.orchestrator.repository import (
+    MongoChatTurnStore,
+    MongoRoomSessionLinkStore,
+)
 from client import ClientService, MongoClientRepository
 from client.models import TokenRequirement
+from client.service import MANAGED_CLIENT_ID
 from common.config.loader import settings
 from common.dto import AgentMessageFinal, DeliveryEmitStatus
 from common.dto.execution import OwnerCancelCause
@@ -150,6 +157,23 @@ if TYPE_CHECKING:
     from dal.redis.streams import RedisStreamsImpl
 
 logger = get_logger(__name__)
+
+# Where the bundled orchestrator reaches the Client API: this backend's own
+# address, in the image and in a checkout.
+DEFAULT_ORCHESTRATOR_ORIGIN = "http://127.0.0.1:8000"
+
+
+def refuse_several_workers(*, is_gunicorn: bool) -> None:
+    """Refuse to start under gunicorn: Hybro runs as one process.
+
+    The bundled orchestrator's token is issued at each start and replaces the
+    last one, so a second worker would revoke the first worker's token.
+    """
+    if is_gunicorn:
+        raise RuntimeError(
+            "Hybro runs as one process: the bundled orchestrator holds a token "
+            "for this process only. Start one uvicorn worker."
+        )
 
 
 # Pure function — trivially testable without lifespan/DB
@@ -386,6 +410,7 @@ def validate_runtime_bindings(
         "room_snapshot_service",
         "execution_deps",
         "orchestrator_runtime",
+        "chat_orchestrator",
     ):
         if getattr(app.state, name, None) is None:
             errors.append(f"app.state.{name}")
@@ -650,8 +675,18 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     agent_health_service = None
     redis_kv_ready = False
     redis_streams_ready = False
+    app.state.chat_orchestrator = None
+
+    async def close_chat_orchestrator() -> None:
+        chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
+        if chat_orchestrator is not None:
+            # Its turns stay open for recovery; no terminal frame is written.
+            await chat_orchestrator.aclose()
 
     try:
+        # Before anything is written, the managed client's token included.
+        refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)
+
         # ── Phase 1: Infrastructure (DB + Redis, no background work) ──
 
         mongo_dal = create_mongo_dal()
@@ -2177,9 +2212,55 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                             latest[conversation_id] = self._to_run_info(document)
                     return latest
 
-            execution_facade.bind_active_run_reader(_CanonicalActiveRunReader())
+            active_runs = _CanonicalActiveRunReader()
+            execution_facade.bind_active_run_reader(active_runs)
             execution_facade.bind_run_store(_orchestrator_runtime.run_store)
             logger.emit(E.ORCHESTRATOR_INGRESS_ADAPTER_BOUND)
+
+            # ── The bundled orchestrator (room chat's planner) ──
+            # Its managed client and a new token; the token goes only into the
+            # orchestrator's client. No HTTP call is made at startup.
+            from delivery.producer_policy import canonical_processing_status_adapter
+            from execution.model_loop import ContextCompiler, GatewayModelRuntime
+
+            managed_client = await app.state.client_registry.ensure_managed_client()
+            chat_orchestrator_token = (
+                await app.state.client_registry.issue_managed_token(MANAGED_CLIENT_ID)
+            )
+            app.state.chat_orchestrator = build_chat_orchestrator(
+                mongo=mongo_dal,
+                origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN,
+                api_prefix=runtime.settings.api_prefix,
+                token=chat_orchestrator_token,
+                publisher=_delivery_deps.event_publisher,
+                event_publisher=_delivery_deps.event_publisher,
+                room_events=_room_event_store,
+                processing_status=canonical_processing_status_adapter,
+                conversation=conversation_runtime,
+                get_room=_room_facade.get_room,
+                get_messages=_room_facade.get_messages_by_ids,
+                message_writer=message_store,
+                profiles=_orchestrator_runtime.profiles.__getitem__,
+                model_runtime=GatewayModelRuntime(
+                    app.state.llm_turn_gateway or llm_provider
+                ),
+                context_compiler=ContextCompiler(),
+                secret_values=_orchestrator_runtime.public_secret_values,
+                pending_questions=hitl_manager,
+                active_runs=active_runs,
+                epochs=require_room_epoch_store(),
+                request_ids=execution_client_request_id_resolver,
+            )
+            logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
+            # The detail route and the quote check read a turn's calls through
+            # the orchestrator, every other id through the core.
+            app.state.canonical_agent_call_detail_reader = DispatchingAgentCallReader(
+                core=app.state.canonical_agent_call_detail_reader,
+                turns=app.state.chat_orchestrator.call_details,
+            )
+            _room_facade.bind_agent_call_reader(
+                app.state.canonical_agent_call_detail_reader
+            )
 
         # ── Mandatory canonical orchestrator background workers ──
         if _orchestrator_runtime is not None:
@@ -2255,6 +2336,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # stage is attempted even if an earlier close fails.
         startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
         # Roll back in dependency-reverse order.
+        startup_steps.append(("chat-orchestrator", close_chat_orchestrator))
         if _session_close_sweep is not None:
             startup_steps.append(("session-close-sweep", _session_close_sweep.stop))
         if _bg_started:
@@ -2314,6 +2396,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.owner_account = None
         app.state.client_registry = None
         app.state.policy_rules = None
+        app.state.chat_orchestrator = None
         machine_token = getattr(app.state, "machine_token", "")
         remove_checkout_handoff(runtime.settings, machine_token)
         app.state.machine_token = ""
@@ -2402,6 +2485,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         shutdown_steps.extend(
             [
                 ("run-pass-end-hooks-close", close_pass_end_hooks),
+                ("chat-orchestrator", close_chat_orchestrator),
                 ("execution", cancel_execution),
                 ("delivery-drain", drain_delivery),
             ]
@@ -2428,6 +2512,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.owner_account = None
         app.state.client_registry = None
         app.state.policy_rules = None
+        app.state.chat_orchestrator = None
         machine_token = getattr(app.state, "machine_token", "")
         remove_checkout_handoff(runtime.settings, machine_token)
         app.state.machine_token = ""
@@ -2562,6 +2647,8 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     diagnostics_store_ready = await DiagnosticsMongoRepository(mongo).ensure_indexes()
     await MongoAccountRepository(mongo).ensure_indexes()
     await MongoClientRepository(mongo).ensure_indexes()
+    await MongoChatTurnStore(mongo).ensure_indexes()
+    await MongoRoomSessionLinkStore(mongo).ensure_indexes()
     await MongoRuleRepository(mongo).ensure_indexes()
     return {
         "agent_search_index_ready": agent_search_index_ready,

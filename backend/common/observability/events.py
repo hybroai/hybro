@@ -377,6 +377,50 @@ CHAT_CLIENT_API_REFUSED = define(
 CHAT_TURN_WRITE_CONFLICT = define(
     "chat_turn_write_conflict", ERROR, required={"turn_id"}
 )
+# The bundled orchestrator was built at startup; managed_client is the managed
+# client's state (created, kept or restored).
+CHAT_ORCHESTRATOR_READY = define(
+    "chat_orchestrator_ready", INFO, required={"managed_client"}
+)
+# A chat send was stored and its turn's task started.
+CHAT_TURN_ACCEPTED = define("chat_turn_accepted", INFO, required={"turn_id", "room_id"})
+# A chat send's read of the room's active epoch failed; the send is refused.
+CHAT_ROOM_EPOCH_LOOKUP_FAILED = define(
+    "chat_room_epoch_lookup_failed", WARNING, required={"conversation_id"}
+)
+# A turn could not start: no run frame exists, so the room shows a failed send.
+CHAT_TURN_START_FAILED = define(
+    "chat_turn_start_failed", ERROR, required={"turn_id", "error_class"}
+)
+# A turn settled. reason is a fixed code; a completion gate's refusal logs
+# completion_gate_refused, with the gate's decision literal in decision.
+CHAT_TURN_ENDED = define("chat_turn_ended", INFO, required={"turn_id", "status"})
+# A turn met an exception it does not end for, or a Client API error it ended
+# for. error_class is the exception's class name; code (through log_id) the
+# core's error code when it sent one; stage a fixed step of the settlement.
+CHAT_TURN_FAILED = define(
+    "chat_turn_failed", ERROR, required={"turn_id", "error_class"}
+)
+# Storing a turn's final message failed; outcome is conflict or the class name.
+CHAT_FINAL_STORE_FAILED = define(
+    "chat_final_store_failed", ERROR, required={"turn_id", "outcome"}
+)
+# Canceling an ended turn's open Step failed; the next one goes on.
+CHAT_STEP_CANCEL_FAILED = define(
+    "chat_step_cancel_failed", WARNING, required={"turn_id", "step_id", "error_class"}
+)
+# A Step with no stream event 60 s after its receipt was read by id.
+CHAT_STEP_READ_BY_ID = define(
+    "chat_step_read_by_id", INFO, required={"turn_id", "step_id"}
+)
+# The Session event stream is read again; reason is a fixed code.
+CHAT_STREAM_RECONNECT = define(
+    "chat_stream_reconnect", INFO, required={"turn_id", "reason"}
+)
+# The stream's cursor write failed, or its reader ended with an exception.
+CHAT_STREAM_READER_FAILED = define(
+    "chat_stream_reader_failed", WARNING, required={"turn_id", "stage", "error_class"}
+)
 
 # common
 

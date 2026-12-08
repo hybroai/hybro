@@ -10,10 +10,13 @@ mailbox and sees its cancel while it waits.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -21,6 +24,15 @@ from pydantic import BaseModel, Field, ValidationError
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
+from models.agent_network import AgentDiscoveryResponse
+from models.session import (
+    SessionClosedEvent,
+    SessionState,
+    SessionStepEnded,
+    SessionStepEvent,
+    SessionStepStatus,
+    SessionStreamEnd,
+)
 
 logger = get_logger(__name__)
 
@@ -34,8 +46,16 @@ _RETRY_FIRST_DELAY = 0.5
 _MAX_DELAY = 8.0
 _DEFAULT_RETRY_AFTER = 1.0
 
+# The event stream: the core sends a heartbeat every 15 s, so a read that
+# waits 45 s for any byte has met a dead connection.
+_STREAM_READ_SECONDS = 45.0
+
 _SESSIONS_ROUTE = "POST /sessions"
 _MESSAGES_ROUTE = "POST /sessions/messages"
+_DISCOVERY_ROUTE = "GET /agents/discovery"
+_STEP_ROUTE = "GET /sessions/{session_id}/steps/{step_id}"
+_CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
+_EVENTS_ROUTE = "GET /sessions/{session_id}/events"
 
 
 class TurnWaits(Protocol):
@@ -127,6 +147,48 @@ class ClientApiBadResponse(ClientApiError):
     message = "the Client API's response was not understood"
 
 
+class StreamLimited(ClientApiError):
+    """429 ``stream_limit``: too many event streams; retry after
+    ``retry_after`` seconds."""
+
+    message = "too many event streams are open"
+
+    def __init__(self, status: int, code: str | None, retry_after: float) -> None:
+        super().__init__(status, code)
+        self.retry_after = retry_after
+
+
+class StreamDropped(ClientApiError):
+    """The event stream's connection failed, went silent or answered 5xx
+    (``status``); reconnect."""
+
+    message = "the event stream was dropped"
+
+
+# -- stream items --------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class StepStateItem:
+    """A ``step_state`` event: ``SessionStepEnded`` when the Step ended."""
+
+    event: SessionStepEvent
+    event_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionClosedItem:
+    event: SessionClosedEvent
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEndItem:
+    reason: str
+
+
+StreamItem = StepStateItem | SessionClosedItem | StreamEndItem
+
+
 # -- receipts ------------------------------------------------------------------------
 
 
@@ -134,8 +196,11 @@ class _SessionOpened(BaseModel):
     session_id: str = Field(min_length=1)
 
 
-class _StepReceipt(BaseModel):
+class StepReceipt(BaseModel):
+    """The core's receipt of a Step: its id and the state it read then."""
+
     step_id: str = Field(min_length=1)
+    state: SessionState
 
 
 # -- the client ----------------------------------------------------------------------
@@ -205,18 +270,108 @@ class ClientApi:
 
     async def send_step(
         self, body: dict[str, Any], *, waits: TurnWaits, deadline: float
-    ) -> str:
-        """Send one Step with ``body`` exactly as stored; return its id."""
+    ) -> StepReceipt:
+        """Send one Step with ``body`` exactly as stored; return its receipt."""
 
-        receipt = await self._request(
+        return await self._request(
             _MESSAGES_ROUTE,
             "/sessions/messages",
             body,
-            _StepReceipt,
+            StepReceipt,
             waits=waits,
             deadline=deadline,
         )
-        return receipt.step_id
+
+    async def discover(
+        self, group_id: str | None, *, waits: TurnWaits, deadline: float
+    ) -> AgentDiscoveryResponse:
+        """The agents a Step can call, or a saved group's when ``group_id``."""
+
+        return await self._request(
+            _DISCOVERY_ROUTE,
+            "/agents/discovery",
+            None,
+            AgentDiscoveryResponse,
+            waits=waits,
+            deadline=deadline,
+            method="GET",
+            params=None if group_id is None else {"group_id": group_id},
+        )
+
+    async def read_step(
+        self, session_id: str, step_id: str, *, waits: TurnWaits, deadline: float
+    ) -> SessionStepStatus:
+        return await self._request(
+            _STEP_ROUTE,
+            _step_path(session_id, step_id),
+            None,
+            SessionStepStatus,
+            waits=waits,
+            deadline=deadline,
+            method="GET",
+        )
+
+    async def cancel_step(
+        self, session_id: str, step_id: str, *, waits: TurnWaits, deadline: float
+    ) -> SessionStepStatus:
+        """Cancel one Step; a Step that has ended is returned as it reads."""
+
+        return await self._request(
+            _CANCEL_ROUTE,
+            _step_path(session_id, step_id) + "/cancel",
+            None,
+            SessionStepStatus,
+            waits=waits,
+            deadline=deadline,
+        )
+
+    async def events(
+        self, session_id: str, *, after: str | None
+    ) -> AsyncIterator[StreamItem]:
+        """Read the Session's event stream from ``after`` (its last event id).
+
+        Yields ``step_state``, ``session_closed`` and ``stream_end`` items;
+        comments, ``question`` events and the opening ``retry:`` block are
+        skipped. A refusal raises its error (429 as ``StreamLimited``); a
+        5xx, or a connection that fails or sends nothing for 45 s, raises
+        ``StreamDropped``. The stream simply ends when the core closes it.
+        Reconnecting is the caller's.
+        """
+
+        await self._ready(DirectWaits(), self._clock() + _PROBE_BUDGET_SECONDS)
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "text/event-stream",
+        }
+        if after is not None:
+            headers["Last-Event-ID"] = after
+        url = self._base + f"/sessions/{quote(session_id, safe='')}/events"
+        timeout = httpx.Timeout(
+            _TIMEOUT_SECONDS, read=_STREAM_READ_SECONDS, connect=_TIMEOUT_SECONDS
+        )
+        try:
+            async with self._http.stream(
+                "GET", url, headers=headers, timeout=timeout
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    await response.aread()
+                    if response.status_code >= 500:
+                        # Retried as a drop, as ``_request`` retries it.
+                        raise StreamDropped(response.status_code)
+                    if response.status_code == 429:
+                        refusal = self._refusal(_EVENTS_ROUTE, response)
+                        raise StreamLimited(429, refusal.code, _retry_after(response))
+                    raise self._refusal(_EVENTS_ROUTE, response)
+                async for item in _parse_events(response.aiter_lines()):
+                    yield item
+        except httpx.TransportError:
+            raise StreamDropped() from None
+        except httpx.RequestError:
+            raise ClientApiBadResponse() from None
+        except RuntimeError:
+            if self._closed:
+                raise ClientApiUnavailable("closed") from None
+            raise
 
     # -- the first-use probe ---------------------------------------------------------
 
@@ -290,11 +445,13 @@ class ClientApi:
         self,
         route: str,
         path: str,
-        body: dict[str, Any],
+        body: dict[str, Any] | None,
         receipt: type[M],
         *,
         waits: TurnWaits,
         deadline: float,
+        method: str = "POST",
+        params: dict[str, str] | None = None,
     ) -> M:
         """Send ``body`` until a final answer or until no retry may start.
 
@@ -309,7 +466,7 @@ class ClientApi:
             self._raise_deadline()
         delay = _RETRY_FIRST_DELAY
         while True:
-            response = await self._try(path, body, waits)
+            response = await self._try(method, path, body, params, waits)
             if response is not None and 200 <= response.status_code < 300:
                 return self._receipt(response, receipt)
             if response is not None and response.status_code == 429:
@@ -327,14 +484,19 @@ class ClientApi:
             await waits.sleep(pause)
 
     async def _try(
-        self, path: str, body: dict[str, Any], waits: TurnWaits
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+        params: dict[str, str] | None,
+        waits: TurnWaits,
     ) -> httpx.Response | None:
         """One attempt; ``None`` for a transport error, which is retried."""
 
         if self._closed:
             raise ClientApiUnavailable("closed")
         try:
-            return await waits.wait(self._attempt(path, body))
+            return await waits.wait(self._attempt(method, path, body, params))
         except httpx.TransportError:
             return None
         except httpx.RequestError:
@@ -347,10 +509,18 @@ class ClientApi:
                 raise ClientApiUnavailable("closed") from None
             raise
 
-    async def _attempt(self, path: str, body: dict[str, Any]) -> httpx.Response:
-        return await self._http.post(
+    async def _attempt(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+        params: dict[str, str] | None,
+    ) -> httpx.Response:
+        return await self._http.request(
+            method,
             self._base + path,
             json=body,
+            params=params,
             headers={"Authorization": f"Bearer {self._token}"},
         )
 
@@ -391,6 +561,62 @@ class ClientApi:
         if (status, code) == (409, "request_conflict"):
             return RequestConflict(status, code)
         return ClientApiRefused(status, code)
+
+
+def _step_path(session_id: str, step_id: str) -> str:
+    return f"/sessions/{quote(session_id, safe='')}/steps/{quote(step_id, safe='')}"
+
+
+async def _parse_events(lines: AsyncIterator[str]) -> AsyncIterator[StreamItem]:
+    """Server-sent events to stream items, one block at a time."""
+
+    event: str | None = None
+    event_id: str | None = None
+    data: list[str] = []
+    async for line in lines:
+        if line:
+            if line.startswith(":"):
+                continue
+            name, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if name == "event":
+                event = value
+            elif name == "id":
+                event_id = value
+            elif name == "data":
+                data.append(value)
+            continue
+        item = _event_item(event, event_id, "\n".join(data))
+        event, event_id, data = None, None, []
+        if item is not None:
+            yield item
+            if isinstance(item, StreamEndItem):
+                return
+    item = _event_item(event, event_id, "\n".join(data))
+    if item is not None:
+        yield item
+
+
+def _event_item(
+    event: str | None, event_id: str | None, data: str
+) -> StreamItem | None:
+    if event not in {"step_state", "session_closed", "stream_end"}:
+        return None
+    try:
+        payload = json.loads(data)
+        if not isinstance(payload, dict):
+            raise ValueError("an event's data is an object")
+        if event == "step_state":
+            model = SessionStepEnded if "sent_at" in payload else SessionStepEvent
+            return StepStateItem(
+                model.model_validate(payload),
+                None if event_id is None else int(event_id),
+            )
+        if event == "session_closed":
+            return SessionClosedItem(SessionClosedEvent.model_validate(payload))
+        return StreamEndItem(SessionStreamEnd.model_validate(payload).reason)
+    except (ValueError, ValidationError):
+        raise ClientApiBadResponse() from None
 
 
 def _detail(response: httpx.Response) -> object:
@@ -437,6 +663,13 @@ def _invalid_fields(detail: object) -> tuple[str, ...]:
 
 __all__ = [
     "ClientApi",
+    "SessionClosedItem",
+    "StepReceipt",
+    "StepStateItem",
+    "StreamDropped",
+    "StreamEndItem",
+    "StreamItem",
+    "StreamLimited",
     "ClientApiBadResponse",
     "ClientApiError",
     "ClientApiRefused",

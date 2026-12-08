@@ -228,12 +228,19 @@ class TurnTask:
                 await asyncio.wait({get})
 
     async def _fail_after_conflict(self) -> None:
-        """Another writer changed the turn: fail it if it is still open."""
+        """Another writer changed the turn: fail it if it is still open.
+
+        A turn with a loop state is left open (O8): a conflict in the
+        middle of a turn can leave an attempt, public text or open tool
+        entries, which only PR 4's recovery closes in the room's order.
+        """
 
         turn_id = self._turn.turn_id
         logger.emit(E.CHAT_TURN_WRITE_CONFLICT, turn_id=log_id(turn_id))
         stored = await self._store.get(turn_id)
         if stored is None or stored.status not in OPEN_TURN_STATUSES:
+            return
+        if stored.loop_state is not None:
             return
         failed = ChatTurn.model_validate(
             {

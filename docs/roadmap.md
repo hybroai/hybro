@@ -121,7 +121,7 @@ does not change.
   the unused Redis Streams client, the Redis settings that prove unused when
   the change is written (the key-value client may stay as an optional cache),
   and the direct `sse-starlette` dependency. Phase 4's release refuses a
-  start with several gunicorn workers (stage B's first turn change), without
+  start under gunicorn (stage B's first turn change), without
   a deprecated release: one process was always the supported setup, and the
   orchestrator's per-start token needs it. The rest of this item stays.
 - In the next major release. Open question: which version is the oldest
@@ -626,7 +626,7 @@ An existing client or owner can notice these changes:
   message).
 - A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
   300 s by default.
-- The backend refuses to start with several gunicorn workers.
+- The backend refuses to start under gunicorn.
 - The retired chat settings are ignored in `config.json` and on
   `PUT /settings`, with a startup warning.
 - Each chat room is listed on the Sessions page as a Session of "Hybro

@@ -170,7 +170,7 @@ EXPECTED_METHODS = {
     },
     "chat.protocols": {
         # Methods are added by the B1 PR that first calls them.
-        "ChatOrchestratorPort": set(),
+        "ChatOrchestratorPort": {"accept"},
         "ChatRooms": {
             "create_room",
             "delete_room",
@@ -294,6 +294,7 @@ EXPECTED_METHODS = {
             "get_by_token_hash",
             "get_requirement",
             "insert",
+            "insert_if_absent",
             "list_all",
             "list_by_ids",
             "seed_requirement",
@@ -363,11 +364,21 @@ CONSUMER_PORT_METHODS = {
         "upsert",
     },
     ("chat.orchestrator.client", "TurnWaits"): {"sleep", "wait"},
+    ("chat.orchestrator.core_reads", "ActiveRunReader"): {"get_runs_for_room"},
+    ("chat.orchestrator.core_reads", "PendingQuestionReader"): {"get_pending_requests"},
+    ("chat.orchestrator.core_reads", "RoomEpochReader"): {"read_active"},
+    ("chat.orchestrator.core_reads", "ClientRequestIdResolver"): {
+        "resolve_client_request_id"
+    },
     ("chat.orchestrator.frames", "RoomFramePublisher"): {
         "emit_checked",
         "emit_checked_identified",
     },
     ("chat.orchestrator.frames", "RoomFrameReader"): {"read_range"},
+    ("chat.orchestrator.readers", "CoreAgentCallReader"): {
+        "agent_call_exists",
+        "get",
+    },
     ("conversation.attachments", "AttachmentMetadataReader"): {"get_for_room_file"},
     ("conversation.deletion", "RoomMemoryCleanupPort"): {"delete_room_memory"},
     ("conversation.deletion", "RoomEventLogCleanupPort"): {"delete_room"},

@@ -23,6 +23,7 @@ from chat.orchestrator.client import (
     RequestConflict,
     SessionGone,
     StepRefused,
+    StreamDropped,
 )
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import TurnCanceled, TurnTask
@@ -112,11 +113,12 @@ def coded(status: int, code: str) -> httpx.Response:
 
 
 async def _send(api, clock, *, waits=None, deadline=100.0):
-    return await api.send_step(
+    receipt = await api.send_step(
         dict(SEND_BODY),
         waits=waits or InstantWaits(clock),
         deadline=clock.now + deadline,
     )
+    return receipt.step_id
 
 
 # -- the first-use probe ------------------------------------------------------------
@@ -333,7 +335,7 @@ async def test_two_turns_waiting_on_the_probe_keep_their_own_mailboxes():
 
     release.set()
     await running["b"]
-    assert results["b"] == "turn_00:0"
+    assert results["b"].step_id == "turn_00:0"
     assert len(server.requests) == 1
     await api.aclose()
 
@@ -762,4 +764,304 @@ async def test_a_call_whose_deadline_has_passed_sends_nothing(caplog):
     assert [r.reason for r in events(caplog, "chat_client_api_unavailable")] == [
         "deadline"
     ]
+    await api.aclose()
+
+
+# -- B3: the receipt's state, discovery, Step reads and cancels ----------------------
+
+STEP = {
+    "step_id": "turn_00:0",
+    "text": "Find the café hours",
+    "agent_id": "agent-1",
+    "agent_name": "Agent One",
+    "state": "completed",
+    "reason": None,
+    "reply": "Open 9 to 5.",
+    "sent_at": "2030-01-01T00:00:00Z",
+    "replied_at": "2030-01-01T00:00:05Z",
+    "reply_files": [],
+    "error": None,
+}
+DISCOVERY = {
+    "agents": [
+        {
+            "agent_id": "agent-1",
+            "agent_card": {"name": "Agent One"},
+            "name": "Agent One",
+            "description": "Finds hours.",
+            "input_modes": ["text"],
+            "output_modes": ["text"],
+            "skills": [],
+        }
+    ]
+}
+
+
+async def test_send_step_returns_the_receipts_step_id_and_state():
+    clock = ManualClock()
+    api = make_api(Server(ok({**RECEIPT, "state": "completed"})), clock)
+
+    receipt = await api.send_step(
+        dict(SEND_BODY), waits=InstantWaits(clock), deadline=clock.now + 10
+    )
+
+    assert (receipt.step_id, receipt.state) == ("turn_00:0", "completed")
+    await api.aclose()
+
+
+async def test_discover_gets_the_catalog_with_and_without_a_group():
+    clock = ManualClock()
+    server = Server(ok(DISCOVERY))
+    api = make_api(server, clock)
+
+    found = await api.discover(None, waits=InstantWaits(clock), deadline=10.0)
+    grouped = await api.discover("group-1", waits=InstantWaits(clock), deadline=10.0)
+
+    assert [agent.agent_id for agent in found.agents] == ["agent-1"]
+    assert grouped == found
+    first, second = server.requests
+    assert first.method == second.method == "GET"
+    assert first.url.path == "/api/v1/agents/discovery"
+    assert dict(first.url.params) == {}
+    assert dict(second.url.params) == {"group_id": "group-1"}
+    assert first.content == b""
+    assert first.headers["Authorization"] == f"Bearer {TOKEN}"
+    await api.aclose()
+
+
+async def test_read_step_retries_and_maps_errors_as_a_send_does():
+    clock = ManualClock()
+    server = Server(httpx.ConnectError("refused"), coded(503, "x"), ok(STEP))
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    step = await api.read_step(
+        "session-1", "turn_00:0", waits=waits, deadline=clock.now + 100
+    )
+
+    assert step.state == "completed" and step.reply == "Open 9 to 5."
+    assert waits.slept == [0.5, 1.0]
+    assert {r.method for r in server.requests} == {"GET"}
+    assert {r.url.raw_path for r in server.requests} == {
+        b"/api/v1/sessions/session-1/steps/turn_00%3A0"
+    }
+    gone = make_api(Server(coded(404, "session_not_found")), clock)
+    with pytest.raises(SessionGone):
+        await gone.read_step("session-1", "x", waits=waits, deadline=clock.now + 9)
+    await api.aclose()
+    await gone.aclose()
+
+
+async def test_cancel_step_posts_without_a_body_and_maps_a_404(caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    server = Server(
+        ok({**STEP, "state": "failed", "reason": "canceled:client_canceled"}),
+        coded(404, "step_not_found"),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    step = await api.cancel_step(
+        "session-1", "turn_00:0", waits=waits, deadline=clock.now + 10
+    )
+    with pytest.raises(ClientApiRefused) as raised:
+        await api.cancel_step("session-1", "turn_00:1", waits=waits, deadline=99.0)
+
+    assert step.reason == "canceled:client_canceled"
+    assert raised.value.status == 404
+    first = server.requests[0]
+    assert first.method == "POST"
+    assert first.url.raw_path == (
+        b"/api/v1/sessions/session-1/steps/turn_00%3A0/cancel"
+    )
+    assert first.content == b""
+    [record] = events(caplog, "chat_client_api_refused")
+    assert record.route == "POST /sessions/{session_id}/steps/{step_id}/cancel"
+    await api.aclose()
+
+
+# -- B3: the event stream ------------------------------------------------------------
+
+ENDED = {
+    "session_id": "session-1",
+    "step_id": "turn_00:0",
+    "client_request_id": "turn_00:0",
+    "state": "completed",
+    "reason": None,
+    "at": "2030-01-01T00:00:05Z",
+    **{k: v for k, v in STEP.items() if k not in {"step_id", "state", "reason"}},
+}
+WORKING = {
+    "session_id": "session-1",
+    "step_id": "turn_00:1",
+    "client_request_id": "turn_00:1",
+    "state": "working",
+    "reason": None,
+    "at": "2030-01-01T00:00:01Z",
+}
+
+
+def sse(*blocks: str) -> bytes:
+    return "".join(blocks).encode()
+
+
+def frame(event, data, event_id=None) -> str:
+    lines = [] if event_id is None else [f"id: {event_id}"]
+    lines += [f"event: {event}", f"data: {json.dumps(data)}"]
+    return "\n".join(lines) + "\n\n"
+
+
+async def _collect(api, session_id="session-1", after=None):
+    from chat.orchestrator.client import StreamItem  # noqa: F401
+
+    return [item async for item in api.events(session_id, after=after)]
+
+
+async def test_events_parse_step_states_closes_and_the_end():
+    from chat.orchestrator.client import SessionClosedItem, StepStateItem, StreamEndItem
+    from models.session import SessionStepEnded, SessionStepEvent
+
+    body = sse(
+        "retry: 3000\n\n",
+        ": keep-alive\n\n",
+        frame("step_state", WORKING, 7),
+        frame("question", {"question_id": "q-1"}),
+        frame("step_state", ENDED, 8),
+        frame("session_closed", {"session_id": "session-1", "closed_at": None}),
+        frame("stream_end", {"reason": "closed"}),
+    )
+    clock = ManualClock()
+    server = Server(
+        httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+    )
+    api = make_api(server, clock)
+
+    items = await _collect(api, after="6")
+
+    working, ended, closed, end = items
+    assert isinstance(working, StepStateItem) and working.event_id == 7
+    assert type(working.event) is SessionStepEvent
+    assert isinstance(ended, StepStateItem) and ended.event_id == 8
+    assert isinstance(ended.event, SessionStepEnded)
+    assert ended.event.reply == "Open 9 to 5."
+    assert isinstance(closed, SessionClosedItem)
+    assert isinstance(end, StreamEndItem) and end.reason == "closed"
+    [request] = server.requests
+    assert request.method == "GET"
+    assert request.url.path == "/api/v1/sessions/session-1/events"
+    assert request.headers["Last-Event-ID"] == "6"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    await api.aclose()
+
+
+async def test_events_without_a_cursor_send_no_last_event_id():
+    clock = ManualClock()
+    server = Server(
+        httpx.Response(200, content=sse(frame("stream_end", {"reason": "restart"})))
+    )
+    api = make_api(server, clock)
+
+    [end] = await _collect(api)
+
+    assert end.reason == "restart"
+    assert "Last-Event-ID" not in server.requests[0].headers
+    await api.aclose()
+
+
+async def test_events_use_a_45_second_read_timeout_and_30_to_connect():
+    clock = ManualClock()
+    seen = {}
+
+    async def stream(request):
+        seen.update(request.extensions["timeout"])
+        return httpx.Response(200, content=b"")
+
+    api = make_api(Server(stream), clock)
+
+    assert await _collect(api) == []
+    assert seen["read"] == 45.0
+    assert seen["connect"] == 30.0
+    await api.aclose()
+
+
+async def test_events_refusals_map_and_a_429_carries_retry_after(caplog):
+    from chat.orchestrator.client import StreamLimited
+
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    limited = httpx.Response(
+        429,
+        json={"detail": {"code": "stream_limit", "message": "x"}},
+        headers={"Retry-After": "5"},
+    )
+    api = make_api(Server(limited, coded(409, "cursor_ahead"), coded(401, "x")), clock)
+
+    with pytest.raises(StreamLimited) as raised:
+        await _collect(api)
+    assert raised.value.retry_after == 5.0
+    with pytest.raises(ClientApiRefused) as ahead:
+        await _collect(api, after="99")
+    assert ahead.value.code == "cursor_ahead"
+    with pytest.raises(ClientApiUnauthorized):
+        await _collect(api)
+    routes = {record.route for record in events(caplog, "chat_client_api_refused")}
+    assert routes == {"GET /sessions/{session_id}/events"}
+    await api.aclose()
+
+
+async def test_events_a_dropped_connection_raises_stream_dropped():
+    from chat.orchestrator.client import StreamDropped
+
+    clock = ManualClock()
+    api = make_api(Server(httpx.ReadTimeout("silent")), clock)
+
+    with pytest.raises(StreamDropped):
+        await _collect(api)
+    await api.aclose()
+
+
+async def test_events_a_server_error_raises_stream_dropped(caplog):
+    """A 5xx is retried as a drop, as ``_request`` retries it; not a refusal."""
+
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    api = make_api(Server(httpx.Response(503), coded(502, "bad_gateway")), clock)
+
+    with pytest.raises(StreamDropped) as unavailable:
+        await _collect(api)
+    assert unavailable.value.status == 503
+    with pytest.raises(StreamDropped) as gateway:
+        await _collect(api)
+    assert (gateway.value.status, gateway.value.code) == (502, None)
+    assert events(caplog, "chat_client_api_refused") == []
+    await api.aclose()
+
+
+async def test_events_a_malformed_step_state_is_a_bad_response():
+    clock = ManualClock()
+    api = make_api(
+        Server(httpx.Response(200, content=sse(frame("step_state", {"x": 1}, 3)))),
+        clock,
+    )
+
+    with pytest.raises(ClientApiBadResponse):
+        await _collect(api)
+    await api.aclose()
+
+
+async def test_the_token_never_reaches_a_stream_log(caplog):
+    caplog.set_level(logging.DEBUG)
+    clock = ManualClock()
+    api = make_api(
+        Server(httpx.Response(400, text=TOKEN), httpx.Response(500, text=TOKEN)),
+        clock,
+    )
+
+    with pytest.raises(ClientApiRefused):
+        await _collect(api)
+    with pytest.raises(StreamDropped):
+        await _collect(api)
+    for record in caplog.records:
+        assert TOKEN not in json.dumps(vars(record), default=str)
     await api.aclose()

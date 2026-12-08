@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from client.models import ClientRecord, TokenRequirement, Via
 from common.protocols import MongoDAL
@@ -38,6 +39,14 @@ class MongoClientRepository:
 
     async def insert(self, record: ClientRecord) -> None:
         await self._clients.insert_one(record.model_dump())
+
+    async def insert_if_absent(self, record: ClientRecord) -> bool:
+        """Insert ``record``; ``False`` when a client with its id exists."""
+        try:
+            await self._clients.insert_one(record.model_dump())
+        except DuplicateKeyError:
+            return False
+        return True
 
     async def get(self, client_id: str) -> ClientRecord | None:
         return self._record(

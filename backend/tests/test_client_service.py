@@ -668,3 +668,92 @@ async def test_the_list_marks_the_managed_client():
     assert listed[MANAGED_ID].managed is True
     assert listed[created.client_id].managed is False
     assert created.managed is False
+
+
+class _RacingStore(MemoryClientStore):
+    """A store whose first ``insert_if_absent`` loses to a concurrent insert."""
+
+    def __init__(self, winner: ClientRecord) -> None:
+        super().__init__()
+        self._winner = winner
+        self.lost = 0
+
+    async def insert_if_absent(self, record: ClientRecord) -> bool:
+        if self.lost == 0:
+            self.lost += 1
+            self.records[self._winner.client_id] = self._winner
+            return False
+        return await super().insert_if_absent(record)
+
+
+async def test_the_managed_client_is_created_once():
+    service, store, clock = make()
+
+    first = await service.ensure_managed_client()
+    stored = store.records[MANAGED_ID]
+    clock.now = NOW + timedelta(minutes=5)
+    second = await service.ensure_managed_client()
+
+    assert (first, second) == ("created", "kept")
+    assert store.records[MANAGED_ID] == stored
+    assert stored.name == "Hybro Orchestrator Agent"
+    assert stored.managed_by == "hybro"
+    assert stored.answer_grant is True
+    assert stored.created_at == stored.updated_at == NOW
+    assert stored.token_hash is None and stored.revoked_at is None
+    assert store.updates == []
+
+
+async def test_a_lost_insert_keeps_the_stored_managed_client():
+    winner = managed_record(created_at=NOW - timedelta(days=1))
+    store = _RacingStore(winner)
+    service = ClientService(store, auth_mode="mock", now=Clock())
+
+    assert await service.ensure_managed_client() == "kept"
+    assert store.records[MANAGED_ID] == winner
+    assert store.updates == []
+
+
+async def test_a_stored_owner_client_with_the_managed_id_stops_startup():
+    service, store, _ = make()
+    owner = managed_record(managed_by=None)
+    store.records[MANAGED_ID] = owner
+
+    with pytest.raises(RuntimeError, match=MANAGED_ID):
+        await service.ensure_managed_client()
+    assert store.records[MANAGED_ID] == owner
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"revoked_at": NOW, "token_hash": None, "token_last4": None},
+        {"answer_grant": False},
+        {"revoked_at": NOW, "answer_grant": False, "name": "Renamed"},
+    ],
+)
+async def test_a_revoked_or_ungranted_managed_client_is_restored(overrides):
+    service, store, clock, _ = make_with_managed(**overrides)
+    clock.now = NOW + timedelta(minutes=5)
+
+    assert await service.ensure_managed_client() == "restored"
+
+    stored = store.records[MANAGED_ID]
+    assert stored.revoked_at is None
+    assert stored.answer_grant is True
+    assert stored.name == "Hybro Orchestrator Agent"
+    assert stored.updated_at == clock.now
+    assert len(store.updates) == 1
+    # The token is the composition root's to issue next.
+    token = await service.issue_managed_token(MANAGED_ID)
+    identity = await service.resolve(token)
+    assert identity is not None and identity.client_id == MANAGED_ID
+
+
+async def test_the_fake_store_inserts_only_when_absent():
+    store = MemoryClientStore()
+    record = managed_record()
+
+    assert await store.insert_if_absent(record) is True
+    assert await store.insert_if_absent(managed_record(name="Other")) is False
+    assert store.records[MANAGED_ID] == record

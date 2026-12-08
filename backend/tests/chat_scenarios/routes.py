@@ -1,0 +1,131 @@
+"""The rig's test-only send route into the bundled orchestrator.
+
+``POST /test/chat/rooms/{room_id}/messages`` takes the rooms send route's
+body and checks (copied from ``send_message`` in
+``api_gateway/routes/room_routes.py``, whose scope checks are inline), builds
+the ``ExecutionRequest`` as that route does, writes the mode, and calls
+``app.state.chat_orchestrator.accept``. Mounted only by ``serve.py``; PR 7
+moves the rooms route to the orchestrator and deletes this one.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.encoders import jsonable_encoder
+
+from api_gateway.dependencies import get_chat_rooms, get_room_store
+from api_gateway.errors import require_chat_room
+from api_gateway.owner_session import get_current_user
+from api_gateway.routes.room_routes import (
+    _extract_attachments,
+    _get_verified_room,
+    _persist_room_mode_if_changed,
+)
+from common.auth import ClerkUser
+from common.dto import ExecutionRequest
+from common.idempotency import MAX_CLIENT_REQUEST_ID_LENGTH, normalize_client_request_id
+from models.response import RoomCenterUserMessageResponse
+
+router = APIRouter()
+
+
+def _refused(error: str) -> RoomCenterUserMessageResponse:
+    return RoomCenterUserMessageResponse(
+        message_id=None, message=None, success=False, error=error, status_code=400
+    )
+
+
+def _scope(  # noqa: C901 - the route's checks, copied as they are
+    raw_scope: object,
+) -> dict[str, object] | RoomCenterUserMessageResponse:
+    """The rooms route's scope checks, copied."""
+
+    if not isinstance(raw_scope, dict):
+        return _refused("agent_scope is required")
+    source = raw_scope.get("source")
+    if source not in {"mention", "room_default", "all_agents", "saved_group"}:
+        return _refused(
+            "agent_scope.source must be one of: mention, room_default, "
+            "all_agents, saved_group"
+        )
+    scope: dict[str, object] = {"source": source}
+    if source == "mention":
+        if set(raw_scope) != {"source", "agent_ids"}:
+            return _refused("mention agent_scope accepts only source and agent_ids")
+        agent_ids = raw_scope.get("agent_ids")
+        if (
+            not isinstance(agent_ids, list)
+            or not agent_ids
+            or not all(isinstance(item, str) and item.strip() for item in agent_ids)
+        ):
+            return _refused(
+                "mention agent_scope.agent_ids must be a non-empty string list"
+            )
+        scope["agent_ids"] = list(dict.fromkeys(item.strip() for item in agent_ids))
+    elif source == "saved_group":
+        if set(raw_scope) != {"source", "group_id"}:
+            return _refused("saved_group agent_scope accepts only source and group_id")
+        group_id = raw_scope.get("group_id")
+        if not isinstance(group_id, str) or not group_id.strip():
+            return _refused("saved_group agent_scope.group_id is required")
+        if group_id.strip() in {"room_team", "all_agents"}:
+            return _refused("saved_group agent_scope.group_id cannot be reserved")
+        scope["group_id"] = group_id.strip()
+    elif set(raw_scope) != {"source"}:
+        return _refused(f"{source} agent_scope accepts only source")
+    return scope
+
+
+@router.post("/test/chat/rooms/{conversation_id}/messages")
+async def send_to_orchestrator(
+    conversation_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+    rooms: Annotated[Any, Depends(get_chat_rooms)],
+) -> RoomCenterUserMessageResponse:
+    body = await request.json()
+    message = body.get("message")
+    mode = body.get("mode")
+    if mode not in {"direct", "supervisor"}:
+        return _refused("mode is required and must be one of: direct, supervisor")
+    client_request_id = body.get("client_request_id")
+    if not isinstance(client_request_id, str) or not client_request_id.strip():
+        return _refused("client_request_id is required")
+    client_request_id = normalize_client_request_id(client_request_id)
+    if len(client_request_id) > MAX_CLIENT_REQUEST_ID_LENGTH:
+        return _refused(
+            "client_request_id exceeds maximum length of "
+            f"{MAX_CLIENT_REQUEST_ID_LENGTH} characters"
+        )
+    scope = _scope(body.get("agent_scope"))
+    if isinstance(scope, RoomCenterUserMessageResponse):
+        return scope
+
+    room = await _get_verified_room(conversation_id, user, store)
+    require_chat_room(room)
+    attachments, inline_file_ids, error = _extract_attachments(body, message)
+    if error is not None:
+        return error
+    related_message_id = ""
+    if isinstance(message, dict):
+        related_message_id = message.get("related_message_id") or ""
+    execution_request = ExecutionRequest(
+        conversation_id=conversation_id,
+        sender_id=user.user_id,
+        sender_name=getattr(user, "username", None) or getattr(user, "email", None),
+        message=jsonable_encoder(message),
+        attachments=jsonable_encoder(attachments),
+        inline_file_ids=inline_file_ids,
+        client_request_id=client_request_id,
+        parent_message_id=related_message_id or None,
+        mode=mode,
+        agent_scope=scope,
+    )
+    await _persist_room_mode_if_changed(
+        conversation_id=conversation_id, room=room, mode=mode, rooms=rooms
+    )
+    ack = await request.app.state.chat_orchestrator.accept(execution_request)
+    return RoomCenterUserMessageResponse(**ack.model_dump())

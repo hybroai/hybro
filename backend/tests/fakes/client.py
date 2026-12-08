@@ -21,6 +21,12 @@ class MemoryClientStore:
     async def insert(self, record: ClientRecord) -> None:
         self.records[record.client_id] = record
 
+    async def insert_if_absent(self, record: ClientRecord) -> bool:
+        if record.client_id in self.records:
+            return False
+        self.records[record.client_id] = record
+        return True
+
     async def get(self, client_id: str) -> ClientRecord | None:
         return self.records.get(client_id)
 

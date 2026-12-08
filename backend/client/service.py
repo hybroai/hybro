@@ -38,6 +38,12 @@ from common.utils.time import utcnow
 
 logger = get_logger(__name__)
 
+# The bundled orchestrator's own client: created at every start if absent.
+MANAGED_CLIENT_ID = "hybro_orchestrator"
+MANAGED_CLIENT_NAME = "Hybro Orchestrator Agent"
+
+ManagedClientState = Literal["created", "kept", "restored"]
+
 # Last use is shown to the owner; one write a minute per client is enough.
 _TOUCH_INTERVAL = timedelta(minutes=1)
 
@@ -187,6 +193,49 @@ class ClientService:
             granted=granted,
         )
         return _view(updated)
+
+    async def ensure_managed_client(self) -> ManagedClientState:
+        """Make sure the bundled orchestrator's client exists, live and granted.
+
+        For the composition root only, never a route, and not on
+        ``ClientRegistry``. Inserts the record when absent (``created``); a
+        lost insert keeps the stored record. A stored managed record that was
+        revoked or lost its grant (only an older checkout on the same
+        database can do that) is restored in one write (``restored``);
+        otherwise it is ``kept``. A stored client with the id that is not
+        managed stops startup: no route can create one, since ids are
+        generated.
+        """
+        now = self._now()
+        record = ClientRecord(
+            client_id=MANAGED_CLIENT_ID,
+            name=MANAGED_CLIENT_NAME,
+            managed_by="hybro",
+            answer_grant=True,
+            created_at=now,
+            updated_at=now,
+        )
+        if await self._store.insert_if_absent(record):
+            return "created"
+        stored = await self._store.get(MANAGED_CLIENT_ID)
+        if stored is None or stored.managed_by is None:
+            raise RuntimeError(
+                f"The client {MANAGED_CLIENT_ID} exists and is not managed by Hybro."
+            )
+        if stored.revoked_at is None and stored.answer_grant:
+            return "kept"
+        restored = await self._store.update(
+            MANAGED_CLIENT_ID,
+            {
+                "revoked_at": None,
+                "answer_grant": True,
+                "name": MANAGED_CLIENT_NAME,
+                "updated_at": now,
+            },
+        )
+        if restored is None:
+            raise RuntimeError(f"The client {MANAGED_CLIENT_ID} could not be restored.")
+        return "restored"
 
     async def issue_managed_token(self, client_id: str) -> str:
         """Give a live managed client a new token and return it.

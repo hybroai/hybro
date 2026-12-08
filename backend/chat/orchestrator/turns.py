@@ -1,4 +1,8 @@
-"""The bundled orchestrator's stored records and their ids."""
+"""The bundled orchestrator's stored records and their ids.
+
+The ``loop_state`` field's type comes from ``execution.orchestrator.models``:
+B1 debt, listed in ``tests/test_module_boundaries.py`` and removed in PR 8.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +10,16 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
+
+from execution.orchestrator.models import AgentMessage, OrchestratorRunState
 
 # An ordered tuple, so the partial index's options are the same in every
 # process (a frozenset's order changes with string hashing).
@@ -40,8 +53,46 @@ def _utc_milliseconds(value: datetime) -> datetime:
     return value.replace(microsecond=(value.microsecond // 1000) * 1000)
 
 
+def _normalized(value: Any) -> Any:
+    """``value`` with every nested model dumped and every datetime made UTC
+    and cut to milliseconds.
+
+    A model instance is dumped, so pydantic validates it again: it does not
+    re-validate an instance, and the loop's states come from ``model_copy``,
+    which does not validate either.
+    """
+
+    if isinstance(value, BaseModel):
+        value = value.model_dump()
+    if isinstance(value, datetime):
+        return _utc_milliseconds(value)
+    if isinstance(value, dict):
+        return {key: _normalized(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_normalized(item) for item in value]
+    return value
+
+
 class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class ToolTarget(_Record):
+    """Which agent and skill a catalog tool sends a Step to."""
+
+    tool_name: str
+    agent_id: str
+    skill_id: str | None = None
+    label: str
+
+
+class TurnSettlement(_Record):
+    """How far the turn's settlement got; each flag is set after its step."""
+
+    final_message_id: str | None = None
+    final_stored: bool = False
+    answer_written: bool = False
+    settled_written: bool = False
 
 
 class TurnCall(_Record):
@@ -58,6 +109,15 @@ class TurnCall(_Record):
     send_body: dict[str, Any] | None = None
     step_state: str | None = None
     result: dict[str, Any] | None = None
+    # The model's tool call id, which the batch entry and the transcript use.
+    model_call_id: str | None = None
+    assistant_message_id: str | None = None
+    # When the core's receipt arrived, for the 60-s read.
+    receipt_at: datetime | None = None
+
+    _utc_times = field_validator("receipt_at")(
+        lambda value: None if value is None else _utc_milliseconds(value)
+    )
 
 
 class ChatTurn(_Record):
@@ -77,11 +137,45 @@ class ChatTurn(_Record):
     memory_user_text: str | None = None
     memory_answer_text: str | None = None
     driver_id: str | None = None
+    # The model loop's state; the loop reads and writes only this.
+    loop_state: OrchestratorRunState | None = None
+    tool_targets: list[ToolTarget] = Field(default_factory=list)
+    settlement: TurnSettlement | None = None
     state_version: int = Field(ge=0)
     created_at: datetime
     updated_at: datetime
 
     _utc_times = field_validator("created_at", "updated_at")(_utc_milliseconds)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize(cls, data: Any) -> Any:
+        """Every datetime, nested ones included, UTC and cut to milliseconds,
+        as BSON keeps it, so a write's copy equals what a read returns."""
+
+        return _normalized(data)
+
+
+class TurnMemory(_Record):
+    """One earlier turn of the room, as the history read projects it."""
+
+    turn_id: str
+    user_message_id: str | None = None
+    memory_user_text: str
+    memory_answer_text: str | None = None
+    room_epoch: int
+    created_at: datetime
+
+    _utc_times = field_validator("created_at")(_utc_milliseconds)
+
+
+TRANSCRIPT = TypeAdapter(list[AgentMessage])
+
+
+def validate_transcript(value: Any) -> list[Any]:
+    """A stored transcript as typed messages, its datetimes restored to UTC."""
+
+    return TRANSCRIPT.validate_python(_normalized(value))
 
 
 class RoomSessionLink(_Record):
@@ -116,8 +210,12 @@ class TurnRequestTaken(Exception):
         self.turn = turn
 
 
+# A turn's id starts with this, so a reader can tell it from a core Run's.
+TURN_ID_PREFIX = "turn_"
+
+
 def new_turn_id() -> str:
-    return "turn_" + secrets.token_hex(16)
+    return TURN_ID_PREFIX + secrets.token_hex(16)
 
 
 def step_id(turn_id: str, index: int) -> str:
@@ -140,8 +238,13 @@ __all__ = [
     "TurnCall",
     "TurnRequestTaken",
     "TurnRoomBusy",
+    "TurnMemory",
+    "TurnSettlement",
     "TurnStatus",
+    "ToolTarget",
+    "TURN_ID_PREFIX",
     "call_id",
     "new_turn_id",
     "step_id",
+    "validate_transcript",
 ]

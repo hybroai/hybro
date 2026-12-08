@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
+from common.dto import ExecutionAck, ExecutionRequest
 from common.json_types import JsonValue
 from models.response import (
     RoomCenterRoomMessageResponse,
@@ -65,6 +66,11 @@ class ChatOrchestratorPort(Protocol):
     The rooms routes reach it on ``app.state``; the composition root sets it
     from PR 3. Methods are added by the PR that first calls them.
     """
+
+    async def accept(self, request: ExecutionRequest) -> ExecutionAck:
+        """Store a chat send and start its turn, or refuse it as the room's
+        send does today."""
+        ...
 
 
 __all__ = ["ChatOrchestratorPort", "ChatRooms"]
