@@ -811,3 +811,42 @@ async def test_a_cancel_recovery_that_fails_twice_is_closed_by_the_pass(monkeypa
     stored = await wired.stored()
     assert (stored.status, stored.reason) == ("failed", "interrupted")
     assert await wired.folded() == "failed"
+
+
+@pytest.mark.parametrize("with_cancel", [False, True])
+async def test_a_finalizing_recovery_that_fails_once_still_completes(
+    monkeypatch, with_cancel
+):
+    """Review round 4: a cancel does not apply to a ``finalizing`` turn, so
+    a failed recovery of one leaves no left-open mark, cancel or not."""
+
+    from tests.test_chat_orchestrator_recovery import crash_at_frame
+
+    monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
+    wired = await wire([final_events("the answer")])
+    await crash_at_frame(
+        wired,
+        lambda event_type, payload: (
+            event_type == "message_completed" and payload.get("disposition") == "final"
+        ),
+    )
+    turn_rows = wired.writer.turn_rows
+    reads: list[int] = []
+
+    async def failing(turn):
+        reads.append(1)
+        if len(reads) == 2:
+            raise RuntimeError("room log blip")
+        return await turn_rows(turn)
+
+    wired.writer.turn_rows = failing  # type: ignore[method-assign]
+    orchestrator = await _orchestrator(wired)
+    if with_cancel:
+        await _cancel(orchestrator)
+    else:
+        await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.left_open_at is None

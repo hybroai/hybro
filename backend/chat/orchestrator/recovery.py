@@ -109,12 +109,6 @@ async def recover_turn(
         await _recover(host, recovery)
     except TurnLeftOpen:
         return
-    except Exception:
-        if task.cancel_cause is not None:
-            # A canceled turn is closed by the next recovery, never resumed,
-            # should its cause not reach it (plan 2.3).
-            await host.mark_left_open()
-        raise
 
 
 async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa: C901
@@ -184,9 +178,25 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
         return
     # running, or left open by its own task (B3 O8, O10), or a waiting turn
     # with a cancel intent.
+    try:
+        await _close(host, cause)
+    except Exception:
+        if cause is not None:
+            # A turn this row was canceling is closed by the next recovery,
+            # never resumed, should its cause not reach it (plan 2.3).
+            await host.mark_left_open()
+        raise
+
+
+async def _close(host: ChatTurnHost, cause: CancelCause | None) -> None:
+    """The table's last row: the cancel finish with a cancel intent, else
+    ``failed`` ``interrupted``."""
+
     host.task.begin_cancel()
     await host.repair()
-    run = host.turn.loop_state or run
+    run = host.turn.loop_state
+    if run is None:
+        raise RuntimeError("an open turn past accepted has no loop state")
     if cause is not None and run.status in MARKABLE_STATUSES:
         if host.turn.status == "waiting":
             await apply_open_steps(host)
