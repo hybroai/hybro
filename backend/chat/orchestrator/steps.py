@@ -201,10 +201,17 @@ async def execute_tool_batch(  # noqa: C901
     rejected = False
     recoverable_declaration_failed = False
     accepted: list[ToolCall] = []
+    # Calls stored before a restart (plan 2.4): already checked, reserved
+    # and stored, so the resume runs them from their stored state.
+    stored = {call.model_call_id for call in _batch_calls(host, assistant)}
     for call in assistant.tool_calls:
         run = await host._load(run.run_id)
         entry_index = _entry_index(run, batch_index, call.call_id)
         entry = run.tool_batches[batch_index].entries[entry_index]
+        if call.call_id in stored:
+            if entry.state != "terminal":
+                accepted.append(call)
+            continue
         if (
             entry.state == "terminal"
             and entry.acceptance is None
@@ -232,7 +239,7 @@ async def execute_tool_batch(  # noqa: C901
             )
             continue
         if entry.state != "pending":
-            # Only PR 4's recovery finds a started call here.
+            # A started call is always stored.
             raise KernelConflict(f"unsupported recoverable tool state {entry.state}")
         try:
             resolved = host.tool_catalog.resolve(run, call.tool_name)
@@ -302,7 +309,9 @@ async def execute_tool_batch(  # noqa: C901
         accepted.append(call)
 
     if accepted:
-        run = await _store_calls(host, run, assistant, accepted)
+        new = [call for call in accepted if call.call_id not in stored]
+        if new:
+            run = await _store_calls(host, run, assistant, new)
         ended = await _run_calls(host, assistant, batch_index, lifecycle)
         if ended is not None:
             return ended
@@ -380,14 +389,29 @@ async def _run_calls(  # noqa: C901
 ) -> KernelRunResult | None:
     """Send the batch's calls as slots free and wait until every Step ended.
 
+    The state comes from the stored calls, so a resume (plan 2.4) goes on
+    where the turn stopped: a call with a result is not sent, one with a
+    receipt is open (it counts against the limit) and read once by id, and
+    the rest are queued (a send is idempotent by step id).
+
     Returns the turn's end when the stream fails, else ``None``.
     """
 
     notes = host.notes
-    queue = [call.call_id for call in _batch_calls(host, assistant)]
-    notes.watch.update(call.step_id for call in _batch_calls(host, assistant))
+    calls = _batch_calls(host, assistant)
+    queue = [
+        call.call_id
+        for call in calls
+        if call.result is None and call.receipt_at is None
+    ]
+    open_calls = {
+        call.call_id
+        for call in calls
+        if call.result is None and call.receipt_at is not None
+    }
+    seeded = [call.call_id for call in calls if call.call_id in open_calls]
+    notes.watch.update(call.step_id for call in calls)
     limit = parallel_limit((await host._load(host.turn.turn_id)).profile)
-    open_calls: set[str] = set()
     read_once: set[str] = set()
     reader = host.start_reader()
     try:
@@ -406,6 +430,11 @@ async def _run_calls(  # noqa: C901
                     run, status="failed", reason=notes.failed.reason
                 )
             try:
+                while seeded:
+                    call_id = seeded.pop(0)
+                    read_once.add(call_id)
+                    if await _read_open(host, host.call(call_id), batch_index):
+                        open_calls.discard(call_id)
                 while queue and len(open_calls) < limit:
                     call = host.call(queue.pop(0))
                     if await _send(host, call, assistant, batch_index, lifecycle):
@@ -552,6 +581,29 @@ async def _read_due(
     return next_due
 
 
+async def _read_open(host: ChatTurnHost, call: TurnCall, batch_index: int) -> bool:
+    """Read a call's Step once by id; write its end if it ended. Returns
+    whether it ended."""
+
+    if call.result is not None:
+        return True
+    logger.emit(
+        E.CHAT_STEP_READ_BY_ID,
+        turn_id=log_id(host.turn.turn_id),
+        step_id=log_id(call.step_id),
+    )
+    status = await host.client.read_step(
+        host.session_id,
+        call.step_id,
+        waits=host.task,
+        deadline=host.client_clock() + WAITING_CALL_SECONDS,
+    )
+    if status.state not in ENDED_STATES:
+        return False
+    await _end_call(host, call, status, batch_index)
+    return True
+
+
 async def _send(
     host: ChatTurnHost,
     call: TurnCall,
@@ -588,6 +640,7 @@ async def _send(
             "arguments": call.arguments,
         },
     )
+    host.wrote = True
     try:
         receipt = await host.client.send_step(
             call.send_body,

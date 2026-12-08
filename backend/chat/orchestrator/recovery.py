@@ -22,7 +22,12 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from chat.orchestrator.core_reads import MessageStatusReader
-from chat.orchestrator.driver import end_unstarted, room_status, settle_answer
+from chat.orchestrator.driver import (
+    end_unstarted,
+    resume_turn,
+    room_status,
+    settle_answer,
+)
 from chat.orchestrator.host import (
     MARKABLE_STATUSES,
     ChatTurnHost,
@@ -162,8 +167,11 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
             cancellation_cause=decided.cancellation_cause,
         )
         return
-    # running, waiting, or left open by its own task (B3 O8, O10). The
-    # resume of a waiting turn is not here yet: it is closed as interrupted.
+    if turn.status == "waiting" and not left_open and cause is None:
+        await resume_turn(host)
+        return
+    # running, or left open by its own task (B3 O8, O10), or a waiting turn
+    # with a cancel intent.
     host.task.begin_cancel()
     await host.repair()
     run = host.turn.loop_state or run

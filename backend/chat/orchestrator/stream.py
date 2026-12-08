@@ -90,6 +90,9 @@ class TurnNotes:
 
     def apply(self, message: object) -> None:
         if isinstance(message, StepNote):
+            if message.generation != self.generation:
+                # An older reader's note, left in the mailbox after it stopped.
+                return
             if message.event_id is not None and (
                 self.cursor is None or message.event_id > self.cursor
             ):

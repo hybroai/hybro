@@ -720,9 +720,12 @@ async def settle(orchestrator) -> None:
 
 
 async def crashed_waiting() -> tuple[Wired, FakeCore]:
+    """A ``waiting`` turn its own task left open: recovery closes it."""
+
     core = _held_core()
     wired = await wire([tool_events(task_call("c1"))], core=core)
     await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    await seed(wired, left_open_at=NOW)
     return wired, core
 
 
@@ -1065,3 +1068,262 @@ async def test_aclose_stops_the_flag_then_the_pass_then_runners_then_client():
     await orchestrator.aclose()
 
     assert order == ["pass", "runner", "client closing=True"]
+
+
+# -- the resume (plan 2.4, commit 4) ---------------------------------------------------
+
+
+def _tool_ends(rows: list[dict[str, Any]]) -> list[str]:
+    return [
+        row["payload_public"]["payload"]["tool_call_id"]
+        for row in rows
+        if kind(row) == "tool_execution_end"
+    ]
+
+
+async def _resumed(wired: Wired, **options: Any) -> ChatTurn:
+    await recover(wired, **options)
+    return await wired.stored()
+
+
+async def test_a_waiting_turn_resumes_reads_its_open_step_once_and_answers():
+    core = _held_core()
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    step_id = core.sends[0]["client_request_id"]
+    # The Step ended while the process was down.
+    core.end(step_id)
+
+    stored = await _resumed(wired)
+
+    assert stored.status == "completed"
+    assert len(core.sends) == 1
+    assert core.reads == [step_id]
+    (call,) = stored.calls
+    assert call.result is not None and call.result["status"] == "completed"
+    rows = await wired.rows()
+    assert _tool_ends(rows) == [call.call_id]
+    kinds = await run_kinds(wired)
+    assert kinds.index("tool_execution_end") < kinds.index("turn_end")
+    assert kinds.count("turn_end") == 2
+    assert await wired.folded() == "completed"
+    # The catalog was restored: the next model turn lists the tool.
+    assert [tool.name for tool in wired.runtime.requests[-1].tools] == [call.tool_name]
+
+
+async def test_a_queued_call_is_sent_after_the_resume_and_not_stored_again():
+    wired = await wire([tool_events(task_call("c1")), final_events("done")])
+    await crash_at_write(
+        wired, lambda turn: last_command(turn).startswith("chat-accept")
+    )
+    before = await wired.stored()
+    assert before.status == "waiting"
+    assert wired.core.sends == []
+
+    stored = await _resumed(wired)
+
+    assert stored.status == "completed"
+    assert len(wired.core.sends) == 1
+    assert [call.call_id for call in stored.calls] == [
+        call.call_id for call in before.calls
+    ]
+    commands = stored.loop_state.processed_command_ids
+    assert len([c for c in commands if c.startswith("chat-store:")]) == 1
+    assert await wired.folded() == "completed"
+
+
+async def test_a_call_with_a_result_is_not_sent_and_turn_end_follows_the_batch_end():
+    wired = await wire([tool_events(task_call("c1")), final_events("done")])
+    await crash_at_write(
+        wired, lambda turn: last_command(turn).startswith("chat-batch-end")
+    )
+    before = await wired.stored()
+    assert before.status == "waiting"
+    assert before.calls[0].result is not None
+    assert "turn_end" not in await run_kinds(wired)
+
+    stored = await _resumed(wired)
+
+    assert stored.status == "completed"
+    assert len(wired.core.sends) == 1
+    assert wired.core.reads == []
+    kinds = await run_kinds(wired)
+    assert kinds.count("tool_execution_end") == 1
+    assert kinds.index("tool_execution_end") < kinds.index("turn_end")
+    assert await wired.folded() == "completed"
+
+
+async def test_a_resume_after_the_end_frames_writes_one_turn_end():
+    wired = await wire([tool_events(task_call("c1")), final_events("done")])
+    await crash_at_frame(
+        wired,
+        lambda event_type, payload: (
+            event_type == "turn_completed"
+            and payload.get("status") == "completed"
+            and payload.get("tool_call_ids")
+        ),
+    )
+    # chat-batch-end moved the turn back to running: the table closes it.
+    assert (await wired.stored()).status == "running"
+
+    stored = await _resumed(wired)
+
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert (await run_kinds(wired)).count("tool_execution_end") == 1
+    assert await wired.folded() == "failed"
+
+
+async def test_a_retry_from_the_batch_end_writes_no_second_turn_end():
+    wired = await wire(
+        [
+            tool_events(task_call("c1"), ("bad", "no_such_tool", '{"task": "x"}')),
+            final_events("done"),
+        ]
+    )
+    await crash_at_write(
+        wired, lambda turn: last_command(turn).startswith("chat-batch-end")
+    )
+    assert (await wired.stored()).status == "waiting"
+
+    stored = await _resumed(wired)
+
+    assert stored.status == "completed"
+    ends = [
+        row["payload_public"]["payload"]
+        for row in await wired.rows()
+        if kind(row) == "turn_end"
+    ]
+    assert [end["status"] for end in ends] == ["error", "completed"]
+    assert await wired.folded() == "completed"
+
+
+async def test_resumed_open_calls_count_against_the_limit():
+    core = _held_core()
+    calls = [task_call(f"c{index}", task=f"task {index}") for index in range(5)]
+    wired = await wire([tool_events(*calls), final_events("done")], core=core)
+    await crash_when(wired, lambda: len(core.sends) == 3)
+    sent = [body["client_request_id"] for body in core.sends]
+
+    runner = asyncio.create_task(_resumed(wired))
+    await until(lambda: len(core.reads) == 3)
+    await asyncio.sleep(0)
+    assert len(core.sends) == 3
+    assert sorted(core.reads) == sorted(sent)
+    core.end(sent[0])
+    await until(lambda: len(core.sends) == 4)
+    assert len(core.open_steps()) == 3
+    core.auto_end = "completed"
+    for step_id in core.open_steps():
+        core.end(step_id)
+    stored = await runner
+
+    assert stored.status == "completed"
+    assert len(core.sends) == 5
+
+
+async def test_a_resume_that_raised_before_its_first_write_is_resumed_again():
+    core = _held_core()
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    turn_rows = wired.writer.turn_rows
+    reads: list[str] = []
+
+    async def failing(turn):
+        # The table's own read passes; the repair's fails.
+        reads.append(turn.turn_id)
+        if len(reads) > 1:
+            raise RuntimeError("room log down")
+        return await turn_rows(turn)
+
+    wired.writer.turn_rows = failing  # type: ignore[method-assign]
+    stored = await _resumed(wired)
+    wired.writer.turn_rows = turn_rows  # type: ignore[method-assign]
+
+    assert stored.status == "waiting"
+    assert stored.left_open_at is None
+    assert stored.turn_id not in wired.deps.ran_here
+
+    core.end(core.sends[0]["client_request_id"])
+    stored = await _resumed(wired)
+    assert stored.status == "completed"
+
+
+async def test_a_resume_that_raised_after_a_send_is_closed_next_time():
+    wired = await wire([tool_events(task_call("c1")), final_events("done")])
+    await crash_at_write(
+        wired, lambda turn: last_command(turn).startswith("chat-accept")
+    )
+    wired.core.fail["send_step"] = RuntimeError("bug")
+
+    stored = await _resumed(wired)
+
+    assert stored.status == "waiting"
+    assert stored.left_open_at is not None
+    del wired.core.fail["send_step"]
+    stored = await _resumed(wired)
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert await wired.folded() == "failed"
+
+
+@pytest.mark.parametrize("reason", ["probe_timeout", "probe_failed", "deadline"])
+async def test_an_unavailable_client_api_leaves_the_resume_open_and_counted(reason):
+    from chat.orchestrator.client import ClientApiUnavailable
+
+    wired = await wire([tool_events(task_call("c1")), final_events("done")])
+    await crash_at_frame(
+        wired, lambda event_type, _: event_type == "tool_execution_started"
+    )
+    wired.core.fail["send_step"] = ClientApiUnavailable(reason)
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert stored.status == "waiting"
+    assert stored.left_open_at is None
+    # The repair wrote the missing start before the send failed.
+    assert "tool_execution_start" in await run_kinds(wired)
+    # The pass's attempt and the done-callback's one at once.
+    attempts = orchestrator.recoveries._attempts[stored.turn_id]  # noqa: SLF001
+    assert attempts.count == 2
+
+    del wired.core.fail["send_step"]
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert (await run_kinds(wired)).count("tool_execution_start") == 1
+
+
+async def test_another_client_api_error_in_the_resume_ends_the_turn():
+    from chat.orchestrator.client import ClientApiUnauthorized
+
+    wired = await wire([tool_events(task_call("c1")), final_events("done")])
+    await crash_at_write(
+        wired, lambda turn: last_command(turn).startswith("chat-accept")
+    )
+    wired.core.fail["send_step"] = ClientApiUnauthorized()
+
+    stored = await _resumed(wired)
+
+    assert (stored.status, stored.reason) == ("failed", "client_api_unauthorized")
+    assert await wired.folded() == "failed"
+
+
+def test_a_step_note_of_an_older_generation_is_dropped():
+    from chat.orchestrator.stream import StepNote
+    from tests._chat_turn_harness import ended
+
+    notes = TurnNotes()
+    notes.watch.add("step-1")
+    notes.next_generation()
+    notes.next_generation()
+
+    notes.apply(StepNote(1, 5, ended("step-1")))
+
+    assert notes.steps == {}
+    assert notes.cursor is None
+    notes.apply(StepNote(2, 6, ended("step-1")))
+    assert notes.ended("step-1") is not None
+    assert notes.cursor == 6

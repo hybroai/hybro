@@ -66,6 +66,14 @@ def _budget(index: int, tools: list[str]) -> Step:
     )
 
 
+def _five_calls(index: int, tools: list[str]) -> Step:
+    """Five calls to the first tool in one batch, then the answer."""
+
+    if index == 0 and tools:
+        return Step(calls=tuple(Call(0, {"task": f"task {n}"}) for n in range(5)))
+    return Step(deltas=("Five done.",))
+
+
 def _held_text(index: int, tools: list[str]) -> Step:
     """Text, held after its first delta until the test releases it."""
 
@@ -99,6 +107,7 @@ SCRIPTS: dict[str, Script] = {
     "two_batches": _two_batches,
     "unknown_tool": _unknown_tool,
     "budget": _budget,
+    "five_calls": _five_calls,
     "held_text": _held_text,
     "held_call": _held_call,
     "retry": _retry,

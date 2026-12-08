@@ -448,10 +448,11 @@ def test_an_older_generations_failure_is_ignored():
     notes.apply(StreamFailed(current, "internal_error"))
 
     assert notes.failed == StreamFailed(current, "client_api_unauthorized")
-    # An older generation's step note still moves the cursor.
+    # An older generation's step note is dropped, its cursor too (B4 2.6).
     notes.watch.add("s1")
     notes.apply(StepNote(old, 11, _working("s1")))
-    assert notes.cursor == 11
+    assert notes.cursor is None
+    assert notes.steps == {}
 
 
 def test_a_new_generation_clears_the_failure():

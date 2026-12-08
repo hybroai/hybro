@@ -17,10 +17,14 @@ from typing import Any
 import pytest
 
 from chat.orchestrator.turns import OPEN_TURN_STATUSES
-from tests.chat_scenarios.checks import finished, marker
+from tests.chat_scenarios.checks import finished, marker, tool_results
 from tests.chat_scenarios.rig import WORKER_INTERVAL_SECONDS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+
+# The core fails a Step whose driver died once its execution lease (60 s)
+# lapses and its recovery cycle runs.
+INTERRUPT_SECONDS = 150
 
 
 async def _room(rig, name: str, **options: Any) -> tuple[str, Any]:
@@ -309,6 +313,117 @@ async def test_a_waiting_turn_its_task_left_open_is_closed_after_a_restart(rig):
     assert (done.turn["status"], done.turn["reason"]) == ("failed", "interrupted")
     # Closed, not resumed: the model was not asked again.
     assert len(rig.model_requests(tag)) == requests
+
+
+# -- the resume (commit 4) -------------------------------------------------------------
+
+
+async def test_a_waiting_turn_killed_before_its_batch_end_resumes(rig):
+    room_id, _ = await _room(rig, "BatchEndAgent")
+    tag = marker("one_call")
+    rig.arm("batch_end")
+    request_id = await _send(rig, room_id, tag)
+    await rig.exited()
+    stored = await rig.turn(room_id, request_id)
+    assert stored["status"] == "waiting"
+    assert stored["calls"][0]["result"] is not None
+
+    await rig.restart(kill=True)
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    types = done.types()
+    assert types.count("tool_execution_end") == 1
+    assert types.index("tool_execution_end") < types.index("turn_end")
+    assert types.count("turn_end") == 2
+    assert done.answer()["message_content"]["message_text"] == "All done."
+
+
+async def test_a_step_mid_call_at_the_kill_reaches_the_model_failed(rig):
+    gate = asyncio.Event()
+    room_id, agent = await _room(rig, "MidCallAgent", gate=gate)
+    tag = marker("one_call")
+    request_id = await _send(rig, room_id, tag)
+    for _ in range(300):
+        if agent.started:
+            break
+        await asyncio.sleep(0.1)
+    assert agent.started
+
+    await rig.restart(kill=True)
+    try:
+        # The core fails the Step once its 60-s execution lease lapses.
+        await rig.ended_turn(room_id, request_id, seconds=INTERRUPT_SECONDS)
+        done = await finished(rig, room_id, request_id, tag)
+    finally:
+        gate.set()
+
+    assert done.turn["status"] == "completed"
+    (call,) = done.turn["calls"]
+    assert call["step_state"] == "failed"
+    (result,) = tool_results(done.requests[-1])
+    assert result["is_error"] is True
+    assert len(agent.started) == 1
+
+
+async def test_a_step_ended_but_not_applied_is_read_once_and_applied_once(rig):
+    room_id, _ = await _room(rig, "UnappliedAgent", reply="the reply")
+    tag = marker("one_call")
+    rig.arm("step_end")
+    request_id = await _send(rig, room_id, tag)
+    await rig.exited()
+    before = rig.log_path.read_text(errors="replace").count(
+        "event=chat_step_read_by_id"
+    )
+
+    await rig.restart(kill=True)
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert done.types().count("tool_execution_end") == 1
+    after = rig.log_path.read_text(errors="replace").count("event=chat_step_read_by_id")
+    assert after - before == 1
+    (result,) = tool_results(done.requests[-1])
+    assert result["content"].endswith("\nthe reply")
+
+
+async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
+    gate = asyncio.Event()
+    room_id, agent = await _room(rig, "QueueAgent", gate=gate)
+    tag = marker("five_calls")
+    request_id = await _send(rig, room_id, tag)
+    for _ in range(300):
+        if len(agent.started) >= 3:
+            break
+        await asyncio.sleep(0.1)
+    await asyncio.sleep(1)
+    assert len(agent.started) == 3
+
+    await rig.restart(kill=True)
+    try:
+        # The three open Steps fail once their 60-s execution lease lapses
+        # (``execution/orchestrator/session.py``); the resume's reads or the
+        # stream see it, and the two queued calls are sent.
+        for _ in range(INTERRUPT_SECONDS * 10):
+            if len(agent.started) >= 5:
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(1)
+        assert len(agent.started) == 5
+        stored = await rig.turn(room_id, request_id)
+        open_calls = [
+            call
+            for call in stored["calls"]
+            if call.get("receipt_at") is not None and call.get("result") is None
+        ]
+        assert len(open_calls) <= 3
+    finally:
+        gate.set()
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert len(done.turn["calls"]) == 5
+    assert len(agent.started) == 5
 
 
 async def test_no_turn_is_left_open_after_the_pass(rig):

@@ -5,7 +5,8 @@ runtime notice (a notice is a user message starting ``[runtime:``):
 ``[scenario:<name>:<n>]``, where the test makes ``n`` unique per send. The
 model-turn index is the number of distinct ``turn_id`` values seen earlier
 with the same marker, so a provider retry (the same ``turn_id``) gets the
-same step. Each request is appended to the record file as one JSON line.
+same step. Each request is appended to the record file as one JSON line;
+a restarted app reads the record back, so the index survives a restart.
 
 A script is a function of the step index and the request's tools that
 returns a ``Step``; scripts live in ``tests/chat_scenarios/scripts.py``.
@@ -70,6 +71,22 @@ class ScriptedGateway:
         self._turns: dict[str, list[str]] = {}
         self._requests: dict[str, int] = {}
         self._lock = asyncio.Lock()
+        self._reload()
+
+    def _reload(self) -> None:
+        """Take the indexes from the record an earlier process of the same
+        rig wrote, so a restart does not replay a script's first step."""
+
+        if not self._record.exists():
+            return
+        for text in self._record.read_text(encoding="utf-8").splitlines():
+            if not text.strip():
+                continue
+            line = json.loads(text)
+            turn_ids = self._turns.setdefault(line["marker"], [])
+            if line["turn_id"] not in turn_ids:
+                turn_ids.append(line["turn_id"])
+            self._requests[line["turn_id"]] = line["attempt"]
 
     async def stream_turn_once(
         self,

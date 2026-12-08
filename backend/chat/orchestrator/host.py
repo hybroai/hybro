@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from chat.orchestrator import steps
 from chat.orchestrator.catalog import ChatToolCatalog
-from chat.orchestrator.client import ClientApi, ClientApiError
+from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
 from chat.orchestrator.frames import FrameWriter
 from chat.orchestrator.repository import (
@@ -75,6 +75,7 @@ from execution.orchestrator.run_state import (
     UUIDFactory,
     _assistant_text,
     _batch_internal_turn_id,
+    _batch_is_parked,
     _canonical_final_turn_closure,
     _canonical_turn_closure,
     _finalization_candidate,
@@ -196,6 +197,8 @@ class ChatTurnHost:
         self.gate_decision: str | None = None
         self._written_cursor: int | None = None
         self._sequence = 0
+        # Whether this host tried a write: a turn write, a frame or a send.
+        self.wrote = False
 
     # -- the turn ------------------------------------------------------------------
 
@@ -247,6 +250,7 @@ class ChatTurnHost:
         turn's catalog on every event (``container.py``'s translation)."""
 
         self._sequence += 1
+        self.wrote = True
         event = SessionEvent(
             event_type=event_type,  # type: ignore[arg-type]
             session_id=run.session_id,
@@ -348,6 +352,7 @@ class ChatTurnHost:
         return state
 
     async def _write(self, change: dict[str, Any]) -> ChatTurn:
+        self.wrote = True
         try:
             return await self.task.write(change)
         except ValueError as exc:
@@ -1451,6 +1456,142 @@ class ChatTurnHost:
             command_id=f"public-adopt-turn-end:{internal_turn_id}:completed",
         )
         return await self._complete(run, candidate)
+
+    # -- the resume ----------------------------------------------------------------
+
+    async def resume_batch(self) -> KernelRunResult | None:
+        """Resume a ``waiting`` turn's batch after a restart (plan 2.4).
+
+        A port of the batch branch of ``kernel.py``'s ``_run_normal``:
+        restore the catalog and the stream cursor, repair the room log,
+        adopt the batch's commentary, run the batch from its stored calls,
+        then write its ``turn_end`` and clear the active ids. Returns the
+        turn's end, or ``None`` for the loop to go on.
+        """
+
+        turn = self.turn
+        run = turn.loop_state
+        if run is None or run.tool_catalog is None:
+            raise KernelConflict("a waiting turn has no loop state or catalog")
+        link = await self.deps.links.get(turn.room_id)
+        if link is None or link.state != "open" or link.session_id != turn.session_id:
+            # A closed or replaced Session is the close handler's.
+            raise SessionGone()
+        self.link_cursor = link.stream_cursor
+        self.tool_catalog = ChatToolCatalog(run.tool_catalog, turn.turn_id)
+        run = await self.repair()
+        unflushed = next(
+            (
+                batch
+                for batch in run.tool_batches
+                if not batch.results_flushed and not _batch_is_parked(batch)
+            ),
+            None,
+        )
+        if unflushed is None:
+            raise KernelConflict("a waiting turn has no open batch")
+        assistant = next(
+            (
+                item
+                for item in run.transcript
+                if isinstance(item, AssistantMessage)
+                and item.message_id == unflushed.assistant_message_id
+            ),
+            None,
+        )
+        if assistant is None:
+            return await self._terminate(
+                run, status="failed", reason="tool batch assistant missing"
+            )
+        run = await self._adopt_commentary(run, assistant)
+        ended = await self._execute_tool_batch(
+            run, assistant, self.task.cancel_signal, lifecycle=self.lifecycle
+        )
+        if ended == "retry" or ended == "decide":
+            return None
+        if ended is not None:
+            return ended
+        run = await self._load(turn.turn_id)
+        owner = _batch_internal_turn_id(unflushed)
+        closure = _canonical_turn_closure(run, owner)
+        if closure is None:
+            return None
+        await self._emit(
+            self.lifecycle,
+            "turn_completed",
+            run,
+            {
+                "internal_turn_id": owner,
+                "message_id": closure.message_id,
+                "tool_call_ids": list(closure.public_tool_call_ids),
+                "status": "completed",
+            },
+        )
+        await self._checkpoint(
+            run,
+            updates={
+                "active_internal_turn_id": None,
+                "active_assistant_message_id": None,
+                "active_attempt": None,
+            },
+            command_id=f"public-turn-end:{owner}",
+        )
+        return None
+
+    async def _adopt_commentary(
+        self, run: OrchestratorRunState, assistant: AssistantMessage
+    ) -> OrchestratorRunState:
+        """The resume half of ``_recover_active_canonical_attempt``: the
+        batch's commentary ``message_end``, written from the checkpointed
+        message when missing, and the active message cleared. It writes no
+        ``turn_end``: the batch is unflushed, and its tool ends come first
+        (``_end_batch``)."""
+
+        internal_turn_id = run.active_internal_turn_id
+        if internal_turn_id is None:
+            return run
+        scan = _scan_rows(run, await self.deps.frames.turn_rows(self.turn))
+        text = _assistant_text(assistant)
+        terminal = scan.terminal
+        if terminal is not None and terminal.get("message_id") == assistant.message_id:
+            if terminal.get("disposition") != "commentary" or terminal.get("text") != (
+                text
+            ):
+                raise KernelConflict(
+                    "durable commentary contradicts checkpointed Assistant"
+                )
+        else:
+            if scan.message_id == assistant.message_id and scan.text not in {"", text}:
+                raise KernelConflict(
+                    "checkpointed Assistant contradicts assembled public deltas"
+                )
+            await self._emit(
+                self.lifecycle,
+                "message_completed",
+                run,
+                {
+                    "public_event_id": (
+                        f"public:{run.run_id}:{internal_turn_id}:"
+                        f"{assistant.message_id}:message_end"
+                    ),
+                    "internal_turn_id": internal_turn_id,
+                    "message_id": assistant.message_id,
+                    "stop_reason": "tool_use",
+                    "disposition": "commentary",
+                    "text": text,
+                },
+            )
+        if run.active_assistant_message_id is not None or run.active_public_text:
+            run = await self._checkpoint(
+                run,
+                updates={
+                    "active_assistant_message_id": None,
+                    "active_public_text": "",
+                    "greatest_public_text_offset": 0,
+                },
+                command_id=f"public-adopt-message-end:{assistant.message_id}",
+            )
+        return run
 
     # -- the stream ----------------------------------------------------------------
 

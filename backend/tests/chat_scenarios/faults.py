@@ -14,6 +14,8 @@ Points:
 - ``final_answer``: the answer's frame, after the final message is stored.
 - ``settle``: the ``run_settled`` frame.
 - ``read_due``: a waiting batch's loop, before its 60-s reads.
+- ``batch_end``: the write that flushes a batch (``chat-batch-end``).
+- ``step_end``: the write of an ended Step's result (``_end_call``).
 """
 
 from __future__ import annotations
@@ -61,6 +63,11 @@ def install() -> None:
         ChatTurnHost._write,
         lambda host, change: change.get("status") == "settling",
     )
+    ChatTurnHost._write = _before(  # type: ignore[method-assign]
+        "batch_end",
+        ChatTurnHost._write,
+        lambda host, change: _last_command(change).startswith("chat-batch-end:"),
+    )
     FrameWriter.run_event = _before(  # type: ignore[method-assign]
         "final_turn_end",
         FrameWriter.run_event,
@@ -74,6 +81,13 @@ def install() -> None:
     )
     FrameWriter.settle = _before("settle", FrameWriter.settle)  # type: ignore[method-assign]
     steps._read_due = _before("read_due", steps._read_due)  # type: ignore[attr-defined]
+    steps._end_call = _before("step_end", steps._end_call)  # type: ignore[attr-defined]
+
+
+def _last_command(change: dict[str, Any]) -> str:
+    state = change.get("loop_state")
+    commands = getattr(state, "processed_command_ids", None) or []
+    return commands[-1] if commands else ""
 
 
 __all__ = ["fault", "install"]

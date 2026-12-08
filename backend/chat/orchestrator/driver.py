@@ -14,6 +14,7 @@ The imports from ``execution`` are B1 debt, listed in
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from hashlib import sha256
 from typing import Any, Literal
@@ -84,10 +85,68 @@ async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  #
     except Exception as exc:
         await _start_failed(host, exc)
         return
-    try:
+
+    async def body() -> Any:
         if not await _open(host, state):
-            return
-        result = await _loop(host)
+            return None
+        return await _loop(host)
+
+    await _drive(host, body)
+
+
+async def resume_turn(host: ChatTurnHost) -> None:
+    """A ``waiting`` turn after a restart: its batch, then the loop (plan
+    2.4).
+
+    An unavailable Client API (the probe or the deadline) leaves the turn
+    open with no marker; the recovery counts the attempt and resumes it
+    again. Any other exception leaves it open too, marked left open only
+    when the resume had tried a write (a send, a checkpoint or a frame), so
+    a fault before any write is resumed again and one after is closed.
+    """
+
+    try:
+        result = await host.resume_batch()
+    except TurnWriteConflict:
+        raise
+    except TurnLeftOpen:
+        return
+    except ClientApiUnavailable as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="resume",
+        )
+        return
+    except ClientApiError as exc:
+        await _end_for(host, exc)
+        return
+    except Exception as exc:
+        if host.wrote:
+            await _left_open(host, exc)
+        else:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(host.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="resume",
+            )
+        return
+    if result is not None:
+        if result.outcome == "final_answer":
+            await settle_answer(host)
+        return
+    await _drive(host, lambda: _loop(host))
+
+
+async def _drive(host: ChatTurnHost, body: Callable[[], Awaitable[Any]]) -> None:
+    """Run ``body`` to the turn's result and end the turn as a live turn
+    does: a Client API error or a failed start ends it, any other exception
+    leaves it open (O10), and a final answer is settled."""
+
+    try:
+        result = await body()
     except TurnWriteConflict:
         raise
     except TurnLeftOpen:
@@ -629,6 +688,7 @@ __all__ = [
     "end_unstarted",
     "room_status",
     "final_message_document",
+    "resume_turn",
     "run_turn",
     "session_request_id",
     "settle_answer",
