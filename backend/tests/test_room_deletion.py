@@ -24,6 +24,7 @@ def _room_lifecycle(*, owner: str | None = "owner", delete: bool = True):
         get_room_owner=AsyncMock(return_value=owner),
         cleanup_room_owned_data=AsyncMock(return_value={}),
         delete_room=AsyncMock(return_value=delete),
+        delete_room_in_deletion=AsyncMock(return_value=delete),
     )
 
 
@@ -294,6 +295,7 @@ def test_deletion_service_uses_only_narrow_ports_and_container_wires_them():
         "get_room_owner",
         "cleanup_room_owned_data",
         "delete_room",
+        "delete_room_in_deletion",
     }
     assert set(RoomFileDeletionLifecycle.__dict__) >= {
         "begin_room_deletion",
@@ -304,10 +306,12 @@ def test_deletion_service_uses_only_narrow_ports_and_container_wires_them():
     }
     assert "RoomDeletionService(" in container_source
     assert "chat_service.bind_room_deletion(room_deletion)" in container_source
+    assert "file_storage.bind_stale_room_deletion(room_deletion)" in container_source
     for method in (
         "get_room_owner",
         "cleanup_room_owned_data",
         "delete_room",
+        "delete_room_in_deletion",
         "begin_room_deletion",
         "wait_for_room_writes",
         "set_deletion_phase",
@@ -463,3 +467,474 @@ async def test_a_removed_container_whose_cleanup_fails_is_not_done(failure):
         event_log.delete_room.side_effect = RuntimeError("down")
 
     assert not await service.delete_container("room-1", deletion_id="session:s-1")
+
+
+# -- Stale chat-room deletion recovery ----------------------------------------
+
+
+class _RecoveryDocCollection:
+    """In-memory collection supporting DAL and raw-collection delete/find shapes."""
+
+    def __init__(self, docs: list[dict] | None = None) -> None:
+        self.docs: list[dict] = list(docs or [])
+        self.raw_collection = self
+
+    @staticmethod
+    def _get(doc: dict, dotted_key: str):
+        cur = doc
+        for part in dotted_key.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return None
+            cur = cur[part]
+        return cur
+
+    @classmethod
+    def _match_value(cls, actual, expected) -> bool:
+        if isinstance(expected, dict):
+            if "$lt" in expected:
+                return actual is not None and actual < expected["$lt"]
+            if "$lte" in expected:
+                return actual is not None and actual <= expected["$lte"]
+            if "$gt" in expected:
+                return actual is not None and actual > expected["$gt"]
+            if "$gte" in expected:
+                return actual is not None and actual >= expected["$gte"]
+            if "$in" in expected:
+                return actual in expected["$in"]
+            if "$exists" in expected:
+                return (actual is not None) is bool(expected["$exists"])
+            if "$elemMatch" in expected:
+                return any(
+                    cls._matches(item, expected["$elemMatch"])
+                    for item in (actual or [])
+                    if isinstance(item, dict)
+                )
+        return actual == expected
+
+    @classmethod
+    def _matches(cls, doc: dict, query: dict) -> bool:
+        for key, expected in query.items():
+            if key == "$or":
+                if not any(cls._matches(doc, branch) for branch in expected):
+                    return False
+                continue
+            actual = doc.get(key) if key in doc else cls._get(doc, key)
+            if not cls._match_value(actual, expected):
+                return False
+        return True
+
+    async def find_one(self, query: dict, **_kwargs):
+        for doc in self.docs:
+            if self._matches(doc, query):
+                return dict(doc)
+        return None
+
+    def find(self, query: dict, **_kwargs):
+        matched = [dict(doc) for doc in self.docs if self._matches(doc, query)]
+
+        class _DualCursor:
+            def __await__(self):
+                async def _list():
+                    return matched
+
+                return _list().__await__()
+
+            def __aiter__(self):
+                self._it = iter(matched)
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self._it)
+                except StopIteration as exc:
+                    raise StopAsyncIteration from exc
+
+        return _DualCursor()
+
+    async def update_one(self, query: dict, update: dict, **_kwargs):
+        for doc in self.docs:
+            if not self._matches(doc, query):
+                continue
+            for key, val in update.get("$set", {}).items():
+                doc[key] = val
+            for key, val in update.get("$inc", {}).items():
+                doc[key] = doc.get(key, 0) + val
+            for key, spec in update.get("$pull", {}).items():
+                doc[key] = [
+                    item
+                    for item in doc.get(key, [])
+                    if not (isinstance(item, dict) and self._matches(item, spec))
+                ]
+            return True
+        return False
+
+    async def delete_one(self, query: dict):
+        for idx, doc in enumerate(self.docs):
+            if self._matches(doc, query):
+                self.docs.pop(idx)
+                return SimpleNamespace(deleted_count=1)
+        return SimpleNamespace(deleted_count=0)
+
+    def __bool__(self) -> bool:
+        return True
+
+    async def delete_many(self, query: dict):
+        before = len(self.docs)
+        self.docs = [doc for doc in self.docs if not self._matches(doc, query)]
+        return _DeletedCount(before - len(self.docs))
+
+    async def count(self, query: dict) -> int:
+        return sum(1 for doc in self.docs if self._matches(doc, query))
+
+
+class _DeletedCount(int):
+    @property
+    def deleted_count(self) -> int:
+        return int(self)
+
+
+class _RecoveryMongo:
+    def __init__(self) -> None:
+        self.collections: dict[str, _RecoveryDocCollection] = {}
+
+    def collection(self, name: str) -> _RecoveryDocCollection:
+        if name not in self.collections:
+            self.collections[name] = _RecoveryDocCollection()
+        return self.collections[name]
+
+
+def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
+    mongo.collection("rooms").docs.extend(
+        [
+            {
+                "room_id": "room-1",
+                "room_owner_id": "owner",
+                "lifecycle_state": "active",
+            },
+            {
+                "room_id": "room-other",
+                "room_owner_id": "owner",
+                "lifecycle_state": "active",
+            },
+        ]
+    )
+    for name in (
+        "room_user_messages",
+        "room_agent_messages",
+        "room_quotes",
+        "room_memories",
+        "conversation_content",
+        "hitl_requests",
+        "hitl_interactions",
+        "hitl_resume_commands",
+    ):
+        mongo.collection(name).docs.extend(
+            [{"room_id": "room-1"}, {"room_id": "room-other"}]
+        )
+    for name in (
+        "orchestrator_agent_tool_bindings",
+        "orchestrator_agent_calls",
+        "orchestrator_a2a_observations",
+        "orchestrator_a2a_observation_conflicts",
+        "orchestrator_run_events",
+    ):
+        mongo.collection(name).docs.extend(
+            [
+                {"room_id": "room-1", "room_epoch": 1},
+                {"room_id": "room-other", "room_epoch": 1},
+            ]
+        )
+    mongo.collection("orchestrator_hitl_interactions").docs.extend(
+        [
+            {"route": {"room_id": "room-1", "room_epoch": 1}},
+            {"route": {"room_id": "room-other", "room_epoch": 1}},
+        ]
+    )
+    mongo.collection("orchestrator_runs").docs.extend(
+        [
+            {"run_id": "run-1", "room_id": "room-1", "request": {"room_epoch": 1}},
+            {
+                "run_id": "run-other",
+                "room_id": "room-other",
+                "request": {"room_epoch": 1},
+            },
+        ]
+    )
+    mongo.collection("orchestrator_recovery_leases").docs.extend(
+        [{"run_id": "run-1"}, {"run_id": "run-other"}]
+    )
+    mongo.collection("room_events").docs.extend(
+        [{"room_id": "room-1", "room_seq": 1}, {"room_id": "room-other", "room_seq": 1}]
+    )
+    mongo.collection("room_event_seq").docs.extend(
+        [{"_id": "room-1", "seq": 1}, {"_id": "room-other", "seq": 1}]
+    )
+    mongo.collection("room_files").docs.extend(
+        [
+            {
+                "file_id": "f" * 32,
+                "room_id": "room-1",
+                "owner_id": "owner",
+                "source": "user_upload",
+                "status": "ready",
+                "version": 1,
+                "reference_claims": [{"message_id": "m1", "state": "committed"}],
+                "created_at": NOW,
+                "updated_at": NOW,
+            },
+            {
+                "file_id": "e" * 32,
+                "room_id": "room-other",
+                "owner_id": "owner",
+                "source": "user_upload",
+                "status": "ready",
+                "version": 1,
+                "reference_claims": [{"message_id": "m2", "state": "committed"}],
+                "created_at": NOW,
+                "updated_at": NOW,
+            },
+        ]
+    )
+
+
+def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
+    from approval.repository import HITLLifecycleStore, HITLRequestStore
+    from context_memory.repository import (
+        ContentStorageMongoRepository,
+        MemoryMongoRepository,
+    )
+    from conversation.repository import (
+        MessageMongoRepository,
+        RoomMongoRepository,
+        RoomQuoteMongoRepository,
+    )
+    from delivery.room_events import MongoRoomEventStore
+    from execution.repository.orchestrator.epoch_bindings import (
+        EpochScopedOrchestratorCleanup,
+    )
+    from execution.repository.orchestrator.event_store import (
+        MongoOrchestratorEventStore,
+    )
+    from execution.repository.orchestrator.hitl import MongoHITLApplicationStore
+    from execution.repository.orchestrator.stores import (
+        MongoAgentCallLedgerStore,
+        MongoAgentToolBindingStore,
+        MongoObservationConflictStore,
+        MongoObservationInboxStore,
+    )
+    from room_files import RoomFiles
+    from tests.fakes.room_files import MemoryFileContentStore
+
+    room_repo = RoomMongoRepository(mongo)
+    msg_repo = MessageMongoRepository(mongo)
+    quote_repo = RoomQuoteMongoRepository(mongo)
+    mem_repo = MemoryMongoRepository(mongo=mongo)
+    content_repo = ContentStorageMongoRepository(mongo=mongo)
+    hitl_store = HITLRequestStore(
+        hitl_requests=mongo.collection("hitl_requests"), message_writer=object()
+    )
+    hitl_lifecycle = HITLLifecycleStore(
+        interactions=mongo.collection("hitl_interactions"),
+        resume_commands=mongo.collection("hitl_resume_commands"),
+        hitl_requests=mongo.collection("hitl_requests"),
+    )
+    content_bytes = MemoryFileContentStore()
+    files = RoomFiles(
+        metadata=mongo.collection("room_files"),
+        content=content_bytes,
+        room_lifecycle=room_repo,
+        lease_writes=True,
+        now=lambda: now_ref[0],
+    )
+    real_wait = files._leases.wait_until_drained
+    files._leases.wait_until_drained = lambda cid: real_wait(cid, timeout_seconds=0.05)
+    files.bind_room_state_owners(
+        (msg_repo, quote_repo, mem_repo, content_repo, hitl_store, hitl_lifecycle)
+    )
+    epoch_store = InMemoryRoomEpochStore()
+    orchestrator_cleanup = EpochScopedOrchestratorCleanup(
+        bindings=MongoAgentToolBindingStore(
+            mongo.collection("orchestrator_agent_tool_bindings").raw_collection
+        ),
+        calls=MongoAgentCallLedgerStore(
+            mongo.collection("orchestrator_agent_calls").raw_collection
+        ),
+        observations=MongoObservationInboxStore(
+            mongo.collection("orchestrator_a2a_observations").raw_collection
+        ),
+        conflicts=MongoObservationConflictStore(
+            mongo.collection("orchestrator_a2a_observation_conflicts").raw_collection
+        ),
+        runs=mongo.collection("orchestrator_runs").raw_collection,
+        run_events=MongoOrchestratorEventStore(
+            mongo.collection("orchestrator_run_events").raw_collection
+        ),
+        hitl_interactions=MongoHITLApplicationStore(
+            mongo.collection("orchestrator_hitl_interactions").raw_collection
+        ),
+        recovery_leases=mongo.collection("orchestrator_recovery_leases").raw_collection,
+    )
+    event_log = MongoRoomEventStore(mongo=mongo)
+
+    async def get_room_owner(cid: str) -> str | None:
+        doc = await mongo.collection("rooms").find_one({"room_id": cid})
+        return str(doc["room_owner_id"]) if doc and doc.get("room_owner_id") else None
+
+    async def cleanup_owned(cid: str):
+        res = await msg_repo.delete_for_room(cid)
+        res["quotes"] = await quote_repo.delete_for_room(cid)
+        return res
+
+    async def delete_room_doc(cid: str, owner_id: str) -> bool:
+        deleted = await mongo.collection("rooms").delete_one(
+            {"room_id": cid, "room_owner_id": owner_id}
+        )
+        return bool(deleted.deleted_count)
+
+    async def delete_in_deletion(cid: str, deletion_id: str) -> bool:
+        deleted = await room_repo.delete_room_in_deletion(cid, deletion_id)
+        return bool(getattr(deleted, "deleted_count", deleted))
+
+    service = RoomDeletionService(
+        room_lifecycle=SimpleNamespace(
+            get_room_owner=get_room_owner,
+            cleanup_room_owned_data=cleanup_owned,
+            delete_room=delete_room_doc,
+            delete_room_in_deletion=delete_in_deletion,
+        ),
+        file_lifecycle=SimpleNamespace(
+            begin_room_deletion=files.begin_room_deletion,
+            wait_for_room_writes=files.wait_for_room_writes,
+            set_deletion_phase=files.set_deletion_phase,
+            delete_for_room=files.delete_for_room,
+            delete_room_state=files.delete_room_state,
+        ),
+        memory_cleanup=SimpleNamespace(delete_room_memory=mem_repo.delete_room_state),
+        event_log=event_log,
+        epoch_store=epoch_store,
+        orchestrator_epoch_cleanup=orchestrator_cleanup,
+    )
+    files.bind_stale_room_deletion(service)
+    return files, service, epoch_store
+
+
+@pytest.mark.parametrize("interruption", ["writes", "epoch", "cleanup"])
+async def test_stale_chat_room_deletion_recovery_cleans_all_data_and_keeps_epoch_row(
+    interruption: str,
+):
+    from datetime import timedelta
+
+    now_ref = [NOW]
+    mongo = _RecoveryMongo()
+    _seed_chat_room_state(mongo)
+    files, service, epoch_store = _build_recovery_rig(mongo, now_ref=now_ref)
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    await epoch_store.activate("room-other", "create-other", activated_at=NOW)
+
+    if interruption == "writes":
+        mongo.collection("rooms").docs[0]["write_leases"] = [
+            {
+                "lease_id": "lease-1",
+                "owner": "upload",
+                "acquired_at": NOW,
+                "expires_at": NOW + timedelta(minutes=2),
+            }
+        ]
+        initial = await service.delete_room_by_room_id(
+            "room-1", requesting_user_id="owner"
+        )
+        assert initial.status_code == 409
+        assert initial.error == "Room still has active writes"
+        assert (await epoch_store.read("room-1")).active is True
+    elif interruption == "epoch":
+        real_deactivate = epoch_store.deactivate
+        epoch_store.deactivate = AsyncMock(return_value=("conflict", None))
+        initial = await service.delete_room_by_room_id(
+            "room-1", requesting_user_id="owner"
+        )
+        assert initial.status_code == 409
+        assert initial.error == "Room epoch deactivation failed"
+        assert (await epoch_store.read("room-1")).active is True
+        epoch_store.deactivate = real_deactivate
+    else:
+        real_event_delete = service._event_log.delete_room
+        service._event_log = SimpleNamespace(
+            delete_room=AsyncMock(
+                side_effect=RuntimeError("transient event-log outage")
+            )
+        )
+        initial = await service.delete_room_by_room_id(
+            "room-1", requesting_user_id="owner"
+        )
+        assert initial.status_code == 500
+        assert initial.error == "Room cleanup is incomplete and will be retried"
+        assert (await epoch_store.read("room-1")).active is False
+        service._event_log = SimpleNamespace(delete_room=real_event_delete)
+
+    stale_doc = await mongo.collection("rooms").find_one({"room_id": "room-1"})
+    assert stale_doc is not None
+    assert stale_doc["lifecycle_state"] == "deleting"
+    deletion_id = stale_doc["deletion_id"]
+
+    # Advance past the 5-minute stale-deletion cutoff (also expiring any held lease).
+    now_ref[0] = NOW + timedelta(minutes=6)
+    recovered = await files.recover()
+    assert recovered == 1
+
+    # Room document for room-1 is gone; room-other remains intact.
+    assert await mongo.collection("rooms").find_one({"room_id": "room-1"}) is None
+    assert (
+        await mongo.collection("rooms").find_one({"room_id": "room-other"}) is not None
+    )
+
+    for name in (
+        "room_files",
+        "room_user_messages",
+        "room_agent_messages",
+        "room_quotes",
+        "room_memories",
+        "conversation_content",
+        "hitl_requests",
+        "hitl_interactions",
+        "hitl_resume_commands",
+        "orchestrator_agent_tool_bindings",
+        "orchestrator_agent_calls",
+        "orchestrator_a2a_observations",
+        "orchestrator_a2a_observation_conflicts",
+        "orchestrator_run_events",
+        "orchestrator_runs",
+        "room_events",
+    ):
+        remaining = [
+            d for d in mongo.collection(name).docs if d.get("room_id") == "room-1"
+        ]
+        assert remaining == [], f"leftover rows in {name}: {remaining}"
+        assert len(mongo.collection(name).docs) == 1, f"touched other room in {name}"
+
+    assert [
+        d
+        for d in mongo.collection("orchestrator_hitl_interactions").docs
+        if d.get("route", {}).get("room_id") == "room-1"
+    ] == []
+    assert len(mongo.collection("orchestrator_hitl_interactions").docs) == 1
+
+    assert [
+        d
+        for d in mongo.collection("orchestrator_recovery_leases").docs
+        if d.get("run_id") == "run-1"
+    ] == []
+    assert mongo.collection("orchestrator_recovery_leases").docs == [
+        {"run_id": "run-other"}
+    ]
+
+    assert [
+        d for d in mongo.collection("room_event_seq").docs if d.get("_id") == "room-1"
+    ] == []
+    assert mongo.collection("room_event_seq").docs == [{"_id": "room-other", "seq": 1}]
+
+    # The epoch tombstone row for room-1 outlives the room document.
+    tombstone = await epoch_store.read("room-1")
+    assert tombstone is not None
+    assert tombstone.active is False
+    assert tombstone.epoch == 1
+    assert tombstone.deletion_id == deletion_id

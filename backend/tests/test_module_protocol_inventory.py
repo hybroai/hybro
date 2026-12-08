@@ -436,6 +436,7 @@ CONSUMER_PORT_METHODS = {
         "set_deletion_phase",
     },
     ("room_files.service", "RoomStateOwner"): {"delete_room_state"},
+    ("room_files.service", "StaleRoomDeletionFinisher"): {"finish_stale_deletion"},
 }
 
 

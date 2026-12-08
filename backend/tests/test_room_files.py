@@ -1042,3 +1042,46 @@ async def test_get_for_room_files_returns_only_ready_files_of_the_room():
 
     assert sorted(found, key=lambda info: info.file_id) == [mine, second]
     assert await files.get_for_room_files("room-1", []) == []
+
+
+async def test_recover_fails_closed_when_stale_room_deletion_finisher_is_unbound():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    lifecycle = SimpleNamespace(
+        list_stale_deletions=AsyncMock(return_value=[("room-1", "del-1")]),
+        delete_room_in_deletion=AsyncMock(return_value=True),
+    )
+    files = RoomFiles(
+        metadata=InMemoryCollection(),
+        content=MemoryFileContentStore(),
+        room_lifecycle=lifecycle,
+        now=lambda: now,
+    )
+
+    with pytest.raises(RuntimeError, match="Stale-room deletion finisher"):
+        await files.recover()
+    lifecycle.delete_room_in_deletion.assert_not_awaited()
+
+
+async def test_recover_delegates_stale_room_deletions_to_bound_finisher():
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    lifecycle = SimpleNamespace(
+        list_stale_deletions=AsyncMock(
+            return_value=[("room-1", "del-1"), ("room-2", "del-2")]
+        ),
+    )
+    finisher = SimpleNamespace(
+        finish_stale_deletion=AsyncMock(side_effect=[True, False])
+    )
+    files = RoomFiles(
+        metadata=InMemoryCollection(),
+        content=MemoryFileContentStore(),
+        room_lifecycle=lifecycle,
+        now=lambda: now,
+    )
+    files.bind_stale_room_deletion(finisher)
+
+    assert await files.recover() == 1
+    assert finisher.finish_stale_deletion.await_args_list == [
+        (("room-1", "del-1"), {}),
+        (("room-2", "del-2"), {}),
+    ]

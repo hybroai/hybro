@@ -32,6 +32,15 @@ class RoomStateOwner(Protocol):
     async def delete_room_state(self, conversation_id: str) -> bool: ...
 
 
+@runtime_checkable
+class StaleRoomDeletionFinisher(Protocol):
+    """Finishes a stale room deletion through the canonical room-deletion flow."""
+
+    async def finish_stale_deletion(
+        self, conversation_id: str, deletion_id: str
+    ) -> bool: ...
+
+
 DEFAULT_CONTENT_URL_PREFIX = "/api/v1/files"
 # An agent artifact a message keeps (a committed claim) is never swept as an
 # orphan; it goes with its room.
@@ -61,6 +70,7 @@ class RoomFiles:
         self._messages = messages
         self._agent_messages = agent_messages
         self._room_state_owners: tuple[RoomStateOwner, ...] = ()
+        self._stale_room_deletion: StaleRoomDeletionFinisher | None = None
         self._leases = (
             RoomWriteLeases(room_lifecycle, now=now)
             if room_lifecycle is not None and lease_writes
@@ -826,6 +836,10 @@ class RoomFiles:
         """Bind the modules whose room rows go with a deleted room."""
         self._room_state_owners = tuple(owners)
 
+    def bind_stale_room_deletion(self, finisher: StaleRoomDeletionFinisher) -> None:
+        """Bind the canonical room-deletion finisher for stale deletions."""
+        self._stale_room_deletion = finisher
+
     async def delete_room_state(self, conversation_id: str) -> bool:
         """Ask every owner to delete its room rows; succeed only if all did."""
         if not self._room_state_owners:
@@ -964,15 +978,17 @@ class RoomFiles:
             return 0
         cutoff = self._now() - timedelta(minutes=5)
         stale = await self._room_lifecycle.list_stale_deletions(started_before=cutoff)
+        if not stale:
+            return 0
+        if self._stale_room_deletion is None:
+            # Fail closed: finishing a stale deletion without the canonical
+            # finisher would remove the room document while leaving epoch and
+            # event-log data behind.
+            raise RuntimeError("Stale-room deletion finisher has not been bound")
         recovered = 0
         for conversation_id, deletion_id in stale:
-            if not await self.wait_for_room_writes(conversation_id):
-                continue
-            await self.delete_for_room(conversation_id, deletion_id=deletion_id)
-            if not await self.delete_room_state(conversation_id):
-                continue
             recovered += int(
-                await self._room_lifecycle.delete_room_in_deletion(
+                await self._stale_room_deletion.finish_stale_deletion(
                     conversation_id, deletion_id
                 )
             )

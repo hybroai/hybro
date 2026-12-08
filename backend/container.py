@@ -1373,6 +1373,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     get_room_owner=_room_facade.get_room_owner,
                     cleanup_room_owned_data=_room_facade.cleanup_room_owned_data,
                     delete_room=_room_facade.delete_room,
+                    delete_room_in_deletion=(
+                        _room_deps.room_repository.delete_room_in_deletion
+                    ),
                 ),
                 file_lifecycle=SimpleNamespace(
                     begin_room_deletion=file_storage.begin_room_deletion,
@@ -1418,6 +1421,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ),
             )
             chat_service.bind_room_deletion(room_deletion)
+            file_storage.bind_stale_room_deletion(room_deletion)
 
             execution_facade = create_execution_facade(
                 room_center=conversation_runtime,
