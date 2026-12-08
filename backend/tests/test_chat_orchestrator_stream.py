@@ -11,6 +11,7 @@ import pytest
 from chat.orchestrator.client import (
     ClientApiBadResponse,
     ClientApiUnauthorized,
+    ClientApiUnavailable,
     RequestConflict,
     SessionClosedItem,
     StepStateItem,
@@ -173,8 +174,27 @@ async def test_a_429_waits_retry_after(caplog):
     await stop_reader(reader, TURN)
 
 
-async def test_ten_minutes_of_failure_ends_client_api_unavailable():
-    source = Source(*[[StreamDropped()] for _ in range(400)])
+async def test_a_server_error_reconnects_as_a_drop_does(caplog):
+    caplog.set_level(logging.INFO)
+    source = Source([_item("s1", 7), StreamDropped(503)], [_item("s1", 8)])
+    reader, notes, clock = _reader(source, after=5)
+    reader.start()
+
+    await clock.parked(1)
+    assert clock.advance_to_next() == 0.5
+    await until(lambda: len(notes) == 2)
+
+    assert source.afters == ["5", "7"]
+    assert [r.reason for r in events(caplog, "chat_stream_reconnect")] == [
+        "server_error"
+    ]
+    await stop_reader(reader, TURN)
+    assert _failures(notes) == []
+
+
+@pytest.mark.parametrize("status", [None, 503])
+async def test_ten_minutes_of_failure_ends_client_api_unavailable(status):
+    source = Source(*[[StreamDropped(status)] for _ in range(400)])
     reader, notes, clock = _reader(source)
     task = reader.start()
 
@@ -309,6 +329,9 @@ async def test_a_connection_that_delivered_restarts_the_failure_clock(caplog):
         ),
         (RequestConflict(409, "cursor_ahead"), "internal_error"),
         (ClientApiBadResponse(200, None), "internal_error"),
+        # The client's probe gave up or it was closed: neither changes.
+        (ClientApiUnavailable("probe_timeout"), "client_api_unavailable"),
+        (ClientApiUnavailable("closed"), "client_api_unavailable"),
     ],
 )
 async def test_an_end_reaches_the_task_once(ending, reason):

@@ -23,6 +23,7 @@ from chat.orchestrator.client import (
     RequestConflict,
     SessionGone,
     StepRefused,
+    StreamDropped,
 )
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import TurnCanceled, TurnTask
@@ -1020,6 +1021,23 @@ async def test_events_a_dropped_connection_raises_stream_dropped():
     await api.aclose()
 
 
+async def test_events_a_server_error_raises_stream_dropped(caplog):
+    """A 5xx is retried as a drop, as ``_request`` retries it; not a refusal."""
+
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    api = make_api(Server(httpx.Response(503), coded(502, "bad_gateway")), clock)
+
+    with pytest.raises(StreamDropped) as unavailable:
+        await _collect(api)
+    assert unavailable.value.status == 503
+    with pytest.raises(StreamDropped) as gateway:
+        await _collect(api)
+    assert (gateway.value.status, gateway.value.code) == (502, None)
+    assert events(caplog, "chat_client_api_refused") == []
+    await api.aclose()
+
+
 async def test_events_a_malformed_step_state_is_a_bad_response():
     clock = ManualClock()
     api = make_api(
@@ -1035,9 +1053,14 @@ async def test_events_a_malformed_step_state_is_a_bad_response():
 async def test_the_token_never_reaches_a_stream_log(caplog):
     caplog.set_level(logging.DEBUG)
     clock = ManualClock()
-    api = make_api(Server(httpx.Response(500, text=TOKEN)), clock)
+    api = make_api(
+        Server(httpx.Response(400, text=TOKEN), httpx.Response(500, text=TOKEN)),
+        clock,
+    )
 
     with pytest.raises(ClientApiRefused):
+        await _collect(api)
+    with pytest.raises(StreamDropped):
         await _collect(api)
     for record in caplog.records:
         assert TOKEN not in json.dumps(vars(record), default=str)

@@ -23,6 +23,7 @@ from chat.orchestrator.client import (
     ClientApi,
     ClientApiError,
     ClientApiUnauthorized,
+    ClientApiUnavailable,
     SessionClosedItem,
     StepStateItem,
     StreamDropped,
@@ -169,10 +170,15 @@ class StreamReader:
                 reason = await self._read()
             except StreamLimited as exc:
                 reason, retry_after = "stream_limit", exc.retry_after
-            except StreamDropped:
-                reason, retry_after = "dropped", None
+            except StreamDropped as exc:
+                reason = "dropped" if exc.status is None else "server_error"
+                retry_after = None
             except ClientApiUnauthorized:
                 return self._end("client_api_unauthorized")
+            except ClientApiUnavailable:
+                # The client's probe gave up, or it is closed: neither
+                # changes, so a reconnect cannot help.
+                return self._end("client_api_unavailable")
             except ClientApiError:
                 # session_closed, session_not_found, cursor_ahead, a response
                 # that is not the Client API's: PR 4 handles each.

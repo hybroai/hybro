@@ -530,12 +530,13 @@ parts so far:
   `session_closed` or `owner_rejected`.
 - `stream.StreamReader`: reads the Session's event stream for one batch,
   from the link's `stream_cursor`, and hands each `step_state` to the task.
-  It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, or after
-  `Retry-After` on a 429. Ten minutes of continuous failure ends the turn
+  It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a
+  dropped connection or a 5xx, or after `Retry-After` on a 429. Ten minutes of continuous failure ends the turn
   `client_api_unavailable`: a connection that delivered a `step_state`, or
   stayed open 60 s, restarts that clock and the backoff, and one that ended
-  at once with nothing counts as failure. `unauthorized` ends it
-  `client_api_unauthorized`, and a closed or deleted Session or any other
+  at once with nothing counts as failure. A client whose first-use probe
+  gave up, or that is closed, ends it `client_api_unavailable` at once.
+  `unauthorized` ends it `client_api_unauthorized`, and a closed or deleted Session or any other
   refusal ends it `internal_error`. The batch stops the reader on every exit
   and writes the cursor back to the link.
 - `memory`: the room's earlier turns of the same epoch as the model's

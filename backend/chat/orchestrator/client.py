@@ -159,7 +159,8 @@ class StreamLimited(ClientApiError):
 
 
 class StreamDropped(ClientApiError):
-    """The event stream's connection failed or went silent; reconnect."""
+    """The event stream's connection failed, went silent or answered 5xx
+    (``status``); reconnect."""
 
     message = "the event stream was dropped"
 
@@ -332,7 +333,7 @@ class ClientApi:
         Yields ``step_state``, ``session_closed`` and ``stream_end`` items;
         comments, ``question`` events and the opening ``retry:`` block are
         skipped. A refusal raises its error (429 as ``StreamLimited``); a
-        connection that fails, or sends nothing for 45 s, raises
+        5xx, or a connection that fails or sends nothing for 45 s, raises
         ``StreamDropped``. The stream simply ends when the core closes it.
         Reconnecting is the caller's.
         """
@@ -354,6 +355,9 @@ class ClientApi:
             ) as response:
                 if not 200 <= response.status_code < 300:
                     await response.aread()
+                    if response.status_code >= 500:
+                        # Retried as a drop, as ``_request`` retries it.
+                        raise StreamDropped(response.status_code)
                     if response.status_code == 429:
                         refusal = self._refusal(_EVENTS_ROUTE, response)
                         raise StreamLimited(429, refusal.code, _retry_after(response))
