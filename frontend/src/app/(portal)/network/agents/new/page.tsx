@@ -26,6 +26,7 @@ import { useUser } from "@/lib/auth"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 
 const DEFAULT_PROBE_TEXT = "Hello, how are you?"
+const MAX_PROBE_TEXT_LENGTH = 10000
 
 function defaultProbeTextForCard(card?: AgentRouteResponse["card"]): string {
   const example = card?.skills
@@ -48,6 +49,7 @@ export default function RegisterAgentPage() {
   const { user, isLoaded } = useUser()
 
   const [url, setUrl] = useState("")
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [inspecting, setInspecting] = useState(false)
   const [inspectingCard, setInspectingCard] = useState(false)
@@ -67,10 +69,22 @@ export default function RegisterAgentPage() {
     }
   }
 
+  const urlEpochRef = useRef(0)
+
   // Handle URL input change
   const handleUrlChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newUrl = e.target.value
     setUrl(newUrl)
+
+    if (newUrl !== url) {
+      urlEpochRef.current += 1
+      shouldAutoInspect.current = false
+      setLoadedUrl(null)
+      setAgentData(null)
+      setCardInspectionData(null)
+      setInspectionData(null)
+      setInspectionOpen(true)
+    }
 
     if (newUrl && !validateUrl(newUrl)) {
       setUrlError("Please enter a valid URL (e.g., https://example.com:8080)")
@@ -82,9 +96,8 @@ export default function RegisterAgentPage() {
   // Track whether we should auto-inspect after loading
   const shouldAutoInspect = useRef(false)
 
-  // Scroll refs
+  // Scroll ref
   const agentCardRef = useRef<HTMLDivElement>(null)
-  const registerSectionRef = useRef<HTMLDivElement>(null)
 
   // Auto-validate the Agent Card (read-only) once loaded. Never auto-send a live
   // A2A message on load so structured or side-effecting agents are only probed
@@ -117,7 +130,7 @@ export default function RegisterAgentPage() {
   const connectionFailed =
     inspectionData !== null && !connectionPassed && !connectionWarning
   const allInspectionsPassed = cardInspectionPassed && connectionPassed
-  const canRegister = Boolean(agentData?.card && cardInspectionPassed)
+  const canRegister = Boolean(agentData?.card && loadedUrl === url && cardInspectionPassed)
   const hasInspectionHeaderBadge =
     allInspectionsPassed ||
     (cardInspectionPassed && (connectionWarning || !inspectionData))
@@ -129,15 +142,6 @@ export default function RegisterAgentPage() {
     }
   }, [allInspectionsPassed, inspectionData])
 
-  // Scroll to register section when the agent card is valid
-  useEffect(() => {
-    if (canRegister) {
-      setTimeout(() => {
-        registerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 200)
-    }
-  }, [canRegister])
-
   // Load Agent information
   const loadAgent = async () => {
     if (!url || !validateUrl(url)) {
@@ -145,18 +149,25 @@ export default function RegisterAgentPage() {
       return
     }
 
+    const targetUrl = url
+    const epoch = ++urlEpochRef.current
     setLoading(true)
+    setLoadedUrl(null)
     setAgentData(null)
     setCardInspectionData(null) // Reset card inspection data when loading new agent
     setInspectionData(null) // Reset connection inspection data when loading new agent
     setInspectionOpen(true) // Re-expand when loading new agent
 
     try {
-      const response = await getAgentCardFromUrl({ agent_url: url })
+      const response = await getAgentCardFromUrl({ agent_url: targetUrl })
+      if (epoch !== urlEpochRef.current) {
+        return
+      }
 
       if (response.card) {
         shouldAutoInspect.current = true
         setProbeText(defaultProbeTextForCard(response.card))
+        setLoadedUrl(targetUrl)
         setAgentData(response)
       } else {
         toast.error("Failed to load agent", {
@@ -164,26 +175,36 @@ export default function RegisterAgentPage() {
         })
       }
     } catch (error) {
+      if (epoch !== urlEpochRef.current) {
+        return
+      }
       toast.error("Failed to load agent", {
         description: error instanceof Error ? error.message : "Network error occurred"
       })
     } finally {
-      setLoading(false)
+      if (epoch === urlEpochRef.current) {
+        setLoading(false)
+      }
     }
   }
 
   // Inspect Agent Card
   const inspectCard = async () => {
-    if (!url || !validateUrl(url)) {
+    const targetUrl = loadedUrl ?? url
+    if (!targetUrl || !validateUrl(targetUrl)) {
       toast.error("Please enter a valid URL")
       return
     }
 
+    const epoch = urlEpochRef.current
     setInspectingCard(true)
     setCardInspectionData(null)
 
     try {
-      const response = await inspectAgentCard({ agent_url: url })
+      const response = await inspectAgentCard({ agent_url: targetUrl })
+      if (epoch !== urlEpochRef.current) {
+        return
+      }
       setCardInspectionData(response)
 
       const passed = response.status_code === 200 && (response.result?.length ?? 0) === 0
@@ -193,17 +214,23 @@ export default function RegisterAgentPage() {
         toast.warning("Agent card inspection found issues")
       }
     } catch (error) {
+      if (epoch !== urlEpochRef.current) {
+        return
+      }
       toast.error("Failed to inspect agent card", {
         description: error instanceof Error ? error.message : "Network error occurred"
       })
     } finally {
-      setInspectingCard(false)
+      if (epoch === urlEpochRef.current) {
+        setInspectingCard(false)
+      }
     }
   }
 
   // Optional live A2A connection test
   const inspectConnection = async () => {
-    if (!url || !validateUrl(url)) {
+    const targetUrl = loadedUrl ?? url
+    if (!targetUrl || !validateUrl(targetUrl)) {
       toast.error("Please enter a valid URL")
       return
     }
@@ -214,14 +241,18 @@ export default function RegisterAgentPage() {
       return
     }
 
+    const epoch = urlEpochRef.current
     setInspecting(true)
     setInspectionData(null)
 
     try {
       const response = await inspectA2AConnection({
-        agent_url: url,
+        agent_url: targetUrl,
         probe_text: trimmedProbe,
       })
+      if (epoch !== urlEpochRef.current) {
+        return
+      }
       setInspectionData(response)
 
       if (response.status_code === 200) {
@@ -236,17 +267,22 @@ export default function RegisterAgentPage() {
         })
       }
     } catch (error) {
+      if (epoch !== urlEpochRef.current) {
+        return
+      }
       toast.error("Failed to test connection", {
         description: error instanceof Error ? error.message : "Network error occurred"
       })
     } finally {
-      setInspecting(false)
+      if (epoch === urlEpochRef.current) {
+        setInspecting(false)
+      }
     }
   }
 
   // Register Agent
   const registerAgentHandler = async () => {
-    if (!agentData?.card) {
+    if (!agentData?.card || !loadedUrl || loadedUrl !== url) {
       toast.error("Please load agent information first")
       return
     }
@@ -269,7 +305,7 @@ export default function RegisterAgentPage() {
     setRegistering(true)
 
     try {
-      const registerRequest: AgentRegisterRequest = { agent_url: url }
+      const registerRequest: AgentRegisterRequest = { agent_url: loadedUrl }
 
       const response = await registerAgent(registerRequest)
 
@@ -454,7 +490,7 @@ export default function RegisterAgentPage() {
 
               <div>
                 <Label className="text-sm font-medium">URL</Label>
-                <p className="text-sm text-muted-foreground">{url}</p>
+                <p className="text-sm text-muted-foreground">{loadedUrl ?? url}</p>
               </div>
 
               <div>
@@ -651,6 +687,7 @@ export default function RegisterAgentPage() {
                         value={probeText}
                         onChange={(e) => setProbeText(e.target.value)}
                         placeholder={DEFAULT_PROBE_TEXT}
+                        maxLength={MAX_PROBE_TEXT_LENGTH}
                         disabled={inspecting}
                       />
                     </div>
@@ -681,7 +718,7 @@ export default function RegisterAgentPage() {
 
       {/* Register button - available once the Agent Card is valid */}
       {canRegister && (
-        <div ref={registerSectionRef} className="flex justify-end">
+        <div className="flex justify-end">
           <Button
             onClick={registerAgentHandler}
             disabled={registering}

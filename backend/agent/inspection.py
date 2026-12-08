@@ -88,13 +88,8 @@ class AgentInspectionService:
             ) from None
 
         try:
-            probe_text = getattr(request, "probe_text", None)
-            response = (
-                await a2a_inspection.inspect_a2a_connection(
-                    str(agent_url), probe_text=probe_text
-                )
-                if probe_text is not None
-                else await a2a_inspection.inspect_a2a_connection(str(agent_url))
+            response = await a2a_inspection.inspect_a2a_connection(
+                str(agent_url), probe_text=request.probe_text
             )
             return InspectionCenterResponse(
                 agent_url=agent_url,
