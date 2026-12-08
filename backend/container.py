@@ -2250,6 +2250,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 active_runs=active_runs,
                 epochs=require_room_epoch_store(),
                 request_ids=execution_client_request_id_resolver,
+                message_statuses=_room_event_store,
+                find_message=_room_facade.get_user_message_by_idempotency_key,
+                interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
             )
             logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
             # The detail route and the quote check read a turn's calls through
@@ -2330,6 +2333,13 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             ),
             repository=DiagnosticsMongoRepository(mongo_dal),
         )
+
+        # The last startup step: the chat recovery pass. A turn it selects
+        # makes the orchestrator's first own-port call, whose probe waits
+        # for the listener.
+        chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
+        if chat_orchestrator is not None:
+            chat_orchestrator.start()
 
     except BaseException:
         # Startup cleanup never replaces the original failure. Every opened

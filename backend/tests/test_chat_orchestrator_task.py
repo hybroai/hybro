@@ -419,7 +419,8 @@ async def test_run_fails_an_open_turn_after_a_lost_write(caplog):
 
 async def test_run_leaves_a_turn_with_a_loop_state_open_after_a_lost_write(caplog):
     """O8: a lost write in the middle of a turn can leave an attempt, public
-    text or open tool entries, which only PR 4's recovery closes."""
+    text or open tool entries, which only recovery closes; the turn is
+    marked ``left_open_at`` so recovery closes it instead of resuming it."""
 
     from tests._orchestrator_helpers import make_run
 
@@ -436,7 +437,8 @@ async def test_run_leaves_a_turn_with_a_loop_state_open_after_a_lost_write(caplo
 
     stored = await store.get(task.turn.turn_id)
     assert stored is not None
-    assert (stored.status, stored.reason, stored.state_version) == ("waiting", None, 1)
+    assert (stored.status, stored.reason, stored.state_version) == ("waiting", None, 2)
+    assert stored.left_open_at is not None
     [record] = events(caplog, "chat_turn_write_conflict")
     assert record.turn_id == task.turn.turn_id
     assert pending_tasks() == set()

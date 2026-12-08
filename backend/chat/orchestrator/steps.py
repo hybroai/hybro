@@ -779,12 +779,59 @@ async def _end_batch(
     return "retry"
 
 
+async def apply_open_steps(host: ChatTurnHost) -> None:
+    """Read each started call's Step once by id and write the ended ones,
+    so a cancel that follows does not close a completed Step as canceled.
+
+    Best effort: a failed read is logged and the next call goes on.
+    """
+
+    run = await host._load(host.turn.turn_id)
+    started = {
+        entry.opaque_public_call_id
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.opaque_public_call_id is not None and entry.state != "terminal"
+    }
+    for call in list(host.turn.calls):
+        if call.call_id not in started or call.result is not None:
+            continue
+        batch_index = next(
+            (
+                index
+                for index, batch in enumerate(run.tool_batches)
+                if batch.assistant_message_id == call.assistant_message_id
+            ),
+            None,
+        )
+        if batch_index is None:
+            continue
+        try:
+            status = await host.client.read_step(
+                host.session_id,
+                call.step_id,
+                waits=host.task,
+                deadline=host.client_clock() + WAITING_CALL_SECONDS,
+            )
+        except (ClientApiError, KernelConflict) as exc:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(host.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="read_open_step",
+            )
+            continue
+        if status.state in ENDED_STATES:
+            await _end_call(host, host.call(call.call_id), status, batch_index)
+
+
 __all__ = [
     "FIXED_TEXT",
     "MAX_PARALLEL_CALLS",
     "READ_AFTER",
     "STEP_RESULT_CODES",
     "WAITING_CALL_SECONDS",
+    "apply_open_steps",
     "execute_tool_batch",
     "parallel_limit",
     "refused_tool_result",

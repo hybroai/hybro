@@ -29,9 +29,11 @@ def run() -> None:
     origin = arguments.orchestrator_origin or f"http://127.0.0.1:{port}"
 
     import main
+    from tests.chat_scenarios import faults
     from tests.chat_scenarios.routes import router
     from tests.chat_scenarios.scripted_model import ScriptedGateway
 
+    faults.install()
     uvicorn.run(
         main.create_app(
             llm_turn_gateway=ScriptedGateway(arguments.script_module, arguments.record),

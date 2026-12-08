@@ -546,8 +546,10 @@ parts so far:
   record of the user's answers.
 - `core_reads`: the core reads the composition root injects, each typed
   by a Protocol here: `ClientRequestIdResolver` for the processing
-  statuses, and `PendingQuestionReader`, `ActiveRunReader` and
-  `RoomEpochReader` for `accept`'s refusals and the turn's epoch.
+  statuses, `PendingQuestionReader`, `ActiveRunReader` and
+  `RoomEpochReader` for `accept`'s refusals and the turn's epoch, and
+  `MessageStatusReader` for the recovery's check of a terminal processing
+  status in the room log.
 - `readers`: the detail route's and the quote check's reader of a turn's
   agent calls. `TurnCallDetailReader` applies the core's rule
   (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
@@ -1902,6 +1904,7 @@ port, or facade port, update the exact method inventory in
 | `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |
 | `ActiveRunReader` | `chat.orchestrator.core_reads` | `container._CanonicalActiveRunReader`, injected by the composition root | `accept`'s active-Run refusal |
 | `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
+| `MessageStatusReader` | `chat.orchestrator.core_reads` | `delivery.room_events.MongoRoomEventStore`, injected by the composition root | the recovery's check for a terminal `processing_status` of an unstarted turn's message |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |

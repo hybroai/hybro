@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from chat.orchestrator.client import (
+    ClientApiRefused,
     SessionGone,
     StepReceipt,
     StepRefused,
@@ -190,7 +191,11 @@ class FakeCore:
         self._maybe_fail("read_step")
         self.reads.append(step_id)
         self.read_deadlines.append(deadline)
-        return status_of(self.steps[step_id])
+        step = self.steps.get(step_id)
+        if step is None:
+            # The core answers an unknown Step 404 (``step_not_found``).
+            raise ClientApiRefused(404, "step_not_found")
+        return status_of(step)
 
     async def cancel_step(self, session_id, step_id, *, waits, deadline):
         self.cancels.append((step_id, deadline))
@@ -208,6 +213,9 @@ class FakeCore:
             yield item
             if isinstance(item, StreamEndItem):
                 return
+
+    async def aclose(self) -> None:
+        self.closed = True
 
     def open_steps(self) -> list[str]:
         return [

@@ -21,6 +21,7 @@ from chat.orchestrator.client import ClientApi
 from chat.orchestrator.core_reads import (
     ActiveRunReader,
     ClientRequestIdResolver,
+    MessageStatusReader,
     PendingQuestionReader,
     RoomEpochReader,
 )
@@ -28,6 +29,15 @@ from chat.orchestrator.driver import run_turn
 from chat.orchestrator.frames import FrameWriter, RoomFramePublisher, RoomFrameReader
 from chat.orchestrator.host import TurnDeps
 from chat.orchestrator.readers import TurnCallDetailReader
+from chat.orchestrator.recovery import (
+    Body,
+    Hold,
+    Recoveries,
+    RecoveryDeps,
+    Trigger,
+    end_at_cap,
+    recover_turn,
+)
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
     MongoRoomSessionLinkStore,
@@ -60,15 +70,18 @@ class ChatOrchestrator:
         self,
         *,
         turn_deps: TurnDeps,
+        recovery: RecoveryDeps,
         conversation: ConversationRuntime,
         get_messages: Callable[[list[str]], Awaitable[list[MessageRecord]]],
         pending_questions: PendingQuestionReader,
         active_runs: ActiveRunReader,
         epochs: RoomEpochReader,
         driver_id: str,
+        interval_seconds: float,
         now: Callable[[], datetime] = utcnow,
     ) -> None:
         self._turn_deps = turn_deps
+        self._recovery = recovery
         self.driver_id = driver_id
         self.store = turn_deps.store
         # The detail and quote reader of this orchestrator's turns.
@@ -76,6 +89,16 @@ class ChatOrchestrator:
         self.live = LiveTurns()
         self._tasks: dict[str, TurnTask] = {}
         self._runners: set[asyncio.Task[None]] = set()
+        self.recoveries = Recoveries(
+            store=turn_deps.store,
+            live=self.live,
+            driver_id=driver_id,
+            interval_seconds=interval_seconds,
+            ran_here=turn_deps.ran_here,
+            now=now,
+            sleep=turn_deps.sleep,
+        )
+        self.recoveries.bind(self._launch)
         self._accept = AcceptDeps(
             store=turn_deps.store,
             conversation=conversation,
@@ -96,13 +119,21 @@ class ChatOrchestrator:
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
         return await accept(request, self._accept)
 
+    def start(self) -> None:
+        """Start the recovery pass: the lifespan's last startup step. Its
+        first run reads MongoDB now; an HTTP call waits for a selected turn."""
+
+        self.recoveries.start()
+
     async def aclose(self) -> None:
-        """Cancel and await every running turn, then close the HTTP client.
+        """Stop every trigger and the pass, cancel and await every runner,
+        then close the HTTP client.
 
         No terminal frame is written: each turn stays open in MongoDB for
-        PR 4's recovery.
+        the next start's recovery.
         """
 
+        await self.recoveries.stop()
         runners = set(self._runners)
         for runner in runners:
             runner.cancel()
@@ -111,40 +142,58 @@ class ChatOrchestrator:
         await self._turn_deps.client.aclose()
 
     def _start(self, turn: ChatTurn) -> None:
-        """Run the turn in its own task; the live set holds it until it ends."""
+        """Run an accepted turn in its own task; the live set holds it until
+        it ends. While the orchestrator closes, the turn stays ``accepted``
+        for the next start."""
+
+        if self.recoveries.closing:
+            return
+        self._launch(turn, Hold(self.live, turn.turn_id), "run", "accept")
+
+    def _launch(
+        self, turn: ChatTurn, hold: Hold, body: Body | str, trigger: Trigger | str
+    ) -> None:
+        """Start ``turn``'s runner under ``hold``. A cause in the turn's
+        cancel slot is asked of the task before the runner starts."""
 
         turn_id = turn.turn_id
+        deps = self._turn_deps
         notes = TurnNotes()
-        task = TurnTask(
-            turn, self._turn_deps.store, notes.apply, sleep=self._turn_deps.sleep
-        )
-        hold = self.live.hold(turn_id)
-        hold.__enter__()
+        task = TurnTask(turn, deps.store, notes.apply, sleep=deps.sleep)
+        cause = self.recoveries.slots.pop(turn_id, None)
+        if cause is not None:
+            task.cancel(cause)
+        recovery = self._recovery
+
+        async def run() -> None:
+            if body == "run":
+                await run_turn(task, notes, deps)
+            elif body == "cap":
+                await end_at_cap(task, notes, deps, recovery)
+            else:
+                await recover_turn(task, notes, deps, recovery, trigger=trigger)  # type: ignore[arg-type]
+
         self._tasks[turn_id] = task
         try:
-            runner = traced_create_task(
-                task.run(lambda: run_turn(task, notes, self._turn_deps)),
-                name=f"chat-turn:{turn_id}",
-            )
+            runner = traced_create_task(task.run(run), name=f"chat-turn:{turn_id}")
         except BaseException:
             self._tasks.pop(turn_id, None)
-            hold.__exit__(None, None, None)
+            hold.release()
             raise
         self._runners.add(runner)
 
         def done(finished: asyncio.Task[None]) -> None:
             self._runners.discard(finished)
             self._tasks.pop(turn_id, None)
-            hold.__exit__(None, None, None)
-            if finished.cancelled():
-                return
-            exc = finished.exception()
-            if exc is not None:
-                logger.emit(
-                    E.CHAT_TURN_FAILED,
-                    turn_id=log_id(turn_id),
-                    error_class=type(exc).__name__,
-                )
+            if not finished.cancelled():
+                exc = finished.exception()
+                if exc is not None:
+                    logger.emit(
+                        E.CHAT_TURN_FAILED,
+                        turn_id=log_id(turn_id),
+                        error_class=type(exc).__name__,
+                    )
+            self.recoveries.runner_ended(turn_id, finished, hold, task, trigger)
 
         runner.add_done_callback(done)
 
@@ -171,6 +220,9 @@ def build_chat_orchestrator(
     active_runs: ActiveRunReader,
     epochs: RoomEpochReader,
     request_ids: ClientRequestIdResolver,
+    message_statuses: MessageStatusReader,
+    find_message: Callable[[str, str], Awaitable[dict[str, Any] | None]],
+    interval_seconds: float,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ChatOrchestrator:
     """The orchestrator over the core's stores and reads; no HTTP call.
@@ -211,6 +263,7 @@ def build_chat_orchestrator(
     )
     return ChatOrchestrator(
         turn_deps=turn_deps,
+        recovery=RecoveryDeps(statuses=message_statuses, find_message=find_message),
         conversation=conversation,
         get_messages=get_messages,
         pending_questions=pending_questions,
@@ -218,6 +271,7 @@ def build_chat_orchestrator(
         epochs=epochs,
         # One id per process, made once at startup.
         driver_id="driver_" + secrets.token_hex(8),
+        interval_seconds=interval_seconds,
     )
 
 

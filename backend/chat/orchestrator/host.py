@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal
@@ -37,7 +37,7 @@ from chat.orchestrator.stream import (
     TurnNotes,
     stop_reader,
 )
-from chat.orchestrator.task import TurnTask, TurnWriteConflict
+from chat.orchestrator.task import CancelCause, TurnTask, TurnWriteConflict
 from chat.orchestrator.turns import ChatTurn, TurnCall, TurnSettlement
 from common.dto import MessageRecord, RoomInfo
 from common.observability import events as E
@@ -57,6 +57,7 @@ from execution.orchestrator.models import (
     OrchestratorProfile,
     OrchestratorRunState,
     PendingTermination,
+    RecoveryClaim,
     ResolvedTool,
     SessionNotice,
     ToolBatchEntry,
@@ -74,7 +75,9 @@ from execution.orchestrator.run_state import (
     UUIDFactory,
     _assistant_text,
     _batch_internal_turn_id,
+    _canonical_final_turn_closure,
     _canonical_turn_closure,
+    _finalization_candidate,
     _flush_batch,
     _new_tool_batch,
     _outcome_for_status,
@@ -101,6 +104,13 @@ CancellationCause = Literal[
 
 # All the Step cancels of one end share this deadline.
 CANCEL_DEADLINE_SECONDS = 30.0
+
+# The loop statuses a cancel may move to ``canceling`` (the core's rule,
+# ``execution/orchestrator_routing.py``).
+MARKABLE_STATUSES = frozenset(
+    {"queued", "running", "waiting_external", "awaiting_user"}
+)
+CANCEL_REASON = "cancellation requested"
 
 
 class HostWriteError(RuntimeError):
@@ -158,6 +168,10 @@ class TurnDeps:
     client_clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     id_factory: Any = None
+    # The turns whose ``run_turn`` entered the model loop in this process:
+    # recovery closes them instead of resuming (B3 O8, O10), even when the
+    # ``left_open_at`` write failed.
+    ran_here: set[str] = field(default_factory=set)
 
 
 class ChatTurnHost:
@@ -836,7 +850,10 @@ class ChatTurnHost:
            turn's terminal status and reason, both from the stored state.
         3. Cancel the turn's Steps still open.
 
-        A failure is logged and leaves the turn open for PR 4's recovery.
+        A stored ``canceling`` state that this call is not the cancel of is
+        settled as that cancel, with its stored cause (``kernel.py``'s
+        ``_terminate``). A failure is logged, marks the turn
+        ``left_open_at`` and leaves it open for recovery.
         """
 
         try:
@@ -852,7 +869,24 @@ class ChatTurnHost:
                 error_class=type(exc).__name__,
                 stage="terminate",
             )
+            await self.mark_left_open()
             raise TurnLeftOpen("the turn could not end") from exc
+
+    async def mark_left_open(self) -> None:
+        """Set ``left_open_at``, best effort: recovery then closes the turn
+        instead of resuming it. A failed write is logged."""
+
+        if self.turn.left_open_at is not None:
+            return
+        try:
+            await self.task.write({"left_open_at": self.clock.now()})
+        except Exception as exc:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(self.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="left_open",
+            )
 
     async def _terminate_steps(
         self,
@@ -865,6 +899,15 @@ class ChatTurnHost:
         if current is None:
             raise KernelConflict("the turn has no loop state")
         settlement = self.turn.settlement
+        if current.status == "canceling" and not (
+            status == "canceled"
+            and (cancellation_cause or "user_requested") == current.cancellation_cause
+        ):
+            # A cancel got there first; its own cause settles the turn.
+            self.task.begin_cancel()
+            status = "canceled"
+            reason = CANCEL_REASON
+            cancellation_cause = current.cancellation_cause
         if current.status in TERMINAL_RUN_STATUSES:
             if current.status == "completed" or (
                 settlement is not None and settlement.settled_written
@@ -890,8 +933,11 @@ class ChatTurnHost:
         reason: str,
         cancellation_cause: CancellationCause | None,
     ) -> OrchestratorRunState:
-        if (stored := run.pending_termination) is not None:
-            # A second decision does not override the first.
+        if (stored := run.pending_termination) is not None and run.status != (
+            "canceling"
+        ):
+            # A second decision does not override the first; a cancel still
+            # wins over it, with its own cause.
             status = stored.status
             reason = stored.reason
             cancellation_cause = stored.cancellation_cause
@@ -942,6 +988,8 @@ class ChatTurnHost:
                 "updated_at": self.clock.now(),
             }
         )
+        # A later cancel note is ignored: the turn's end is decided.
+        self.task.begin_cancel()
         return committed.run
 
     async def settle_frames(self, settled: OrchestratorRunState) -> None:
@@ -1179,7 +1227,230 @@ class ChatTurnHost:
                 "updated_at": self.clock.now(),
             }
         )
+        self.task.begin_cancel()
         return KernelRunResult("final_answer", committed.run)
+
+    # -- cancel --------------------------------------------------------------------
+
+    async def mark_canceling(self, cause: CancelCause) -> bool:
+        """Move the turn to ``canceling``, in one write, as the run store's
+        ``request_cancellation`` moves a Run; returns whether it wrote.
+
+        Only from a loop status a cancel may move (``MARKABLE_STATUSES``),
+        never once the turn is ``settling`` or its cancel has begun.
+        """
+
+        if self.task.cancel_handled:
+            return False
+        return await self.write_canceling(cause)
+
+    async def write_canceling(self, cause: CancelCause) -> bool:
+        """``mark_canceling``'s write, for recovery, which has already
+        begun the cancel so that its reads wait normally."""
+
+        turn = self.turn
+        run = turn.loop_state
+        if (
+            run is None
+            or turn.status == "settling"
+            or run.status not in MARKABLE_STATUSES
+        ):
+            return False
+        now = self.clock.now()
+        await self._commit(
+            run,
+            updates={
+                "status": "canceling",
+                "cancellation_command_id": f"cancel:{run.run_id}",
+                "cancellation_requested_at": now,
+                "cancellation_cause": cause,
+                "recovery_claim": RecoveryClaim(
+                    kind="cancellation", next_attempt_at=now
+                ),
+            },
+            command_id=f"cancel:{run.run_id}",
+            status="canceling",
+        )
+        logger.emit(E.CHAT_TURN_CANCEL, turn_id=log_id(turn.turn_id), phase="canceling")
+        return True
+
+    async def cancel_finish(self) -> KernelRunResult:
+        """End a ``canceling`` turn ``canceled`` with its stored cause."""
+
+        self.task.begin_cancel()
+        run = self.turn.loop_state
+        if run is None or run.status != "canceling":
+            raise KernelConflict("the turn is not canceling")
+        logger.emit(
+            E.CHAT_TURN_CANCEL, turn_id=log_id(self.turn.turn_id), phase="finish"
+        )
+        return await self._terminate(
+            run,
+            status="canceled",
+            reason=CANCEL_REASON,
+            cancellation_cause=run.cancellation_cause,
+        )
+
+    # -- recovery ------------------------------------------------------------------
+
+    async def repair(self) -> OrchestratorRunState:
+        """Write the starts the room log is missing; close nothing.
+
+        From the turn's rows and the loop state: a missing ``turn_start``
+        and ``message_start`` of the active attempt, the active message's
+        text rebuilt from its ``message_update`` rows (``kernel.py``'s
+        ``_recover_active_canonical_attempt``), and a missing
+        ``tool_execution_started`` for a call entry with a public id. Public
+        ids are deterministic, so a start already written is a delivered
+        duplicate, not a second row.
+        """
+
+        run = self.turn.loop_state
+        if run is None:
+            raise KernelConflict("the turn has no loop state")
+        scan = _scan_rows(run, await self.deps.frames.turn_rows(self.turn))
+        internal_turn_id = run.active_internal_turn_id
+        if internal_turn_id is not None:
+            if not scan.turn_started:
+                await self._emit(
+                    self.lifecycle,
+                    "turn_started",
+                    run,
+                    {
+                        "internal_turn_id": internal_turn_id,
+                        "attempt": run.active_attempt or 1,
+                    },
+                )
+            if scan.message_id is not None and not scan.message_started:
+                await self._emit(
+                    self.lifecycle,
+                    "message_started",
+                    run,
+                    {
+                        "internal_turn_id": internal_turn_id,
+                        "message_id": scan.message_id,
+                        "role": "assistant",
+                    },
+                )
+            if scan.terminal is None and (
+                run.active_public_text != scan.text
+                or run.greatest_public_text_offset != len(scan.text)
+            ):
+                updates: dict[str, object] = {
+                    "active_public_text": scan.text,
+                    "greatest_public_text_offset": len(scan.text),
+                }
+                if scan.message_id is not None:
+                    updates["active_assistant_message_id"] = scan.message_id
+                run = await self._checkpoint(
+                    run,
+                    updates=updates,
+                    command_id=(
+                        f"public-repair-offset:{internal_turn_id}:{len(scan.text)}"
+                    ),
+                )
+        calls = {call.call_id: call for call in self.turn.calls}
+        for batch in run.tool_batches:
+            for entry in batch.entries:
+                public_id = entry.opaque_public_call_id
+                if public_id is None or public_id in scan.tool_starts:
+                    continue
+                call = calls.get(public_id)
+                await self._emit(
+                    self.lifecycle,
+                    "tool_execution_started",
+                    run,
+                    {
+                        "call_id": entry.call_id,
+                        "public_call_id": public_id,
+                        "internal_turn_id": _batch_internal_turn_id(batch),
+                        "tool_name": entry.tool_name,
+                        "agent_label": self._tool_label(run, entry.tool_name),
+                        "arguments": call.arguments if call is not None else {},
+                    },
+                )
+        return run
+
+    def finalizing_recoverable(self) -> bool:
+        """Whether a ``finalizing`` turn takes the completion rows: its
+        active ids were cleared, or it has a finalization candidate."""
+
+        run = self.turn.loop_state
+        return run is not None and (
+            run.active_internal_turn_id is None
+            or _finalization_candidate(run) is not None
+        )
+
+    async def recover_finalizing(self) -> KernelRunResult:
+        """Complete a ``finalizing`` turn as the kernel's recovery does (O5).
+
+        With its active ids cleared (the ``public-final-turn-end``
+        checkpoint), ``_complete`` with the finalization candidate, or end
+        ``failed`` when there is none (``kernel.py``'s ``_run_normal``).
+        Otherwise, after the repair: with the candidate's final
+        ``message_end`` in the room log, adopt it (a missing ``turn_end``,
+        the ``public-adopt-turn-end`` checkpoint) and complete; without it,
+        ``_finalize_canonical_answer`` writes the ``message_end`` from the
+        checkpointed message first.
+        """
+
+        run = self.turn.loop_state
+        if run is None or run.status != "finalizing":
+            raise KernelConflict("the turn is not finalizing")
+        candidate = _finalization_candidate(run)
+        if run.active_internal_turn_id is None:
+            if candidate is None:
+                return await self._terminate(
+                    run, status="failed", reason="finalization candidate missing"
+                )
+            return await self._complete(run, candidate)
+        if candidate is None:
+            raise KernelConflict("canonical finalization candidate is missing")
+        run = await self.repair()
+        internal_turn_id = run.active_internal_turn_id
+        assert internal_turn_id is not None
+        scan = _scan_rows(run, await self.deps.frames.turn_rows(self.turn))
+        terminal = scan.terminal
+        if terminal is None or terminal.get("message_id") != candidate.message_id:
+            return await self._finalize_canonical_answer(
+                run, candidate, lifecycle=self.lifecycle
+            )
+        if terminal.get("disposition") != "final":
+            raise KernelConflict("durable message_end is not the final answer")
+        if not _terminal_closure_is_complete(run):
+            raise KernelConflict("final message retained an incomplete Tool child")
+        closure = _canonical_final_turn_closure(
+            run, internal_turn_id, candidate.message_id
+        )
+        if closure is None:
+            raise KernelConflict("final message has no complete Turn inventory")
+        if not scan.turn_ended:
+            await self._emit(
+                self.lifecycle,
+                "turn_completed",
+                run,
+                {
+                    "public_event_id": (
+                        f"public:{run.run_id}:{internal_turn_id}:turn_end:completed"
+                    ),
+                    "internal_turn_id": internal_turn_id,
+                    "message_id": candidate.message_id,
+                    "tool_call_ids": list(closure.public_tool_call_ids),
+                    "status": "completed",
+                },
+            )
+        run = await self._checkpoint(
+            run,
+            updates={
+                "active_internal_turn_id": None,
+                "active_assistant_message_id": None,
+                "active_attempt": None,
+                "active_public_text": "",
+                "greatest_public_text_offset": 0,
+            },
+            command_id=f"public-adopt-turn-end:{internal_turn_id}:completed",
+        )
+        return await self._complete(run, candidate)
 
     # -- the stream ----------------------------------------------------------------
 
@@ -1238,8 +1509,89 @@ class ChatTurnHost:
             )
 
 
+@dataclass
+class _RowScan:
+    """What the room log holds of the active attempt and the tool starts."""
+
+    turn_started: bool = False
+    message_id: str | None = None
+    message_started: bool = False
+    text: str = ""
+    terminal: dict[str, object] | None = None
+    turn_ended: bool = False
+    tool_starts: set[str] = field(default_factory=set)
+
+
+def _scan_rows(  # noqa: C901
+    run: OrchestratorRunState, rows: list[dict[str, Any]]
+) -> _RowScan:
+    """The active attempt's rows, read as ``kernel.py``'s
+    ``_recover_active_canonical_attempt`` reads them, and every tool start."""
+
+    scan = _RowScan(message_id=run.active_assistant_message_id)
+    internal_turn_id = run.active_internal_turn_id
+    for row in sorted(rows, key=lambda item: int(item.get("room_seq") or 0)):
+        data = row.get("payload_public")
+        if not isinstance(data, dict):
+            continue
+        payload = data.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        kind = data.get("type")
+        if kind == "tool_execution_start":
+            call_id = payload.get("tool_call_id")
+            if isinstance(call_id, str) and call_id:
+                scan.tool_starts.add(call_id)
+            continue
+        if internal_turn_id is None or payload.get("internal_turn_id") != (
+            internal_turn_id
+        ):
+            continue
+        if kind == "turn_start":
+            scan.turn_started = True
+        elif kind == "message_start":
+            candidate = payload.get("message_id")
+            if not isinstance(candidate, str):
+                continue
+            if run.active_assistant_message_id is not None:
+                if candidate == run.active_assistant_message_id:
+                    scan.message_started = True
+                continue
+            if candidate != scan.message_id:
+                scan.text = ""
+                scan.terminal = None
+            scan.message_id = candidate
+            scan.message_started = True
+        elif kind == "message_update" and payload.get("message_id") == scan.message_id:
+            nested = payload.get("assistant_message_event")
+            if not isinstance(nested, dict):
+                continue
+            delta = nested.get("delta")
+            start = nested.get("start_offset")
+            end = nested.get("end_offset")
+            if (
+                isinstance(delta, str)
+                and start == len(scan.text)
+                and end == len(scan.text) + len(delta)
+            ):
+                scan.text += delta
+        elif kind == "message_end" and payload.get("message_id") == scan.message_id:
+            terminal_text = str(payload.get("text") or "")
+            if scan.text and terminal_text != scan.text:
+                raise KernelConflict(
+                    "durable message_end contradicts assembled public deltas"
+                )
+            scan.terminal = payload
+            scan.text = terminal_text
+        elif kind == "turn_end":
+            scan.turn_ended = True
+    return scan
+
+
 __all__ = [
     "CANCEL_DEADLINE_SECONDS",
+    "CANCEL_REASON",
+    "MARKABLE_STATUSES",
     "ChatTurnHost",
     "HostWriteError",
     "TurnDeps",

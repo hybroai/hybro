@@ -12,7 +12,7 @@ import inspect
 from collections import Counter
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn
@@ -24,6 +24,8 @@ from common.utils.time import utcnow
 logger = get_logger(__name__)
 
 T = TypeVar("T")
+
+CancelCause = Literal["user_requested", "room_closed"]
 
 
 class TurnCanceled(Exception):
@@ -86,6 +88,7 @@ class TurnTask:
         self._waiting = False
         self._cancel_pending = False
         self._cancel_handled = False
+        self._cancel_cause: CancelCause | None = None
         self.cancel_signal = TurnCancelSignal()
 
     @property
@@ -97,9 +100,29 @@ class TurnTask:
     def enqueue(self, message: object) -> None:
         self._queue.put_nowait(message)
 
-    def cancel(self) -> None:
+    def cancel(self, cause: CancelCause = "user_requested") -> None:
+        """Ask the turn to cancel; the first cause is kept."""
+
+        if self._cancel_cause is None:
+            self._cancel_cause = cause
         self.enqueue(_CANCEL_NOTE)
         self.cancel_signal.set()
+
+    @property
+    def cancel_cause(self) -> CancelCause | None:
+        """The cause of a cancel asked of this task, handled or not."""
+
+        return self._cancel_cause
+
+    @property
+    def pending_cause(self) -> CancelCause | None:
+        """The cause of a cancel not yet handled, queued or applied."""
+
+        return None if self._cancel_handled else self._cancel_cause
+
+    @property
+    def cancel_handled(self) -> bool:
+        return self._cancel_handled
 
     def begin_cancel(self) -> None:
         """Mark the cancel handled: later waits run to their end."""
@@ -230,9 +253,10 @@ class TurnTask:
     async def _fail_after_conflict(self) -> None:
         """Another writer changed the turn: fail it if it is still open.
 
-        A turn with a loop state is left open (O8): a conflict in the
-        middle of a turn can leave an attempt, public text or open tool
-        entries, which only PR 4's recovery closes in the room's order.
+        A turn with a loop state is left open (O8), marked ``left_open_at``
+        best effort: a conflict in the middle of a turn can leave an
+        attempt, public text or open tool entries, which recovery closes in
+        the room's order.
         """
 
         turn_id = self._turn.turn_id
@@ -241,6 +265,7 @@ class TurnTask:
         if stored is None or stored.status not in OPEN_TURN_STATUSES:
             return
         if stored.loop_state is not None:
+            await mark_left_open(self._store, stored)
             return
         failed = ChatTurn.model_validate(
             {
@@ -256,6 +281,36 @@ class TurnTask:
             logger.emit(E.CHAT_TURN_WRITE_CONFLICT, turn_id=log_id(turn_id))
             return
         self._turn = failed
+
+
+async def mark_left_open(store: MongoChatTurnStore, turn: ChatTurn) -> None:
+    """Set ``left_open_at`` on ``turn`` if it is unchanged, best effort.
+
+    Recovery then closes the turn instead of resuming it. A failed or lost
+    write is logged; the in-memory ``ran_here`` set still holds the turn.
+    """
+
+    if turn.left_open_at is not None:
+        return
+    try:
+        marked = ChatTurn.model_validate(
+            {
+                **turn.model_dump(),
+                "left_open_at": utcnow(),
+                "state_version": turn.state_version + 1,
+            }
+        )
+        written = await store.replace(marked, turn.state_version)
+    except Exception as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="left_open",
+        )
+        return
+    if not written:
+        logger.emit(E.CHAT_TURN_WRITE_CONFLICT, turn_id=log_id(turn.turn_id))
 
 
 class LiveTurns:
@@ -279,9 +334,11 @@ class LiveTurns:
 
 
 __all__ = [
+    "CancelCause",
     "LiveTurns",
     "TurnCancelSignal",
     "TurnCanceled",
     "TurnTask",
     "TurnWriteConflict",
+    "mark_left_open",
 ]

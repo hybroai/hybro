@@ -421,6 +421,27 @@ CHAT_STREAM_RECONNECT = define(
 CHAT_STREAM_READER_FAILED = define(
     "chat_stream_reader_failed", WARNING, required={"turn_id", "stage", "error_class"}
 )
+# Recovery took an open turn. status is its stored status; trigger is
+# done_callback, pass or cancel.
+CHAT_TURN_RECOVERED = define(
+    "chat_turn_recovered", INFO, required={"turn_id", "status", "trigger"}
+)
+# A recovery attempt ended with the turn still open; attempt counts this
+# process's failed attempts of the turn.
+CHAT_TURN_RECOVERY_FAILED = define(
+    "chat_turn_recovery_failed", ERROR, required={"turn_id", "error_class", "attempt"}
+)
+# A turn was ended failed interrupted without a run frame; cause is a fixed
+# code (room_gone, cap, invalid or room_deleting).
+CHAT_TURN_ENDED_FRAMELESS = define(
+    "chat_turn_ended_frameless", ERROR, required={"turn_id", "cause"}
+)
+# A turn's cancel moved on; phase is a fixed code.
+CHAT_TURN_CANCEL = define("chat_turn_cancel", INFO, required={"turn_id", "phase"})
+# One pass of the chat recovery failed; the next runs at the next interval.
+CHAT_RECOVERY_PASS_FAILED = define(
+    "chat_recovery_pass_failed", ERROR, required={"error_class"}
+)
 
 # common
 

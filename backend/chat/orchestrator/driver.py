@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from hashlib import sha256
-from typing import Any
+from typing import Any, Literal
 
 from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
 from chat.orchestrator.client import (
@@ -25,7 +25,12 @@ from chat.orchestrator.client import (
     ClientApiUnavailable,
     SessionGone,
 )
-from chat.orchestrator.host import ChatTurnHost, TurnDeps, TurnLeftOpen
+from chat.orchestrator.host import (
+    CANCEL_REASON,
+    ChatTurnHost,
+    TurnDeps,
+    TurnLeftOpen,
+)
 from chat.orchestrator.memory import ANSWER_AGENT_ID, turn_history
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import TurnTask, TurnWriteConflict
@@ -94,7 +99,7 @@ async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  #
         await _end_for(host, start.__cause__ or start)
         return
     except Exception as exc:
-        _left_open(host, exc)
+        await _left_open(host, exc)
         return
     if result is None:
         return
@@ -252,23 +257,47 @@ async def _start_failed(host: ChatTurnHost, exc: BaseException) -> None:
         turn_id=log_id(host.turn.turn_id),
         error_class=type(exc).__name__,
     )
-    await _start_failed_status(host)
+    await end_unstarted(host, "failed")
+
+
+async def end_unstarted(
+    host: ChatTurnHost, status: Literal["failed", "canceled"]
+) -> None:
+    """End a turn that wrote no ``run_started``: its terminal processing
+    status (best effort), then the turn, as a failed start or as
+    ``ExecutionFacade._cancel_before_run`` ends a send."""
+
+    failed = status == "failed"
+    await room_status(host, status, details=START_FAILED_DETAILS if failed else None)
     await host.task.write(
-        {"status": "failed", "reason": "start_failed", "updated_at": host.clock.now()}
+        {
+            "status": status,
+            "reason": "start_failed" if failed else CANCEL_REASON,
+            "updated_at": host.clock.now(),
+        }
     )
 
 
 async def _start_failed_status(host: ChatTurnHost) -> None:
+    await room_status(host, "failed", details=START_FAILED_DETAILS)
+
+
+async def room_status(
+    host: ChatTurnHost, status: str, *, details: dict[str, Any] | None = None
+) -> bool:
+    """Write the turn's terminal processing status, best effort: a failure
+    is logged and reported as False."""
+
     turn = host.turn
     try:
         await emit_room_processing_status(
             conversation_id=turn.room_id,
-            status="failed",
+            status=status,
             message_id=turn.user_message_id,
             event_publisher=host.deps.event_publisher,
             client_request_id_resolver=host.deps.request_ids,
             client_request_id=turn.client_request_id,
-            details=START_FAILED_DETAILS,
+            details=details,
         )
     except Exception as exc:
         logger.emit(
@@ -277,6 +306,8 @@ async def _start_failed_status(host: ChatTurnHost) -> None:
             error_class=type(exc).__name__,
             stage="start_status",
         )
+        return False
+    return True
 
 
 async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
@@ -407,6 +438,7 @@ async def _loop(host: ChatTurnHost) -> Any:
 
     loop = model_loop_for(host)  # type: ignore[arg-type]
     turn_id = host.turn.turn_id
+    host.deps.ran_here.add(turn_id)
     while True:
         state = await host._load(turn_id)
         result = await loop.step(
@@ -448,12 +480,13 @@ async def _end_for(host: ChatTurnHost, exc: BaseException) -> None:
         return
 
 
-def _left_open(host: ChatTurnHost, exc: BaseException) -> None:
+async def _left_open(host: ChatTurnHost, exc: BaseException) -> None:
     logger.emit(
         E.CHAT_TURN_FAILED,
         turn_id=log_id(host.turn.turn_id),
         error_class=type(exc).__name__,
     )
+    await host.mark_left_open()
 
 
 # -- the answer --------------------------------------------------------------------
@@ -593,6 +626,8 @@ def _final_store_failed(host: ChatTurnHost, outcome: str) -> None:
 
 __all__ = [
     "answer_text",
+    "end_unstarted",
+    "room_status",
     "final_message_document",
     "run_turn",
     "session_request_id",

@@ -6,6 +6,7 @@ package declares, so nothing here imports a core facade, store or service.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 
@@ -42,9 +43,19 @@ class ClientRequestIdResolver(Protocol):
     ) -> str | None: ...
 
 
+class MessageStatusReader(Protocol):
+    """Whether the room log holds one of ``statuses`` as a processing
+    status of ``message_id``, as ``RoomEventStore.has_status`` answers."""
+
+    async def has_status(
+        self, conversation_id: str, message_id: str, statuses: Iterable[str]
+    ) -> bool: ...
+
+
 __all__ = [
     "ActiveRunReader",
     "ClientRequestIdResolver",
+    "MessageStatusReader",
     "PendingQuestionReader",
     "RoomEpochReader",
 ]

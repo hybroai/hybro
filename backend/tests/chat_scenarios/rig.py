@@ -384,6 +384,50 @@ class Rig:
         holds.mkdir(exist_ok=True)
         (holds / f"{hold_key(marker)}.go").touch()
 
+    # -- faults ----------------------------------------------------------------------
+
+    def arm(self, point: str, action: str = "kill") -> None:
+        """Make the app exit (``kill``) or raise (``raise``) at ``point``
+        (``tests/chat_scenarios/faults.py``)."""
+
+        directory = self.home / "faults"
+        directory.mkdir(exist_ok=True)
+        (directory / f"{point}.{action}").touch()
+
+    def disarm(self, point: str) -> None:
+        for action in ("kill", "raise"):
+            (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
+
+    async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:
+        """Wait until the app's process ended by itself (a ``kill`` fault)."""
+
+        process = self._process
+        assert process is not None
+        try:
+            await asyncio.wait_for(process.wait(), seconds)
+        except TimeoutError:
+            raise AssertionError(
+                f"the app did not exit within {seconds:.0f} s\n{self.log_tail()}"
+            ) from None
+
+    async def update_turn(
+        self, room_id: str, client_request_id: str, change: dict[str, Any]
+    ) -> None:
+        """Change a stored turn while the app is down (a seeded state)."""
+
+        await asyncio.to_thread(
+            self._update,
+            "chat_turns",
+            {"room_id": room_id, "client_request_id": client_request_id},
+            change,
+        )
+
+    async def insert(self, name: str, document: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._insert, name, document)
+
+    async def find(self, name: str, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._find, name, query)
+
     # -- agents ----------------------------------------------------------------------
 
     async def add_agent(
@@ -653,6 +697,25 @@ class Rig:
         client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
         try:
             return list(client[self.database][name].find(query, {"_id": 0}).limit(1000))
+        finally:
+            client.close()
+
+    def _update(self, name: str, query: dict[str, Any], change: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            result = client[self.database][name].update_one(query, change)
+            assert result.matched_count == 1, query
+        finally:
+            client.close()
+
+    def _insert(self, name: str, document: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client[self.database][name].insert_one(dict(document))
         finally:
             client.close()
 

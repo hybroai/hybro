@@ -912,6 +912,7 @@ async def test_ids_in_accept_logs_go_through_log_id(caplog):
 
 async def _orchestrator(scripts=None, **wire_kwargs):
     from chat.orchestrator.facade import ChatOrchestrator
+    from chat.orchestrator.recovery import RecoveryDeps
     from tests._chat_orchestrator_helpers import make_turn
     from tests._chat_turn_harness import wire
 
@@ -928,6 +929,10 @@ async def _orchestrator(scripts=None, **wire_kwargs):
     conversation = Conversation()
     orchestrator = ChatOrchestrator(
         turn_deps=wired.deps,
+        recovery=RecoveryDeps(
+            statuses=SimpleNamespace(has_status=AsyncMock(return_value=False)),  # type: ignore[arg-type]
+            find_message=AsyncMock(return_value=None),
+        ),
         conversation=conversation,  # type: ignore[arg-type]
         get_messages=conversation.get_messages_by_ids,
         pending_questions=SimpleNamespace(
@@ -938,6 +943,7 @@ async def _orchestrator(scripts=None, **wire_kwargs):
             read_active=AsyncMock(return_value=SimpleNamespace(epoch=1))
         ),
         driver_id="driver-1",
+        interval_seconds=30,
         now=lambda: NOW,
     )
     return orchestrator, wired
@@ -977,6 +983,8 @@ async def test_the_task_holds_the_live_set_until_it_ends(monkeypatch):
     async def body(task, notes, deps):
         seen.append((task.turn.turn_id, task.turn.status, deps))
         await release.wait()
+        # An ended turn: the check after the runner releases the hold.
+        await task.write({"status": "completed"})
 
     monkeypatch.setattr(facade, "run_turn", body)
     orchestrator, wired = await _orchestrator()
@@ -991,14 +999,24 @@ async def test_the_task_holds_the_live_set_until_it_ends(monkeypatch):
     assert set(orchestrator._tasks) == {turn_id}  # noqa: SLF001
     release.set()
     await asyncio.wait(set(orchestrator._runners))  # noqa: SLF001
+    await _checked(orchestrator)
     assert turn_id not in orchestrator.live
     assert orchestrator._tasks == {}  # noqa: SLF001
+
+
+async def _checked(orchestrator) -> None:
+    """Wait for the stored-turn checks that follow ended runners."""
+
+    checks = set(orchestrator.recoveries._checks)  # noqa: SLF001
+    if checks:
+        await asyncio.wait(checks)
 
 
 async def test_a_body_that_raises_is_logged_and_released(monkeypatch, caplog):
     from chat.orchestrator import facade
 
     async def body(task, notes, deps):
+        await task.write({"status": "failed"})
         raise RuntimeError("boom")
 
     monkeypatch.setattr(facade, "run_turn", body)
@@ -1006,6 +1024,7 @@ async def test_a_body_that_raises_is_logged_and_released(monkeypatch, caplog):
 
     await orchestrator.accept(_request())
     await asyncio.wait(set(orchestrator._runners))  # noqa: SLF001
+    await _checked(orchestrator)
 
     (record,) = events(caplog, "chat_turn_failed")
     assert record.error_class == "RuntimeError"

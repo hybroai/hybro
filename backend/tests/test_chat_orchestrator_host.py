@@ -453,3 +453,162 @@ async def test_the_reader_is_stopped_after_an_exception(caplog):
     (record,) = events(caplog, "chat_turn_failed")
     assert record.error_class == "RuntimeError"
     assert (await wired.stored()).status == "waiting"
+
+
+# -- B4: cancel and the stored canceling (plan 2.3) ----------------------------------
+
+
+async def _waiting_host():
+    """A host over a turn stopped while it waits on one open Step."""
+
+    from chat.orchestrator.stream import TurnNotes
+    from chat.orchestrator.task import TurnTask
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"))], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: wired.turn.status == "waiting" and bool(core.sends))
+    runner.cancel()
+    await asyncio.wait({runner})
+    stored = await wired.stored()
+    notes = TurnNotes()
+    task = TurnTask(stored, wired.store, notes.apply, sleep=wired.manual.sleep)
+    wired.task, wired.notes = task, notes
+    return wired, host_module.ChatTurnHost(task, notes, wired.deps)
+
+
+async def test_mark_canceling_writes_the_models_cancellation_fields():
+    wired, host = await _waiting_host()
+
+    assert await host.mark_canceling("room_closed")
+
+    stored = await wired.stored()
+    state = stored.loop_state
+    assert stored.status == "canceling"
+    assert state.status == "canceling"
+    assert state.cancellation_cause == "room_closed"
+    assert state.cancellation_command_id == f"cancel:{stored.turn_id}"
+    assert state.cancellation_requested_at is not None
+    assert state.recovery_claim.kind == "cancellation"
+
+
+async def test_mark_canceling_refuses_after_begin_cancel():
+    wired, host = await _waiting_host()
+    before = await wired.stored()
+    host.task.begin_cancel()
+
+    assert not await host.mark_canceling("user_requested")
+    assert await wired.stored() == before
+
+
+@pytest.mark.parametrize("status", ["finalizing", "settling"])
+async def test_mark_canceling_refuses_finalizing_and_settling(status):
+    wired, host = await _waiting_host()
+    turn = host.turn
+    if status == "finalizing":
+        change = {"loop_state": turn.loop_state.model_copy(update={"status": status})}
+    else:
+        change = {"status": "settling"}
+    await host.task.write(change)
+    before = await wired.stored()
+
+    assert not await host.mark_canceling("user_requested")
+    assert await wired.stored() == before
+
+
+async def test_a_failed_terminate_of_a_canceling_turn_ends_canceled():
+    wired, host = await _waiting_host()
+    assert await host.mark_canceling("user_requested")
+
+    result = await host._terminate(
+        host.turn.loop_state, status="failed", reason="internal_error"
+    )
+
+    stored = await wired.stored()
+    assert result.outcome == "aborted"
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert stored.loop_state.cancellation_cause == "user_requested"
+    assert host.task.cancel_handled
+    assert await wired.folded() == "canceled"
+
+
+async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
+    from execution.orchestrator.models import PendingTermination
+
+    wired, host = await _waiting_host()
+    await host._commit(
+        host.turn.loop_state,
+        updates={
+            "pending_termination": PendingTermination(
+                status="failed", reason="internal_error"
+            )
+        },
+        command_id="test-intent",
+    )
+    assert await host.mark_canceling("room_closed")
+
+    await host._terminate(host.turn.loop_state, status="failed", reason="interrupted")
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert stored.loop_state.cancellation_cause == "room_closed"
+
+
+async def test_the_settling_write_begins_the_cancel():
+    wired, host = await _waiting_host()
+
+    await host._terminate(host.turn.loop_state, status="failed", reason="interrupted")
+
+    assert host.task.cancel_handled
+    assert (await wired.stored()).status == "failed"
+
+
+# -- B4: the frameless end (plan 2.2) -------------------------------------------------
+
+
+@pytest.mark.parametrize("logged", [False, True])
+async def test_the_frameless_end_writes_one_failed_status_when_none_is_logged(
+    logged, caplog
+):
+    from unittest.mock import AsyncMock
+
+    from chat.orchestrator.recovery import RecoveryDeps, end_frameless
+
+    wired, host = await _waiting_host()
+    if logged:
+        await host.deps.frames.settle(
+            host.turn,
+            host.turn.loop_state.model_copy(
+                update={"status": "failed", "terminal_reason": "x"}
+            ),
+        )
+    before = [row for row in await wired.rows() if row["kind"] == "run_event"]
+
+    class Statuses:
+        async def has_status(self, conversation_id, message_id, statuses):
+            return any(
+                row["kind"] == "processing_status"
+                and row["payload_public"]["status"] in set(statuses)
+                for row in await wired.rows()
+            )
+
+    await end_frameless(
+        host,
+        RecoveryDeps(statuses=Statuses(), find_message=AsyncMock()),
+        cause="cap",
+        room_exists=True,
+    )
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert [row for row in await wired.rows() if row["kind"] == "run_event"] == before
+    terminal = [
+        row["payload_public"]["status"]
+        for row in await wired.rows()
+        if row["kind"] == "processing_status"
+        and row["payload_public"]["status"] != "processing"
+    ]
+    assert terminal == ["failed"]
+    (record,) = events(caplog, "chat_turn_ended_frameless")
+    assert record.cause == "cap"
