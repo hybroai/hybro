@@ -392,7 +392,7 @@ async def test_an_addressed_agent_reaches_the_users_message():
     wired = await wire(
         [final_events("hi")],
         core=core,
-        text="@[Atlas](agent-a) plan it",
+        text="<@agent-a|Atlas> plan it",
         scope={"source": "mention", "agent_ids": ["agent-a"]},
     )
 
@@ -402,6 +402,8 @@ async def test_an_addressed_agent_reaches_the_users_message():
     first = stored.loop_state.transcript[0]
     rebuilt_text = "".join(part.text for part in first.content if hasattr(part, "text"))
     assert "plan it" in rebuilt_text
+    assert "[Explicitly addressed by the user: Atlas]" in rebuilt_text
+    assert "<@agent-a|Atlas>" not in rebuilt_text
     assert stored.loop_state.candidate_scope.agent_ids == ["agent-a"]
 
 
