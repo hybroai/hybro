@@ -497,20 +497,20 @@ parts so far:
   status and the turn `failed` `start_failed`), writes `run_started`, opens
   the room's Session once (`chat-room:{room_id}:1`, linked in
   `chat_room_sessions`), reads discovery and freezes the catalog, then runs
-  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. The
-  send's scope is read from preflight's envelope on the stored message
+  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. The send's
+  scope is read from preflight's envelope on the stored message
   (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
   `candidate_scope_group_id` for `saved_group`), since preflight replaces the
   `agent_scope` the send stored. An empty scope, or a saved group without its
   id, ends `failed` `no_agents_in_scope`. A Client API error, the event
-  stream's end and the loop's own ends settle the turn through the host,
-  after the batch's calls that ended are written; any other exception, a
-  refused write among those included, leaves it open, logged. A final answer is settled in
-  order, each step recorded on `settlement`: the final message stored
-  through `ConversationMessageWriter` with `memory_answer_text`, the
-  `agent_response` frame, then `run_settled` with the turn's terminal status,
-  then the cancel of any Step still open; a failed step leaves the turn
-  `settling`.
+  stream's end and the loop's own ends settle the turn through the host, after
+  it tries to write the batch's calls that ended (a failed write is logged);
+  any other exception, a refused write among those included, leaves it open,
+  logged. A final answer is settled in order, each step recorded on
+  `settlement`: the final message stored through `ConversationMessageWriter`
+  with `memory_answer_text`, the `agent_response` frame, then `run_settled`
+  with the turn's terminal status, then the cancel of any Step still open; a
+  failed step leaves the turn `settling`.
 - `host.ChatTurnHost`: the model loop's `ModelLoopHost` for one turn. Its
   checkpoints write the loop state into the turn through the task, with the
   run store's checks (a replayed command writes nothing, a stale version is a
@@ -531,12 +531,13 @@ parts so far:
 - `stream.StreamReader`: reads the Session's event stream for one batch,
   from the link's `stream_cursor`, and hands each `step_state` to the task.
   It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a
-  dropped connection or a 5xx, or after `Retry-After` on a 429. Ten minutes of continuous failure ends the turn
-  `client_api_unavailable`: a connection that delivered a `step_state`, or
-  stayed open 60 s, restarts that clock and the backoff, and one that ended
-  at once with nothing counts as failure. A client whose first-use probe
-  gave up, or that is closed, ends it `client_api_unavailable` at once.
-  `unauthorized` ends it `client_api_unauthorized`, and a closed or deleted Session or any other
+  dropped connection or a 5xx, or after `Retry-After` on a 429. Ten minutes
+  of continuous failure ends the turn `client_api_unavailable`: a connection
+  that delivered a `step_state`, or stayed open 60 s, restarts that clock
+  and the backoff, and one that ended at once with nothing counts as
+  failure. A client whose first-use probe gave up, or that is
+  closed, ends it `client_api_unavailable` at once. `unauthorized` ends it
+  `client_api_unauthorized`, and a closed or deleted Session or any other
   refusal ends it `internal_error`. The batch stops the reader on every exit
   and writes the cursor back to the link.
 - `memory`: the room's earlier turns of the same epoch as the model's
@@ -557,16 +558,18 @@ parts so far:
 - `frames.FrameWriter`: writes a turn's room frames (run events, the control
   and question frames, the final answer, `run_settled` and each
   `processing_status`) with the ids, fields and parents the kernel's writers
-  use, so the snapshot fold reads the turn as it reads a kernel Run. The
-  turn id is the frames' `run_id`. It refuses a room that is not a chat room,
-  writes one frame per room at a time, reads the parent back from the room
-  log when it has none, and drops and logs any frame after the turn's
+  use, so the snapshot fold reads the turn as it reads a kernel Run. The turn
+  id is the frames' `run_id`. It refuses a room that is not a chat room,
+  writes one frame per room at a time, reads the parent back from the room log
+  when it has none, and drops and logs any frame after the turn's
   `run_settled`. A control frame and `run_settled` take the turn's state
-  version as their `seq`, or one past the turn's last run event when the
-  loop's numbering (which also counts the events the translator drops) has
-  passed it, so a turn's run-event `seq` values rise. The publisher, the room-event reader and the
-  processing-status builder are injected, so nothing under `chat/` imports
-  `delivery`. Its imports of `execution.orchestrator` are listed debt
+  version as their `seq`, or one past the turn's last frame when the loop's
+  numbering (which also counts the events the translator drops) has passed it;
+  a run event takes the loop's number or one past the turn's last frame,
+  whichever is higher. So a turn's run-event `seq` values rise. The publisher,
+  the room-event reader and the processing-status builder are injected, so
+  nothing under `chat/` imports `delivery`. Its imports of
+  `execution.orchestrator` are listed debt
   (`tests/test_module_boundaries.py`), removed by B1 PR 8.
 
 - `repository.mongo`: the turn store (`chat_turns`) and the room's Session

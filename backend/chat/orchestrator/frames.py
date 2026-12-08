@@ -153,7 +153,8 @@ class FrameWriter:
             conversation_id=turn.room_id,
             event_id=public.event_id,
             run_id=turn.turn_id,
-            seq=public.seq,
+            # The loop's numbering can fall behind a control frame's seq.
+            seq=max(public.seq, self._last_seqs.get(turn.turn_id, 0) + 1),
             run_event_type=public.kind,
             payload=public.payload,
             correlation_id=turn.client_request_id,
@@ -164,9 +165,7 @@ class FrameWriter:
                 return
             parent = None if started else await self._parent(turn)
             status = await self._emit_chained(turn, notification, parent)
-            self._last_seqs[turn.turn_id] = max(
-                public.seq, self._last_seqs.get(turn.turn_id, 0)
-            )
+            self._last_seqs[turn.turn_id] = notification.seq
             if started and status == DeliveryEmitStatus.DELIVERED:
                 await self._processing(turn, "processing")
 
@@ -420,9 +419,11 @@ class FrameWriter:
 
     def _seq(self, turn: ChatTurn) -> int:
         """A control or settle frame's seq: the turn's state version, or one
-        past the turn's last run event when the loop's numbering (which
-        counts the events the translator drops) has passed it. The last seq
-        is kept in memory only; in a new process it is the state version."""
+        past the turn's last frame when the loop's numbering (which counts
+        the events the translator drops) has passed it. A run event takes
+        the loop's number or one past the last frame, whichever is higher.
+        The last seq is kept in memory only; in a new process it is the
+        state version, and a run event the loop's number."""
 
         return max(turn.state_version, self._last_seqs.get(turn.turn_id, 0) + 1)
 

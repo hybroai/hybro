@@ -911,6 +911,27 @@ async def test_control_and_settle_frames_follow_the_last_run_events_seq():
     assert seqs[-3:] == [last + 1, last + 2, last + 3]
 
 
+@pytest.mark.parametrize("state_version", [3, 40])
+async def test_run_events_after_a_control_frame_keep_rising(state_version):
+    """The loop's own numbering continues below a control frame's seq: at
+    its next number when the control frame followed the last run event, or
+    far below when the state version was ahead."""
+
+    room_events = InMemoryRoomEventStore()
+    writer = writer_for(room_events)
+    turn = chat_turn(state_version=state_version)
+    ev = Events()
+    await write_first_model_turn(writer, turn, ev, question=False, updates=False)
+    await ask_question(writer, turn)
+    await answer_question(writer, turn)
+    for event in model_turn(ev, "it-2", "m-2", FINAL, final=True):
+        await writer.run_event(turn, event, CATALOG)
+    await writer.settle(turn, run_state())
+
+    seqs = run_seqs(await rows(room_events))
+    assert seqs == sorted(set(seqs))
+
+
 async def test_control_and_settle_frames_keep_a_later_state_version():
     room_events = InMemoryRoomEventStore()
     writer = writer_for(room_events)
