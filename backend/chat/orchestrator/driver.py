@@ -21,7 +21,10 @@ from typing import Any, Literal
 
 from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
 from chat.orchestrator.client import (
+    ClientApiBadEvent,
+    ClientApiBadResponse,
     ClientApiError,
+    ClientApiRefused,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     SessionGone,
@@ -31,6 +34,7 @@ from chat.orchestrator.host import (
     ChatTurnHost,
     TurnDeps,
     TurnLeftOpen,
+    session_request_id,
 )
 from chat.orchestrator.memory import ANSWER_AGENT_ID, turn_history
 from chat.orchestrator.stream import TurnNotes
@@ -62,8 +66,6 @@ from execution.orchestrator_routing import (
 
 logger = get_logger(__name__)
 
-# The room's first Session's client_request_id.
-_SESSION_TITLE_LIMIT = 120
 _OUTCOMES = frozenset(
     {"final_answer", "failed", "aborted", "budget_exhausted", "cancellation_pending"}
 )
@@ -71,10 +73,6 @@ _OUTCOMES = frozenset(
 
 def _cut(value: Any) -> Any:
     return value.replace(microsecond=(value.microsecond // 1000) * 1000)
-
-
-def session_request_id(room_id: str) -> str:
-    return f"chat-room:{room_id}:1"
 
 
 async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  # noqa: C901
@@ -435,13 +433,9 @@ async def _session(host: ChatTurnHost) -> None:
     turn = host.turn
     link = await deps.links.get(turn.room_id)
     if link is None:
-        room = await deps.get_room(turn.room_id)
-        title = (room.room_name.strip() if room is not None else "")[
-            :_SESSION_TITLE_LIMIT
-        ] or None
         session_id = await deps.client.open_session(
-            client_request_id=session_request_id(turn.room_id),
-            title=title,
+            client_request_id=session_request_id(turn.room_id, 1),
+            title=await host.session_title(),
             waits=host.task,
             deadline=host.active_deadline(),
         )
@@ -455,8 +449,11 @@ async def _session(host: ChatTurnHost) -> None:
                 state_version=0,
             )
         )
-    if link.state != "open":
-        # A closed or deleted Session is PR 4's.
+    if link.state == "closed":
+        # An idle close, learned by an earlier turn (D26): the next Session.
+        link = await host.open_next_session(link, deadline=host.active_deadline())
+    elif link.state != "open":
+        # The room is being deleted.
         raise SessionGone()
     host.link_cursor = link.stream_cursor
     await host.task.write(
@@ -553,10 +550,21 @@ async def _loop(host: ChatTurnHost) -> Any:
 
 
 def _reason(exc: BaseException) -> str:
+    """One reason per fault, as the stream reader gives it (B4 2.1)."""
+
     if isinstance(exc, ClientApiUnavailable):
         return "client_api_unavailable"
     if isinstance(exc, ClientApiUnauthorized):
         return "client_api_unauthorized"
+    if isinstance(exc, SessionGone):
+        return "session_closed"
+    if isinstance(exc, ClientApiBadEvent):
+        return "internal_error"
+    if isinstance(exc, ClientApiBadResponse) or (
+        isinstance(exc, ClientApiRefused) and exc.code is None
+    ):
+        # Not the Client API's answer: another program may hold the port.
+        return "client_api_unavailable"
     return "internal_error"
 
 

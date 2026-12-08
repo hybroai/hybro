@@ -9,11 +9,14 @@ from typing import Any
 import pytest
 
 from chat.orchestrator.client import (
+    ClientApiBadEvent,
     ClientApiBadResponse,
+    ClientApiRefused,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     RequestConflict,
     SessionClosedItem,
+    SessionGone,
     StepStateItem,
     StreamDropped,
     StreamEndItem,
@@ -349,14 +352,24 @@ async def test_a_connection_that_delivered_restarts_the_failure_clock(caplog):
     [
         (StreamEndItem("unauthorized"), "client_api_unauthorized"),
         (ClientApiUnauthorized(401, "unauthorized"), "client_api_unauthorized"),
-        (StreamEndItem("closed"), "internal_error"),
-        (StreamEndItem("deleted"), "internal_error"),
+        # The Session closed or is gone: the close handler's (B4 2.6).
+        (StreamEndItem("closed"), "session_closed"),
+        (StreamEndItem("deleted"), "session_closed"),
         (
             SessionClosedItem(event=SessionClosedEvent(session_id="session-1")),
-            "internal_error",
+            "session_closed",
         ),
-        (RequestConflict(409, "cursor_ahead"), "internal_error"),
-        (ClientApiBadResponse(200, None), "internal_error"),
+        (SessionGone(409, "session_closed"), "session_closed"),
+        (SessionGone(404, "session_not_found"), "session_closed"),
+        (ClientApiRefused(409, "cursor_ahead"), "cursor_ahead"),
+        (RequestConflict(409, "cursor_ahead"), "cursor_ahead"),
+        # Not the Client API's answer: another program may hold the port.
+        (ClientApiBadResponse(200, None), "client_api_unavailable"),
+        (ClientApiRefused(404, None), "client_api_unavailable"),
+        # A delivered event that does not validate would be met again.
+        (ClientApiBadEvent(), "internal_error"),
+        # Another refusal of the stream is a bug.
+        (ClientApiRefused(409, "something_else"), "internal_error"),
         # The client's probe gave up or it was closed: neither changes.
         (ClientApiUnavailable("probe_timeout"), "client_api_unavailable"),
         (ClientApiUnavailable("closed"), "client_api_unavailable"),

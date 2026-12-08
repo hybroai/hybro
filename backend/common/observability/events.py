@@ -436,6 +436,11 @@ CHAT_TURN_RECOVERY_FAILED = define(
 CHAT_TURN_ENDED_FRAMELESS = define(
     "chat_turn_ended_frameless", ERROR, required={"turn_id", "cause"}
 )
+# A room's Session closed under a turn before any Step was accepted, and the
+# turn opened the next one; session_count is the new Session's number.
+CHAT_SESSION_REOPENED = define(
+    "chat_session_reopened", INFO, required={"room_id", "session_count"}
+)
 # A turn's cancel moved on; phase is a fixed code.
 CHAT_TURN_CANCEL = define("chat_turn_cancel", INFO, required={"turn_id", "phase"})
 # One pass of the chat recovery failed; the next runs at the next interval.

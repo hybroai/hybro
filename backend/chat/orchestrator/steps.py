@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from jsonschema import Draft202012Validator
 
 from chat.orchestrator import turns
-from chat.orchestrator.client import ClientApiError, StepRefused
+from chat.orchestrator.client import ClientApiError, SessionGone, StepRefused
 from chat.orchestrator.stream import ENDED_STATES
 from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
 from chat.orchestrator.turns import TurnCall
@@ -464,21 +464,72 @@ async def _run_calls(  # noqa: C901
     limit = parallel_limit((await host._load(host.turn.turn_id)).profile)
     read_once: set[str] = set()
     reader = host.start_reader()
+
+    async def restart_reader() -> None:
+        nonlocal reader
+        await host.stop_reader(reader)
+        reader = None
+        reader = host.start_reader()
+
+    async def session_gone() -> KernelRunResult | None:
+        """The close handler; after a switch, every call with no receipt and
+        no result is sent again in the new Session (a refused call has a
+        result)."""
+
+        nonlocal queue, seeded
+        ended = await host.session_gone()
+        if ended is not None:
+            return ended
+        queue = [
+            call.call_id
+            for call in _batch_calls(host, assistant)
+            if call.result is None and call.receipt_at is None
+        ]
+        open_calls.clear()
+        seeded = []
+        await restart_reader()
+        return None
+
     try:
         while True:
             # Cleared before the notes are read: a note applied during any
             # await below (a send, a read, a checkpoint) sets it again, so
             # the wait at the end returns at once.
             notes.changed.clear()
+            host.task.drain()
+            if (
+                notes.failed is not None
+                and notes.failed.reason == "session_closed"
+                and not host.has_receipt()
+            ):
+                # No Step was accepted: an end the old Session reported is
+                # its close's, dropped by the switch, never a result.
+                ended = await session_gone()
+                if ended is not None:
+                    return ended
+                continue
             # Ended calls are written before any later send, and before a
             # stream failure ends the turn: neither may close a completed
             # call as open.
             await _write_ended(host, assistant, batch_index, open_calls)
-            if notes.failed is not None:
+            failed = notes.failed
+            if failed is not None and failed.reason == "cursor_ahead":
+                await host.stop_reader(reader)
+                reader = None
+                for call_id in sorted(open_calls):
+                    if await _read_open(host, host.call(call_id), batch_index):
+                        open_calls.discard(call_id)
+                host.reset_cursor()
+                reader = host.start_reader()
+                continue
+            if failed is not None and failed.reason == "session_closed":
+                ended = await session_gone()
+                if ended is not None:
+                    return ended
+                continue
+            if failed is not None:
                 run = await host._load(host.turn.turn_id)
-                return await host._terminate(
-                    run, status="failed", reason=notes.failed.reason
-                )
+                return await host._terminate(run, status="failed", reason=failed.reason)
             try:
                 while seeded:
                     call_id = seeded.pop(0)
@@ -495,10 +546,19 @@ async def _run_calls(  # noqa: C901
                     return None
                 timeout = await _read_due(host, assistant, batch_index, read_once)
             except ClientApiError as error:
-                # The turn ends for the error; an end applied, or still
-                # queued, while the send or the read waited is written first.
-                await _write_ended_for(host, assistant, batch_index, open_calls, error)
-                raise
+                gone = isinstance(error, SessionGone)
+                if not gone or host.has_receipt():
+                    # An end applied, or still queued, while the send or the
+                    # read waited is written before the turn ends.
+                    await _write_ended_for(
+                        host, assistant, batch_index, open_calls, error
+                    )
+                if not gone:
+                    raise
+                ended = await session_gone()
+                if ended is not None:
+                    return ended
+                continue
             if timeout == 0.0:
                 continue
             await host.task.wait(_wake(notes.changed, timeout, host.sleep))

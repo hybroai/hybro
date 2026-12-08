@@ -295,7 +295,7 @@ async def test_terminate_writes_in_order():
     await until(lambda: wired.turn.calls[0].result is not None)
     log.clear()
     before = wired.turn.state_version
-    core.push(StreamEndItem("closed"))
+    core.push(StreamEndItem("unauthorized"))
     await runner
 
     # The attempt's close checkpoints first, with the turn still waiting.
@@ -310,7 +310,7 @@ async def test_terminate_writes_in_order():
     stored = await wired.stored()
     assert stored.state_version > before
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
 
 
 async def test_a_crash_after_the_settling_write_leaves_the_turn_settling(caplog):

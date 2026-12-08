@@ -21,10 +21,13 @@ from dataclasses import dataclass
 
 from chat.orchestrator.client import (
     ClientApi,
+    ClientApiBadEvent,
+    ClientApiBadResponse,
     ClientApiError,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     SessionClosedItem,
+    SessionGone,
     StepStateItem,
     StreamDropped,
     StreamEndItem,
@@ -38,6 +41,9 @@ from common.utils.logger import get_logger
 from models.session import SessionStepEvent
 
 logger = get_logger(__name__)
+
+# The stream ends that mean the Session closed or is gone.
+_CLOSED_ENDS = frozenset({"closed", "deleted", "session_closed"})
 
 # The ended states of a Step (``models/session.py``, ``session/projection.py``).
 ENDED_STATES = frozenset({"completed", "failed", "denied", "rejected", "closed"})
@@ -64,7 +70,9 @@ class StepNote:
 
 @dataclass(frozen=True, slots=True)
 class StreamFailed:
-    """The reader ended; ``reason`` is a fixed code the turn ends with."""
+    """The reader ended; ``reason`` is a fixed code. ``session_closed`` goes
+    to the close handler and ``cursor_ahead`` to the cursor reset (B4 2.5,
+    2.6); any other reason is the one the turn ends with."""
 
     generation: int
     reason: str
@@ -161,6 +169,16 @@ class StreamReader:
         self._ended = True
         self._enqueue(StreamFailed(self._generation, reason))
 
+    def _failed(self, stage: str, exc: ClientApiError) -> None:
+        fields = {} if exc.status is None else {"status": exc.status}
+        logger.emit(
+            E.CHAT_STREAM_READER_FAILED,
+            turn_id=log_id(self._turn_id),
+            stage=stage,
+            error_class=type(exc).__name__,
+            **fields,
+        )
+
     def _reconnecting(self, reason: str, status: int | None) -> None:
         fields = {} if status is None else {"status": status}
         logger.emit(
@@ -195,13 +213,25 @@ class StreamReader:
                 # the third cause; the Session was opened after the probe
                 # answered, so a reader does not meet it.)
                 return self._end("client_api_unavailable")
-            except ClientApiError:
-                # session_closed, session_not_found, cursor_ahead, a response
-                # that is not the Client API's: PR 4 handles each.
+            except SessionGone:
+                return self._end("session_closed")
+            except ClientApiBadEvent as exc:
+                # A delivered event that does not validate is met again on
+                # a reconnect: a contract fault.
+                self._failed("bad_event", exc)
+                return self._end("internal_error")
+            except ClientApiError as exc:
+                if exc.code == "cursor_ahead":
+                    return self._end("cursor_ahead")
+                if isinstance(exc, ClientApiBadResponse) or exc.code is None:
+                    # Not the Client API's answer: another program may hold
+                    # the port, as ``_request`` reads it.
+                    self._failed("bad_response", exc)
+                    return self._end("client_api_unavailable")
                 return self._end("internal_error")
             else:
-                if reason in {"closed", "deleted", "session_closed"}:
-                    return self._end("internal_error")
+                if reason in _CLOSED_ENDS:
+                    return self._end("session_closed")
                 if reason == "unauthorized":
                     return self._end("client_api_unauthorized")
                 # restart, replaced, or the core closed the stream.

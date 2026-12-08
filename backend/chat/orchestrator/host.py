@@ -44,7 +44,12 @@ from chat.orchestrator.task import (
     TurnTask,
     TurnWriteConflict,
 )
-from chat.orchestrator.turns import ChatTurn, TurnCall, TurnSettlement
+from chat.orchestrator.turns import (
+    ChatTurn,
+    RoomSessionLink,
+    TurnCall,
+    TurnSettlement,
+)
 from common.dto import MessageRecord, RoomInfo
 from common.observability import events as E
 from common.observability import log_id
@@ -111,6 +116,17 @@ CancellationCause = Literal[
 
 # All the Step cancels of one end share this deadline.
 CANCEL_DEADLINE_SECONDS = 30.0
+
+# The reason of a turn whose Session closed after a Step was accepted.
+SESSION_CLOSED = "session_closed"
+SESSION_TITLE_LIMIT = 120
+
+
+def session_request_id(room_id: str, count: int) -> str:
+    """The ``client_request_id`` of the room's Session number ``count``."""
+
+    return f"chat-room:{room_id}:{count}"
+
 
 # The loop statuses a cancel may move to ``canceling`` (the core's rule,
 # ``execution/orchestrator_routing.py``).
@@ -201,6 +217,8 @@ class ChatTurnHost:
         self.link_cursor: int | None = None
         self.gate_decision: str | None = None
         self._written_cursor: int | None = None
+        # Set by ``reset_cursor``: the next cursor write goes down too.
+        self._cursor_reset = False
         self._sequence = 0
         # Whether this host tried a write: a turn write, a frame or a send.
         self.wrote = False
@@ -928,6 +946,148 @@ class ChatTurnHost:
         finally:
             self._terminating = False
 
+    # -- the Session closes (plan 2.6) -------------------------------------------
+
+    async def session_title(self) -> str | None:
+        room = await self.deps.get_room(self.turn.room_id)
+        title = room.room_name.strip() if room is not None else ""
+        return title[:SESSION_TITLE_LIMIT] or None
+
+    async def open_next_session(
+        self, link: RoomSessionLink, *, deadline: float
+    ) -> RoomSessionLink:
+        """Open the room's Session ``n + 1`` and write the link: the old id
+        to ``past_session_ids``, open, no cursor. The request id makes a
+        retry after a crash return the same Session."""
+
+        count = link.session_count + 1
+        session_id = await self.client.open_session(
+            client_request_id=session_request_id(link.room_id, count),
+            title=await self.session_title(),
+            waits=self.task,
+            deadline=deadline,
+        )
+        opened = link.model_copy(
+            update={
+                "session_id": session_id,
+                "session_count": count,
+                "past_session_ids": [*link.past_session_ids, link.session_id],
+                "state": "open",
+                "stream_cursor": None,
+                "opened_at": self.clock.now(),
+                "state_version": link.state_version + 1,
+            }
+        )
+        if not await self.deps.links.replace(opened, link.state_version):
+            raise RuntimeError("the room's link changed")
+        logger.emit(
+            E.CHAT_SESSION_REOPENED,
+            room_id=log_id(link.room_id),
+            session_count=count,
+        )
+        return opened
+
+    async def session_gone(self) -> KernelRunResult | None:
+        """The turn's Session is closed or gone (plan 2.6): ``None`` when the
+        turn moved to another Session and its unsent calls go there, else
+        the turn's end, ``failed`` ``session_closed``.
+
+        A link that already names another Session (a crash after a switch,
+        before the turn's write) is adopted. Otherwise the link is marked
+        closed, and Session ``n + 1`` is opened only while no call of the
+        turn has a receipt: after one, the core canceled the Session's
+        Steps on close, and the turn ends without cancelling them.
+        """
+
+        turn = self.turn
+        link = await self.deps.links.get(turn.room_id)
+        if link is not None and link.state == "open":
+            if link.session_id != turn.session_id:
+                await self._move_to(link)
+                return None
+            link = await self._close_link(link)
+        if link is None or link.state != "closed" or self.has_receipt():
+            state = await self._load(turn.turn_id)
+            return await self._terminate(state, status="failed", reason=SESSION_CLOSED)
+        link = await self.open_next_session(
+            link, deadline=self.client_clock() + steps.WAITING_CALL_SECONDS
+        )
+        await self._move_to(link)
+        return None
+
+    def has_receipt(self) -> bool:
+        """Whether the core accepted a Step of the turn: after that, a
+        closed Session ends the turn."""
+
+        return any(call.receipt_at is not None for call in self.turn.calls)
+
+    async def _close_link(self, link: RoomSessionLink) -> RoomSessionLink:
+        closed = link.model_copy(
+            update={"state": "closed", "state_version": link.state_version + 1}
+        )
+        if not await self.deps.links.replace(closed, link.state_version):
+            raise RuntimeError("the room's link changed")
+        return closed
+
+    async def mark_link_closed(self) -> None:
+        """A settled turn met a closed Session: mark the link closed when it
+        is open and names the turn's Session, best effort; never open
+        another."""
+
+        try:
+            link = await self.deps.links.get(self.turn.room_id)
+            if (
+                link is not None
+                and link.state == "open"
+                and link.session_id == self.turn.session_id
+            ):
+                await self._close_link(link)
+        except Exception as exc:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(self.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="link_closed",
+            )
+
+    async def _move_to(self, link: RoomSessionLink) -> None:
+        """Move the turn to ``link``'s Session: drop the old Session's
+        stream state, then one write of the turn's Session and of each
+        unsent body. The caller restarts the reader and sends again."""
+
+        self.notes.cursor = None
+        self.link_cursor = link.stream_cursor
+        self._written_cursor = None
+        self._cursor_reset = False
+        for call in self.turn.calls:
+            self.notes.steps.pop(call.step_id, None)
+        calls = [
+            call.model_copy(
+                update={"send_body": {**call.send_body, "session_id": link.session_id}}
+            )
+            if call.send_body is not None
+            and call.receipt_at is None
+            and call.result is None
+            else call
+            for call in self.turn.calls
+        ]
+        await self._write(
+            {
+                "session_id": link.session_id,
+                "calls": calls,
+                "updated_at": self.clock.now(),
+            }
+        )
+
+    def reset_cursor(self) -> None:
+        """``cursor_ahead`` (plan 2.5): read from the Session's start, and
+        write the link's cursor down to the last id received."""
+
+        self.notes.cursor = None
+        self.link_cursor = None
+        self._written_cursor = None
+        self._cursor_reset = True
+
     async def mark_left_open(self) -> None:
         """Set ``left_open_at``, best effort: recovery then closes the turn
         instead of resuming it. A failed write is logged."""
@@ -978,7 +1138,9 @@ class ChatTurnHost:
                 cancellation_cause=cancellation_cause,
             )
         await self.settle_frames(settled)
-        await self.close_open_steps()
+        if settled.terminal_reason != SESSION_CLOSED:
+            # The core cancelled a closed Session's Steps itself.
+            await self.close_open_steps()
         return KernelRunResult(_outcome_for_status(settled.status), settled)
 
     async def _commit_terminal(
@@ -1101,6 +1263,10 @@ class ChatTurnHost:
                 await self.client.cancel_step(
                     turn.session_id, call.step_id, waits=self.task, deadline=deadline
                 )
+            except SessionGone:
+                # The core cancelled the Session's Steps when it closed.
+                await self.mark_link_closed()
+                return
             except ClientApiError as exc:
                 if exc.status == 404:
                     continue
@@ -1528,9 +1694,13 @@ class ChatTurnHost:
             raise KernelConflict("a waiting turn has no loop state or catalog")
         link = await self.deps.links.get(turn.room_id)
         if link is None or link.state != "open" or link.session_id != turn.session_id:
-            # A closed or replaced Session is the close handler's.
-            raise SessionGone()
-        self.link_cursor = link.stream_cursor
+            # A closed or replaced Session: the close handler moves the turn
+            # or ends it.
+            ended = await self.session_gone()
+            if ended is not None:
+                return ended
+        else:
+            self.link_cursor = link.stream_cursor
         self.tool_catalog = ChatToolCatalog(run.tool_catalog, turn.turn_id)
         run = await self.repair()
         unflushed = next(
@@ -1679,7 +1849,11 @@ class ChatTurnHost:
             link = await self.deps.links.get(self.turn.room_id)
             if link is None or link.session_id != self.turn.session_id:
                 return
-            if link.stream_cursor is not None and link.stream_cursor >= cursor:
+            if (
+                not self._cursor_reset
+                and link.stream_cursor is not None
+                and link.stream_cursor >= cursor
+            ):
                 self._written_cursor = cursor
                 return
             written = await self.deps.links.replace(
@@ -1694,6 +1868,7 @@ class ChatTurnHost:
             if not written:
                 raise RuntimeError("the link changed")
             self._written_cursor = cursor
+            self._cursor_reset = False
         except Exception as exc:
             logger.emit(
                 E.CHAT_STREAM_READER_FAILED,
@@ -1796,8 +1971,10 @@ __all__ = [
     "CANCEL_DEADLINE_SECONDS",
     "CANCEL_REASON",
     "MARKABLE_STATUSES",
+    "SESSION_CLOSED",
     "ChatTurnHost",
     "HostWriteError",
     "TurnDeps",
     "TurnLeftOpen",
+    "session_request_id",
 ]

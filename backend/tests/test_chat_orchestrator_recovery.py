@@ -585,7 +585,7 @@ async def test_a_settling_turn_without_an_answer_writes_its_frames_and_cancels()
     await until(lambda: len(core.sends) == 1)
     from chat.orchestrator.client import StreamEndItem
 
-    core.push(StreamEndItem("closed"))
+    core.push(StreamEndItem("unauthorized"))
     await runner
     assert (await wired.stored()).status == "settling"
     wired.writer.settle = settle  # type: ignore[method-assign]
@@ -594,7 +594,7 @@ async def test_a_settling_turn_without_an_answer_writes_its_frames_and_cancels()
     await recover(wired)
 
     stored = await wired.stored()
-    assert (stored.status, stored.reason) == ("failed", "internal_error")
+    assert (stored.status, stored.reason) == ("failed", "client_api_unauthorized")
     assert [step for step, _ in core.cancels] == [core.sends[0]["client_request_id"]]
     assert await wired.folded() == "failed"
 

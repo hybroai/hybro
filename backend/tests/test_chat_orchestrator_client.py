@@ -12,6 +12,7 @@ import pytest
 
 from chat.orchestrator.client import (
     ClientApi,
+    ClientApiBadEvent,
     ClientApiBadResponse,
     ClientApiError,
     ClientApiRefused,
@@ -561,23 +562,39 @@ async def test_a_422_names_the_fields_and_never_the_input():
         httpx.Response(200, text="<html>another program</html>"),
         httpx.Response(200, json={"hello": "another program"}),
         httpx.Response(200, json=["another program"]),
+    ],
+)
+async def test_a_2xx_that_is_not_a_receipt_is_a_bad_event(response):
+    """A contract fault, as a bad event is (B4 2.1): not ``BadResponse``."""
+
+    clock = ManualClock()
+    server = Server(response)
+    api = make_api(server, clock)
+
+    with pytest.raises(ClientApiBadEvent) as raised:
+        await _send(api, clock)
+
+    assert "another program" not in str(raised.value)
+    assert len(server.requests) == 1
+    await api.aclose()
+
+
+async def test_a_body_that_does_not_decode_is_a_bad_response():
+    """Not the Client API's answer: another program may hold the port."""
+
+    clock = ManualClock()
+    server = Server(
         httpx.Response(
             200,
             headers={"Content-Encoding": "gzip"},
             # A stream, so the body is decoded when the client reads it.
             stream=httpx.ByteStream(b"another program, not gzip"),
-        ),
-    ],
-)
-async def test_a_2xx_that_is_not_a_receipt_is_a_bad_response(response):
-    clock = ManualClock()
-    server = Server(response)
+        )
+    )
     api = make_api(server, clock)
 
-    with pytest.raises(ClientApiBadResponse) as raised:
+    with pytest.raises(ClientApiBadResponse):
         await _send(api, clock)
-
-    assert "another program" not in str(raised.value)
     assert len(server.requests) == 1
     await api.aclose()
 
@@ -1044,14 +1061,14 @@ async def test_events_a_server_error_raises_stream_dropped(caplog):
     await api.aclose()
 
 
-async def test_events_a_malformed_step_state_is_a_bad_response():
+async def test_events_a_malformed_step_state_is_a_bad_event():
     clock = ManualClock()
     api = make_api(
         Server(httpx.Response(200, content=sse(frame("step_state", {"x": 1}, 3)))),
         clock,
     )
 
-    with pytest.raises(ClientApiBadResponse):
+    with pytest.raises(ClientApiBadEvent):
         await _collect(api)
     await api.aclose()
 

@@ -422,6 +422,26 @@ class Rig:
             change,
         )
 
+    async def update_link(self, room_id: str, change: dict[str, Any]) -> None:
+        """Change a room's stored Session link."""
+
+        await asyncio.to_thread(
+            self._update, "chat_room_sessions", {"room_id": room_id}, change
+        )
+
+    async def link(self, room_id: str) -> dict[str, Any] | None:
+        found = await self.find("chat_room_sessions", {"room_id": room_id})
+        return found[0] if found else None
+
+    async def close_session(self, session_id: str) -> None:
+        """The owner closes a Session, as the Panel does."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/sessions/{session_id}/record/close"
+        )
+        response.raise_for_status()
+
     async def insert(self, name: str, document: dict[str, Any]) -> None:
         await asyncio.to_thread(self._insert, name, document)
 

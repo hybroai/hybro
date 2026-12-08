@@ -1,0 +1,437 @@
+"""A Session that closes under a turn, the reader's outcomes, and the rest of
+the old 5.10 failure table (B4 plan 2.1 row 4, 2.5, 2.6).
+
+Old 5.10's rows and where each is tested:
+
+| Row | Test |
+|---|---|
+| Connection refused before the listener is up | client: ``test_the_probe_precedes_the_first_request_and_runs_once`` |
+| The address never answers | client: ``test_a_probe_without_an_answer_for_60_seconds_makes_the_client_unavailable`` (unit only: a 60-s probe wait per rig run) |
+| Refused, reset or timeout after the probe | client: ``test_a_send_retries_transport_errors_and_5xx_with_the_stored_body``, ``test_the_backoff_doubles_to_eight_seconds_and_stops_at_the_deadline`` |
+| 429 | client: ``test_429_waits_retry_after_then_retries``; stream: ``test_a_429_waits_retry_after``; rig ``test_turn_close`` |
+| 503 ``session_delete_incomplete``, 404 on delete | client: ``test_delete_session_*``; rig ``test_turn_delete`` |
+| Other 5xx | client: ``test_every_5xx_is_retried``; stream: ``test_a_server_error_reconnects_as_a_drop_does`` |
+| 401, ``stream_end: unauthorized`` | driver: ``test_a_client_error_at_start_settles_the_turn``; stream: ``test_an_end_reaches_the_task_once``; rig ``test_turn_close`` |
+| 409 ``session_closed``, ``session_closed`` event | here |
+| 404 ``session_not_found`` | here (a deleted Session; the rig meets it in ``test_turn_delete``) |
+| 404 ``agent_not_found``, 409 ``agent_unavailable`` | steps: the refused-call tests; rig ``test_turn_close`` |
+| 409 ``request_conflict`` | here; rig ``test_turn_close`` |
+| Question rows (answer, pass-on) | B5 |
+| 413 | B6 (needs files) |
+| 422 | here; client: ``test_a_422_names_the_fields_and_never_the_input``; rig ``test_turn_close`` |
+| Stream drop, ``restart``, ``replaced`` | stream: ``test_reconnects_with_the_last_event_id_after_a_drop`` |
+| 409 ``cursor_ahead`` | here; rig ``test_turn_close`` |
+| 10 minutes of failure while the clock is stopped | stream: ``test_ten_minutes_of_failure_ends_client_api_unavailable`` |
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import pytest
+
+from chat.orchestrator.client import (
+    ClientApiBadEvent,
+    ClientApiBadResponse,
+    ClientApiRefused,
+    InvalidRequest,
+    RequestConflict,
+    SessionClosedItem,
+    SessionGone,
+    StepStateItem,
+    StreamEndItem,
+)
+from chat.orchestrator.driver import _reason
+from chat.orchestrator.turns import RoomSessionLink
+from models.session import SessionClosedEvent
+from tests._chat_orchestrator_helpers import NOW, events, until
+from tests._chat_turn_harness import (
+    ROOM,
+    SESSION,
+    FakeCore,
+    Wired,
+    ended,
+    kind,
+    task_call,
+    wire,
+)
+from tests._orchestrator_helpers import final_events, tool_events
+from tests.test_chat_orchestrator_recovery import (
+    crash_when,
+    orchestrator_for,
+    settle,
+)
+
+SESSION_2 = f"{SESSION}-2"
+
+
+async def _link(wired: Wired, **fields: Any) -> RoomSessionLink:
+    values: dict[str, Any] = {
+        "room_id": ROOM,
+        "session_id": SESSION,
+        "session_count": 1,
+        "state": "open",
+        "opened_at": NOW,
+        "state_version": 0,
+    }
+    values.update(fields)
+    return await wired.links.insert_if_absent(RoomSessionLink(**values))
+
+
+async def _replace_link(wired: Wired, **fields: Any) -> None:
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    assert await wired.links.replace(
+        link.model_copy(update={**fields, "state_version": link.state_version + 1}),
+        link.state_version,
+    )
+
+
+def _two_turns(*calls: Any) -> list[list[Any]]:
+    return [tool_events(*calls), final_events("Done.")]
+
+
+def _end_kinds(kinds: list[str]) -> list[str]:
+    return kinds[-2:]
+
+
+# -- a closed Session before any receipt: the next Session -----------------------------
+
+
+async def test_a_send_meeting_a_closed_session_opens_the_next_and_sends_there(caplog):
+    caplog.set_level(logging.INFO)
+    core = FakeCore()
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired, stream_cursor=5)
+    core.closed_sessions.add(SESSION)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.session_id == SESSION_2
+    assert [s["client_request_id"] for s in core.sessions] == [f"chat-room:{ROOM}:2"]
+    first, second = core.sends
+    assert (first["session_id"], second["session_id"]) == (SESSION, SESSION_2)
+    # The same step id: Step ids are scoped to a Session.
+    assert first["client_request_id"] == second["client_request_id"]
+    (call,) = stored.calls
+    assert call.send_body is not None and call.send_body["session_id"] == SESSION_2
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    assert (link.session_id, link.session_count, link.state) == (SESSION_2, 2, "open")
+    assert link.past_session_ids == [SESSION]
+    # The old Session's cursor is not carried over.
+    assert core.streams[-1] is None
+    (reopened,) = events(caplog, "chat_session_reopened")
+    assert reopened.session_count == 2
+    assert await wired.folded() == "completed"
+
+
+async def test_a_404_session_not_found_is_a_closed_session():
+    core = FakeCore()
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    send = core.send_step
+    calls: list[int] = []
+
+    async def gone_once(body, *, waits, deadline):
+        if not calls:
+            calls.append(1)
+            raise SessionGone(404, "session_not_found")
+        return await send(body, waits=waits, deadline=deadline)
+
+    core.send_step = gone_once  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+
+
+async def test_a_closed_link_at_turn_start_opens_the_next_session():
+    """An idle close the core reported to an earlier turn costs no failure
+    (D26)."""
+
+    core = FakeCore()
+    wired = await wire([final_events("Hi.")], core=core)
+    await _link(wired, state="closed", stream_cursor=9)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    assert (link.session_id, link.session_count, link.state) == (SESSION_2, 2, "open")
+    assert link.stream_cursor is None
+
+
+async def test_a_switch_resets_the_old_sessions_stream_state():
+    """A reused step id ends from Session ``n + 1``'s events only: the old
+    reader's notes, and its cursor, are dropped."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    send = core.send_step
+    step_id: list[str] = []
+
+    async def closing(body, *, waits, deadline):
+        if body["session_id"] == SESSION:
+            step = str(body["client_request_id"])
+            step_id.append(step)
+            # The old Session's close ends the step id, then refuses the send.
+            core.push(StepStateItem(event=ended(step, "failed"), event_id=41))
+            await waits.wait(until(lambda: step in wired.notes.steps))
+            assert wired.notes.cursor == 41
+            core.closed_sessions.add(SESSION)
+        return await send(body, waits=waits, deadline=deadline)
+
+    core.send_step = closing  # type: ignore[method-assign]
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+    assert wired.notes.cursor is None
+    assert step_id[0] not in wired.notes.steps
+    core.end(step_id[0], "completed")
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    (call,) = stored.calls
+    assert call.result is not None and call.result["status"] == "completed"
+    assert core.streams == [None, None]
+
+
+# -- a closed Session after a receipt: the turn fails ---------------------------------
+
+
+async def test_a_close_from_the_reader_after_a_receipt_fails_the_turn():
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1"), task_call("c2")), core=core)
+    await _link(wired)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+
+    core.closed_sessions.add(SESSION)
+    core.push(SessionClosedItem(event=SessionClosedEvent(session_id=SESSION)))
+    await runner
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "session_closed")
+    # The core canceled the Session's Steps on close.
+    assert core.cancels == []
+    assert core.sessions == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and link.state == "closed"
+    assert _end_kinds(await wired.kinds()) == [
+        "run_settled",
+        "processing_status:failed",
+    ]
+    assert await wired.folded() == "failed"
+
+
+async def test_a_session_gone_from_read_step_reaches_the_handler():
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "completed"
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    read = core.read_step
+
+    async def gone(session_id, step_id, *, waits, deadline):
+        core.closed_sessions.add(SESSION)
+        return await read(session_id, step_id, waits=waits, deadline=deadline)
+
+    core.read_step = gone  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "session_closed")
+
+
+async def test_a_session_gone_from_cancel_step_only_marks_the_link():
+    """An ended turn's cancels stop at the first ``SessionGone``; the link is
+    marked closed and no Session is opened."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1"), task_call("c2")), core=core)
+    await _link(wired)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+
+    core.closed_sessions.add(SESSION)
+    core.push(StreamEndItem("unauthorized"))
+    await runner
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "client_api_unauthorized")
+    assert len(core.cancels) == 1
+    assert core.sessions == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and (link.state, link.session_id) == ("closed", SESSION)
+
+
+# -- the resume ----------------------------------------------------------------------
+
+
+async def _crashed_before_the_send() -> tuple[Wired, FakeCore]:
+    core = FakeCore()
+    core.auto_end = None
+    blocked = asyncio.Event()
+
+    async def held(body, *, waits, deadline):
+        await waits.wait(blocked.wait())
+        raise AssertionError("never sent")
+
+    send = core.send_step
+    core.send_step = held  # type: ignore[method-assign]
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    await crash_when(wired, lambda: wired.turn.status == "waiting")
+    core.send_step = send  # type: ignore[method-assign]
+    core.auto_end = "completed"
+    return wired, core
+
+
+async def test_a_resume_adopts_a_link_that_names_another_session():
+    """A crash after a switch's link write, before the turn's: the link's
+    Session is taken over, not closed."""
+
+    wired, core = await _crashed_before_the_send()
+    await _replace_link(
+        wired, session_id=SESSION_2, session_count=2, past_session_ids=[SESSION]
+    )
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+    assert core.sessions == []
+    (send,) = core.sends
+    assert send["session_id"] == SESSION_2
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    assert (link.session_id, link.state, link.session_count) == (SESSION_2, "open", 2)
+
+
+async def test_a_resume_meeting_a_closed_link_opens_the_next_session():
+    wired, core = await _crashed_before_the_send()
+    await _replace_link(wired, state="closed", stream_cursor=12)
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+    (send,) = core.sends
+    assert send["session_id"] == SESSION_2
+    # The new Session's stream starts from its beginning, not at 12.
+    assert core.streams[-1] is None
+
+
+# -- cursor_ahead --------------------------------------------------------------------
+
+
+class AheadCore(FakeCore):
+    """The first connection's cursor is past the log's end."""
+
+    async def events(self, session_id, *, after):
+        if after is not None and not self.streams:
+            self.streams.append(after)
+            raise ClientApiRefused(409, "cursor_ahead")
+        async for item in super().events(session_id, after=after):
+            yield item
+
+
+async def test_cursor_ahead_reads_the_open_steps_resets_and_writes_the_link_down():
+    core = AheadCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired, stream_cursor=900)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.streams) == 2)
+    step = core.sends[0]["client_request_id"]
+
+    core.end(step)
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert core.streams == ["900", None]
+    assert core.reads == [step]
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    # Written down, below the stored 900, so the next turn starts there.
+    assert link.stream_cursor == 1
+
+
+# -- one reason per fault ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (SessionGone(409, "session_closed"), "session_closed"),
+        (ClientApiBadResponse(200), "client_api_unavailable"),
+        (ClientApiRefused(404, None), "client_api_unavailable"),
+        (ClientApiRefused(409, "something_else"), "internal_error"),
+        (ClientApiBadEvent(200), "internal_error"),
+        (InvalidRequest(422, None, ("text",)), "internal_error"),
+        (RequestConflict(409, "request_conflict"), "internal_error"),
+    ],
+)
+def test_each_fault_maps_to_one_reason(error, reason):
+    assert _reason(error) == reason
+
+
+def test_a_bad_event_is_not_a_bad_response():
+    assert not issubclass(ClientApiBadEvent, ClientApiBadResponse)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ClientApiBadEvent(200), "internal_error"),
+        (InvalidRequest(422, None, ("text",)), "internal_error"),
+        (RequestConflict(409, "request_conflict"), "internal_error"),
+    ],
+)
+async def test_a_send_fault_ends_the_turn_with_its_reason(error, reason):
+    core = FakeCore()
+    core.fail["send_step"] = error
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", reason)
+    assert [kind(row) for row in await wired.rows()][-2:] == [
+        "run_settled",
+        "processing_status:failed",
+    ]
+
+
+async def test_a_bad_event_on_the_stream_ends_internal_error_and_is_logged(caplog):
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+
+    core.push(ClientApiBadEvent())
+    await runner
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "internal_error")
+    stages = [record.stage for record in events(caplog, "chat_stream_reader_failed")]
+    assert "bad_event" in stages

@@ -153,6 +153,13 @@ class ClientApiBadResponse(ClientApiError):
     message = "the Client API's response was not understood"
 
 
+class ClientApiBadEvent(ClientApiError):
+    """A 2xx receipt or a delivered event that does not validate: a fault in
+    the contract, met again on a retry. Not a ``ClientApiBadResponse``."""
+
+    message = "a Client API receipt or event did not validate"
+
+
 class StreamLimited(ClientApiError):
     """429 ``stream_limit``: too many event streams; retry after
     ``retry_after`` seconds."""
@@ -572,7 +579,7 @@ class ClientApi:
         try:
             return receipt.model_validate(response.json())
         except (ValueError, ValidationError):
-            raise ClientApiBadResponse(response.status_code) from None
+            raise ClientApiBadEvent(response.status_code) from None
 
     @staticmethod
     def _refusal(route: str, response: httpx.Response) -> ClientApiError:
@@ -655,7 +662,7 @@ def _event_item(
             return SessionClosedItem(SessionClosedEvent.model_validate(payload))
         return StreamEndItem(SessionStreamEnd.model_validate(payload).reason)
     except (ValueError, ValidationError):
-        raise ClientApiBadResponse() from None
+        raise ClientApiBadEvent() from None
 
 
 def _detail(response: httpx.Response) -> object:
@@ -710,6 +717,7 @@ __all__ = [
     "StreamItem",
     "StreamLimited",
     "StreamOpenedItem",
+    "ClientApiBadEvent",
     "ClientApiBadResponse",
     "ClientApiError",
     "ClientApiRefused",

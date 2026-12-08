@@ -680,12 +680,12 @@ async def test_queued_calls_have_no_public_id_when_the_turn_ends():
     runner = asyncio.create_task(wired.run())
 
     await until(lambda: len(core.sends) == 3)
-    core.push(StreamEndItem(reason="closed"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
     entries = stored.loop_state.tool_batches[0].entries
     assert [entry.opaque_public_call_id is not None for entry in entries] == [
         True,
@@ -717,12 +717,12 @@ async def test_an_end_that_arrives_with_the_stream_failure_is_written_first():
 
     await until(lambda: len(core.sends) == 1)
     core.end(core.sends[0]["client_request_id"])
-    core.push(StreamEndItem(reason="deleted"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
     assert stored.calls[0].result is not None
     (entry,) = stored.loop_state.tool_batches[0].entries
     assert entry.buffered_terminal_result.status == "completed"
@@ -927,7 +927,7 @@ async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
     first = core.sends[0]["client_request_id"]
     core.end(first)
     await until(lambda: wired.turn.calls[0].result is not None)
-    core.push(StreamEndItem(reason="deleted"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
