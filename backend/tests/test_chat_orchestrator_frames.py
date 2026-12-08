@@ -1034,3 +1034,66 @@ async def test_a_turn_without_its_user_message_is_refused_before_any_write():
     with pytest.raises(ValueError):
         await ask_question(writer, turn)
     assert await rows(room_events) == []
+
+
+# -- B4: seq and the parent survive a new process ----------------------------------
+
+
+class CountingEvents(InMemoryRoomEventStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    async def read_range(self, conversation_id, **kwargs):
+        self.reads += 1
+        return await super().read_range(conversation_id, **kwargs)
+
+
+async def test_a_fresh_turn_never_reads_the_room_log():
+    """``run_started`` seeds the last id and seq from its own write."""
+
+    room_events = CountingEvents()
+    writer = writer_for(room_events)
+    turn = chat_turn(state_version=3)
+    ev = Events()
+    await write_first_model_turn(writer, turn, ev, question=False, updates=False)
+    await writer.settle(turn, run_state("failed", None))
+
+    assert room_events.reads == 0
+    seqs = run_seqs(await rows(room_events))
+    assert seqs == sorted(set(seqs))
+
+
+async def test_a_fresh_writer_continues_the_turns_seq_and_parent():
+    """After a restart the loop numbers from 1 again and the turn's state
+    version can be below the log's last seq: a fresh writer reads the turn's
+    rows once and writes one past the largest seq, under the last row."""
+
+    room_events = CountingEvents()
+    turn = chat_turn(state_version=3)
+    first = writer_for(room_events)
+    ev = Events()
+    await first.run_event(
+        turn, ev("run_started", mode="supervisor", started_at=NOW), CATALOG
+    )
+    for event in model_turn(ev, "it-1", "m-1", COMMENTARY, final=False):
+        await first.run_event(turn, event, CATALOG)
+    before = await rows(room_events)
+    last = max(run_seqs(before))
+    last_id = before[-1]["room_event_id"]
+    assert last > turn.state_version
+
+    fresh = writer_for(room_events)
+    room_events.reads = 0
+    again = Events()
+    await fresh.run_event(turn, tool_start(again, 0), CATALOG)
+    await fresh.settle(turn, run_state("failed", None))
+    # One read for both caches (the settle reads its own parent from memory).
+    assert room_events.reads == 1
+
+    after = await rows(room_events)
+    seen = {row["room_event_id"] for row in before}
+    new = [row for row in after if row["room_event_id"] not in seen]
+    run_rows = [row for row in new if row["kind"] == "run_event"]
+    assert [row["payload_public"]["seq"] for row in run_rows] == [last + 1, last + 2]
+    assert run_rows[0]["parent_event_id"] == last_id

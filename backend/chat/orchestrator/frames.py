@@ -149,23 +149,27 @@ class FrameWriter:
         public = self._translator.translate(event, catalog=catalog)
         if public is None:
             return
-        notification = RunEventNotification(
-            conversation_id=turn.room_id,
-            event_id=public.event_id,
-            run_id=turn.turn_id,
-            # The loop's numbering can fall behind a control frame's seq.
-            seq=max(public.seq, self._last_seqs.get(turn.turn_id, 0) + 1),
-            run_event_type=public.kind,
-            payload=public.payload,
-            correlation_id=turn.client_request_id,
-        )
         started = public.kind == "run_started"
         async with self._room_lock(turn.room_id):
             if self._dropped(turn, event.event_type):
                 return
-            parent = None if started else await self._parent(turn)
+            if started:
+                # A turn's first row: it seeds both caches from its write.
+                parent, last_seq = None, self._last_seqs.get(turn.turn_id, 0)
+            else:
+                parent, last_seq = await self._chain(turn)
+            notification = RunEventNotification(
+                conversation_id=turn.room_id,
+                event_id=public.event_id,
+                run_id=turn.turn_id,
+                # The loop's numbering can fall behind a control frame's seq,
+                # and restarts at 1 in a new process.
+                seq=max(public.seq, last_seq + 1),
+                run_event_type=public.kind,
+                payload=public.payload,
+                correlation_id=turn.client_request_id,
+            )
             status = await self._emit_chained(turn, notification, parent)
-            self._last_seqs[turn.turn_id] = notification.seq
             if started and status == DeliveryEmitStatus.DELIVERED:
                 await self._processing(turn, "processing")
 
@@ -197,20 +201,20 @@ class FrameWriter:
                 "resumed_at": boundary_at,
             }
         )
-        notification = RunEventNotification(
-            conversation_id=turn.room_id,
-            event_id=f"public:{turn.turn_id}:{kind}:{interaction_id}",
-            run_id=turn.turn_id,
-            seq=self._seq(turn),
-            run_event_type=kind,
-            payload=payload,
-            correlation_id=turn.client_request_id,
-        )
         async with self._room_lock(turn.room_id):
             if self._dropped(turn, kind):
                 return
-            await self._emit_chained(turn, notification, await self._parent(turn))
-            self._last_seqs[turn.turn_id] = notification.seq
+            parent, last_seq = await self._chain(turn)
+            notification = RunEventNotification(
+                conversation_id=turn.room_id,
+                event_id=f"public:{turn.turn_id}:{kind}:{interaction_id}",
+                run_id=turn.turn_id,
+                seq=max(turn.state_version, last_seq + 1),
+                run_event_type=kind,
+                payload=payload,
+                correlation_id=turn.client_request_id,
+            )
+            await self._emit_chained(turn, notification, parent)
             await self._processing(
                 turn,
                 "awaiting_input" if kind == "run_waiting_input" else "processing",
@@ -334,18 +338,20 @@ class FrameWriter:
         if run_state.status not in TERMINAL_RUN_STATUSES:
             raise ValueError("a turn settles only in a terminal status")
         await self._check_room(turn)
-        notification = RunEventNotification(
-            conversation_id=turn.room_id,
-            event_id=f"public:{turn.turn_id}:run_settled",
-            delivery_id=f"orchestrator:{turn.turn_id}:run_settled",
-            run_id=turn.turn_id,
-            seq=self._seq(turn),
-            run_event_type="run_settled",
-            payload=canonical_settlement_payload(run_state),
-            correlation_id=turn.client_request_id,
-        )
+        payload = canonical_settlement_payload(run_state)
         async with self._room_lock(turn.room_id):
-            await self._emit_chained(turn, notification, await self._parent(turn))
+            parent, last_seq = await self._chain(turn)
+            notification = RunEventNotification(
+                conversation_id=turn.room_id,
+                event_id=f"public:{turn.turn_id}:run_settled",
+                delivery_id=f"orchestrator:{turn.turn_id}:run_settled",
+                run_id=turn.turn_id,
+                seq=max(turn.state_version, last_seq + 1),
+                run_event_type="run_settled",
+                payload=payload,
+                correlation_id=turn.client_request_id,
+            )
+            await self._emit_chained(turn, notification, parent)
             self._settled[turn.turn_id] = run_state.status
             self._checked.discard(turn.turn_id)
             self._last_ids.pop(turn.turn_id, None)
@@ -417,25 +423,31 @@ class FrameWriter:
             if entry.users == 0:
                 del self._locks[room_id]
 
-    def _seq(self, turn: ChatTurn) -> int:
-        """A control or settle frame's seq: the turn's state version, or one
-        past the turn's last frame when the loop's numbering (which counts
-        the events the translator drops) has passed it. A run event takes
-        the loop's number or one past the last frame, whichever is higher.
-        The last seq is kept in memory only; in a new process it is the
-        state version, and a run event the loop's number."""
+    async def _chain(self, turn: ChatTurn) -> tuple[str | None, int]:
+        """The turn's last frame id and largest seq, under the room lock.
 
-        return max(turn.state_version, self._last_seqs.get(turn.turn_id, 0) + 1)
+        A control or settle frame takes the turn's state version or one past
+        the largest seq, whichever is higher; a run event the loop's number
+        or one past it. Both are kept in memory and, when either is unknown
+        (a new process, or a retried frame that reported no id), read back
+        together from the turn's rows, so they are never cached apart.
+        """
+
+        turn_id = turn.turn_id
+        last_id = self._last_ids.get(turn_id)
+        last_seq = self._last_seqs.get(turn_id)
+        if last_id is None or last_seq is None:
+            rows = await self._turn_rows(turn)
+            last_id = _latest_id(rows)
+            last_seq = _largest_seq(rows)
+            if last_id is not None:
+                self._last_ids[turn_id] = last_id
+            self._last_seqs[turn_id] = last_seq
+        return last_id, last_seq
 
     async def _parent(self, turn: ChatTurn) -> str | None:
-        """The turn's last frame id; read back from the log when unknown."""
-
-        last = self._last_ids.get(turn.turn_id)
-        if last is None:
-            last = _latest_id(await self._turn_rows(turn))
-            if last is not None:
-                self._last_ids[turn.turn_id] = last
-        return last
+        parent, _ = await self._chain(turn)
+        return parent
 
     async def _emit_chained(
         self, turn: ChatTurn, event: DeliveryEvent, parent: str | None
@@ -445,11 +457,16 @@ class FrameWriter:
         )
         if room_event_id is not None:
             self._last_ids[turn.turn_id] = room_event_id
+            if isinstance(event, RunEventNotification):
+                self._last_seqs[turn.turn_id] = max(
+                    event.seq, self._last_seqs.get(turn.turn_id, 0)
+                )
             return status
         if status != DeliveryEmitStatus.ALREADY_DELIVERED:
             raise RuntimeError(f"a room frame was not stored: status={status}")
-        # A terminal frame's retry reports no id: read the next parent back.
+        # A terminal frame's retry reports no id: read both back next time.
         self._last_ids.pop(turn.turn_id, None)
+        self._last_seqs.pop(turn.turn_id, None)
         return status
 
     async def _processing(self, turn: ChatTurn, status: str) -> None:
@@ -492,6 +509,18 @@ def _latest_id(rows: list[dict[str, Any]]) -> str | None:
     if latest is None:
         return None
     return str(latest.get("room_event_id") or "") or None
+
+
+def _largest_seq(rows: list[dict[str, Any]]) -> int:
+    """The largest ``payload_public.seq`` of the turn's run events."""
+
+    largest = 0
+    for row in rows:
+        public = row.get("payload_public")
+        seq = public.get("seq") if isinstance(public, dict) else None
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            largest = max(largest, seq)
+    return largest
 
 
 def _final_message_end_id(rows: list[dict[str, Any]], message_id: str) -> str | None:

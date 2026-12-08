@@ -30,6 +30,7 @@ from chat.orchestrator.client import (
     StreamEndItem,
     StreamItem,
     StreamLimited,
+    StreamOpenedItem,
 )
 from common.observability import events as E
 from common.observability import log_id
@@ -139,6 +140,8 @@ class StreamReader:
         self._ended = False
         # Whether the current connection delivered a ``step_state``.
         self._delivered = False
+        # When the current connection's 2xx head arrived; ``None`` before.
+        self._opened: float | None = None
         self.task: asyncio.Task[None] | None = None
 
     def start(self) -> asyncio.Task[None]:
@@ -155,9 +158,13 @@ class StreamReader:
         self._ended = True
         self._enqueue(StreamFailed(self._generation, reason))
 
-    def _reconnecting(self, reason: str) -> None:
+    def _reconnecting(self, reason: str, status: int | None) -> None:
+        fields = {} if status is None else {"status": status}
         logger.emit(
-            E.CHAT_STREAM_RECONNECT, turn_id=log_id(self._turn_id), reason=reason
+            E.CHAT_STREAM_RECONNECT,
+            turn_id=log_id(self._turn_id),
+            reason=reason,
+            **fields,
         )
 
     async def _run(self) -> None:  # noqa: C901
@@ -165,18 +172,18 @@ class StreamReader:
         failing_since: float | None = None
         while True:
             self._delivered = False
-            opened: float | None = self._clock()
+            # The connection counts as open from its head only: a slow
+            # connect, or a 5xx however late, is not an open connection.
+            self._opened = None
+            status: int | None = None
             try:
                 reason = await self._read()
             except StreamLimited as exc:
                 reason, retry_after = "stream_limit", exc.retry_after
             except StreamDropped as exc:
                 reason = "dropped" if exc.status is None else "server_error"
+                status = exc.status
                 retry_after = None
-                if exc.status is not None:
-                    # A 5xx is an answer, not an open connection, however
-                    # long the connect and the answer took.
-                    opened = None
             except ClientApiUnauthorized:
                 return self._end("client_api_unauthorized")
             except ClientApiUnavailable:
@@ -197,6 +204,7 @@ class StreamReader:
                 # restart, replaced, or the core closed the stream.
                 retry_after = None
             now = self._clock()
+            opened = self._opened
             if self._delivered or (
                 opened is not None and now - opened >= HEALTHY_CONNECTION_SECONDS
             ):
@@ -210,7 +218,7 @@ class StreamReader:
                 failing_since = now
             elif now - failing_since >= FAILING_LIMIT_SECONDS:
                 return self._end("client_api_unavailable")
-            self._reconnecting(reason)
+            self._reconnecting(reason, status)
             await self._sleep(delay)
             backoff = min(backoff * 2, _MAX_BACKOFF)
 
@@ -226,6 +234,9 @@ class StreamReader:
         return "ended"
 
     def _take(self, item: StreamItem) -> str | None:
+        if isinstance(item, StreamOpenedItem):
+            self._opened = self._clock()
+            return None
         if isinstance(item, StepStateItem):
             self._delivered = True
             if item.event_id is not None:

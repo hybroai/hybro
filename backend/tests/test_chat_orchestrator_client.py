@@ -919,7 +919,12 @@ async def _collect(api, session_id="session-1", after=None):
 
 
 async def test_events_parse_step_states_closes_and_the_end():
-    from chat.orchestrator.client import SessionClosedItem, StepStateItem, StreamEndItem
+    from chat.orchestrator.client import (
+        SessionClosedItem,
+        StepStateItem,
+        StreamEndItem,
+        StreamOpenedItem,
+    )
     from models.session import SessionStepEnded, SessionStepEvent
 
     body = sse(
@@ -939,7 +944,8 @@ async def test_events_parse_step_states_closes_and_the_end():
 
     items = await _collect(api, after="6")
 
-    working, ended, closed, end = items
+    opened, working, ended, closed, end = items
+    assert isinstance(opened, StreamOpenedItem)
     assert isinstance(working, StepStateItem) and working.event_id == 7
     assert type(working.event) is SessionStepEvent
     assert isinstance(ended, StepStateItem) and ended.event_id == 8
@@ -962,7 +968,7 @@ async def test_events_without_a_cursor_send_no_last_event_id():
     )
     api = make_api(server, clock)
 
-    [end] = await _collect(api)
+    [_opened, end] = await _collect(api)
 
     assert end.reason == "restart"
     assert "Last-Event-ID" not in server.requests[0].headers
@@ -979,7 +985,7 @@ async def test_events_use_a_45_second_read_timeout_and_30_to_connect():
 
     api = make_api(Server(stream), clock)
 
-    assert await _collect(api) == []
+    assert len(await _collect(api)) == 1
     assert seen["read"] == 45.0
     assert seen["connect"] == 30.0
     await api.aclose()
@@ -1064,4 +1070,31 @@ async def test_the_token_never_reaches_a_stream_log(caplog):
         await _collect(api)
     for record in caplog.records:
         assert TOKEN not in json.dumps(vars(record), default=str)
+    await api.aclose()
+
+
+async def test_events_yield_the_opened_item_only_after_a_2xx_head():
+    from chat.orchestrator.client import StreamDropped, StreamOpenedItem
+
+    clock = ManualClock()
+    api = make_api(
+        Server(
+            httpx.Response(503),
+            coded(409, "cursor_ahead"),
+            httpx.Response(
+                200, content=sse(frame("stream_end", {"reason": "restart"}))
+            ),
+        ),
+        clock,
+    )
+
+    for expected in (StreamDropped, ClientApiRefused):
+        seen: list[object] = []
+        with pytest.raises(expected):
+            async for item in api.events("session-1", after=None):
+                seen.append(item)
+        assert seen == []
+    items = await _collect(api)
+    assert isinstance(items[0], StreamOpenedItem)
+    assert len(items) == 2
     await api.aclose()

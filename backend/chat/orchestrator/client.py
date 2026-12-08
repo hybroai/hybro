@@ -169,6 +169,11 @@ class StreamDropped(ClientApiError):
 
 
 @dataclass(frozen=True, slots=True)
+class StreamOpenedItem:
+    """The connection's 2xx head arrived: the connection is open from here."""
+
+
+@dataclass(frozen=True, slots=True)
 class StepStateItem:
     """A ``step_state`` event: ``SessionStepEnded`` when the Step ended."""
 
@@ -186,7 +191,7 @@ class StreamEndItem:
     reason: str
 
 
-StreamItem = StepStateItem | SessionClosedItem | StreamEndItem
+StreamItem = StreamOpenedItem | StepStateItem | SessionClosedItem | StreamEndItem
 
 
 # -- receipts ------------------------------------------------------------------------
@@ -330,8 +335,8 @@ class ClientApi:
     ) -> AsyncIterator[StreamItem]:
         """Read the Session's event stream from ``after`` (its last event id).
 
-        Yields ``step_state``, ``session_closed`` and ``stream_end`` items;
-        comments, ``question`` events and the opening ``retry:`` block are
+        Yields ``StreamOpenedItem`` once the 2xx head arrives, then
+        ``step_state``, ``session_closed`` and ``stream_end`` items; comments, ``question`` events and the opening ``retry:`` block are
         skipped. A refusal raises its error (429 as ``StreamLimited``); a
         5xx, or a connection that fails or sends nothing for 45 s, raises
         ``StreamDropped``. The stream simply ends when the core closes it.
@@ -362,6 +367,7 @@ class ClientApi:
                         refusal = self._refusal(_EVENTS_ROUTE, response)
                         raise StreamLimited(429, refusal.code, _retry_after(response))
                     raise self._refusal(_EVENTS_ROUTE, response)
+                yield StreamOpenedItem()
                 async for item in _parse_events(response.aiter_lines()):
                     yield item
         except httpx.TransportError:
@@ -670,6 +676,7 @@ __all__ = [
     "StreamEndItem",
     "StreamItem",
     "StreamLimited",
+    "StreamOpenedItem",
     "ClientApiBadResponse",
     "ClientApiError",
     "ClientApiRefused",
