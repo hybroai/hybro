@@ -470,9 +470,10 @@ class Recoveries:
         error = finished.exception()
         # The turn stays held with no task until the check below hands it
         # over or releases it: its slot takes a cancel meanwhile (plan 2.3).
-        self.slots[turn_id] = task.pending_cause
+        carried = task.pending_cause
+        self.slots[turn_id] = carried
         check = traced_create_task(
-            self._after(turn_id, hold, error, trigger),
+            self._after(turn_id, hold, error, trigger, carried=carried is not None),
             name=f"chat-turn-check:{turn_id}",
         )
         self._checks.add(check)
@@ -484,6 +485,8 @@ class Recoveries:
         hold: Hold,
         error: BaseException | None,
         trigger: str,
+        *,
+        carried: bool,
     ) -> None:
         handed = False
         try:
@@ -503,8 +506,11 @@ class Recoveries:
                 )
             if self.closing:
                 return
-            # Once per turn from here, unless a cancel waits in the slot.
-            if turn_id in self._called_back and self.slots.get(turn_id) is None:
+            # Once per turn from here, unless a cancel reached the slot during
+            # this check. A cause the runner itself left pending does not
+            # count, or a recovery that cannot apply it relaunches at once.
+            arrived = not carried and self.slots.get(turn_id) is not None
+            if turn_id in self._called_back and not arrived:
                 return
             self._called_back.add(turn_id)
             handed = True

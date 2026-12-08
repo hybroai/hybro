@@ -679,3 +679,36 @@ async def test_a_cancel_while_accept_reads_the_turn_before_the_start_cancels_it(
         if row["kind"] == "processing_status"
     ]
     assert statuses == ["processing", "canceled"]
+
+
+async def test_a_cancel_that_a_recovery_leaves_pending_is_not_relaunched_at_once():
+    """Review round 2: a recovery that returns with the cause still pending
+    (here, the room is being deleted) hands over once from its end, then
+    leaves the turn to the next pass."""
+
+    from tests.test_chat_orchestrator_recovery import crashed_waiting
+
+    wired, _core = await crashed_waiting()
+    wired.deps.deleting.add(ROOM)
+    orchestrator = await _orchestrator(wired)
+    claims: list[int] = []
+    claim = wired.store.claim
+
+    async def counted(*args, **kwargs):
+        claims.append(1)
+        return await claim(*args, **kwargs)
+
+    wired.store.claim = counted  # type: ignore[method-assign]
+    cancel = asyncio.create_task(_cancel(orchestrator))
+    await until(lambda: len(claims) >= 2)
+    for _ in range(50):
+        await asyncio.sleep(0)
+    count = len(claims)
+    orchestrator.recoveries.closing = True
+    cancel.cancel()
+    await asyncio.gather(cancel, return_exceptions=True)
+    await settle(orchestrator)
+
+    # The cancel's recovery and the done-callback's one.
+    assert count == 2
+    assert wired.turn.turn_id not in orchestrator.live
