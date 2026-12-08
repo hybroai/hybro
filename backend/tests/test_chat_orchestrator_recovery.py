@@ -629,13 +629,18 @@ async def test_a_stored_pending_termination_ends_with_it():
 
 async def test_an_exception_in_the_loop_marks_the_turn_left_open():
     wired = await wire([final_events("hi")])
+    raised: list[int] = []
 
-    async def broken(*args, **kwargs):
+    def broken(*args, **kwargs):
+        # ``ContextCompiler.compile`` is synchronous.
+        raised.append(1)
         raise RuntimeError("bug")
 
     wired.deps.context_compiler.compile = broken  # type: ignore[method-assign]
 
     await wired.run()
+
+    assert raised == [1]
 
     stored = await wired.stored()
     assert stored.status == "running"

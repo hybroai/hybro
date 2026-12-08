@@ -354,6 +354,9 @@ async def _store_and_start(
         response = await deps.conversation.run_message_preflight_to_room(context)
         ack = room_response_to_execution_ack(response)
         terminal = _terminal_status(ack)
+        stored = None if terminal is not None else await deps.store.get(turn.turn_id)
+        # Read after the last await: from here to the start nothing yields,
+        # so a cancel lands in the slot or in the started task.
         cause = deps.slots.pop(turn.turn_id, None)
         if terminal is None and cause is not None:
             # Canceled before its task: a terminal status, as preflight's.
@@ -369,7 +372,6 @@ async def _store_and_start(
                 details=ack.preflight_details or ack.error,
             )
         else:
-            stored = await deps.store.get(turn.turn_id)
             if (
                 stored is not None
                 and stored.status == "accepted"

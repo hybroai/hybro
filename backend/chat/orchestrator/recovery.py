@@ -468,8 +468,11 @@ class Recoveries:
             hold.release()
             return
         error = finished.exception()
+        # The turn stays held with no task until the check below hands it
+        # over or releases it: its slot takes a cancel meanwhile (plan 2.3).
+        self.slots[turn_id] = task.pending_cause
         check = traced_create_task(
-            self._after(turn_id, hold, task.pending_cause, error, trigger),
+            self._after(turn_id, hold, error, trigger),
             name=f"chat-turn-check:{turn_id}",
         )
         self._checks.add(check)
@@ -479,7 +482,6 @@ class Recoveries:
         self,
         turn_id: str,
         hold: Hold,
-        cause: CancelCause | None,
         error: BaseException | None,
         trigger: str,
     ) -> None:
@@ -499,10 +501,12 @@ class Recoveries:
                     ),
                     attempt=attempt,
                 )
-            if self.closing or turn_id in self._called_back:
+            if self.closing:
+                return
+            # Once per turn from here, unless a cancel waits in the slot.
+            if turn_id in self._called_back and self.slots.get(turn_id) is None:
                 return
             self._called_back.add(turn_id)
-            self.slots[turn_id] = cause
             handed = True
             await self.claim_and_launch(stored, hold, "done_callback")
         except Exception as exc:
@@ -514,7 +518,7 @@ class Recoveries:
             )
         finally:
             if not handed:
-                hold.release()
+                self._release(turn_id, hold)
 
     def _count(self, turn_id: str) -> int:
         attempts = self._attempts.get(turn_id)

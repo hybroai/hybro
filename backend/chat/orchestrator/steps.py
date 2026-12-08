@@ -513,24 +513,26 @@ async def _run_calls(  # noqa: C901
             # call as open.
             await _write_ended(host, assistant, batch_index, open_calls)
             failed = notes.failed
-            if failed is not None and failed.reason == "cursor_ahead":
-                await host.stop_reader(reader)
-                reader = None
-                for call_id in sorted(open_calls):
-                    if await _read_open(host, host.call(call_id), batch_index):
-                        open_calls.discard(call_id)
-                host.reset_cursor()
-                reader = host.start_reader()
-                continue
             if failed is not None and failed.reason == "session_closed":
                 ended = await session_gone()
                 if ended is not None:
                     return ended
                 continue
-            if failed is not None:
+            if failed is not None and failed.reason != "cursor_ahead":
                 run = await host._load(host.turn.turn_id)
                 return await host._terminate(run, status="failed", reason=failed.reason)
             try:
+                if failed is not None and failed.reason == "cursor_ahead":
+                    # The core no longer holds the cursor: read each open
+                    # Step once, then the stream from its start.
+                    await host.stop_reader(reader)
+                    reader = None
+                    for call_id in sorted(open_calls):
+                        if await _read_open(host, host.call(call_id), batch_index):
+                            open_calls.discard(call_id)
+                    host.reset_cursor()
+                    reader = host.start_reader()
+                    continue
                 while seeded:
                     call_id = seeded.pop(0)
                     read_once.add(call_id)

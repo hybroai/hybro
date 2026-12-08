@@ -582,3 +582,100 @@ async def test_active_turns_maps_the_open_turns_of_the_rooms():
     (info,) = await orchestrator.active_turns([ROOM])
     assert info.state == "canceling"
     assert await orchestrator.active_turns([]) == []
+
+
+# -- the windows without a task (review round 1) -------------------------------------
+
+
+async def test_a_cancel_while_the_done_callback_reads_the_turn_reaches_the_recovery():
+    """A runner ended with its turn open; the check that hands it to the
+    recovery holds it with no task. A cancel then goes into the slot and
+    the recovery ends the turn canceled."""
+
+    wired = await wire([final_events("hi")])
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    wired.deps.context_compiler.compile = broken  # type: ignore[method-assign]
+    orchestrator = await _orchestrator(wired)
+    get = wired.store.get
+    reading = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def held_get(turn_id):
+        task = asyncio.current_task()
+        if task is not None and task.get_name().startswith("chat-turn-check"):
+            reading.set()
+            await gate.wait()
+        return await get(turn_id)
+
+    wired.store.get = held_get  # type: ignore[method-assign]
+    await _live(wired, orchestrator)
+    await reading.wait()
+    turn_id = wired.turn.turn_id
+    assert turn_id in orchestrator.live
+    assert orchestrator.recoveries.slots == {turn_id: None}
+
+    cancel = asyncio.create_task(_cancel(orchestrator, cause="room_closed"))
+    await until(lambda: orchestrator.recoveries.slots.get(turn_id) is not None)
+    gate.set()
+    ack = await cancel
+    await settle(orchestrator)
+
+    assert ack.status == "canceled"
+    stored = await wired.stored()
+    assert stored.status == "canceled"
+    assert stored.loop_state.cancellation_cause == "room_closed"
+    assert orchestrator.recoveries.slots == {}
+
+
+async def test_a_cancel_while_accept_reads_the_turn_before_the_start_cancels_it():
+    from tests.test_chat_orchestrator_accept import _orchestrator as accept_orchestrator
+    from tests.test_chat_orchestrator_accept import _request
+
+    orchestrator, wired = await accept_orchestrator()
+    get = wired.store.get
+    reading = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def held_get(turn_id):
+        task = asyncio.current_task()
+        if task is not None and task.get_name() == "accepting":
+            reading.set()
+            await gate.wait()
+        return await get(turn_id)
+
+    wired.store.get = held_get  # type: ignore[method-assign]
+    accepting = asyncio.create_task(orchestrator.accept(_request()), name="accepting")
+    await reading.wait()
+    (turn_id,) = list(orchestrator.live._holds)  # noqa: SLF001
+    assert orchestrator.recoveries.slots == {turn_id: None}
+    stored = await get(turn_id)
+    assert stored is not None and stored.user_message_id is not None
+    orchestrator._turn_deps = dataclasses.replace(  # noqa: SLF001
+        orchestrator._turn_deps,  # noqa: SLF001
+        request_ids=Resolver({stored.user_message_id: "request-1"}),
+    )
+
+    cancel = asyncio.create_task(
+        orchestrator.cancel(ROOM, stored.user_message_id, requested_by_user_id="owner")
+    )
+    await until(lambda: orchestrator.recoveries.slots.get(turn_id) is not None)
+    gate.set()
+    await accepting
+    ack = await cancel
+
+    assert ack.status == "canceled"
+    ended_turn = await get(turn_id)
+    assert (ended_turn.status, ended_turn.reason) == (
+        "canceled",
+        "cancellation requested",
+    )
+    assert orchestrator._runners == set()  # noqa: SLF001
+    statuses = [
+        row["payload_public"]["status"]
+        for row in await wired.rows()
+        if row["kind"] == "processing_status"
+    ]
+    assert statuses == ["processing", "canceled"]

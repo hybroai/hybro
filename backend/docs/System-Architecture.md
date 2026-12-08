@@ -451,13 +451,14 @@ parts so far:
   `deletion.ChatRoomStateOwner`, the `RoomStateOwner` bound first, which
   forwards to it once the composition root attaches it before the recovery
   pass starts (a deletion waits up to 60 s for the attach; a failed start
-  answers not done). It marks the room deleting in memory and on its link,
-  so the frame writer, `accept` and the turn's Session open, status writes
-  and final store write nothing more for it (`frames.RoomDeleting`; the
-  turn ends `failed` `interrupted` with no frame); cancels the room's
-  runner, or waits for a hold without one, up to 10 s; deletes the
-  link's current and past Sessions (`DELETE /sessions/{id}`), read again
-  after the stop; then deletes the room's turns and link. Any step not done
+  answers not done). It marks the room deleting in memory, so the frame
+  writer, `accept` and the turn's Session open, status writes and final
+  store write nothing more for it (`frames.RoomDeleting`; the turn ends
+  `failed` `interrupted` with no frame); cancels the room's runner, or
+  waits for a hold without one, up to 10 s; then marks its link
+  `deleting` (read again on a lost write) and deletes the link's current
+  and past Sessions (`DELETE /sessions/{id}`); then deletes the room's
+  turns and link. Any step not done
   answers not done, and the room deletion is retried.
 - `accept`: a chat send into a turn, as `ExecutionFacade.execute` takes a
   send today, with its texts and status frames. It refuses a mode other

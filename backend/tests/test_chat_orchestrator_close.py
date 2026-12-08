@@ -375,6 +375,34 @@ async def test_cursor_ahead_reads_the_open_steps_resets_and_writes_the_link_down
     assert link.stream_cursor == 1
 
 
+class AheadClosedCore(AheadCore):
+    """The cursor is ahead, and the Session closed: each Step read is
+    refused ``session_closed``."""
+
+    async def read_step(self, session_id, step_id, *, waits, deadline):
+        self.reads.append(step_id)
+        raise SessionGone(409, "session_closed")
+
+
+async def test_a_closed_session_met_reading_after_cursor_ahead_goes_to_the_handler():
+    """Review round 1: the reads after ``cursor_ahead`` route ``SessionGone``
+    to the close handler, which marks the link closed."""
+
+    core = AheadClosedCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired, stream_cursor=900)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "session_closed")
+    assert len(core.reads) == 1
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    assert link.state == "closed"
+
+
 # -- one reason per fault ------------------------------------------------------------
 
 
@@ -435,3 +463,39 @@ async def test_a_bad_event_on_the_stream_ends_internal_error_and_is_logged(caplo
     assert (stored.status, stored.reason) == ("failed", "internal_error")
     stages = [record.stage for record in events(caplog, "chat_stream_reader_failed")]
     assert "bad_event" in stages
+
+
+async def test_a_resume_repairs_the_room_log_before_a_closed_link_ends_the_turn():
+    """Review round 1: a waiting turn with a receipt, cut before its
+    ``tool_execution_started`` frame, whose Session closed meanwhile, gets
+    the missing start before the close handler's end."""
+
+    from tests.test_chat_orchestrator_recovery import crash_at_frame, run_kinds
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    await crash_at_frame(
+        wired, lambda event_type, _: event_type == "tool_execution_started"
+    )
+    stored = await wired.stored()
+    (call,) = stored.calls
+    received = stored.model_copy(
+        update={
+            "calls": [call.model_copy(update={"receipt_at": NOW})],
+            "state_version": stored.state_version + 1,
+        }
+    )
+    assert await wired.store.replace(received, stored.state_version)
+    await _replace_link(wired, state="closed")
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    ended_turn = await wired.stored()
+    assert (ended_turn.status, ended_turn.reason) == ("failed", "session_closed")
+    kinds = await run_kinds(wired)
+    assert kinds.index("tool_execution_start") < kinds.index("tool_execution_end")
+    assert await wired.folded() == "failed"

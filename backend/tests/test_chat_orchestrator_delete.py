@@ -16,7 +16,15 @@ from chat.orchestrator.recovery import RecoveryDeps
 from chat.orchestrator.turns import RoomSessionLink
 from room_files.service import RoomStateOwner
 from tests._chat_orchestrator_helpers import NOW, events, until
-from tests._chat_turn_harness import ROOM, SESSION, FakeCore, Wired, task_call, wire
+from tests._chat_turn_harness import (
+    ROOM,
+    SESSION,
+    FakeCore,
+    Wired,
+    kind,
+    task_call,
+    wire,
+)
 from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_recovery import (
     Statuses,
@@ -92,28 +100,75 @@ async def test_a_deletion_during_a_mid_batch_user_cancel_skips_the_finish():
     assert core.cancels == []
 
 
-async def test_the_link_is_read_again_after_the_runner_stops():
+async def test_the_link_is_read_after_the_runner_stops():
+    """A link the runner wrote while it stopped (its first insert, or a
+    next Session) is the one whose Sessions are deleted."""
+
     wired, core, orchestrator, _runner = await _waiting()
-    link = await wired.links.get(ROOM)
-    assert link is not None
-    await wired.links.delete(ROOM)
-    get = wired.links.get
-    reads: list[int] = []
+    stop = orchestrator._stop_room  # noqa: SLF001
 
-    async def late_link(room_id):
-        reads.append(1)
-        if len(reads) == 1:
-            # The runner inserts its link after the mark.
-            await wired.links.insert_if_absent(
-                link.model_copy(update={"session_id": "late-session"})
-            )
-            return None
-        return await get(room_id)
+    async def stop_then_switch(room_id):
+        stopped = await stop(room_id)
+        link = await wired.links.get(room_id)
+        assert link is not None
+        await wired.links.replace(
+            link.model_copy(
+                update={
+                    "session_id": "late-session",
+                    "past_session_ids": [link.session_id],
+                    "state_version": link.state_version + 1,
+                }
+            ),
+            link.state_version,
+        )
+        return stopped
 
-    wired.links.get = late_link  # type: ignore[method-assign]
+    orchestrator._stop_room = stop_then_switch  # type: ignore[method-assign]  # noqa: SLF001
 
     assert await orchestrator.delete_room_state(ROOM) is True
-    assert core.deleted_sessions == ["late-session"]
+    assert sorted(core.deleted_sessions) == sorted(["late-session", SESSION])
+
+
+async def test_a_lost_link_write_is_read_again_and_the_deletion_goes_on():
+    """Review round 1: a batch's cursor write between the deletion's read
+    of the link and its mark does not stop the deletion."""
+
+    wired, core, orchestrator, runner = await _waiting()
+    replace = wired.links.replace
+    lost: list[int] = []
+
+    async def racing(link, expected):
+        if link.state == "deleting" and not lost:
+            lost.append(1)
+            current = await wired.links.get(link.room_id)
+            await replace(
+                current.model_copy(
+                    update={
+                        "stream_cursor": 9,
+                        "state_version": current.state_version + 1,
+                    }
+                ),
+                current.state_version,
+            )
+        return await replace(link, expected)
+
+    wired.links.replace = racing  # type: ignore[method-assign]
+
+    assert await orchestrator.delete_room_state(ROOM) is True
+    assert lost == [1]
+    assert runner.cancelled()
+    assert core.deleted_sessions == [SESSION]
+    assert await wired.links.get(ROOM) is None
+
+
+async def test_a_deletion_forgets_the_stopped_turns():
+    wired, _core, orchestrator, _runner = await _waiting()
+    turn_id = wired.turn.turn_id
+    orchestrator.recoveries._called_back.add(turn_id)  # noqa: SLF001
+
+    assert await orchestrator.delete_room_state(ROOM) is True
+    assert turn_id not in wired.deps.ran_here
+    assert turn_id not in orchestrator.recoveries._called_back  # noqa: SLF001
 
 
 async def test_a_session_delete_not_done_keeps_the_rows_for_a_retry(caplog):
@@ -382,3 +437,37 @@ async def test_a_raising_deletion_is_not_done():
 async def test_turn_deps_share_the_writers_deleting_set():
     wired = await wire([])
     assert wired.writer._deleting is wired.deps.deleting  # noqa: SLF001
+
+
+async def test_a_next_session_opened_for_a_room_now_deleting_is_deleted():
+    """Review round 1: the close handler's next Session loses its link write
+    to the deletion's mark; the Session it opened is deleted and the turn
+    gets the frameless end."""
+
+    core = FakeCore()
+    wired = await wire([final_events("Hi.")], core=core)
+    await _link(wired, state="closed")
+    open_session = core.open_session
+
+    async def deleted_meanwhile(**kwargs):
+        session_id = await open_session(**kwargs)
+        wired.deps.deleting.add(ROOM)
+        link = await wired.links.get(ROOM)
+        assert link is not None
+        await wired.links.replace(
+            link.model_copy(
+                update={"state": "deleting", "state_version": link.state_version + 1}
+            ),
+            link.state_version,
+        )
+        return session_id
+
+    core.open_session = deleted_meanwhile  # type: ignore[method-assign]
+
+    await wired.run()
+
+    assert core.deleted_sessions == [f"{SESSION}-2"]
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    # The frameless end: no settlement frame.
+    assert "run_settled" not in [kind(row) for row in await wired.rows()]

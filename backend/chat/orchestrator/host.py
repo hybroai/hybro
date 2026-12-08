@@ -964,6 +964,7 @@ class ChatTurnHost:
         retry after a crash return the same Session."""
 
         count = link.session_count + 1
+        self.check_not_deleting()
         session_id = await self.client.open_session(
             client_request_id=session_request_id(link.room_id, count),
             title=await self.session_title(),
@@ -982,6 +983,11 @@ class ChatTurnHost:
             }
         )
         if not await self.deps.links.replace(opened, link.state_version):
+            if self.turn.room_id in self.deps.deleting:
+                # The deletion marked the link first: the Session it never
+                # recorded goes now.
+                await self.client.delete_session(session_id)
+                raise RoomDeleting()
             raise RuntimeError("the room's link changed")
         logger.emit(
             E.CHAT_SESSION_REOPENED,
@@ -1728,6 +1734,10 @@ class ChatTurnHost:
         run = turn.loop_state
         if run is None or run.tool_catalog is None:
             raise KernelConflict("a waiting turn has no loop state or catalog")
+        self.tool_catalog = ChatToolCatalog(run.tool_catalog, turn.turn_id)
+        # The repair first: the close handler may end the turn, and every
+        # end needs the room log's starts (plan 2.4, "The entry").
+        run = await self.repair()
         link = await self.deps.links.get(turn.room_id)
         if link is None or link.state != "open" or link.session_id != turn.session_id:
             # A closed or replaced Session: the close handler moves the turn
@@ -1735,10 +1745,9 @@ class ChatTurnHost:
             ended = await self.session_gone()
             if ended is not None:
                 return ended
+            run = self.turn.loop_state or run
         else:
             self.link_cursor = link.stream_cursor
-        self.tool_catalog = ChatToolCatalog(run.tool_catalog, turn.turn_id)
-        run = await self.repair()
         unflushed = next(
             (
                 batch

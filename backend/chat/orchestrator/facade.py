@@ -44,7 +44,7 @@ from chat.orchestrator.repository import (
 )
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import LiveTurns, TurnTask
-from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn
+from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn, RoomSessionLink
 from common.dto import (
     CancellationAck,
     ExecutionAck,
@@ -69,6 +69,8 @@ logger = get_logger(__name__)
 # How long ``cancel`` waits for the turn to end before it answers.
 CANCEL_WAIT_SECONDS = 10.0
 CANCEL_POLL_SECONDS = 0.1
+# Reads of the room's link when marking it deleting loses a write.
+LINK_MARK_ATTEMPTS = 3
 
 
 class ChatOrchestrator:
@@ -249,19 +251,13 @@ class ChatOrchestrator:
 
     async def _delete_room(self, room_id: str) -> bool:
         deps = self._turn_deps
-        link = await deps.links.get(room_id)
-        if link is not None and link.state != "deleting":
-            marked = link.model_copy(
-                update={
-                    "state": "deleting",
-                    "state_version": link.state_version + 1,
-                }
-            )
-            if not await deps.links.replace(marked, link.state_version):
-                return False
-        if not await self._stop_room(room_id):
+        # The in-memory mark fences this process's writers; the runner
+        # stops before the link is marked, so its last link write cannot
+        # undo the mark, and the link read after it names every Session.
+        stopped = await self._stop_room(room_id)
+        if stopped is None:
             return False
-        link = await deps.links.get(room_id)
+        link = await self._mark_link_deleting(room_id)
         if link is not None:
             sessions = [link.session_id, *link.past_session_ids]
             results = [await deps.client.delete_session(s) for s in sessions]
@@ -269,20 +265,40 @@ class ChatOrchestrator:
                 return False
         await deps.store.delete_room(room_id)
         await deps.links.delete(room_id)
+        for turn_id in stopped:
+            self.recoveries.forget(turn_id)
         return True
 
-    async def _stop_room(self, room_id: str) -> bool:
+    async def _mark_link_deleting(self, room_id: str) -> RoomSessionLink | None:
+        """Set the room's link ``deleting``, read again on a lost write; the
+        link as it then stands, or ``None`` when the room has none."""
+
+        links = self._turn_deps.links
+        for _ in range(LINK_MARK_ATTEMPTS):
+            link = await links.get(room_id)
+            if link is None or link.state == "deleting":
+                return link
+            marked = link.model_copy(
+                update={"state": "deleting", "state_version": link.state_version + 1}
+            )
+            if await links.replace(marked, link.state_version):
+                return marked
+        raise RuntimeError("the room's link kept changing")
+
+    async def _stop_room(self, room_id: str) -> list[str] | None:
         """Stop the room's open turns in this process: a runner is cancelled
         (no cancel finish: the Session's delete cancels its Steps), a hold
-        without a runner is waited for. False when one outlasts the wait."""
+        without a runner is waited for. Their ids, or ``None`` when one
+        outlasts the wait."""
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + CANCEL_WAIT_SECONDS
-        for turn in await self.store.open_in_rooms([room_id]):
+        turns = await self.store.open_in_rooms([room_id])
+        for turn in turns:
             while turn.turn_id in self.live:
                 left = deadline - loop.time()
                 if left <= 0:
-                    return False
+                    return None
                 runner = self._runner_of.get(turn.turn_id)
                 if runner is not None:
                     runner.cancel()
@@ -290,7 +306,7 @@ class ChatOrchestrator:
                     await asyncio.sleep(0)
                 else:
                     await asyncio.sleep(min(CANCEL_POLL_SECONDS, left))
-        return True
+        return [turn.turn_id for turn in turns]
 
     async def aclose(self) -> None:
         """Stop every trigger and the pass, cancel and await every runner,
@@ -465,8 +481,9 @@ def build_chat_orchestrator(
 
 def _answer(turn: ChatTurn) -> CancellationAck:
     """The cancel's answer from the stored turn (plan 2.3): an open turn
-    not ``finalizing`` is ``cancellation_pending``, its cause stored or
-    still in its task or slot."""
+    not ``finalizing`` is ``cancellation_pending``: its cause is stored, or
+    still in its task or slot (every holder without a task keeps one), or
+    ``accept`` sent its canceled status and the turn waits for recovery."""
 
     state = turn.loop_state
     if turn.status == "canceled":
