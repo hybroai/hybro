@@ -2,7 +2,9 @@
 
 A ``TurnTask`` owns one open turn in this process. Everyone else only
 enqueues messages; the task applies them, in order, while it waits, and is
-the only code that writes the turn.
+the only code that writes the turn, but for its ``cancel_requested``: that
+field's one writer is the store's ``request_cancel``, and the task's
+``replace`` never writes it.
 """
 
 from __future__ import annotations

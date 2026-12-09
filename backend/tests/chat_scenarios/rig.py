@@ -383,9 +383,14 @@ class Rig:
 
         lines = [f"whole app log: {self.log_path}"]
         try:
-            turns = self._find("chat_turns", {})
+            self._dump_turns(lines)
         except Exception as exc:
-            return "\n".join([*lines, f"(no turns read: {type(exc).__name__})"])
+            lines.append(f"(dump stopped: {type(exc).__name__})")
+        lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
+        return "\n".join(lines)
+
+    def _dump_turns(self, lines: list[str]) -> None:
+        turns = self._find("chat_turns", {})
         turns.sort(key=lambda turn: str(turn.get("updated_at")))
         failed = [
             turn
@@ -425,8 +430,6 @@ class Rig:
                     if session_id in path
                 ]
                 lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
-        lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
-        return "\n".join(lines)
 
     # -- the scripted model's holds ------------------------------------------------
 

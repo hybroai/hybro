@@ -162,11 +162,11 @@ class ChatOrchestrator:
         turn_id = turn.turn_id
         logger.emit(E.CHAT_TURN_CANCEL, turn_id=log_id(turn_id), phase="requested")
         if turn.status in OPEN_TURN_STATUSES and turn.status != "settling":
-            stored_now = await self.store.request_cancel(turn_id, cause)
+            await self.store.request_cancel(turn_id, cause)
             # No await from the write to here: a task registered before the
             # write is told now; one registered after it reads the request.
             task = self._tasks.get(turn_id)
-            if stored_now and task is not None and task.cancel_cause is None:
+            if task is not None and task.cancel_cause is None:
                 task.cancel(cause)
             await self._pursue(turn_id)
             turn = await self.store.get(turn_id) or turn

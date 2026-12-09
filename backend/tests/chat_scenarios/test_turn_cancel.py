@@ -202,12 +202,18 @@ async def test_a_cancel_stored_before_a_restart_ends_the_turn_canceled(rig):
     tag = marker("one_call")
     request_id, _message_id = await _send(rig, room_id, tag)
 
-    async def called() -> bool:
-        return bool(agent.started)
+    async def waiting() -> bool:
+        stored = await rig.turn(room_id, request_id)
+        return (
+            bool(agent.started)
+            and stored is not None
+            and (stored["status"] == "waiting")
+        )
 
     try:
-        await _until(called)
+        await _until(waiting)
         await rig._stop_process(kill=True)  # noqa: SLF001
+        assert (await rig.turn(room_id, request_id))["status"] == "waiting"
         await rig.update_turn(
             room_id, request_id, {"$set": {"cancel_requested": "user_requested"}}
         )

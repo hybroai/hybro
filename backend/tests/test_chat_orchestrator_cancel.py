@@ -1323,3 +1323,32 @@ async def test_a_stored_request_at_the_cap_ends_failed_interrupted():
 
     stored = await wired.stored()
     assert (stored.status, stored.reason) == ("failed", "interrupted")
+
+
+async def test_a_stored_request_tells_the_live_task_before_any_other_await():
+    """Plan 3.2 rule 1: the task is told right after the write, so a cancel
+    whose next read fails has still reached the live task."""
+
+    model = HeldModel()
+    wired = await wire([])
+    wired.deps = dataclasses.replace(wired.deps, model_runtime=model)
+    orchestrator = await _orchestrator(wired)
+    await _live(wired, orchestrator)
+    await model.started.wait()
+    get = wired.store.get
+
+    async def failing_after_request(turn_id):
+        if await wired.store.cancel_requested(turn_id) is not None:
+            raise RuntimeError("store down")
+        return await get(turn_id)
+
+    wired.store.get = failing_after_request  # type: ignore[method-assign]
+    (task,) = orchestrator._tasks.values()  # noqa: SLF001
+
+    with pytest.raises(RuntimeError):
+        await _cancel(orchestrator, cause="room_closed")
+
+    assert task.cancel_cause == "room_closed"
+    wired.store.get = get  # type: ignore[method-assign]
+    await settle(orchestrator)
+    assert (await wired.stored()).status == "canceled"
