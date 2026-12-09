@@ -401,9 +401,11 @@ Chat history (`get_history_by_owner`) excludes containers with
 `chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
 chat's planner, a client of the Client API. Its entries are
 `chat.protocols.ChatOrchestratorPort.accept`, `cancel` (a turn by its room
-message: the live task's cancel, the cause in the slot of a turn held
-without a task, or a recovery with the cancel; it answers a
-`CancellationAck` read from the stored turn after up to 10 s) and
+message: the request is stored on the turn as `cancel_requested` first,
+and a failed write raises; then the live task is told, a holder without a
+task is left to its runner or `accept`, which read the request, and an
+open turn not held here is recovered once; it answers a `CancellationAck`
+read from the stored turn after up to 10 s) and
 `active_turns` (the rooms' open turns as `RunInfo`); the rooms routes do
 not call them yet (B1 PR 7 moves room sends and cancels to them). The composition root builds it at
 every start (`facade.build_chat_orchestrator`, as
@@ -424,7 +426,10 @@ The start's last step starts the recovery pass (`recovery.Recoveries`): it
 runs at once and then every `orchestrator_worker_interval_seconds`, at most
 300 s apart, and pages the open turns no task of this process holds. A
 turn's own task ending with the turn still open triggers a recovery too, as
-does a cancel of a turn with no task. Recovery ends each turn as its stored
+does a cancel of a turn with no task. Every runner reads the turn's stored
+cancel request before its body (a failed read is a failed attempt), so a
+cancel survives a failed recovery and a restart; the frameless end at the
+cap does not read it. Recovery ends each turn as its stored
 state says (`recovery._recover`): a turn whose room is gone gets the
 frameless end (`failed` `interrupted`, no frame); an unstarted one ends
 from the room log's terminal status or as a failed start; a `canceling`
@@ -434,7 +439,8 @@ process resumes its batch (`ChatTurnHost.resume_batch`: the stored calls'
 Steps are read, unsent ones sent, and the loop goes on); a decided
 termination is finished as decided; any other open turn, or one marked
 `left_open_at`, settles `failed` `interrupted`, or `canceled` when a cancel
-reached it first. A turn
+was requested (a `waiting` one has its open Steps read first). A failed
+closure leaves the turn open for the next recovery. A turn
 whose recovery failed six times over at least 600 s gets the frameless end.
 A room being deleted is left to its owner.
 `validate_runtime_bindings` requires `app.state.chat_orchestrator`. Its
@@ -446,7 +452,9 @@ parts so far:
   marks the turn `canceling` (never inside a batch, whose Steps are
   canceled and their ends written first), then ends it `canceled` with
   `run_settled`, the canceled status and the cancel of its open Steps; a
-  turn already `finalizing` or `settling` finishes instead.
+  turn already `finalizing` or `settling` finishes instead. A cancel of a
+  resumed batch reads its open Steps first: no reader watched them while
+  the turn had no task.
   `delete_room_state` deletes a room's chat state for
   `deletion.ChatRoomStateOwner`, the `RoomStateOwner` bound first, which
   forwards to it once the composition root attaches it before the recovery
@@ -506,12 +514,15 @@ parts so far:
   holds their stores, each with `ensure_indexes`, and conditional replaces on
   `state_version`. A turn also holds the model loop's state (`loop_state`, an
   `OrchestratorRunState`), one `tool_targets` row per catalog tool (agent,
-  skill, label), and `settlement`, whose flags record how far the
-  settlement got; each call records the model's call id, its assistant
+  skill, label), `settlement`, whose flags record how far the
+  settlement got, `left_open_at` (its own task left it open) and
+  `cancel_requested` (a stored cancel's cause, which a checkout older than
+  the field cannot read); each call records the model's call id, its assistant
   message and when the core's receipt arrived. Every datetime in a turn,
   nested ones included, is made UTC and cut to milliseconds before it is
   validated, so a written copy equals what a read returns. The turn store
-  adds `delete` (only an unchanged turn with no stored message), `history`
+  adds `request_cancel` and `cancel_requested` (the stored cancel request),
+  `delete` (only an unchanged turn with no stored message), `history`
   (the room's last turns of one epoch with a user text, before a time,
   oldest first) and `transcripts` (the typed transcripts of at most 10
   turns).
@@ -523,7 +534,10 @@ parts so far:
   assembler does, with today's input schema less the ref fields: `task` only,
   at most 10,000 characters and not blank. `ChatToolCatalog` is the
   `ToolCatalog` the model loop reads.
-- `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
+- `task.TurnTask`: the one writer of an open turn, except its
+  `cancel_requested`, which only the store's `request_cancel` writes (an
+  open turn not `settling`, the first cause kept, the version untouched)
+  and which `replace` never writes. Others enqueue messages;
   the task applies them in order while it sleeps or waits on a call, and a
   cancel ends the wait after the call's request is cancelled. A lost write
   fails the turn with `internal_error` if it is still open and has no loop

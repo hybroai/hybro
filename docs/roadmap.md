@@ -535,7 +535,8 @@ change removes the old path. Stage C is part of stage B.
      tests run chat end to end on the switch.
    - The Sessions page filters by client and pages a Session's steps, since
      every chat room becomes a long Session.
-   - A turn's lifecycle: done (B4). A turn can be canceled; a restart
+   - A turn's lifecycle: done (B4). A turn can be canceled, and the cancel
+     is stored, so it survives a failed recovery and a restart; a restart
      resumes a turn that waits on its steps and ends every other open turn
      as its stored state says; a Session closed under a room moves the
      room's next turn to a new Session; and deleting a room deletes its
