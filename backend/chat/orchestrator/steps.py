@@ -556,9 +556,16 @@ async def _run_calls(  # noqa: C901
                     call = host.call(queue.pop(0))
                     if await _send(host, call, assistant, batch_index, lifecycle):
                         open_calls.add(call.call_id)
-                if all(
-                    call.result is not None for call in _batch_calls(host, assistant)
-                ):
+                calls = _batch_calls(host, assistant)
+                if all(call.result is not None for call in calls):
+                    if any(call.step_state == "closed" for call in calls):
+                        # The core gives a Step ``closed`` only when its
+                        # Session's close ended it, and sends the Step
+                        # states before ``session_closed``: the close ends
+                        # the batch, as that note would.
+                        ended = await session_gone()
+                        if ended is not None:
+                            return ended
                     return None
                 timeout = await _read_due(host, assistant, batch_index, read_once)
             except ClientApiError as error:

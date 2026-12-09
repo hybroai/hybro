@@ -362,7 +362,18 @@ async def test_end_frame_follows_the_result_status(state, outcome, failure_reaso
     (end,) = await _ends(wired)
     assert end["outcome"] == outcome
     assert end.get("failure_reason") == failure_reason
-    assert (await wired.stored()).status == "completed"
+    stored = await wired.stored()
+    # A ``closed`` Step means its Session's close ended it: the turn ends
+    # ``failed`` ``session_closed`` (O1, D4); every other end is a result.
+    expected = (
+        ("failed", "session_closed")
+        if state == "closed"
+        else (
+            "completed",
+            "completed",
+        )
+    )
+    assert (stored.status, stored.reason) == expected
 
 
 async def test_a_denied_call_is_not_a_declaration_failure():

@@ -235,6 +235,40 @@ async def test_a_close_from_the_reader_after_a_receipt_fails_the_turn():
     assert await wired.folded() == "failed"
 
 
+@pytest.mark.parametrize("note_after", [False, True])
+async def test_steps_the_close_ended_fail_the_turn_before_the_close_note(note_after):
+    """The core sends the log's Step states before ``session_closed``
+    (session/events.py): Steps a close ended reach the batch first, and the
+    turn ends ``failed`` ``session_closed``, not with the model reading them
+    as results (O1, D4)."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1"), task_call("c2")), core=core)
+    await _link(wired)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+
+    core.closed_sessions.add(SESSION)
+    for step_id in [str(body["client_request_id"]) for body in core.sends]:
+        core.end(step_id, "closed", reply=None)
+    if note_after:
+        core.push(SessionClosedItem(event=SessionClosedEvent(session_id=SESSION)))
+    await asyncio.wait_for(runner, 10)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "session_closed")
+    assert stored.loop_state is not None
+    assert stored.loop_state.budget.model_turns_used == 1
+    assert core.cancels == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and link.state == "closed"
+    assert _end_kinds(await wired.kinds()) == [
+        "run_settled",
+        "processing_status:failed",
+    ]
+
+
 async def test_a_session_gone_from_read_step_reaches_the_handler():
     core = FakeCore()
     core.auto_end = None
