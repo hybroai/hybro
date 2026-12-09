@@ -104,6 +104,18 @@ class FaultProxy:
     def clear(self) -> None:
         self.faults.clear()
 
+    def own_requests(self) -> list[tuple[str, str]]:
+        """The requests the app's orchestrator made: its ``/health`` probe
+        and its Client API calls. Something outside the rig may knock on the
+        proxy's port too (an agent-card fetch from a port scan); those are
+        left out."""
+
+        return [
+            (method, path)
+            for method, path in self.requests
+            if path == "/health" or path.startswith("/api/")
+        ]
+
     def seen(self, method: str, path: str) -> int:
         return sum(
             1

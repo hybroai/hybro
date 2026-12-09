@@ -45,7 +45,7 @@ async def test_no_turn_means_no_request_to_its_own_port(rig):
     # HTTP call until it selects a turn.
     await asyncio.sleep(2 * WORKER_INTERVAL_SECONDS + 1)
 
-    assert rig.proxy.requests == []
+    assert rig.proxy.own_requests() == []
 
 
 async def test_a_turn_killed_mid_model_ends_interrupted(rig):

@@ -104,6 +104,18 @@ async def test_a_fault_answers_the_chosen_route_and_the_rest_pass(rig):
     assert done.turn["status"] == "completed"
 
 
+async def test_the_proxy_counts_only_the_apps_own_requests():
+    from tests.chat_scenarios.proxy import FaultProxy
+
+    proxy = FaultProxy(upstream_port=0, port=0)
+    # Something outside the rig knocks on the proxy's port.
+    proxy.requests.append(("GET", "/.well-known/agent-card.json"))
+    assert proxy.own_requests() == []
+
+    proxy.requests += [("GET", "/health"), ("POST", "/api/v1/sessions")]
+    assert proxy.own_requests() == [("GET", "/health"), ("POST", "/api/v1/sessions")]
+
+
 async def test_the_model_holds_until_the_test_releases_it(rig):
     from tests.chat_scenarios.checks import finished, marker
 

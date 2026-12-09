@@ -82,13 +82,6 @@ async def test_the_first_pass_after_a_restart_waits_on_the_probe(rig):
     done = await finished(rig, room_id, request_id)
 
     # The pass's first own-port requests are the probe's, before any call.
-    # Only the probe and Client API requests count: something else may knock
-    # on the proxy's port (an agent-card fetch from a port scan).
     assert probe.hits == 2
-    own = [
-        request
-        for request in rig.proxy.requests
-        if request[1] == "/health" or request[1].startswith("/api/")
-    ]
-    assert own[:3] == [("GET", "/health")] * 3
+    assert rig.proxy.own_requests()[:3] == [("GET", "/health")] * 3
     assert done.turn["status"] == "completed"
