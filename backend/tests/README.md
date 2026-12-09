@@ -36,6 +36,11 @@ HYBRO_TEST_MONGO_URL='mongodb://127.0.0.1:27018/?directConnection=true' uv run p
 Each module starts one app with a fresh `HYBRO_HOME` and its own database,
 dropped at the end; no model provider, Redis or bundled agent runs. Without
 `HYBRO_TEST_MONGO_URL` the lane is skipped, except under `CI`, where it fails.
+The rig sets the server parameter `transactionLifetimeLimitSeconds` to 5 s
+with `setParameter`, for the whole server until it stops, so that a scenario
+that kills the app inside a room event's transaction does not leave the room
+waiting a minute: one more reason the server must be a throwaway. The rig
+refuses to start if the server refuses the command.
 CI's `chat-scenarios` job runs it twice in a row.
 
 CI runs the core baseline first, then the complete suite with a disposable Redis

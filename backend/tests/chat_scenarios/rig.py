@@ -8,6 +8,10 @@ provider, no bundled agents and no Redis. The rig reads only that home's
 bundled orchestrator reaches its own port through the rig's fault proxy
 (``proxy.py``); ``restart`` stops the app and starts it again on the same
 home, database, port and agents.
+
+The rig sets the server parameter ``transactionLifetimeLimitSeconds`` of its
+MongoDB to a few seconds, for the whole server until it stops: one more reason
+that server must be a throwaway.
 """
 
 from __future__ import annotations
@@ -46,6 +50,11 @@ OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
 # The core's worker and the chat recovery pass run this often in the rig.
 WORKER_INTERVAL_SECONDS = 2
 HOLD_SECONDS = 30.0
+# MongoDB keeps a transaction whose client died, and its locks, until the
+# transaction outlives this limit (60 s by default). A scenario that kills the
+# app inside a room event's append would leave the room's next events waiting
+# for that long.
+RIG_TRANSACTION_LIFETIME_SECONDS = 5
 
 
 def free_port() -> int:
@@ -305,6 +314,7 @@ class Rig:
     # -- lifecycle -------------------------------------------------------------------
 
     async def start(self) -> None:
+        await asyncio.to_thread(self._limit_transaction_lifetime)
         self._write_home()
         await self.proxy.start()
         self._log_file = self.log_path.open("wb")
@@ -473,13 +483,14 @@ class Rig:
 
     # -- faults ----------------------------------------------------------------------
 
-    def arm(self, point: str, action: str = "kill") -> None:
+    def arm(self, point: str, action: str = "kill", *, content: str = "") -> None:
         """Make the app exit (``kill``) or raise (``raise``) at ``point``
-        (``tests/chat_scenarios/faults.py``)."""
+        (``tests/chat_scenarios/faults.py``); ``content`` is what a point
+        reads from its file, such as ``event_commit``'s room."""
 
         directory = self.home / "faults"
         directory.mkdir(exist_ok=True)
-        (directory / f"{point}.{action}").touch()
+        (directory / f"{point}.{action}").write_text(content)
 
     def disarm(self, point: str) -> None:
         for action in ("kill", "raise"):
@@ -871,6 +882,25 @@ class Rig:
         client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
         try:
             client[self.database][name].insert_one(dict(document))
+        finally:
+            client.close()
+
+    def _limit_transaction_lifetime(self) -> None:
+        from pymongo import MongoClient
+        from pymongo.errors import OperationFailure
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client.admin.command(
+                "setParameter",
+                1,
+                transactionLifetimeLimitSeconds=RIG_TRANSACTION_LIFETIME_SECONDS,
+            )
+        except OperationFailure as exc:
+            raise RuntimeError(
+                "the rig's MongoDB must let it run setParameter "
+                "(transactionLifetimeLimitSeconds): use a throwaway server"
+            ) from exc
         finally:
             client.close()
 

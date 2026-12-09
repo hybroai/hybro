@@ -16,10 +16,16 @@ Points:
 - ``read_due``: a waiting batch's loop, before its 60-s reads.
 - ``batch_end``: the write that flushes a batch (``chat-batch-end``).
 - ``step_end``: the write of an ended Step's result (``_end_call``).
+- ``event_commit``: the commit of a room event's transaction
+  (``MongoRoomEventStore``), only for the room the file names; it is a
+  ``kill`` point only. MongoDB keeps a transaction its client left open, and
+  its lock on the room's sequence counter, until the transaction outlives
+  ``transactionLifetimeLimitSeconds``.
 """
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import os
 from collections.abc import Callable
@@ -82,6 +88,41 @@ def install() -> None:
     FrameWriter.settle = _before("settle", FrameWriter.settle)  # type: ignore[method-assign]
     steps._read_due = _before("read_due", steps._read_due)  # type: ignore[attr-defined]
     steps._end_call = _before("step_end", steps._end_call)  # type: ignore[attr-defined]
+    _install_event_commit()
+
+
+def _install_event_commit() -> None:
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+
+    from delivery.room_events import MongoRoomEventStore
+
+    appending: contextvars.ContextVar[str] = contextvars.ContextVar(
+        "rig_appending_room", default=""
+    )
+    append = MongoRoomEventStore._append_transactional
+    commit = AsyncIOMotorClientSession.commit_transaction
+
+    @functools.wraps(append)
+    async def append_transactional(
+        store: Any, conversation_id: str, *args: Any, **kwargs: Any
+    ) -> Any:
+        token = appending.set(conversation_id)
+        try:
+            return await append(store, conversation_id, *args, **kwargs)
+        finally:
+            appending.reset(token)
+
+    @functools.wraps(commit)
+    async def commit_transaction(session: Any, *args: Any, **kwargs: Any) -> Any:
+        kill = _directory() / "event_commit.kill"
+        room = appending.get()
+        if room and kill.exists() and kill.read_text() == room:
+            kill.unlink(missing_ok=True)
+            os._exit(137)
+        return await commit(session, *args, **kwargs)
+
+    MongoRoomEventStore._append_transactional = append_transactional  # type: ignore[method-assign]
+    AsyncIOMotorClientSession.commit_transaction = commit_transaction  # type: ignore[method-assign]
 
 
 def _last_command(change: dict[str, Any]) -> str:

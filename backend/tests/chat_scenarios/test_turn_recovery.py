@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -424,6 +425,32 @@ async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
     assert done.turn["status"] == "completed"
     assert len(done.turn["calls"]) == 5
     assert len(agent.started) == 5
+
+
+# The longest a room may wait for a transaction the killed app left open.
+# The rig limits a transaction's life to a few seconds (``Rig.start``); with
+# MongoDB's default of 60 s the room waits 60 to 90 s.
+ORPHAN_TRANSACTION_SECONDS = 30
+
+
+async def test_a_kill_inside_a_frame_append_does_not_hold_the_turn(rig):
+    room_id, _ = await _room(rig, "CommitKillAgent")
+    tag = marker("held_call")
+    request_id = await _send(rig, room_id, tag)
+    await rig.held(tag)
+    # The next frame's transaction holds the room's sequence counter when
+    # the app exits; the restarted app's appends wait for it to end.
+    rig.arm("event_commit", content=room_id)
+    rig.release(tag)
+    await rig.exited()
+    killed = time.monotonic()
+
+    await rig.restart(kill=True)
+    await rig.ended_turn(room_id, request_id, seconds=ORPHAN_TRANSACTION_SECONDS)
+    waited = time.monotonic() - killed
+
+    assert waited < ORPHAN_TRANSACTION_SECONDS, waited
+    await finished(rig, room_id, request_id)
 
 
 async def test_no_turn_is_left_open_after_the_pass(rig):
