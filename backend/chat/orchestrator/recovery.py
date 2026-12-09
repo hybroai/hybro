@@ -5,8 +5,10 @@ A turn found open with no task in this process is recovered by one body,
 the table that matches (plan 2.4). Three triggers select a turn: the
 done-callback of a runner that ended with its turn open, the periodic pass
 over every open turn, and a cancel of a turn not held here. ``Recoveries``
-holds what they share: the closing flag, the cancel slots, the attempt
-counts and the pass.
+holds what they share: the closing flag, the attempt counts and the pass.
+A cancel is stored on the turn (``cancel_requested``); the runner reads it
+before the body and asks it of the task, and the table reads
+``task.cancel_cause`` where a row uses it.
 
 This module imports only ``chat`` and ``common``.
 """
@@ -39,7 +41,6 @@ from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.steps import apply_open_steps
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import (
-    CancelCause,
     LiveTurns,
     TurnTask,
     TurnWriteConflict,
@@ -93,9 +94,10 @@ async def recover_turn(
 ) -> None:
     """Recover one open turn by the first row of the table that matches.
 
-    A cancel asked of ``task`` before it started is the cancel intent. A
-    closure that cannot be written leaves the turn open; the caller counts
-    the attempt.
+    The cancel intent is ``task.cancel_cause``, read where a row uses it:
+    the runner's read of the stored request, or a cancel that told the
+    task since. A closure that cannot be written leaves the turn open; the
+    caller counts the attempt.
     """
 
     host = ChatTurnHost(task, notes, deps)
@@ -113,7 +115,6 @@ async def recover_turn(
 
 async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa: C901
     deps = host.deps
-    cause = host.task.pending_cause
     room = await deps.get_room(host.turn.room_id)
     if await _room_deleting(host, recovery, room_exists=room is not None):
         # Its owner deletes the turn (plan 2.8).
@@ -128,7 +129,7 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     if turn.status == "accepted" or (
         turn.status in {"running", "waiting"} and not await _run_started(host)
     ):
-        await _end_unstarted(host, recovery, cause)
+        await _end_unstarted(host, recovery)
         return
     run = turn.loop_state
     if run is None:
@@ -173,27 +174,22 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
             cancellation_cause=decided.cancellation_cause,
         )
         return
-    if turn.status == "waiting" and not left_open and cause is None:
+    if turn.status == "waiting" and not left_open and host.task.cancel_cause is None:
         await resume_turn(host)
         return
     # running, or left open by its own task (B3 O8, O10), or a waiting turn
     # with a cancel intent.
-    try:
-        await _close(host, cause)
-    except Exception:
-        if cause is not None:
-            # A turn this row was canceling is closed by the next recovery,
-            # never resumed, should its cause not reach it (plan 2.3).
-            await host.mark_left_open()
-        raise
+    await _close(host)
 
 
-async def _close(host: ChatTurnHost, cause: CancelCause | None) -> None:
+async def _close(host: ChatTurnHost) -> None:
     """The table's last row: the cancel finish with a cancel intent, else
-    ``failed`` ``interrupted``."""
+    ``failed`` ``interrupted``. A failure leaves the turn open; the stored
+    request takes the next recovery to this row again."""
 
     host.task.begin_cancel()
     await host.repair()
+    cause = host.task.cancel_cause
     run = host.turn.loop_state
     if run is None:
         raise RuntimeError("an open turn past accepted has no loop state")
@@ -276,9 +272,7 @@ async def _terminal_status(host: ChatTurnHost, recovery: RecoveryDeps) -> str | 
     return None
 
 
-async def _end_unstarted(
-    host: ChatTurnHost, recovery: RecoveryDeps, cause: CancelCause | None
-) -> None:
+async def _end_unstarted(host: ChatTurnHost, recovery: RecoveryDeps) -> None:
     """A turn with no ``run_started``: the status already in the log, or a
     failed start (a canceled one with a cancel intent)."""
 
@@ -290,7 +284,8 @@ async def _end_unstarted(
         )
         logger.emit(E.CHAT_TURN_ENDED, turn_id=log_id(host.turn.turn_id), status=logged)
         return
-    await end_unstarted(host, "canceled" if cause is not None else "failed")
+    canceled = host.task.cancel_cause is not None
+    await end_unstarted(host, "canceled" if canceled else "failed")
     logger.emit(
         E.CHAT_TURN_ENDED,
         turn_id=log_id(host.turn.turn_id),
@@ -401,8 +396,6 @@ class Recoveries:
         self._sleep = sleep
         self._launch: Launch | None = None
         self.closing = False
-        # One cancel slot per held turn without a task: the cause, or None.
-        self.slots: dict[str, CancelCause | None] = {}
         self._attempts: dict[str, _Attempts] = {}
         self._called_back: set[str] = set()
         self._pass: asyncio.Task[None] | None = None
@@ -433,15 +426,13 @@ class Recoveries:
 
     # -- selection -------------------------------------------------------------------
 
-    def take(self, turn_id: str, cause: CancelCause | None = None) -> Hold | None:
-        """Hold a turn and its slot, synchronously, or None when closing or
-        already held."""
+    def take(self, turn_id: str) -> Hold | None:
+        """Hold a turn, synchronously, or None when closing or already
+        held."""
 
         if self.closing or turn_id in self._live:
             return None
-        hold = Hold(self._live, turn_id)
-        self.slots[turn_id] = cause
-        return hold
+        return Hold(self._live, turn_id)
 
     async def claim_and_launch(
         self, turn: ChatTurn, hold: Hold, trigger: Trigger
@@ -453,18 +444,14 @@ class Recoveries:
         try:
             claimed = await self._store.claim(turn, self._driver_id, self._now())
         except BaseException:
-            self._release(turn_id, hold)
+            hold.release()
             raise
         if claimed is None or self.closing or self._launch is None:
-            self._release(turn_id, hold)
+            hold.release()
             return False
         body: Body = "cap" if self._at_cap(turn_id) else "recover"
         self._launch(claimed, hold, body, trigger)
         return True
-
-    def _release(self, turn_id: str, hold: Hold) -> None:
-        self.slots.pop(turn_id, None)
-        hold.release()
 
     # -- a runner's end --------------------------------------------------------------
 
@@ -473,32 +460,20 @@ class Recoveries:
         turn_id: str,
         finished: asyncio.Task[None],
         hold: Hold,
-        task: TurnTask,
         trigger: str,
     ) -> None:
         """After a runner: read the stored turn and, if it is still open,
-        count the attempt and recover it once from here (the hold is handed
-        over); a cancelled runner or ``aclose`` releases the hold."""
+        count the attempt and recover it once per turn from here (the hold
+        is handed over); a cancelled runner or ``aclose`` releases the hold.
+        The turn stays held with no task meanwhile: a cancel is stored, and
+        the next runner reads it."""
 
         if finished.cancelled() or self.closing:
             hold.release()
             return
         error = finished.exception()
-        # The turn stays held with no task until the check below hands it
-        # over or releases it: its slot takes a cancel meanwhile (plan 2.3).
-        # The task's cause even when its runner took it (``begin_cancel``)
-        # and then failed: the turn is still open, and the cancel goes on.
-        carried = task.cancel_cause
-        self.slots[turn_id] = carried
         check = traced_create_task(
-            self._after(
-                turn_id,
-                hold,
-                error,
-                trigger,
-                carried=carried is not None,
-                fresh=carried is not None and not task.started_with_cause,
-            ),
+            self._after(turn_id, hold, error, trigger),
             name=f"chat-turn-check:{turn_id}",
         )
         self._checks.add(check)
@@ -510,9 +485,6 @@ class Recoveries:
         hold: Hold,
         error: BaseException | None,
         trigger: str,
-        *,
-        carried: bool,
-        fresh: bool,
     ) -> None:
         handed = False
         try:
@@ -530,14 +502,7 @@ class Recoveries:
                     ),
                     attempt=attempt,
                 )
-            if self.closing:
-                return
-            # Once per turn from here, unless a cancel is new: asked of the
-            # runner after its launch, or reaching the slot during this
-            # check. A cause the runner was launched with does not count, or
-            # a recovery that cannot apply it relaunches at once.
-            arrived = fresh or (not carried and self.slots.get(turn_id) is not None)
-            if turn_id in self._called_back and not arrived:
+            if self.closing or turn_id in self._called_back:
                 return
             self._called_back.add(turn_id)
             handed = True
@@ -551,7 +516,7 @@ class Recoveries:
             )
         finally:
             if not handed:
-                self._release(turn_id, hold)
+                hold.release()
 
     def _count(self, turn_id: str) -> int:
         attempts = self._attempts.get(turn_id)
@@ -574,7 +539,6 @@ class Recoveries:
         self._attempts.pop(turn_id, None)
         self._called_back.discard(turn_id)
         self._ran_here.discard(turn_id)
-        self.slots.pop(turn_id, None)
 
     # -- the pass --------------------------------------------------------------------
 

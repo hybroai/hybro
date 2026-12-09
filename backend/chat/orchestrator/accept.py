@@ -26,7 +26,7 @@ from chat.orchestrator.core_reads import (
 )
 from chat.orchestrator.memory import memory_user_text
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.task import CANCEL_REASON, CancelCause, LiveTurns
+from chat.orchestrator.task import CANCEL_REASON, LiveTurns
 from chat.orchestrator.turns import (
     ChatTurn,
     TurnRequestTaken,
@@ -100,8 +100,6 @@ class AcceptDeps:
     event_publisher: EventPublisher
     request_ids: ClientRequestIdResolver
     live: LiveTurns
-    # The cancel slots of held turns without a task (shared with recovery).
-    slots: dict[str, CancelCause | None]
     # The rooms being deleted (plan 2.8): refused, and no status after the
     # mark.
     deleting: Container[str]
@@ -170,11 +168,7 @@ async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
     except (TurnRoomBusy, TurnRequestTaken) as lost:
         return await _after_lost_claim(send, lost.turn, deps)
     with deps.live.hold(turn.turn_id):
-        deps.slots[turn.turn_id] = None
-        try:
-            return await _store_and_start(send, turn, deps)
-        finally:
-            deps.slots.pop(turn.turn_id, None)
+        return await _store_and_start(send, turn, deps)
 
 
 async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | ExecutionAck:
@@ -356,8 +350,9 @@ async def _store_and_start(
         terminal = _terminal_status(ack)
         stored = None if terminal is not None else await deps.store.get(turn.turn_id)
         # Read after the last await: from here to the start nothing yields,
-        # so a cancel lands in the slot or in the started task.
-        cause = deps.slots.pop(turn.turn_id, None)
+        # so a cancel stored after this read finds the started task, whose
+        # runner also reads it.
+        cause = stored.cancel_requested if stored is not None else None
         if terminal is None and cause is not None:
             # Canceled before its task: a terminal status, as preflight's.
             terminal = SSEProcessingStatus.CANCELED

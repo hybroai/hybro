@@ -499,3 +499,27 @@ async def test_a_resume_repairs_the_room_log_before_a_closed_link_ends_the_turn(
     kinds = await run_kinds(wired)
     assert kinds.index("tool_execution_start") < kinds.index("tool_execution_end")
     assert await wired.folded() == "failed"
+
+
+async def test_a_stored_cancel_of_a_waiting_turn_whose_session_closed_ends_canceled():
+    """C13 (cancel redesign): the recovery takes the cancel row; the open
+    Step's read meets the closed Session and goes on; the finish marks the
+    link closed and opens no Session."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    core.closed_sessions.add(SESSION)
+    assert await wired.store.request_cancel(wired.turn.turn_id, "user_requested")
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert core.sessions == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and (link.state, link.session_id) == ("closed", SESSION)

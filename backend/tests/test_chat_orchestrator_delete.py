@@ -471,3 +471,28 @@ async def test_a_next_session_opened_for_a_room_now_deleting_is_deleted():
     assert (stored.status, stored.reason) == ("failed", "interrupted")
     # The frameless end: no settlement frame.
     assert "run_settled" not in [kind(row) for row in await wired.rows()]
+
+
+async def test_a_stored_cancel_in_a_deleting_room_is_left_to_the_deletion():
+    """C14 (cancel redesign): the recovery returns at the deleting row
+    whatever the cause; the deletion removes the turn."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"))], core=core)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    await _link(wired)
+    assert await wired.store.request_cancel(wired.turn.turn_id, "user_requested")
+    wired.deps.deleting.add(ROOM)
+    orchestrator = orchestrator_for(wired)
+    before = await wired.stored()
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.calls) == (before.status, before.calls)
+    assert stored.loop_state == before.loop_state
+    assert core.cancels == []
+    assert await orchestrator.delete_room_state(ROOM) is True
+    assert await wired.store.get(before.turn_id) is None

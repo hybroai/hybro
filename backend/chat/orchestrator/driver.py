@@ -208,7 +208,7 @@ async def _cancel_end(host: ChatTurnHost) -> None:
     if a wait ended before it was, then end it ``canceled``.
 
     A failed mark or finish leaves the turn open, marked left open; the
-    pending cause goes to the recovery with the hold.
+    next recovery reads the stored request and finishes the cancel.
     """
 
     try:

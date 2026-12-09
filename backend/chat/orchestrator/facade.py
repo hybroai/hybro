@@ -121,7 +121,6 @@ class ChatOrchestrator:
             event_publisher=turn_deps.event_publisher,
             request_ids=turn_deps.request_ids,
             live=self.live,
-            slots=self.recoveries.slots,
             deleting=turn_deps.deleting,
             driver_id=driver_id,
             start=self._start,
@@ -143,10 +142,13 @@ class ChatOrchestrator:
         """Cancel the turn of ``message_id`` (plan 2.3); ``None`` when the
         message has no turn here.
 
-        A turn held without a task gets the cause in its slot; a live task
-        is asked; an open turn not held here is recovered with the cancel.
-        A ``settling`` or ended turn is left as it is. The answer is read
-        from the stored turn after a wait of at most 10 s.
+        The request is stored on the turn first, then a live task is told,
+        with no await between (a store failure raises and tells no task).
+        Every runner reads the stored request before its body, so a turn
+        held without a task needs nothing more; an open turn not held here
+        is recovered once. A ``settling`` or ended turn is left as it is.
+        The answer is read from the stored turn after a wait of at most
+        10 s.
         """
 
         request_id = await self._turn_deps.request_ids.resolve_client_request_id(
@@ -160,45 +162,65 @@ class ChatOrchestrator:
         turn_id = turn.turn_id
         logger.emit(E.CHAT_TURN_CANCEL, turn_id=log_id(turn_id), phase="requested")
         if turn.status in OPEN_TURN_STATUSES and turn.status != "settling":
-            await self._ask(turn, cause)
-            await self._wait(turn_id)
+            stored_now = await self.store.request_cancel(turn_id, cause)
+            # No await from the write to here: a task registered before the
+            # write is told now; one registered after it reads the request.
+            task = self._tasks.get(turn_id)
+            if stored_now and task is not None and task.cancel_cause is None:
+                task.cancel(cause)
+            await self._pursue(turn_id)
             turn = await self.store.get(turn_id) or turn
         return _answer(turn)
 
-    async def _ask(self, turn: ChatTurn, cause: OwnerCancelCause) -> None:
-        turn_id = turn.turn_id
-        task = self._tasks.get(turn_id)
-        if task is not None:
-            task.cancel(cause)
-            return
-        slots = self.recoveries.slots
-        if turn_id in slots:
-            if slots[turn_id] is None:
-                slots[turn_id] = cause
-            return
-        hold = self.recoveries.take(turn_id, cause)
-        if hold is not None:
-            await self.recoveries.claim_and_launch(turn, hold, "cancel")
-
-    async def _wait(self, turn_id: str) -> None:
-        """Wait up to ``CANCEL_WAIT_SECONDS`` for the turn to end here: its
-        runner, or the stored turn while it is held without one."""
+    async def _pursue(self, turn_id: str) -> None:
+        """Follow a stored request for up to ``CANCEL_WAIT_SECONDS``: tell a
+        live task and wait for its runner, wait out a hold without a task
+        (its runner or ``accept`` reads the request), and recover a turn
+        not held here, once. Stops when the turn ended, is ``settling``,
+        or holds no request."""
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + CANCEL_WAIT_SECONDS
+        launched = False
         while (left := deadline - loop.time()) > 0:
+            stored = await self.store.get(turn_id)
+            if (
+                stored is None
+                or stored.status not in OPEN_TURN_STATUSES
+                or stored.status == "settling"
+                or stored.cancel_requested is None
+            ):
+                return
+            task = self._tasks.get(turn_id)
             runner = self._runner_of.get(turn_id)
-            if runner is not None:
+            if task is not None and runner is not None:
+                if task.cancel_cause is None:
+                    task.cancel(stored.cancel_requested)
                 await asyncio.wait({runner}, timeout=left)
                 # A recovery may follow at once from the runner's end.
                 await asyncio.sleep(0)
                 continue
-            if turn_id not in self.live:
+            if turn_id in self.live:
+                await asyncio.sleep(min(CANCEL_POLL_SECONDS, left))
+                continue
+            if launched:
+                # The done-callback and the pass own the turn from here.
                 return
-            stored = await self.store.get(turn_id)
-            if stored is None or stored.status not in OPEN_TURN_STATUSES:
+            launched = True
+            hold = self.recoveries.take(turn_id)
+            if hold is None:
                 return
-            await asyncio.sleep(min(CANCEL_POLL_SECONDS, left))
+            try:
+                await self.recoveries.claim_and_launch(stored, hold, "cancel")
+            except Exception as exc:
+                # The request is stored: the pass finishes it.
+                logger.emit(
+                    E.CHAT_TURN_FAILED,
+                    turn_id=log_id(turn_id),
+                    error_class=type(exc).__name__,
+                    stage="cancel_launch",
+                )
+                return
 
     async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
         """The open turns of ``room_ids``, as the canonical reader maps Runs
@@ -336,19 +358,23 @@ class ChatOrchestrator:
     def _launch(
         self, turn: ChatTurn, hold: Hold, body: Body | str, trigger: Trigger | str
     ) -> None:
-        """Start ``turn``'s runner under ``hold``. A cause in the turn's
-        cancel slot is asked of the task before the runner starts."""
+        """Start ``turn``'s runner under ``hold``. The task is registered
+        before the runner starts; a ``run`` or ``recover`` runner first reads
+        the turn's stored cancel request and asks it of the task (plan 3.2).
+        A failed read ends the runner before its body, a failed attempt."""
 
         turn_id = turn.turn_id
         deps = self._turn_deps
         notes = TurnNotes()
         task = TurnTask(turn, deps.store, notes.apply, sleep=deps.sleep)
-        cause = self.recoveries.slots.pop(turn_id, None)
-        if cause is not None:
-            task.cancel(cause)
         recovery = self._recovery
 
         async def run() -> None:
+            if body != "cap":
+                # The frameless end at the cap ignores a cancel (Q2).
+                cause = await deps.store.cancel_requested(turn_id)
+                if cause is not None and task.cancel_cause is None:
+                    task.cancel(cause)
             if body == "run":
                 await run_turn(task, notes, deps)
             elif body == "cap":
@@ -393,7 +419,7 @@ class ChatOrchestrator:
                     turn_id=log_id(turn_id),
                     error_class=type(exc).__name__,
                 )
-        self.recoveries.runner_ended(turn_id, finished, hold, task, trigger)
+        self.recoveries.runner_ended(turn_id, finished, hold, trigger)
 
 
 def build_chat_orchestrator(
@@ -481,9 +507,8 @@ def build_chat_orchestrator(
 
 def _answer(turn: ChatTurn) -> CancellationAck:
     """The cancel's answer from the stored turn (plan 2.3): an open turn
-    not ``finalizing`` is ``cancellation_pending``: its cause is stored, or
-    still in its task or slot (every holder without a task keeps one), or
-    ``accept`` sent its canceled status and the turn waits for recovery."""
+    not ``finalizing`` is ``cancellation_pending``: its request is stored
+    (``cancel_requested``), which every later runner of the turn reads."""
 
     state = turn.loop_state
     if turn.status == "canceled":

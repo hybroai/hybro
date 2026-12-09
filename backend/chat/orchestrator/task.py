@@ -90,7 +90,6 @@ class TurnTask:
         self._cancel_pending = False
         self._cancel_handled = False
         self._cancel_cause: CancelCause | None = None
-        self._started_with_cause = False
         self.cancel_signal = TurnCancelSignal()
 
     @property
@@ -115,13 +114,6 @@ class TurnTask:
         """The cause of a cancel asked of this task, handled or not."""
 
         return self._cancel_cause
-
-    @property
-    def started_with_cause(self) -> bool:
-        """Whether a cancel was asked before ``run`` began (a recovery
-        launched with a cancel intent)."""
-
-        return self._started_with_cause
 
     @property
     def pending_cause(self) -> CancelCause | None:
@@ -249,7 +241,6 @@ class TurnTask:
         task has ended, and its owner reads the stored turn instead.
         """
 
-        self._started_with_cause = self._cancel_cause is not None
         try:
             await body()
         except TurnWriteConflict:

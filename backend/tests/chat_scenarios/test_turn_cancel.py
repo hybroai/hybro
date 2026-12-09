@@ -191,3 +191,33 @@ async def test_a_cancel_of_a_settling_turn_changes_nothing(rig):
     assert after["loop_state"]["cancellation_cause"] is None
     done = await finished(rig, room_id, request_id)
     assert done.turn["status"] == before["loop_state"]["status"]
+
+
+async def test_a_cancel_stored_before_a_restart_ends_the_turn_canceled(rig):
+    """R1 (cancel redesign): a ``waiting`` turn with a stored cancel request
+    is canceled by the next start's pass, not resumed."""
+
+    gate = asyncio.Event()
+    room_id, agent = await _room(rig, "StoredCancelAgent", gate=gate)
+    tag = marker("one_call")
+    request_id, _message_id = await _send(rig, room_id, tag)
+
+    async def called() -> bool:
+        return bool(agent.started)
+
+    try:
+        await _until(called)
+        await rig._stop_process(kill=True)  # noqa: SLF001
+        await rig.update_turn(
+            room_id, request_id, {"$set": {"cancel_requested": "user_requested"}}
+        )
+        calls = len(agent.received)
+        requests = len(rig.model_requests(tag))
+        await rig.restart(kill=True)
+        await rig.ended_turn(room_id, request_id, seconds=INTERRUPT_SECONDS)
+    finally:
+        gate.set()
+
+    await _canceled(rig, room_id, request_id)
+    assert len(agent.received) == calls
+    assert len(rig.model_requests(tag)) == requests
