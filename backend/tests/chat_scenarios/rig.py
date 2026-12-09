@@ -31,6 +31,8 @@ from typing import Any
 import httpx
 import uvicorn
 
+from execution.orchestrator.a2a_runtime.models import TERMINAL_AGENT_CALL_STATES
+from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
 from tests.chat_scenarios.proxy import FaultProxy
 from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
@@ -55,6 +57,41 @@ HOLD_SECONDS = 30.0
 # app inside a room event's append would leave the room's next events waiting
 # for that long.
 RIG_TRANSACTION_LIFETIME_SECONDS = 5
+
+
+_CALL_FIELDS = (
+    "call_record_id",
+    "run_id",
+    "invocation_id",
+    "state",
+    "state_version",
+    "claim_owner",
+    "claim_expires_at",
+    "next_attempt_at",
+    "accepted_at",
+    "updated_at",
+)
+_RUN_FIELDS = (
+    "run_id",
+    "client_request_id",
+    "status",
+    "state_version",
+    "recovery_claim",
+    "created_at",
+    "updated_at",
+)
+_INBOX_FIELDS = (
+    "observation_id",
+    "call_record_id",
+    "state",
+    "state_version",
+    "delivery_route",
+    "delivery_state",
+    "claim_owner",
+    "claim_expires_at",
+    "next_attempt_at",
+    "attempt_count",
+)
 
 
 def free_port() -> int:
@@ -402,15 +439,20 @@ class Rig:
         """What a failed scenario leaves for its diagnosis: for the last turn
         and every turn with a failed call, each call's result code and
         message, its Step's Run document, and the proxy's requests that name
-        the turn's Session; then the scenario's own app log, at most
-        ``LOG_DUMP_BYTES`` of its end, since pytest removes older temporary
-        folders and the log with them."""
+        the turn's Session; the core's open Agent calls, open Runs and open
+        inbox rows, which show where a Step that never ran stopped; then the
+        scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end, since
+        pytest removes older temporary folders and the log with them."""
 
         lines = [f"whole app log: {self.log_path}"]
         try:
             self._dump_turns(lines)
         except Exception as exc:
             lines.append(f"(dump stopped: {type(exc).__name__})")
+        try:
+            self._dump_open_work(lines)
+        except Exception as exc:
+            lines.append(f"(open work dump stopped: {type(exc).__name__})")
         lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
         try:
             own = self.log_path.read_bytes()[self.log_mark :]
@@ -461,6 +503,45 @@ class Rig:
                     if session_id in path
                 ]
                 lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
+
+    def _dump_open_work(self, lines: list[str]) -> None:
+        calls = self._find(
+            "orchestrator_agent_calls",
+            {"state": {"$nin": sorted(TERMINAL_AGENT_CALL_STATES)}},
+        )
+        lines.append(f"open agent calls ({len(calls)}):")
+        for call in calls[:50]:
+            lines.append(
+                "  "
+                + json.dumps({key: call.get(key) for key in _CALL_FIELDS}, default=str)
+            )
+        runs = self._find(
+            "orchestrator_runs", {"status": {"$in": list(NON_TERMINAL_RUN_STATUSES)}}
+        )
+        lines.append(f"open runs ({len(runs)}):")
+        for run in runs[:50]:
+            entries = [
+                {
+                    "call_id": entry.get("call_id"),
+                    "state": entry.get("state"),
+                    "accepted": entry.get("acceptance") is not None,
+                }
+                for batch in run.get("tool_batches") or []
+                for entry in batch.get("entries") or []
+            ]
+            summary = {key: run.get(key) for key in _RUN_FIELDS}
+            summary["entries"] = entries
+            lines.append("  " + json.dumps(summary, default=str)[:4000])
+        rows = self._find(
+            "orchestrator_a2a_observations",
+            {"state": {"$nin": ["completed", "quarantined"]}},
+        )
+        lines.append(f"open inbox rows ({len(rows)}):")
+        for row in rows[:50]:
+            lines.append(
+                "  "
+                + json.dumps({key: row.get(key) for key in _INBOX_FIELDS}, default=str)
+            )
 
     # -- the scripted model's holds ------------------------------------------------
 
