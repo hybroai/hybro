@@ -376,10 +376,11 @@ class Rig:
         return data[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
 
     def failure_dump(self) -> str:
-        """What a failed scenario leaves for its diagnosis: the whole app
-        log's path, and for the last turn and every turn with a failed call,
-        each call's result code and message, its Step's Run document, and the
-        proxy's requests that name the turn's Session."""
+        """What a failed scenario leaves for its diagnosis: for the last turn
+        and every turn with a failed call, each call's result code and
+        message, its Step's Run document, and the proxy's requests that name
+        the turn's Session; then the scenario's whole app log, since pytest
+        removes older temporary folders and the log with them."""
 
         lines = [f"whole app log: {self.log_path}"]
         try:
@@ -387,6 +388,11 @@ class Rig:
         except Exception as exc:
             lines.append(f"(dump stopped: {type(exc).__name__})")
         lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
+        try:
+            log = self.log_path.read_bytes().decode("utf-8", errors="replace")
+        except OSError as exc:
+            log = f"(no app log: {type(exc).__name__})"
+        lines.extend(["-- whole app log --", log])
         return "\n".join(lines)
 
     def _dump_turns(self, lines: list[str]) -> None:
