@@ -3975,6 +3975,14 @@ generic prompt.
   observations phase takes the row between the call CAS and the outcome mark,
   the coordinator logs `hitl_continuation_failure_row_taken` and returns the
   call's final state.
+- The live executor's two terminal paths (a dispatched terminal answer, and a
+  terminal the runtime records itself, such as a rejected dispatch) treat a
+  taken row the same way: when the observations phase claims the row between
+  the call CAS and the outcome mark, the runtime logs
+  `a2a_executor_outcome_row_taken` and returns the terminal result. The
+  observations phase finishes the row: it leaves it `outcome_pending` on the
+  executor route until the Run holds the outcome, or delivers it through the
+  sink once the Run is suspended.
 - After an answer, when the Agent acknowledged the continuation with `working`
   (the call is `working` with `continuation_state` `accepted`), the answer
   route starts `a2a_runtime.follow_up.ContinuationFollowUps`: up to four

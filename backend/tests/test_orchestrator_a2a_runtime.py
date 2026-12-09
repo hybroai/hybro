@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -1649,6 +1649,89 @@ async def test_a_recovery_cycle_before_the_acceptance_checkpoint_leaves_the_call
     assert isinstance(outcome, ToolSuspension)
     assert len(dispatch.commands) == 1
     assert (await ledger.load("run-1", "call-1")).state == "working"
+
+
+class RowTakenInbox(InMemoryObservationInboxStore):
+    """An inbox whose first executor outcome mark loses its row: the
+    observations phase claims the row just before the mark's
+    compare-and-set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.taken: list[str] = []
+
+    async def cas(self, record, *, expected_state_version, **kwargs):
+        if (
+            not self.taken
+            and record.delivery_route == "executor"
+            and record.delivery_state == "checkpointed"
+        ):
+            # Marked before the claim, which writes through this store too.
+            self.taken.append(record.observation_id)
+            now = datetime.now(UTC)
+            assert await self.claim(
+                record.observation_id,
+                expected_state_version=expected_state_version,
+                owner_id="observations-phase",
+                claim_token="token",
+                lease_expires_at=now + timedelta(seconds=30),
+                claimed_at=now,
+            )
+        return await super().cas(
+            record, expected_state_version=expected_state_version, **kwargs
+        )
+
+
+@pytest.mark.parametrize(
+    "receipt,status",
+    [
+        (
+            A2ADispatchReceipt(
+                outcome="terminal",
+                terminal_observation=NormalizedA2AObservation(
+                    observation_id="observation-1",
+                    source_kind="direct",
+                    source_identity="direct:event-1",
+                    binding_scope="endpoint",
+                    event_kind="terminal",
+                    status="completed",
+                    observed_at=NOW,
+                    task_id="task-1",
+                    context_id="context-1",
+                ),
+            ),
+            "completed",
+        ),
+        # No terminal observation: the runtime records its own (``_terminal``).
+        (A2ADispatchReceipt(outcome="rejected"), "rejected"),
+    ],
+    ids=["dispatched_terminal", "runtime_terminal"],
+)
+async def test_a_terminal_answer_survives_the_observations_phase_taking_its_row(
+    caplog, receipt, status
+):
+    runtime, ledger, _, _, ingress = await setup(dispatch=Dispatch(receipt))
+    inbox = RowTakenInbox()
+    ingress.inbox = inbox
+    accepted = await runtime.accept(invocation())
+
+    with caplog.at_level("WARNING"):
+        outcome = await runtime.execute(invocation(), accepted, signal=NeverCancelled())
+
+    assert isinstance(outcome, ToolResult)
+    assert outcome.status == status
+    persisted = await ledger.load("run-1", "call-1")
+    assert persisted.state == status
+    assert persisted.terminal_result == outcome
+    [taken] = inbox.taken
+    row = await inbox.load(taken)
+    assert row.state == "claimed"
+    assert row.claim_owner == "observations-phase"
+    [record] = [
+        r for r in caplog.records if r.getMessage() == "a2a_executor_outcome_row_taken"
+    ]
+    assert record.call_record_id == persisted.call_record_id
+    assert record.observation_id == taken
 
 
 async def test_inline_terminal_evidence_is_inboxed_before_result():
