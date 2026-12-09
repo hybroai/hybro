@@ -12,10 +12,10 @@ import inspect
 from collections import Counter
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
-from typing import Any, Literal, TypeVar
+from typing import Any, TypeVar
 
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn
+from chat.orchestrator.turns import OPEN_TURN_STATUSES, CancelCause, ChatTurn
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
@@ -24,8 +24,6 @@ from common.utils.time import utcnow
 logger = get_logger(__name__)
 
 T = TypeVar("T")
-
-CancelCause = Literal["user_requested", "room_closed"]
 
 # The reason a canceled turn ends with.
 CANCEL_REASON = "cancellation requested"

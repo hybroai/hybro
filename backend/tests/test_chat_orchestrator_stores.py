@@ -303,7 +303,8 @@ async def test_replace_sends_one_set_of_the_whole_document_and_no_inc():
     ((query, update),) = calls
     assert query == {"turn_id": record.turn_id, "state_version": 0}
     assert set(update) == {"$set"}
-    assert update["$set"] == running.model_dump()
+    # The cancel request has its own writer (``request_cancel``).
+    assert update["$set"] == running.model_dump(exclude={"cancel_requested"})
 
 
 async def test_a_stored_bson_turn_reads_back_equal_to_a_fresh_one():
@@ -685,3 +686,65 @@ async def test_link_delete_removes_the_rooms_link():
     assert await links.delete("room-1") is True
     assert await links.get("room-1") is None
     assert await links.delete("room-1") is False
+
+
+# -- the cancel request ------------------------------------------------------------
+
+
+async def test_request_cancel_sets_the_first_cause_on_an_open_turn_only():
+    """S1: the field is set on an open turn, the first cause is kept, a
+    ``settling`` or ended turn refuses it, and the version is not moved."""
+
+    store = await _store()
+    record = await store.insert(turn(status="waiting"))
+
+    assert await store.request_cancel(record.turn_id, "room_closed") is True
+    assert await store.request_cancel(record.turn_id, "user_requested") is False
+    stored = await store.get(record.turn_id)
+    assert stored.cancel_requested == "room_closed"
+    assert stored.state_version == record.state_version
+    assert stored.updated_at == record.updated_at
+
+    for status in ("settling", "completed", "canceled", "failed"):
+        other = await store.insert(turn(status=status, room_id=f"room-{status}"))
+        assert await store.request_cancel(other.turn_id, "user_requested") is False
+        assert (await store.get(other.turn_id)).cancel_requested is None
+    assert await store.request_cancel("turn_missing", "user_requested") is False
+
+
+async def test_a_stale_copys_replace_and_claim_keep_the_stored_request():
+    """S2: a copy read before the request still writes, and the request
+    stays."""
+
+    store = await _store()
+    record = await store.insert(turn(status="running"))
+    assert await store.request_cancel(record.turn_id, "user_requested")
+
+    written = record.model_copy(update={"reason": "x", "state_version": 1})
+    assert await store.replace(written, 0) is True
+    stored = await store.get(record.turn_id)
+    assert stored.cancel_requested == "user_requested"
+    claimed = await store.claim(
+        stored.model_copy(update={"cancel_requested": None}), "driver_b", NOW
+    )
+    assert claimed is not None
+    stored = await store.get(record.turn_id)
+    assert stored.driver_id == "driver_b"
+    assert stored.cancel_requested == "user_requested"
+
+
+async def test_cancel_requested_reads_the_cause_or_none():
+    """S3."""
+
+    store = await _store()
+    record = await store.insert(turn())
+
+    assert await store.cancel_requested(record.turn_id) is None
+    await store.request_cancel(record.turn_id, "user_requested")
+    assert await store.cancel_requested(record.turn_id) == "user_requested"
+    assert await store.cancel_requested("turn_missing") is None
+
+
+def test_cancel_requested_is_optional():
+    assert turn().cancel_requested is None
+    assert turn(cancel_requested="room_closed").cancel_requested == "room_closed"

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
 from pymongo.errors import DuplicateKeyError
 
 from chat.orchestrator.turns import (
     OPEN_TURN_STATUSES,
+    CancelCause,
     ChatTurn,
     RoomSessionLink,
     TurnMemory,
@@ -23,6 +24,8 @@ CHAT_TURNS_COLLECTION = "chat_turns"
 CHAT_ROOM_SESSIONS_COLLECTION = "chat_room_sessions"
 
 _PROJECTION = {"_id": 0}
+# The open statuses a cancel request may be stored on.
+_CANCELABLE_STATUSES = tuple(s for s in OPEN_TURN_STATUSES if s != "settling")
 _MEMORY_PROJECTION = {
     "_id": 0,
     "turn_id": 1,
@@ -148,13 +151,41 @@ class MongoChatTurnStore:
         """Write ``turn`` whole if the stored version is ``expected_version``.
 
         ``turn`` already carries the new version; no ``$inc`` beside the
-        ``$set``, which MongoDB refuses for the same path.
+        ``$set``, which MongoDB refuses for the same path. The cancel request
+        is left out: its one writer is ``request_cancel``, so a stale copy
+        cannot clear it.
         """
 
         return await self._turns.update_one(
             {"turn_id": turn.turn_id, "state_version": expected_version},
-            {"$set": turn.model_dump()},
+            {"$set": turn.model_dump(exclude={"cancel_requested"})},
         )
+
+    async def request_cancel(self, turn_id: str, cause: CancelCause) -> bool:
+        """Store a cancel request on an open turn not ``settling``; the first
+        cause is kept. The version and ``updated_at`` stay, so no task's
+        write loses its check. Whether this call set it."""
+
+        return await self._turns.update_one(
+            {
+                "turn_id": turn_id,
+                "status": {"$in": list(_CANCELABLE_STATUSES)},
+                # Matches a turn stored without the field too.
+                "cancel_requested": None,
+            },
+            {"$set": {"cancel_requested": cause}},
+        )
+
+    async def cancel_requested(self, turn_id: str) -> CancelCause | None:
+        """The turn's stored cancel request, or ``None`` (none, or no turn)."""
+
+        document = await self._turns.find_one(
+            {"turn_id": turn_id}, projection={"_id": 0, "cancel_requested": 1}
+        )
+        cause = None if document is None else document.get("cancel_requested")
+        if cause is not None and cause not in get_args(CancelCause):
+            raise ValueError("the turn's stored cancel request is not a cause")
+        return cause
 
     async def delete(self, turn_id: str, expected_version: int) -> bool:
         """Delete a turn whose message was never stored, if it is unchanged.

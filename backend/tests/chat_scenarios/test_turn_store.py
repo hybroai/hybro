@@ -59,3 +59,34 @@ async def test_a_full_loop_state_round_trips_equal_on_mongodb(mongo):
     schema = stored.loop_state.tool_catalog.entries[0].definition.input_schema
     assert schema["$schema"].startswith("https://")
     assert stored.loop_state.transcript[0].created_at.microsecond == 123_000
+
+
+async def test_the_cancel_request_round_trips_on_mongodb(mongo):
+    """S4: ``request_cancel`` matches a turn stored without the field, keeps
+    its first cause, and a stale copy's write keeps it."""
+
+    from chat.orchestrator.repository import MongoChatTurnStore
+    from chat.orchestrator.repository.mongo import CHAT_TURNS_COLLECTION
+    from chat.orchestrator.turns import new_turn_id
+    from tests.test_chat_orchestrator_stores import turn
+
+    store = MongoChatTurnStore(mongo)
+    await store.ensure_indexes()
+    record = turn(
+        turn_id=new_turn_id(),
+        room_id=f"room-{secrets.token_hex(4)}",
+        status="waiting",
+    )
+    # As a checkout before the field wrote it.
+    document = record.model_dump(exclude={"cancel_requested"})
+    await mongo.collection(CHAT_TURNS_COLLECTION).insert_one(document)
+
+    assert await store.cancel_requested(record.turn_id) is None
+    assert await store.request_cancel(record.turn_id, "user_requested") is True
+    assert await store.request_cancel(record.turn_id, "room_closed") is False
+    stale = record.model_copy(update={"reason": "x", "state_version": 1})
+    assert await store.replace(stale, 0) is True
+    stored = await store.get(record.turn_id)
+    assert stored.cancel_requested == "user_requested"
+    assert stored.reason == "x"
+    assert await store.cancel_requested(record.turn_id) == "user_requested"
