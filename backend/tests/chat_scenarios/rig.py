@@ -215,6 +215,16 @@ def _turn_summary(turn: dict[str, Any] | None) -> str:
     )
 
 
+def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
+    """A Step's Run document without its transcript and catalog."""
+
+    return {
+        key: value
+        for key, value in run.items()
+        if key not in {"transcript", "tool_catalog", "projection_outbox"}
+    }
+
+
 def _working(task_id: str, context_id: str) -> dict[str, Any]:
     return {
         "id": task_id,
@@ -364,6 +374,59 @@ class Rig:
         except OSError:
             return "(no app log)"
         return data[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
+
+    def failure_dump(self) -> str:
+        """What a failed scenario leaves for its diagnosis: the whole app
+        log's path, and for the last turn and every turn with a failed call,
+        each call's result code and message, its Step's Run document, and the
+        proxy's requests that name the turn's Session."""
+
+        lines = [f"whole app log: {self.log_path}"]
+        try:
+            turns = self._find("chat_turns", {})
+        except Exception as exc:
+            return "\n".join([*lines, f"(no turns read: {type(exc).__name__})"])
+        turns.sort(key=lambda turn: str(turn.get("updated_at")))
+        failed = [
+            turn
+            for turn in turns
+            if any(
+                isinstance(call.get("result"), dict)
+                and call["result"].get("error_code")
+                for call in turn.get("calls") or []
+            )
+        ]
+        chosen = {turn["turn_id"]: turn for turn in [*failed[-4:], *turns[-1:]]}
+        for turn in chosen.values():
+            lines.append(f"turn {_turn_summary(turn)}")
+            for call in turn.get("calls") or []:
+                result = call.get("result") or {}
+                lines.append(
+                    f"  call {call.get('call_id')} step {call.get('step_id')} "
+                    f"state={call.get('step_state')} "
+                    f"error_code={result.get('error_code')} "
+                    f"error_message={str(result.get('error_message'))[:500]!r}"
+                )
+                if result.get("error_code"):
+                    runs = self._find(
+                        "orchestrator_runs",
+                        {"client_request_id": call.get("step_id")},
+                    )
+                    for run in runs[:2]:
+                        lines.append(
+                            "    step run "
+                            + json.dumps(_run_summary(run), default=str)[:12000]
+                        )
+            session_id = turn.get("session_id")
+            if session_id:
+                seen = [
+                    f"{method} {path}"
+                    for method, path in self.proxy.requests
+                    if session_id in path
+                ]
+                lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
+        lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
+        return "\n".join(lines)
 
     # -- the scripted model's holds ------------------------------------------------
 

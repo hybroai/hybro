@@ -66,4 +66,5 @@ def pytest_runtest_makereport(item, call):
     rig = funcargs.get("rig") or funcargs.get("limits_rig")
     if report.failed and rig is not None:
         report.sections.append(("chat scenario app log (tail)", rig.log_tail()))
+        report.sections.append(("chat scenario failure dump", rig.failure_dump()))
     return report
