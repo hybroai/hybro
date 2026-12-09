@@ -38,6 +38,8 @@ READY_SECONDS = 60.0
 STOP_SECONDS = 10.0
 PROVIDER_KEYS = ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY")
 LOG_TAIL_BYTES = 20_000
+# The most of a scenario's own app log a failure dump holds.
+LOG_DUMP_BYTES = 2_000_000
 SCRIPT_MODULE = "tests.chat_scenarios.scripts"
 TURN_END_SECONDS = 60.0
 OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
@@ -291,6 +293,8 @@ class Rig:
         self.api_url = self.origin + API_PREFIX
         self.database = f"hybro_rig_{secrets.token_hex(8)}"
         self.log_path = home / "app.log"
+        # Where the running scenario's lines start in the module's app log.
+        self.log_mark = 0
         self.client_token = ""
         self._machine_token = ""
         self.owner: httpx.AsyncClient | None = None
@@ -375,12 +379,22 @@ class Rig:
             return "(no app log)"
         return data[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
 
+    def mark_log(self) -> None:
+        """Note where the next scenario's lines start in the app log, which
+        the module's scenarios share."""
+
+        try:
+            self.log_mark = self.log_path.stat().st_size
+        except OSError:
+            self.log_mark = 0
+
     def failure_dump(self) -> str:
         """What a failed scenario leaves for its diagnosis: for the last turn
         and every turn with a failed call, each call's result code and
         message, its Step's Run document, and the proxy's requests that name
-        the turn's Session; then the scenario's whole app log, since pytest
-        removes older temporary folders and the log with them."""
+        the turn's Session; then the scenario's own app log, at most
+        ``LOG_DUMP_BYTES`` of its end, since pytest removes older temporary
+        folders and the log with them."""
 
         lines = [f"whole app log: {self.log_path}"]
         try:
@@ -389,10 +403,11 @@ class Rig:
             lines.append(f"(dump stopped: {type(exc).__name__})")
         lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
         try:
-            log = self.log_path.read_bytes().decode("utf-8", errors="replace")
+            own = self.log_path.read_bytes()[self.log_mark :]
+            log = own[-LOG_DUMP_BYTES:].decode("utf-8", errors="replace")
         except OSError as exc:
             log = f"(no app log: {type(exc).__name__})"
-        lines.extend(["-- whole app log --", log])
+        lines.extend(["-- the scenario's app log --", log])
         return "\n".join(lines)
 
     def _dump_turns(self, lines: list[str]) -> None:

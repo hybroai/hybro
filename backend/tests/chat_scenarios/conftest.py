@@ -60,6 +60,15 @@ async def limits_rig(tmp_path_factory):
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    funcargs = getattr(item, "funcargs", {})
+    rig = funcargs.get("rig") or funcargs.get("limits_rig")
+    if rig is not None:
+        rig.mark_log()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield
     funcargs = getattr(item, "funcargs", {})

@@ -579,7 +579,10 @@ parts so far:
   Step with no event 60 s after its receipt is read once. The result the
   model sees comes from the ended Step: the reply, the core's error fields,
   or a fixed text with `run_not_started`, `step_canceled`, `step_failed`,
-  `session_closed` or `owner_rejected`.
+  `session_closed` or `owner_rejected`. The core gives a Step `closed` only
+  when its Session's close ended it, and sends the Step states before the
+  `session_closed` item: a batch whose calls all ended with one `closed`
+  goes to the close handler, as that item does.
 - `stream.StreamReader`: reads the Session's event stream for one batch,
   from the link's `stream_cursor`, and hands each `step_state` to the task.
   It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a

@@ -238,9 +238,10 @@ async def test_a_close_from_the_reader_after_a_receipt_fails_the_turn():
 @pytest.mark.parametrize("note_after", [False, True])
 async def test_steps_the_close_ended_fail_the_turn_before_the_close_note(note_after):
     """The core sends the log's Step states before ``session_closed``
-    (session/events.py): Steps a close ended reach the batch first, and the
-    turn ends ``failed`` ``session_closed``, not with the model reading them
-    as results (O1, D4)."""
+    (session/events.py). Without the note (``False``), Steps a close ended
+    still end the turn ``failed`` ``session_closed``, not with the model
+    reading them as results (O1, D4). With the note queued behind them
+    (``True``), the note's own path gives the same end."""
 
     core = FakeCore()
     core.auto_end = None
