@@ -154,6 +154,16 @@ class A2ACallRecoveryService:
             # to the continuation phase, which runs after this one. Leave it
             # due; re-scheduling it here would strand the owner's answer.
             return False
+        if (
+            current.state == "accepted"
+            and now - current.accepted_at
+            < timedelta(seconds=current.runtime_policy.orphan_acceptance_ttl_seconds)
+            and not await self._acceptance_checkpointed(current)
+        ):
+            # Its owner may still checkpoint the acceptance and claim the
+            # call. Leave it untouched until the orphan time: a claim or a
+            # later next attempt here would refuse the owner's claim.
+            return False
         claimed = await self.ledger.claim(
             current.call_record_id,
             expected_state_version=current.state_version,
@@ -174,13 +184,7 @@ class A2ACallRecoveryService:
             and not self._awaits_acknowledged_task(record, now=now)
         ):
             return await self._expire(record, now=now, code="call_deadline_exceeded")
-        receipt_checkpointed = await self.checkpoints.is_acceptance_checkpointed(
-            record.run_id,
-            record.invocation_id,
-            record.acceptance_id,
-            record.idempotency_key,
-            record.binding_digest,
-        )
+        receipt_checkpointed = await self._acceptance_checkpointed(record)
         record = await self._renew(record, now=now)
         if record is None:
             return False
@@ -206,12 +210,10 @@ class A2ACallRecoveryService:
             ):
                 return await self._expire(record, now=now, code="orphan_acceptance")
             else:
-                orphan_at = record.accepted_at + timedelta(
-                    seconds=record.runtime_policy.orphan_acceptance_ttl_seconds
-                )
-                released = await self._release_at(
-                    record, now=now, next_attempt_at=orphan_at
-                )
+                # The checkpoint read before the claim saw it; this one does
+                # not. Release it for the next cycle, at no time that would
+                # refuse its owner.
+                released = await self._release(record, now=now)
             return released is not None
         if record.state == "ready_to_dispatch":
             released = await self._release(
@@ -620,6 +622,15 @@ class A2ACallRecoveryService:
             lease_expires_at=lease_base
             + timedelta(seconds=self.policy.claim_lease_seconds),
             renewed_at=now,
+        )
+
+    async def _acceptance_checkpointed(self, record: AgentCallLedgerRecord) -> bool:
+        return await self.checkpoints.is_acceptance_checkpointed(
+            record.run_id,
+            record.invocation_id,
+            record.acceptance_id,
+            record.idempotency_key,
+            record.binding_digest,
         )
 
     async def _release(

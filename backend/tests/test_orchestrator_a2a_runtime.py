@@ -1630,6 +1630,27 @@ async def test_runtime_terminal_finalizer_programming_defect_surfaces():
         await runtime.execute(invocation(), acceptance, signal=NeverCancelled())
 
 
+async def test_a_recovery_cycle_before_the_acceptance_checkpoint_leaves_the_call_to_its_owner():
+    # A cycle between a call's ledger acceptance and the Run's checkpoint of
+    # it must not schedule the call away from its live owner.
+    runtime, ledger, _, dispatch, _ = await setup(checkpointed=False)
+    tool_invocation = invocation()
+    accepted = await runtime.accept(tool_invocation)
+    before = await ledger.load("run-1", "call-1")
+    assert before is not None
+
+    await _run_production_recovery_cycle(
+        runtime, ledger, tool_invocation, due_at=before.accepted_at
+    )
+
+    assert await ledger.load("run-1", "call-1") == before
+    runtime.checkpoint_reader.accepted = True
+    outcome = await runtime.execute(tool_invocation, accepted, signal=NeverCancelled())
+    assert isinstance(outcome, ToolSuspension)
+    assert len(dispatch.commands) == 1
+    assert (await ledger.load("run-1", "call-1")).state == "working"
+
+
 async def test_inline_terminal_evidence_is_inboxed_before_result():
     observation = NormalizedA2AObservation(
         observation_id="observation-1",

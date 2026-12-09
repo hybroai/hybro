@@ -3697,9 +3697,11 @@ retry the durable terminal winner without repeating the transport effect.
 Activation renews and verifies the Room epoch before and after the owner effect;
 inactive-epoch cleanup closes the exact prepared or attached interaction before
 consuming the inbox. General recovery compares semantic state, attempts, result,
-and future schedule rather than lease or version churn; orphan acceptances
-schedule at their TTL, dispatch failures use bounded backoff, and one record's
-outage cannot abort the recovery scan.
+and future schedule rather than lease or version churn. An acceptance the Run
+has not checkpointed is left untouched (no claim, no write) until its orphan
+TTL, since its owner may still checkpoint and claim it, and is expired at the
+TTL; dispatch failures use bounded backoff, and one record's outage cannot
+abort the recovery scan.
 
 Inbound remote artifacts use the guarded adapter with the SSRF-pinned fetch
 primitive and an epoch-fenced `RoomFilesEpochFencedArtifactOwner`, which holds
