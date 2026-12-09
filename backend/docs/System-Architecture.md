@@ -3982,7 +3982,10 @@ generic prompt.
   `a2a_executor_outcome_row_taken` and returns the terminal result. The
   observations phase finishes the row: it leaves it `outcome_pending` on the
   executor route until the Run holds the outcome, or delivers it through the
-  sink once the Run is suspended.
+  sink once the Run is suspended. A row already routed to the sink, or deleted
+  between the mark's read and its write, is treated and logged the same way:
+  the sink route delivers the result, and a deleted row has nothing left to
+  finish.
 - After an answer, when the Agent acknowledged the continuation with `working`
   (the call is `working` with `continuation_state` `accepted`), the answer
   route starts `a2a_runtime.follow_up.ContinuationFollowUps`: up to four
