@@ -227,6 +227,9 @@ class ChatTurnHost:
         self.wrote = False
         # Set while ``execute_tool_batch`` runs: ``_load`` does not mark there.
         self.in_batch = False
+        # Set while ``resume_batch`` runs its batch: no reader watched its
+        # Steps while the turn had no task, so a cancel reads them first.
+        self.resumed_batch = False
         # Set while ``_terminate`` runs: its writes go on over a cancel.
         self._terminating = False
 
@@ -1772,9 +1775,13 @@ class ChatTurnHost:
                 run, status="failed", reason="tool batch assistant missing"
             )
         run = await self._adopt_commentary(run, assistant)
-        ended = await self._execute_tool_batch(
-            run, assistant, self.task.cancel_signal, lifecycle=self.lifecycle
-        )
+        self.resumed_batch = True
+        try:
+            ended = await self._execute_tool_batch(
+                run, assistant, self.task.cancel_signal, lifecycle=self.lifecycle
+            )
+        finally:
+            self.resumed_batch = False
         if ended == "retry" or ended == "decide":
             return None
         if ended is not None:

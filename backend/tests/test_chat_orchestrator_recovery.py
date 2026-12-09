@@ -1333,3 +1333,89 @@ def test_a_step_note_of_an_older_generation_is_dropped():
     notes.apply(StepNote(2, 6, ended("step-1")))
     assert notes.ended("step-1") is not None
     assert notes.cursor == 6
+
+
+# -- a cancel of a resumed batch (R1 P3-c) -------------------------------------------
+
+
+class WaitedReads(FakeCore):
+    """Reads a Step through the turn's waits, as the real client does, so a
+    pending cancel ends the read before it is sent."""
+
+    async def read_step(self, session_id, step_id, *, waits, deadline):
+        return await waits.wait(
+            FakeCore.read_step(
+                self, session_id, step_id, waits=waits, deadline=deadline
+            )
+        )
+
+
+async def test_a_cancel_before_a_resumed_batch_reads_a_step_ended_in_the_downtime():
+    """C15: the Step ended while the turn had no task. A cancel reaches
+    the resume before its batch; the batch's handler reads the open Steps
+    first, so that Step ends completed and gets no cancel."""
+
+    core = WaitedReads()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"))], core=core)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    step_id = core.sends[0]["client_request_id"]
+    core.end(step_id)
+    links_get = wired.links.get
+    reads: list[int] = []
+    in_resume = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def held_get(room_id):
+        task = asyncio.current_task()
+        if task is not None and task.get_name().startswith("chat-turn:"):
+            reads.append(1)
+            # The recovery's deleting row reads first, the resume second.
+            if len(reads) == 2:
+                in_resume.set()
+                await gate.wait()
+        return await links_get(room_id)
+
+    wired.links.get = held_get  # type: ignore[method-assign]
+    orchestrator = orchestrator_for(wired)
+    await orchestrator.recoveries.pass_once()
+    await asyncio.wait_for(in_resume.wait(), 5)
+
+    (task,) = orchestrator._tasks.values()  # noqa: SLF001
+    assert await wired.store.request_cancel(wired.turn.turn_id, "user_requested")
+    task.cancel("user_requested")
+    gate.set()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    (call,) = stored.calls
+    assert call.result is not None and call.result["status"] == "completed"
+    (end,) = [
+        row["payload_public"]["payload"]
+        for row in await wired.rows()
+        if kind(row) == "tool_execution_end"
+    ]
+    assert end["outcome"] == "completed"
+    assert core.reads == [step_id]
+    assert core.cancels == []
+    assert await wired.folded() == "canceled"
+
+
+async def test_a_cancel_of_a_live_batch_reads_no_step():
+    """C15, the live case: the batch's reader watched the Steps, so the
+    handler reads none and the finish cancels the open one."""
+
+    core = WaitedReads()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"))], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: wired.turn.status == "waiting" and bool(core.sends))
+
+    wired.task.cancel()
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "canceled"
+    assert core.reads == []
+    assert [step for step, _ in core.cancels] == [core.sends[0]["client_request_id"]]

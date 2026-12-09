@@ -195,7 +195,12 @@ async def execute_tool_batch(
 ) -> KernelRunResult | Literal["retry"] | None:
     """Run one batch. A cancel that ends one of its waits writes the calls
     whose end was already applied, then marks the turn ``canceling`` and
-    returns ``cancellation_pending`` for the task's cancel finish."""
+    returns ``cancellation_pending`` for the task's cancel finish.
+
+    In a resumed batch, the Steps that ended while the turn had no task
+    were never read: the cancel reads each open Step first, as recovery's
+    cancel close does, so a completed one is not closed as canceled.
+    """
 
     host.in_batch = True
     try:
@@ -203,6 +208,15 @@ async def execute_tool_batch(
     except TurnCanceled:
         await _write_applied(host, assistant)
         host.in_batch = False
+        cause = host.task.cancel_cause
+        if host.resumed_batch and cause is not None:
+            host.task.begin_cancel()
+            await apply_open_steps(host)
+            # ``mark_canceling`` refuses once the cancel has begun.
+            await host.write_canceling(cause)
+            current = host.turn.loop_state
+            assert current is not None
+            return KernelRunResult("cancellation_pending", current)
         # Outside the batch, the load marks the turn canceling.
         current = await host._load(host.turn.turn_id)
         return KernelRunResult("cancellation_pending", current)
