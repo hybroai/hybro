@@ -822,8 +822,10 @@ registered on `events.CATALOG`. Code logs through
   `canceling` or `finish`), `chat_turn_recovered` (`status`, `trigger`),
   `chat_turn_recovery_failed` (the error class, `attempt`),
   `chat_turn_ended_frameless` (`cause`), `chat_recovery_pass_failed`,
-  `chat_session_reopened` (`room_id`, `session_count`) and
-  `chat_room_state_deleted` (`room_id`, `done`). Its frame writer reuses
+  `chat_session_reopened` (`room_id`, `session_count`),
+  `chat_session_delete_failed` (`session_id` through `log_id`, and the
+  error class of a failure with no answer, or a refusal's `status` and
+  `code`) and `chat_room_state_deleted` (`room_id`, `done`). Its frame writer reuses
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log

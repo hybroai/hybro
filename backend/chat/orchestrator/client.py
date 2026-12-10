@@ -349,7 +349,8 @@ class ClientApi:
         Not through ``_request``'s retry: one attempt, its 30-s timeout, no
         backoff. A 2xx, 404 ``session_not_found`` and 503
         ``session_delete_incomplete`` (Hybro finishes it) are done; any other
-        answer, a 404 with no code included, or no answer is not.
+        answer, a 404 with no code included, or no answer is not, and is
+        logged: some callers drop the answer.
         """
 
         try:
@@ -361,14 +362,23 @@ class ClientApi:
                 None,
                 DirectWaits(),
             )
-        except ClientApiError:
+        except ClientApiError as exc:
+            _delete_failed(session_id, error_class=type(exc).__name__)
             return False
         if response is None:
+            # ``_try`` answers a transport error with ``None``.
+            _delete_failed(session_id, error_class="TransportError")
             return False
         if 200 <= response.status_code < 300:
             return True
         refusal = self._refusal(_DELETE_ROUTE, response)
-        return (refusal.status, refusal.code) in _DELETE_DONE
+        if (refusal.status, refusal.code) in _DELETE_DONE:
+            return True
+        fields: dict[str, Any] = {"status": response.status_code}
+        if refusal.code is not None:
+            fields["code"] = log_id(refusal.code)
+        _delete_failed(session_id, **fields)
+        return False
 
     async def events(
         self, session_id: str, *, after: str | None
@@ -607,6 +617,10 @@ class ClientApi:
         if (status, code) == (409, "request_conflict"):
             return RequestConflict(status, code)
         return ClientApiRefused(status, code)
+
+
+def _delete_failed(session_id: str, **fields: Any) -> None:
+    logger.emit(E.CHAT_SESSION_DELETE_FAILED, session_id=log_id(session_id), **fields)
 
 
 def _step_path(session_id: str, step_id: str) -> str:

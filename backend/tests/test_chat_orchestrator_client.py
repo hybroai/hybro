@@ -1121,21 +1121,37 @@ async def test_events_yield_the_opened_item_only_after_a_2xx_head():
 
 
 @pytest.mark.parametrize(
-    ("response", "done"),
+    ("response", "done", "failure"),
     [
-        (ok({"session_id": "session-1", "deleted": True}), True),
-        (coded(404, "session_not_found"), True),
-        (coded(503, "session_delete_incomplete"), True),
-        (httpx.Response(404, json={"detail": "Not Found"}), False),
-        (coded(503, "clients_unavailable"), False),
-        (httpx.Response(500), False),
-        (coded(401, "unauthorized"), False),
-        (httpx.ConnectError("refused"), False),
+        (ok({"session_id": "session-1", "deleted": True}), True, None),
+        (coded(404, "session_not_found"), True, None),
+        (coded(503, "session_delete_incomplete"), True, None),
+        (
+            httpx.Response(404, json={"detail": "Not Found"}),
+            False,
+            {"status": 404},
+        ),
+        (
+            coded(503, "clients_unavailable"),
+            False,
+            {"status": 503, "code": "clients_unavailable"},
+        ),
+        (httpx.Response(500), False, {"status": 500}),
+        (coded(401, "unauthorized"), False, {"status": 401, "code": "unauthorized"}),
+        (httpx.ConnectError("refused"), False, {"error_class": "TransportError"}),
+        (
+            httpx.DecodingError("bad body"),
+            False,
+            {"error_class": "ClientApiBadResponse"},
+        ),
     ],
 )
 async def test_delete_session_is_one_attempt_and_says_whether_it_is_done(
-    response, done
+    caplog, response, done, failure
 ):
+    """A delete not done is logged with the Session and why (PR 330
+    comment 4): its callers drop the answer."""
+
     clock = ManualClock()
     server = Server(response)
     api = make_api(server, clock)
@@ -1147,10 +1163,22 @@ async def test_delete_session_is_one_attempt_and_says_whether_it_is_done(
     assert request.url.raw_path == b"/api/v1/sessions/session%2F1"
     assert request.headers["Authorization"] == f"Bearer {TOKEN}"
     assert clock.parked_count == 0
+    logged = events(caplog, "chat_session_delete_failed")
+    if failure is None:
+        assert logged == []
+    else:
+        (record,) = logged
+        assert record.session_id == "invalid"
+        # Only these fields: a code-less refusal carries no ``code``.
+        assert {
+            name: getattr(record, name)
+            for name in ("status", "code", "error_class")
+            if hasattr(record, name)
+        } == failure
     await api.aclose()
 
 
-async def test_delete_session_on_a_closed_client_is_not_done():
+async def test_delete_session_on_a_closed_client_is_not_done(caplog):
     clock = ManualClock()
     server = Server(ok({}))
     api = make_api(server, clock)
@@ -1158,3 +1186,8 @@ async def test_delete_session_on_a_closed_client_is_not_done():
 
     assert await api.delete_session("session-1") is False
     assert server.requests == []
+    (record,) = events(caplog, "chat_session_delete_failed")
+    assert (record.session_id, record.error_class) == (
+        "session-1",
+        "ClientApiUnavailable",
+    )

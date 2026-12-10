@@ -441,6 +441,11 @@ CHAT_TURN_ENDED_FRAMELESS = define(
 CHAT_SESSION_REOPENED = define(
     "chat_session_reopened", INFO, required={"room_id", "session_count"}
 )
+# A Session delete the chat orchestrator sent is not done: error_class names
+# a failure with no answer, status and code a refusal.
+CHAT_SESSION_DELETE_FAILED = define(
+    "chat_session_delete_failed", WARNING, required={"session_id"}
+)
 # The chat orchestrator's state of a deleted room: its turns, its link and
 # its Sessions. done is False when the deletion is to be retried.
 CHAT_ROOM_STATE_DELETED = define(

@@ -121,6 +121,14 @@ async def test_a_session_delete_not_done_is_finished_by_the_stale_retry(rig):
         rig.proxy.clear()
 
     assert status == 500
+    # The Session delete not done is logged with its status (PR 330
+    # comment 4).
+    own = rig.log_path.read_bytes()[rig.log_mark :].decode(errors="replace")
+    assert [
+        line
+        for line in own.splitlines()
+        if "event=chat_session_delete_failed" in line and "status=500" in line
+    ], rig.log_tail()
     assert [turn["status"] for turn in await rig.turns(room_id)] == ["completed"]
     link = await rig.link(room_id)
     assert link is not None and link["state"] == "deleting"
