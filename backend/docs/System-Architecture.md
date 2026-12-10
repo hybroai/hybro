@@ -601,10 +601,14 @@ parts so far:
   reads each open Step once and restarts the stream from the start; a
   malformed event gives `internal_error`, and a 5xx or a refusal with no
   code `client_api_unavailable`. A Session closed under the room before
-  the batch's first receipt moves the turn to the room's next Session
+  the turn's first receipt moves the turn to the room's next Session
   (`chat-room:{room_id}:{n}`, logged `chat_session_reopened`) and resends
   the batch there; after a receipt the turn ends `failed`
-  `session_closed`, and the room's next turn opens the next Session. The
+  `session_closed`, and the room's next turn opens the next Session. A
+  Step the close ended before its call's receipt was stored is not stored
+  ended, so its resend's refusal goes to the close handler, and a resumed
+  batch whose calls all ended, one `closed`, goes to the close handler
+  too. The
   batch stops the reader on every exit and writes the cursor back to the
   link.
 - `memory`: the room's earlier turns of the same epoch as the model's

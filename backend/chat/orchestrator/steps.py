@@ -372,6 +372,12 @@ async def _execute(  # noqa: C901
             )
         accepted.append(call)
 
+    if not accepted and stored and _closed_batch(_batch_calls(host, assistant)):
+        # A resume after the batch's ends were stored, before the close
+        # handler ran: the close ends the batch, as in ``_run_calls``.
+        ended = await host.session_gone()
+        if ended is not None:
+            return ended
     if accepted:
         new = [call for call in accepted if call.call_id not in stored]
         if new:
@@ -558,11 +564,7 @@ async def _run_calls(  # noqa: C901
                         open_calls.add(call.call_id)
                 calls = _batch_calls(host, assistant)
                 if all(call.result is not None for call in calls):
-                    if any(call.step_state == "closed" for call in calls):
-                        # The core gives a Step ``closed`` only when its
-                        # Session's close ended it, and sends the Step
-                        # states before ``session_closed``: the close ends
-                        # the batch, as that note would.
+                    if _closed_batch(calls):
                         ended = await session_gone()
                         if ended is not None:
                             return ended
@@ -589,6 +591,17 @@ async def _run_calls(  # noqa: C901
         await host.stop_reader(reader)
 
 
+def _closed_batch(calls: list[TurnCall]) -> bool:
+    """Whether every call of the batch ended and the close ended one: the
+    core gives a Step ``closed`` only when its Session's close ended it,
+    and sends the Step states before ``session_closed``, so the close ends
+    the batch, as that note would."""
+
+    return all(call.result is not None for call in calls) and any(
+        call.step_state == "closed" for call in calls
+    )
+
+
 async def _write_ended(
     host: ChatTurnHost,
     assistant: AssistantMessage,
@@ -596,7 +609,13 @@ async def _write_ended(
     open_calls: set[str],
 ) -> None:
     """Write each call of the batch whose Step the stream reported ended,
-    after applying every note still queued."""
+    after applying every note still queued.
+
+    A ``closed`` end of a call with no receipt is not written: whether the
+    close fails the turn or moves it to Session ``n + 1`` depends on the
+    stored receipts, and the call's resend is refused once the Session has
+    closed, which goes to the close handler. Any other end is the Step's
+    result and is written."""
 
     host.task.drain()
     for call in _batch_calls(host, assistant):
@@ -604,9 +623,10 @@ async def _write_ended(
             open_calls.discard(call.call_id)
             continue
         ended = host.notes.ended(call.step_id)
-        if ended is not None:
-            await _end_call(host, call, ended, batch_index)
-            open_calls.discard(call.call_id)
+        if ended is None or (ended.state == "closed" and call.receipt_at is None):
+            continue
+        await _end_call(host, call, ended, batch_index)
+        open_calls.discard(call.call_id)
 
 
 async def _write_ended_for(

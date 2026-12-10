@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -36,6 +37,7 @@ from chat.orchestrator.client import (
     ClientApiBadEvent,
     ClientApiBadResponse,
     ClientApiRefused,
+    ClientApiUnavailable,
     InvalidRequest,
     RequestConflict,
     SessionClosedItem,
@@ -46,6 +48,7 @@ from chat.orchestrator.client import (
 from chat.orchestrator.driver import _reason
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.turns import RoomSessionLink
+from execution.orchestrator.models import ToolResultMessage
 from models.session import SessionClosedEvent, SessionStepEvent
 from tests._chat_orchestrator_helpers import NOW, events, until
 from tests._chat_turn_harness import (
@@ -55,13 +58,17 @@ from tests._chat_turn_harness import (
     Wired,
     ended,
     kind,
+    status_of,
     task_call,
     wire,
 )
 from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_recovery import (
+    Killed,
     crash_when,
     orchestrator_for,
+    restart,
+    run_kinds,
     settle,
 )
 
@@ -644,11 +651,11 @@ async def test_a_cancels_reads_stop_at_a_gone_session_and_mark_the_link():
 
 def _no_end_without_a_receipt(wired: Wired) -> list[tuple[str, str]]:
     """Record every stored call that has a Step state from the core (not a
-    refusal) and no receipt. In these tests every send the core accepts
-    answers with its receipt, so there is none; a later batch's call whose
-    send the core accepts and then refuses, after an earlier batch's
-    receipt, is stored ended without one, as the close needs no Session
-    then."""
+    refusal) and no receipt. A ``closed`` end is not stored without its
+    receipt, so the tests that use this spy see none. Two ends are stored
+    without a receipt and are outside its tests: a Step's other end, which
+    is its result (``completed``, say), and the Step state a cancel's read
+    of the open Steps stores."""
 
     seen: list[tuple[str, str]] = []
     replace = wired.store.replace
@@ -826,3 +833,322 @@ async def test_a_live_send_accepted_then_refused_never_ends_without_a_receipt():
     assert [s["client_request_id"] for s in core.sessions] == [f"chat-room:{ROOM}:2"]
     (call,) = stored.calls
     assert call.receipt_at is not None
+
+
+# -- a Step the close ended before its receipt is not stored (PR 330 comment 3) ------
+#
+# A send or read that gets no answer leaves the turn's Step loop with the
+# ends the stream reported. A ``closed`` end on a call with no receipt is
+# not written: the call is resent, the refusal goes to the close handler,
+# and the turn moves to Session ``n + 1`` while no call has a receipt.
+
+
+def _no_session_closed_result(stored) -> bool:
+    assert stored.loop_state is not None
+    return not any(
+        isinstance(item, ToolResultMessage) and item.error_code == "session_closed"
+        for item in stored.loop_state.transcript
+    )
+
+
+async def _crash_with_receipts(
+    core: FakeCore, wired: Wired, received: int, *, hanging: bool = True
+) -> None:
+    """Run the turn until its first ``received`` calls have receipts and,
+    when ``hanging``, the next one was accepted with none; then crash it."""
+
+    send = core.send_step
+
+    async def send_or_hang(body, *, waits, deadline):
+        if len(core.sends) < received:
+            return await send(body, waits=waits, deadline=deadline)
+        core.sends.append(dict(body))
+        _accepted(core, str(body["client_request_id"]))
+        await waits.wait(asyncio.Event().wait())
+
+    core.send_step = send_or_hang  # type: ignore[method-assign]
+    await crash_when(
+        wired,
+        lambda: (
+            wired.turn.status == "waiting"
+            and len(core.sends) == received + hanging
+            and sum(call.receipt_at is not None for call in wired.turn.calls)
+            == received
+        ),
+    )
+    core.send_step = send  # type: ignore[method-assign]
+
+
+def _send_with_no_answer_once(
+    core: FakeCore, noted: Callable[[str], bool]
+) -> list[str]:
+    """The first send into ``SESSION`` waits until the turn noted its
+    Step's end, then gets no answer; the core answers the rest."""
+
+    send = core.send_step
+    failed: list[str] = []
+
+    async def no_answer_once(body, *, waits, deadline):
+        if failed or body["session_id"] != SESSION:
+            return await send(body, waits=waits, deadline=deadline)
+        step_id = str(body["client_request_id"])
+        failed.append(step_id)
+        core.sends.append(dict(body))
+        await waits.wait(until(lambda: noted(step_id)))
+        raise ClientApiUnavailable("deadline")
+
+    core.send_step = no_answer_once  # type: ignore[method-assign]
+    return failed
+
+
+def _read_with_no_answer_once(core: FakeCore, noted: Callable[[], bool]) -> None:
+    """The first Step read waits until ``noted``, then gets no answer."""
+
+    read = core.read_step
+    failed: list[str] = []
+
+    async def no_answer_once(session_id, step_id, *, waits, deadline):
+        if failed:
+            return await read(session_id, step_id, waits=waits, deadline=deadline)
+        failed.append(step_id)
+        await waits.wait(until(noted))
+        raise ClientApiUnavailable("deadline")
+
+    core.read_step = no_answer_once  # type: ignore[method-assign]
+
+
+async def _pass(wired: Wired) -> None:
+    """One recovery pass; its check after the runner resumes the turn
+    again when the runner left it open."""
+
+    orchestrator = orchestrator_for(wired)
+    await asyncio.wait_for(orchestrator.recoveries.pass_once(), 10)
+    await asyncio.wait_for(settle(orchestrator), 10)
+
+
+@pytest.mark.parametrize("calls", [1, 2])
+async def test_a_resumed_resend_with_no_answer_moves_after_the_close(
+    calls, monkeypatch
+):
+    """A crash after the core accepted the first send, before its receipt
+    was stored. The core closes the Session, the stream reports the Step
+    ``closed``, and the resend gets no answer. The end is not stored: the
+    next resend is refused, and the turn moves to Session ``n + 1`` and
+    completes there with every call sent again (comment 3, P1 and P2)."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        _two_turns(*[task_call(f"c{n}") for n in range(1, calls + 1)]), core=core
+    )
+    await _link(wired)
+    await _crash_with_receipts(core, wired, 0)
+    made = _turn_notes(monkeypatch)
+    _fresh_stream_per_session(core)
+    seen = _no_end_without_a_receipt(wired)
+    (step_id,) = list(core.steps)
+    core.closed_sessions.add(SESSION)
+    core.end(step_id, "closed", reply=None)
+    core.auto_end = "completed"
+    failed = _send_with_no_answer_once(core, lambda step: step in made[-1].steps)
+
+    await _pass(wired)
+
+    assert failed == [step_id]
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+    assert [s["client_request_id"] for s in core.sessions] == [f"chat-room:{ROOM}:2"]
+    assert all(call.receipt_at is not None for call in stored.calls)
+    assert _no_session_closed_result(stored)
+    assert seen == []
+
+
+async def test_a_live_send_with_no_answer_does_not_store_the_close():
+    """The core accepts a send whose answer is lost, then closes the
+    Session; the stream reports the Step ``closed``. The turn ends with
+    the send's error, and the call has no result (comment 3, P4). The core
+    answers a closed Session's Step cancel with the Step's status, so the
+    link stays open."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+
+    async def accepted_then_no_answer(body, *, waits, deadline):
+        step_id = str(body["client_request_id"])
+        core.sends.append(dict(body))
+        _accepted(core, step_id)
+        core.closed_sessions.add(SESSION)
+        core.end(step_id, "closed", reply=None)
+        await waits.wait(until(lambda: step_id in wired.notes.steps))
+        raise ClientApiUnavailable("deadline")
+
+    async def cancel_answers(session_id, step_id, *, waits, deadline):
+        core.cancels.append((step_id, deadline))
+        return status_of(core.steps[step_id])
+
+    core.send_step = accepted_then_no_answer  # type: ignore[method-assign]
+    core.cancel_step = cancel_answers  # type: ignore[method-assign]
+    seen = _no_end_without_a_receipt(wired)
+
+    await asyncio.wait_for(wired.run(), 10)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "client_api_unavailable")
+    (call,) = stored.calls
+    assert (call.result, call.receipt_at) == (None, None)
+    assert [step for step, _ in core.cancels] == [call.step_id]
+    assert core.sessions == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and (link.session_id, link.state) == (SESSION, "open")
+    assert seen == []
+
+
+async def test_a_resumed_read_with_no_answer_leaves_the_unreceipted_call_open(
+    monkeypatch,
+):
+    """c1 has its receipt; c2 was accepted before the crash with none. The
+    core closes the Session, the stream reports both Steps ``closed``, and
+    c1's read gets no answer. Only c1's end is stored; c2's resend is
+    refused after c1's receipt, so the turn ends ``failed``
+    ``session_closed`` with no other Session (comment 3, P3)."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1"), task_call("c2")), core=core)
+    await _link(wired)
+    await _crash_with_receipts(core, wired, 1)
+    made = _turn_notes(monkeypatch)
+    seen = _no_end_without_a_receipt(wired)
+    step_ids = list(core.steps)
+    core.closed_sessions.add(SESSION)
+    for step_id in step_ids:
+        core.end(step_id, "closed", reply=None)
+    _read_with_no_answer_once(
+        core, lambda: all(step in made[-1].steps for step in step_ids)
+    )
+
+    await _pass(wired)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "session_closed")
+    assert core.sessions == []
+    first, second = stored.calls
+    assert (first.step_state, second.result, second.receipt_at) == (
+        "closed",
+        None,
+        None,
+    )
+    link = await wired.links.get(ROOM)
+    assert link is not None and (link.session_id, link.state) == (SESSION, "closed")
+    assert seen == []
+
+
+async def _assert_the_close_ended_the_turn(wired: Wired, core: FakeCore) -> None:
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "session_closed")
+    assert stored.loop_state is not None
+    assert stored.loop_state.budget.model_turns_used == 1
+    assert core.sessions == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and (link.session_id, link.state) == (SESSION, "closed")
+    assert await wired.folded() == "failed"
+    assert "tool_execution_end" in await run_kinds(wired)
+
+
+async def test_a_resumed_batch_all_ended_with_one_closed_goes_to_the_close_after_a_read(
+    monkeypatch,
+):
+    """c1 has its receipt; the core closes the Session, the stream reports
+    the Step ``closed``, and c1's read gets no answer once the end is
+    stored. The next resume finds every call ended, one ``closed``: the
+    close handler ends the turn, and the model never reads the result
+    (comment 3, D2)."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    await _crash_with_receipts(core, wired, 1, hanging=False)
+    made = _turn_notes(monkeypatch)
+    seen = _no_end_without_a_receipt(wired)
+    (step_id,) = list(core.steps)
+    core.closed_sessions.add(SESSION)
+    core.end(step_id, "closed", reply=None)
+    _read_with_no_answer_once(core, lambda: step_id in made[-1].steps)
+
+    await _pass(wired)
+
+    await _assert_the_close_ended_the_turn(wired, core)
+    assert seen == []
+
+
+async def test_a_resumed_batch_all_ended_with_one_closed_goes_to_the_close_after_a_crash():
+    """A crash at the close handler's own link write, after the batch's
+    ``closed`` end was stored: the resume finds the link open and every
+    call ended, one ``closed``. The close handler ends the turn, and the
+    model never reads the result (comment 3, D2)."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    replace = wired.links.replace
+
+    async def killed_at_the_close(link, expected):
+        if link.state == "closed":
+            raise Killed
+        return await replace(link, expected)
+
+    wired.links.replace = killed_at_the_close  # type: ignore[method-assign]
+    try:
+        runner = asyncio.create_task(wired.run())
+        await until(lambda: any(call.receipt_at for call in wired.turn.calls))
+        (step_id,) = list(core.steps)
+        core.closed_sessions.add(SESSION)
+        core.end(step_id, "closed", reply=None)
+        with pytest.raises(Killed):
+            await asyncio.wait_for(runner, 10)
+    finally:
+        wired.links.replace = replace  # type: ignore[method-assign]
+    restart(wired)
+    link = await wired.links.get(ROOM)
+    assert link is not None and link.state == "open"
+    assert all(call.result is not None for call in (await wired.stored()).calls)
+
+    await _pass(wired)
+
+    await _assert_the_close_ended_the_turn(wired, core)
+
+
+@pytest.mark.parametrize("calls", [1, 2])
+async def test_a_resumed_call_whose_step_completed_without_an_answer_is_fed(
+    calls, monkeypatch
+):
+    """A crash after the core accepted the first send, before its receipt
+    was stored; the Step completes, and the resend gets no answer. Only a
+    ``closed`` end waits for a receipt: the completed end is stored and
+    the model reads it, in the same Session."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        _two_turns(*[task_call(f"c{n}") for n in range(1, calls + 1)]), core=core
+    )
+    await _link(wired)
+    await _crash_with_receipts(core, wired, 0)
+    made = _turn_notes(monkeypatch)
+    (step_id,) = list(core.steps)
+    core.end(step_id, "completed")
+    core.auto_end = "completed"
+    _send_with_no_answer_once(core, lambda step: step in made[-1].steps)
+
+    await _pass(wired)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION)
+    assert core.sessions == []
+    first = stored.calls[0]
+    assert (first.step_state, first.receipt_at) == ("completed", None)
+    assert all(call.result is not None for call in stored.calls)
