@@ -44,8 +44,9 @@ from chat.orchestrator.client import (
     StreamEndItem,
 )
 from chat.orchestrator.driver import _reason
+from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.turns import RoomSessionLink
-from models.session import SessionClosedEvent
+from models.session import SessionClosedEvent, SessionStepEvent
 from tests._chat_orchestrator_helpers import NOW, events, until
 from tests._chat_turn_harness import (
     ROOM,
@@ -636,3 +637,192 @@ async def test_a_cancels_reads_stop_at_a_gone_session_and_mark_the_link():
     assert core.sessions == []
     link = await wired.links.get(ROOM)
     assert link is not None and (link.state, link.session_id) == ("closed", SESSION)
+
+
+# -- an ended call has its receipt (PR 330 comment 3) ---------------------------------
+
+
+def _no_end_without_a_receipt(wired: Wired) -> list[tuple[str, str]]:
+    """Record every stored call that has a Step state from the core (not a
+    refusal) and no receipt. In these tests every send the core accepts
+    answers with its receipt, so there is none; a later batch's call whose
+    send the core accepts and then refuses, after an earlier batch's
+    receipt, is stored ended without one, as the close needs no Session
+    then."""
+
+    seen: list[tuple[str, str]] = []
+    replace = wired.store.replace
+
+    async def spy(turn, version):
+        for call in turn.calls:
+            if call.receipt_at is None and call.step_state not in (None, "refused"):
+                seen.append((call.call_id, call.step_state))
+        return await replace(turn, version)
+
+    wired.store.replace = spy  # type: ignore[method-assign]
+    return seen
+
+
+def _turn_notes(monkeypatch: pytest.MonkeyPatch) -> list[TurnNotes]:
+    """The notes of each turn the orchestrator launches."""
+
+    made: list[TurnNotes] = []
+
+    def notes() -> TurnNotes:
+        made.append(TurnNotes())
+        return made[-1]
+
+    monkeypatch.setattr("chat.orchestrator.facade.TurnNotes", notes)
+    return made
+
+
+def _fresh_stream_per_session(core: FakeCore) -> None:
+    """The fake's one event queue serves every Session; a Session it opens
+    starts with an empty stream, as the core's does."""
+
+    open_session = core.open_session
+
+    async def opened(**kwargs):
+        session_id = await open_session(**kwargs)
+        core.queue = asyncio.Queue()
+        return session_id
+
+    core.open_session = opened  # type: ignore[method-assign]
+
+
+def _accepted(core: FakeCore, step_id: str) -> None:
+    core.steps[step_id] = SessionStepEvent(
+        session_id=SESSION, step_id=step_id, client_request_id=step_id, state="working"
+    )
+
+
+def _close(core: FakeCore) -> None:
+    """The core closes the Session: each of its Steps ends ``closed``, and
+    the stream ends with ``session_closed``."""
+
+    core.closed_sessions.add(SESSION)
+    for step_id in list(core.steps):
+        core.end(step_id, "closed", reply=None)
+    core.push(SessionClosedItem(event=SessionClosedEvent(session_id=SESSION)))
+
+
+@pytest.mark.parametrize("calls", [1, 2])
+@pytest.mark.parametrize("closed_at_resend", [True, False])
+async def test_a_resumed_call_accepted_before_its_receipt_never_ends_without_one(
+    calls, closed_at_resend, monkeypatch
+):
+    """A crash after the core accepted the batch's first send, before its
+    receipt was written (a second call is not sent yet).
+
+    Closed before the resend: the stream holds the Step's ``closed`` state
+    and ``session_closed``, and the resend is refused once the turn has
+    applied them. The turn moves to Session ``n + 1`` once and completes
+    there.
+
+    Closed after the resend: the core takes every send, closes, and its
+    answer to the last send arrives once the turn has applied the close.
+    Each call has its receipt, and the close ends the turn ``failed``
+    ``session_closed`` with no other Session.
+
+    Either way no call is stored ended without its receipt."""
+
+    core = FakeCore()
+    core.auto_end = None
+
+    async def accepted_then_crash(body, *, waits, deadline):
+        core.sends.append(dict(body))
+        _accepted(core, str(body["client_request_id"]))
+        await waits.wait(asyncio.Event().wait())
+
+    send = core.send_step
+    core.send_step = accepted_then_crash  # type: ignore[method-assign]
+    wired = await wire(
+        _two_turns(*[task_call(f"c{n}") for n in range(1, calls + 1)]), core=core
+    )
+    await _link(wired)
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    assert len(core.steps) == 1
+    made = _turn_notes(monkeypatch)
+    _fresh_stream_per_session(core)
+    seen = _no_end_without_a_receipt(wired)
+
+    def closed_noted() -> bool:
+        return made[-1].failed is not None
+
+    async def resend(body, *, waits, deadline):
+        if body["session_id"] != SESSION:
+            return await send(body, waits=waits, deadline=deadline)
+        if closed_at_resend:
+            await waits.wait(until(closed_noted))
+            return await send(body, waits=waits, deadline=deadline)
+        receipt = await send(body, waits=waits, deadline=deadline)
+        if len(core.steps) == calls:
+            _close(core)
+            await waits.wait(until(closed_noted))
+        return receipt
+
+    core.send_step = resend  # type: ignore[method-assign]
+    if closed_at_resend:
+        _close(core)
+        core.auto_end = "completed"
+    orchestrator = orchestrator_for(wired)
+
+    await asyncio.wait_for(orchestrator.recoveries.pass_once(), 10)
+    await asyncio.wait_for(settle(orchestrator), 10)
+
+    assert seen == []
+    stored = await wired.stored()
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    if closed_at_resend:
+        assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+        assert [s["client_request_id"] for s in core.sessions] == [
+            f"chat-room:{ROOM}:2"
+        ]
+        assert (link.session_id, link.state) == (SESSION_2, "open")
+    else:
+        assert (stored.status, stored.reason) == ("failed", "session_closed")
+        assert core.sessions == []
+        assert (link.session_id, link.state) == (SESSION, "closed")
+    assert all(call.receipt_at is not None for call in stored.calls)
+
+
+async def test_a_live_send_accepted_then_refused_never_ends_without_a_receipt():
+    """The core accepts a send whose answer is lost; its Session then
+    closes, and the send's retry is refused ``session_closed`` while the
+    stream reports the Step ``closed``. The turn moves to Session ``n + 1``
+    once and completes there; no call is stored ended without its
+    receipt."""
+
+    core = FakeCore()
+    core.auto_end = "completed"
+    send = core.send_step
+
+    async def accepted_then_refused(body, *, waits, deadline):
+        if body["session_id"] != SESSION:
+            return await send(body, waits=waits, deadline=deadline)
+        step_id = str(body["client_request_id"])
+        core.sends.append(dict(body))
+        _accepted(core, step_id)
+        core.closed_sessions.add(SESSION)
+        core.end(step_id, "closed", reply=None)
+        core.push(SessionClosedItem(event=SessionClosedEvent(session_id=SESSION)))
+        # The retry's wait applies the stream's notes.
+        await waits.wait(until(lambda: step_id in wired.notes.steps))
+        raise SessionGone(409, "session_closed")
+
+    core.send_step = accepted_then_refused  # type: ignore[method-assign]
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired)
+    _fresh_stream_per_session(core)
+    seen = _no_end_without_a_receipt(wired)
+
+    await asyncio.wait_for(wired.run(), 10)
+
+    assert seen == []
+    stored = await wired.stored()
+    assert (stored.status, stored.session_id) == ("completed", SESSION_2)
+    assert [body["session_id"] for body in core.sends] == [SESSION, SESSION_2]
+    assert [s["client_request_id"] for s in core.sessions] == [f"chat-room:{ROOM}:2"]
+    (call,) = stored.calls
+    assert call.receipt_at is not None
