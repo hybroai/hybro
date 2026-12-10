@@ -667,7 +667,9 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     """The settlement list of a completed turn (old 5.6 "Finalize").
 
     Each step is recorded on ``turn.settlement`` before the next; a failure
-    leaves the turn ``settling``, logged, for PR 4's recovery to finish.
+    leaves the turn ``settling``, logged, for PR 4's recovery to finish. A
+    room being deleted raises ``RoomDeleting``: the turn's runner gives the
+    frameless end, and a recovery leaves the turn to the room's owner.
     """
 
     deps = host.deps
@@ -708,7 +710,7 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     if not _flag(host, "answer_written"):
         try:
             await deps.frames.final_answer(host.turn, final.message_id, text)
-        except TurnWriteConflict:
+        except (TurnWriteConflict, RoomDeleting):
             raise
         except Exception as exc:
             _stage_failed(host, "final_answer", exc)
@@ -720,7 +722,7 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     if not _flag(host, "settled_written"):
         try:
             await host.settle_frames(state)
-        except TurnWriteConflict:
+        except (TurnWriteConflict, RoomDeleting):
             raise
         except Exception as exc:
             _stage_failed(host, "settle", exc)

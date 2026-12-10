@@ -31,6 +31,7 @@ from tests.test_chat_orchestrator_recovery import (
     crash_when,
     orchestrator_for,
     recover,
+    restart,
     settle,
 )
 
@@ -323,6 +324,69 @@ async def test_settle_answer_stores_no_final_message_after_the_mark():
         await settle_answer(wired.host())
     assert calls == [1]
     assert wired.message_writer.documents == []
+
+
+@pytest.mark.parametrize("stage", ["final_answer", "settle"])
+async def test_a_mark_during_the_settlement_ends_the_turn_frameless(caplog, stage):
+    """PR 330 comment 2: the frame writer refuses the room once it is marked
+    deleting; that refusal ends the turn frameless, as at every other
+    stage, instead of being logged as a failed stage that leaves it
+    ``settling``."""
+
+    wired = await wire([final_events("The answer.")])
+    if stage == "final_answer":
+        persist = wired.message_writer.persist_final_agent_message
+
+        async def marked_after(document):
+            outcome = await persist(document)
+            wired.deps.deleting.add(ROOM)
+            return outcome
+
+        wired.message_writer.persist_final_agent_message = marked_after  # type: ignore[method-assign]
+    else:
+        final_answer = wired.writer.final_answer
+
+        async def marked_after(turn, message_id, content):
+            await final_answer(turn, message_id, content)
+            wired.deps.deleting.add(ROOM)
+
+        wired.writer.final_answer = marked_after  # type: ignore[method-assign]
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert stored.left_open_at is None
+    (record,) = events(caplog, "chat_turn_ended_frameless")
+    assert record.cause == "room_deleting"
+    assert [record.error_class for record in events(caplog, "chat_turn_failed")] == []
+
+
+async def test_a_mark_during_a_recovered_settlement_leaves_the_turn_to_the_owner():
+    """PR 330 comment 2: recovery's own settlement raises ``RoomDeleting``
+    as the runner's does; the turn stays ``settling``, unmarked and with no
+    frame, for the room's owner to delete."""
+
+    wired = await wire([final_events("The answer.")])
+    wired.message_writer.fail = RuntimeError("store down")
+    await wired.run()
+    assert (await wired.stored()).status == "settling"
+    restart(wired)
+    wired.message_writer.fail = None
+    final_answer = wired.writer.final_answer
+
+    async def marked_before(turn, message_id, content):
+        wired.deps.deleting.add(ROOM)
+        await final_answer(turn, message_id, content)
+
+    wired.writer.final_answer = marked_before  # type: ignore[method-assign]
+
+    with pytest.raises(RoomDeleting):
+        await recover(wired)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.left_open_at) == ("settling", None)
+    assert "run_settled" not in [kind(row) for row in await wired.rows()]
 
 
 async def test_recovery_leaves_a_turn_of_a_deleting_room_to_the_owner():
