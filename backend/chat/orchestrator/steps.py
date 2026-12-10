@@ -969,9 +969,17 @@ async def apply_open_steps(host: ChatTurnHost) -> None:
     """Read each started call's Step once by id and write the ended ones,
     so a cancel that follows does not close a completed Step as canceled.
 
-    Best effort: a failed read is logged and the next call goes on.
+    Best effort: a failed read is logged and the next call goes on. The
+    cancel has begun, so no cancel ends a read: all of them share the Step
+    cancels' 30-s deadline. A Session that is gone (404
+    ``session_not_found``) stops the reads and marks the link closed, as it
+    stops the Step cancels.
     """
 
+    # host.py imports this module.
+    from chat.orchestrator.host import CANCEL_DEADLINE_SECONDS
+
+    deadline = host.client_clock() + CANCEL_DEADLINE_SECONDS
     run = await host._load(host.turn.turn_id)
     started = {
         entry.opaque_public_call_id
@@ -997,8 +1005,13 @@ async def apply_open_steps(host: ChatTurnHost) -> None:
                 host.session_id,
                 call.step_id,
                 waits=host.task,
-                deadline=host.client_clock() + WAITING_CALL_SECONDS,
+                deadline=deadline,
             )
+        except SessionGone:
+            # The Session is gone, and its Steps with it: a closed Session's
+            # Steps still read.
+            await host.mark_link_closed()
+            return
         except (ClientApiError, KernelConflict) as exc:
             logger.emit(
                 E.CHAT_TURN_FAILED,

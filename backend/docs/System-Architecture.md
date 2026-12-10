@@ -454,7 +454,9 @@ parts so far:
   `run_settled`, the canceled status and the cancel of its open Steps; a
   turn already `finalizing` or `settling` finishes instead. A cancel of a
   resumed batch reads its open Steps first: no reader watched them while
-  the turn had no task.
+  the turn had no task. These reads share one 30-s deadline, and a
+  Session that is gone (404 `session_not_found`) stops them and marks the
+  link closed, as it stops the cancels.
   `delete_room_state` deletes a room's chat state for
   `deletion.ChatRoomStateOwner`, the `RoomStateOwner` bound first, which
   forwards to it once the composition root attaches it before the recovery

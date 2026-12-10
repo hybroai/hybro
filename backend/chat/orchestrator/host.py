@@ -1044,9 +1044,9 @@ class ChatTurnHost:
         return closed
 
     async def mark_link_closed(self) -> None:
-        """A settled turn met a closed Session: mark the link closed when it
-        is open and names the turn's Session, best effort; never open
-        another."""
+        """A turn that is ending met a closed Session: mark the link closed
+        when it is open and names the turn's Session, best effort; never
+        open another."""
 
         try:
             link = await self.deps.links.get(self.turn.room_id)

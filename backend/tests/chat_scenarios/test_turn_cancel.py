@@ -22,6 +22,10 @@ CANCELED = {
     "reconciled": True,
 }
 STEP_CANCEL = r"/api/v1/sessions/[^/]+/steps/[^/]+/cancel"
+STEP_READ = r"/api/v1/sessions/[^/]+/steps/[^/]+"
+# The cancel's reads of the open Steps share the 30-s cancel deadline; the
+# bound leaves room for the restart, the probe and the cancel finish.
+CANCEL_READS_SECONDS = 75
 
 
 async def _room(rig, name: str, **options: Any) -> tuple[str, Any]:
@@ -227,3 +231,40 @@ async def test_a_cancel_stored_before_a_restart_ends_the_turn_canceled(rig):
     await _canceled(rig, room_id, request_id)
     assert len(agent.received) == calls
     assert len(rig.model_requests(tag)) == requests
+
+
+async def test_a_stored_cancel_whose_step_reads_fail_ends_within_the_cancel_deadline(
+    rig,
+):
+    """PR 330 comment 1: the cancel reads the open Step after it has begun,
+    so no cancel ends that read. Every read answers 503: the cancel finishes
+    after the 30-s deadline the reads share, not after 600 s."""
+
+    gate = asyncio.Event()
+    room_id, agent = await _room(rig, "ReadOutageCancelAgent", gate=gate)
+    tag = marker("one_call")
+    request_id, _message_id = await _send(rig, room_id, tag)
+
+    async def waiting() -> bool:
+        stored = await rig.turn(room_id, request_id)
+        return (
+            bool(agent.started)
+            and stored is not None
+            and (stored["status"] == "waiting")
+        )
+
+    try:
+        await _until(waiting)
+        await rig._stop_process(kill=True)  # noqa: SLF001
+        await rig.update_turn(
+            room_id, request_id, {"$set": {"cancel_requested": "user_requested"}}
+        )
+        fault = rig.proxy.add(Fault("GET", STEP_READ, **coded(503, "busy")))
+        await rig.restart(kill=True)
+        await rig.ended_turn(room_id, request_id, seconds=CANCEL_READS_SECONDS)
+    finally:
+        rig.proxy.clear()
+        gate.set()
+
+    assert fault.hits >= 2
+    await _canceled(rig, room_id, request_id)

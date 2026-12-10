@@ -538,8 +538,9 @@ async def test_a_resume_repairs_the_room_log_before_a_closed_link_ends_the_turn(
 
 async def test_a_stored_cancel_of_a_waiting_turn_whose_session_closed_ends_canceled():
     """C13 (cancel redesign): the recovery takes the cancel row; the open
-    Step's read meets the closed Session and goes on; the finish marks the
-    link closed and opens no Session."""
+    Step's read is refused (the fake answers a closed Session's read
+    ``session_closed``), which stops the reads and marks the link closed;
+    the finish opens no Session."""
 
     core = FakeCore()
     core.auto_end = None
@@ -555,6 +556,83 @@ async def test_a_stored_cancel_of_a_waiting_turn_whose_session_closed_ends_cance
 
     stored = await wired.stored()
     assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert core.sessions == []
+    link = await wired.links.get(ROOM)
+    assert link is not None and (link.state, link.session_id) == ("closed", SESSION)
+
+
+async def _two_open_steps_with_a_stored_cancel() -> tuple[Wired, FakeCore]:
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(_two_turns(task_call("c1"), task_call("c2")), core=core)
+    await _link(wired)
+    await crash_when(
+        wired, lambda: wired.turn.status == "waiting" and len(core.sends) == 2
+    )
+    assert await wired.store.request_cancel(wired.turn.turn_id, "user_requested")
+    return wired, core
+
+
+async def test_a_cancels_reads_of_the_open_steps_share_one_bounded_deadline():
+    """PR 330 comment 1: the cancel has begun, so no cancel ends these reads;
+    all of them share one 30-s deadline, as the Step cancels do, so a Client
+    API outage holds the cancel for 30 s, not 600 s per Step."""
+
+    from chat.orchestrator.host import CANCEL_DEADLINE_SECONDS
+
+    wired, core = await _two_open_steps_with_a_stored_cancel()
+    started = wired.manual.now
+    read = core.read_step
+
+    async def slow(session_id, step_id, *, waits, deadline):
+        # Each read takes 10 s of the client clock: a deadline per read
+        # would move with it.
+        wired.manual.now += 10
+        return await read(session_id, step_id, waits=waits, deadline=deadline)
+
+    core.read_step = slow  # type: ignore[method-assign]
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert len(core.reads) == 2
+    assert core.read_deadlines == [started + CANCEL_DEADLINE_SECONDS] * 2
+
+
+async def test_a_cancels_reads_stop_at_a_gone_session_and_mark_the_link():
+    """PR 330 comment 1: a Session that is gone (404 ``session_not_found``:
+    deleted or being deleted; a closed Session's Steps still read) stops the
+    reads, as it stops the Step cancels."""
+
+    wired, core = await _two_open_steps_with_a_stored_cancel()
+
+    async def gone(session_id, step_id, *, waits, deadline):
+        core.reads.append(step_id)
+        raise SessionGone(404, "session_not_found")
+
+    core.read_step = gone  # type: ignore[method-assign]
+    replace = wired.links.replace
+    marked: list[int] = []
+
+    async def spy(link, version):
+        if link.state == "closed" and not core.cancels:
+            marked.append(len(core.reads))
+        return await replace(link, version)
+
+    wired.links.replace = spy  # type: ignore[method-assign]
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert len(core.reads) == 1
+    # Marked by the reads, before any Step cancel.
+    assert marked == [1]
     assert core.sessions == []
     link = await wired.links.get(ROOM)
     assert link is not None and (link.state, link.session_id) == ("closed", SESSION)
