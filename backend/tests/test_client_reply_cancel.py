@@ -9,6 +9,8 @@ parks on another question Y.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from execution.orchestrator.a2a_runtime.errors import AmbiguousRemoteEffectError
@@ -135,3 +137,47 @@ async def test_a_cancel_after_the_ingress_replay_parked_another_question_folds()
     assert "interaction-1" in {spec.interaction_id for spec, _r, _f in eligible}
 
     await _cancel_and_fold(flow)
+
+
+# -- Room gone while the reply waits (row 20) --------------------------------
+#
+# A closed Session cancels its Run: the cancel tests above. A deleted room
+# retires its epoch; the room's deletion ends the Run, and a row for an
+# inactive room is never delivered, as for an owner's answer.
+
+
+async def _room_deleted(flow: Flow) -> None:
+    call = await flow.call()
+    status, _ = await flow.a2a.room_epochs.deactivate(
+        "room-1", call.room_epoch, "delete-1", deactivated_at=datetime.now(UTC)
+    )
+    assert status == "accepted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continuation_state", ["pending", "dispatching"])
+@pytest.mark.parametrize("sender", ["kick", "continuation_phase"])
+async def test_a_deleted_room_ends_the_reply_s_call_and_sends_nothing(
+    continuation_state, sender
+):
+    flow = await Flow.start()
+    flow.kicks.close()
+    assert await flow.reply(settle=False) == "replied"
+    if continuation_state == "dispatching":
+        await flow.set_call(continuation_state="dispatching")
+    await _room_deleted(flow)
+
+    if sender == "kick":
+        await _deliver(flow)
+    else:
+        await flow.set_call(next_attempt_at=datetime.now(UTC))
+        await flow.continuation_phase()
+    # Neither sender sends into the retired room; call recovery ends the call.
+    assert flow.agent.messages == []
+    await flow.recover_one_call()
+
+    call = await flow.call()
+    assert call.state == "expired"
+    assert call.terminal_at is not None
+    assert flow.agent.messages == []
+    assert flow.agent.inspected == []
