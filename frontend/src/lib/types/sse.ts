@@ -331,7 +331,7 @@ export interface ClientQuestionData {
   // Which time the agent asked the question: 0, or absent, for the first.
   round?: number
   // A replied record's summary of the reply.
-  reply_summary?: string
+  reply_summary?: string | null
 }
 
 export type RoomSSEFrameMap = {
