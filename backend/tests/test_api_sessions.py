@@ -617,9 +617,10 @@ async def test_unknown_session_is_404_on_read_routes():
         close = await client.post("/api/v1/sessions/missing/close")
         record = await client.get("/api/v1/sessions/missing/record")
         owner_close = await client.post("/api/v1/sessions/missing/record/close")
+        owner_delete = await client.delete("/api/v1/sessions/missing/record")
 
     assert check.status_code == close.status_code == record.status_code == 404
-    assert owner_close.status_code == 404
+    assert owner_close.status_code == owner_delete.status_code == 404
     assert check.json()["detail"]["session_id"] == "missing"
 
 
@@ -799,9 +800,10 @@ async def test_anonymous_owner_requests_fail_with_401(monkeypatch):
             await client.get("/api/v1/sessions/sess-1/record"),
             await client.get("/api/v1/sessions/sess-1/steps"),
             await client.post("/api/v1/sessions/sess-1/record/close"),
+            await client.delete("/api/v1/sessions/sess-1/record"),
         ]
 
-    assert [response.status_code for response in responses] == [401] * 4
+    assert [response.status_code for response in responses] == [401] * 5
     assert access.sent == []
 
 
@@ -1024,6 +1026,34 @@ async def test_delete_errors_map_to_their_status(code, status):
     access.error = AppError("refused", code=code)
     async with client_for(app) as client:
         response = await client.delete("/api/v1/sessions/sess-1")
+
+    assert response.status_code == status
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": "refused",
+        "session_id": "sess-1",
+    }
+
+
+async def test_the_owner_deletes_a_session():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.delete("/api/v1/sessions/sess-1/record")
+
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "sess-1", "status": "deleted"}
+    assert access.deleted == ["sess-1"]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("session_not_found", 404), ("session_delete_incomplete", 503)],
+)
+async def test_owner_delete_errors_map_to_their_status(code, status):
+    app, access = make_app()
+    access.error = AppError("refused", code=code)
+    async with client_for(app) as client:
+        response = await client.delete("/api/v1/sessions/sess-1/record")
 
     assert response.status_code == status
     assert response.json()["detail"] == {

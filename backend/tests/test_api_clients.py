@@ -170,6 +170,10 @@ class RecordingFacade:
         self.calls.append(("close_for_owner", owner, None))
         return SessionClosed(session_id=session_id, status="closed")
 
+    async def delete_for_owner(self, session_id, *, owner):
+        self.calls.append(("delete_for_owner", owner, None))
+        return SessionDeleted(session_id=session_id, status="deleted")
+
     async def list_for_owner(self, *, owner):
         self.calls.append(("list", owner, None))
         return SessionListResponse()
@@ -648,14 +652,22 @@ async def test_the_owner_routes_act_for_the_owner_without_a_client():
     async with client_for(app) as client:
         listing = await client.get(f"{API}/sessions")
         closed = await client.post(f"{API}/sessions/sess-1/record/close")
+        deleted = await client.delete(f"{API}/sessions/sess-1/record")
         # A leftover bearer is not read by the owner's routes in this release.
         with_bearer = await client.get(
             f"{API}/sessions", headers=bearer("mock-jwt-token")
         )
 
     assert listing.status_code == closed.status_code == with_bearer.status_code == 200
+    assert deleted.status_code == 200
     assert closed.json() == {"session_id": "sess-1", "status": "closed"}
-    assert [call[0] for call in facade.calls] == ["list", "close_for_owner", "list"]
+    assert deleted.json() == {"session_id": "sess-1", "status": "deleted"}
+    assert [call[0] for call in facade.calls] == [
+        "list",
+        "close_for_owner",
+        "delete_for_owner",
+        "list",
+    ]
     assert all(call[1].user_id == OWNER_USER_ID for call in facade.calls)
 
 
@@ -663,7 +675,22 @@ OWNER_SESSION_ROUTES = (
     ("GET", f"{API}/sessions"),
     ("GET", f"{API}/sessions/sess-1/record"),
     ("POST", f"{API}/sessions/sess-1/record/close"),
+    ("DELETE", f"{API}/sessions/sess-1/record"),
 )
+
+
+@pytest.mark.parametrize(("method", "path"), OWNER_SESSION_ROUTES)
+async def test_a_client_token_does_not_open_the_owner_session_routes(
+    monkeypatch, method, path
+):
+    app, facade, clients = make_app()
+    created = await clients.create("CI bot")
+    sign_out(app, monkeypatch)
+    async with client_for(app) as client:
+        response = await client.request(method, path, headers=bearer(created.token))
+
+    assert response.status_code == 401
+    assert facade.calls == []
 
 
 async def test_the_owner_sees_the_sessions_clients_opened_in_clerk_mode():

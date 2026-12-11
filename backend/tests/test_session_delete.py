@@ -17,6 +17,7 @@ from common.dto import RunInfo, RunState
 from common.errors import AppError
 from models.session import SessionOpenRequest
 from session.facade import DELETE_FINISH_AFTER_SECONDS
+from session.protocols import SessionOwner
 from tests.test_session_facade import (
     CI,
     NOW,
@@ -593,3 +594,73 @@ async def test_a_waiting_session_that_starts_deleting_during_the_list_is_not_lis
     h.store.list_open_conversations = read_then_delete
 
     assert (await h.facade.list_for_owner(owner=OWNER)).sessions == []
+
+
+# -- The owner's delete (``DELETE /sessions/{session_id}/record``) ------------
+
+
+async def _owner_delete(h: Harness, owner=OWNER, session_id: str = "sess-1"):
+    return await h.facade.delete_for_owner(session_id, owner=owner)
+
+
+@pytest.mark.asyncio
+async def test_the_owner_deletes_a_session_a_client_opened():
+    h = make_harness()
+    await _one_step(h)
+
+    deleted = await _owner_delete(h)
+
+    assert (deleted.session_id, deleted.status) == ("sess-1", "deleted")
+    assert set(h.engine.causes) == {"room_closed"}
+    assert h.containers.deleted == [("conv-1", "session:sess-1")]
+    assert h.store.records == {}
+    with pytest.raises(AppError) as read:
+        await h.facade.check("sess-1", owner=OWNER, client=CI)
+    assert read.value.code == "session_not_found"
+
+
+@pytest.mark.asyncio
+async def test_another_owners_delete_is_not_found():
+    h = make_harness()
+    await _one_step(h)
+
+    with pytest.raises(AppError) as error:
+        await _owner_delete(h, owner=SessionOwner(user_id="someone-else", name="x"))
+
+    assert error.value.code == "session_not_found"
+    assert h.containers.deleted == []
+    assert h.store.records["sess-1"].deleting_at is None
+
+
+@pytest.mark.asyncio
+async def test_the_owners_retry_finishes_an_incomplete_delete():
+    h = make_harness()
+    await _one_step(h)
+    h.engine.runs = [_active_run()]
+    with pytest.raises(AppError) as error:
+        await _owner_delete(h)
+    assert error.value.code == "session_delete_incomplete"
+    assert h.store.records["sess-1"].deleting_at is not None
+    h.engine.runs = []
+
+    deleted = await _owner_delete(h)
+
+    assert deleted.status == "deleted"
+    assert h.store.records == {}
+
+
+@pytest.mark.asyncio
+async def test_the_owners_retry_after_the_sweep_finished_is_not_found():
+    h = make_harness()
+    h.engine.runs = [_active_run()]
+    await _one_step(h)
+    with pytest.raises(AppError):
+        await _owner_delete(h)
+    h.engine.runs = []
+    h.clock.now += DELETE_FINISH_AFTER_SECONDS + 1
+    assert await h.facade.finish_deletes() == 1
+
+    with pytest.raises(AppError) as error:
+        await _owner_delete(h)
+
+    assert error.value.code == "session_not_found"

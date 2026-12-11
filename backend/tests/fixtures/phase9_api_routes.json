@@ -1807,6 +1807,33 @@
       "get_owner_session_access"
     ],
     "methods": [
+      "DELETE"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "delete_session_record",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/{session_id}/record",
+    "response_class": null,
+    "response_model": "SessionDeleted",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "methods": [
       "GET"
     ],
     "module": "api_gateway.routes.session_routes",

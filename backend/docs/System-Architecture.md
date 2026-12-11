@@ -4711,6 +4711,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps` |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
+| DELETE | `/sessions/{session_id}/record` | the owner's delete of any of their sessions, as the client's delete (below): `session_id`, `status` (`deleted`) |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
 requests per worker; a full pool is 429 with `Retry-After: 1` and no message
@@ -5317,7 +5318,10 @@ body that names a person on any other Session is 422 `invalid_request` with
   returns `closed`.
 - Delete (`SessionFacade.delete`, `DELETE /sessions/{session_id}`) reaches only
   the calling client's session (`session_not_found` otherwise, and for a
-  session already deleted). It closes the session as above, then sets
+  session already deleted). The owner's delete (`SessionFacade.delete_for_owner`,
+  `DELETE /sessions/{session_id}/record`, the owner's credential) reaches any
+  session of the owner, whichever client opened it, and then runs the same
+  steps, errors and sweep. It closes the session as above, then sets
   `deleting_at` (kept from the first delete). From then the session reads as
   `session_not_found` on every route but the delete, a retried open or first
   send of its request id included, and the owner's list leaves it out. Then `_finish_delete` cancels the Steps again, and stops

@@ -154,5 +154,8 @@ class BoundOwnerSessionAccess:
     async def close(self, session_id: str) -> SessionClosed:
         return await self._service.close_for_owner(session_id, owner=self._owner)
 
+    async def delete(self, session_id: str) -> SessionDeleted:
+        return await self._service.delete_for_owner(session_id, owner=self._owner)
+
 
 __all__ = ["BoundOwnerSessionAccess", "BoundSessionAccess"]
