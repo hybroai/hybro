@@ -794,14 +794,14 @@ class A2AContinuationCoordinator:
                 continue
             if not _parked_on(claimed, interaction_id):
                 # The call moved between the read and the claim.
-                await self._release(claimed)
+                await self._release_own(claimed)
                 return "moved"
             return claimed
         return "busy"
 
     async def release_claim(self, call: AgentCallLedgerRecord) -> None:
         """Release a claim ``claim_parked`` returned, due now."""
-        await self._release(call)
+        await self._release_own(call)
 
     async def commit_reply(  # noqa: C901
         self,
@@ -853,10 +853,10 @@ class A2AContinuationCoordinator:
             )
         except Exception:
             # A failed read leaves no claim behind for its lease to outlast.
-            await self._release(claimed)
+            await self._release_own(claimed)
             raise
         if refused is not None:
-            await self._release(claimed)
+            await self._release_own(claimed)
             return refused
         now = datetime.now(UTC)
         assert claimed.interaction_revision is not None
@@ -910,11 +910,11 @@ class A2AContinuationCoordinator:
                 resuming, expected_state_version=claimed.state_version
             )
         except Exception:
-            await self._release_if_held(call_record_id)
+            await self._release_own(claimed)
             raise
         if outcome in {"accepted", "replayed"}:
             return ReplyCommit("committed", binding)
-        latest = await self._release_if_held(call_record_id)
+        latest = await self._release_own(claimed)
         if latest is None:
             return ReplyCommit("moved")
         decided = _reply_precheck(
@@ -928,21 +928,22 @@ class A2AContinuationCoordinator:
             return decided
         return ReplyCommit("busy")
 
-    async def _release_if_held(
-        self, call_record_id: str
+    async def _release_own(
+        self, claimed: AgentCallLedgerRecord
     ) -> AgentCallLedgerRecord | None:
-        """Release a claim this worker still holds after its write failed.
+        """Release the claim ``claimed`` took, if the call still carries it.
 
-        Another writer copies the claim forward; left alone it refuses
-        replies, passes on and recovery until the lease ends. Returns the
-        call as read.
+        Another writer copies a claim forward with a new version, so a
+        release at the claimed version would do nothing and the claim would
+        refuse replies, passes on and recovery until its lease ends. The
+        owner id is shared by every task, so the claim is this one's only
+        while the call carries the lease it set. Returns the call as read.
         """
-        latest = await self.ledger.load_by_record_id(call_record_id)
+        latest = await self.ledger.load_by_record_id(claimed.call_record_id)
         if (
             latest is not None
             and latest.claim_owner == self.worker_id
-            and latest.claim_expires_at is not None
-            and latest.claim_expires_at > datetime.now(UTC)
+            and _same_lease(latest.claim_expires_at, claimed.claim_expires_at)
         ):
             await self._release(latest)
         return latest
@@ -1859,6 +1860,15 @@ class A2AContinuationCoordinator:
             next_attempt_at=datetime.now(UTC),
             released_at=datetime.now(UTC),
         )
+
+
+def _same_lease(stored: datetime | None, taken: datetime | None) -> bool:
+    """The same lease; a stored time keeps milliseconds only."""
+    return (
+        stored is not None
+        and taken is not None
+        and abs((stored - taken).total_seconds()) < 0.001
+    )
 
 
 def _parked_on(call: AgentCallLedgerRecord, interaction_id: str) -> bool:

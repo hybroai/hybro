@@ -448,3 +448,60 @@ async def test_a_commit_whose_cas_fails_releases_the_claim(monkeypatch):
     call = await flow.call()
     assert call.claim_owner is None
     assert call.client_replies == []
+
+
+@pytest.mark.asyncio
+async def test_a_lost_commit_keeps_a_claim_another_task_took_after_its_lease(
+    monkeypatch,
+):
+    flow = await Flow.start()
+    refusal = flow.continuation._reply_refusal
+    taken = []
+
+    async def stalled_past_the_lease(claimed, **kwargs):
+        refused = await refusal(claimed, **kwargs)
+        # The lease ran out during the gate read; a pass on claimed the call
+        # with the same owner id and its own lease.
+        await flow.set_call(claim_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        other = await flow.continuation._claim(await flow.call())
+        assert other is not None
+        # It claimed at least the lease's 30 seconds after this commit did.
+        taken.append(
+            await flow.set_call(
+                claim_expires_at=datetime.now(UTC) + timedelta(seconds=60)
+            )
+        )
+        return refused
+
+    monkeypatch.setattr(flow.continuation, "_reply_refusal", stalled_past_the_lease)
+
+    commit = await flow.commit()
+
+    assert commit.outcome == "busy"
+    call = await flow.call()
+    assert call.claim_owner == flow.continuation.worker_id
+    assert (
+        abs((call.claim_expires_at - taken[0].claim_expires_at).total_seconds()) < 1e-3
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_releases_its_claim_after_another_writer(monkeypatch):
+    import container
+
+    flow = await Flow.start()
+    deliver = container.deliver_client_question_action
+
+    async def another_writer_meanwhile(runtime, run, observation):
+        # The observations phase writes the parked call during the pass; the
+        # claim is copied forward with a new version.
+        await flow.set_call(updated_at=datetime.now(UTC))
+        return await deliver(runtime, run, observation)
+
+    monkeypatch.setattr(
+        container, "deliver_client_question_action", another_writer_meanwhile
+    )
+
+    assert await flow.pass_on() == "passed_on"
+
+    assert (await flow.call()).claim_owner is None
