@@ -445,6 +445,11 @@ class A2AObservationProcessor:
             # only. Applied now, it would clear the park or move an answered
             # call; its artifacts come again with the final Task.
             return await self._release_inbox(claimed, state="completed")
+        if _not_from_held_reply(record, claimed.observation):
+            # Every observation made while a reply is held carries its
+            # command id. Any other question row is older; applied, it would
+            # clear the reply's command and drop the reply.
+            return await self._release_inbox(claimed, state="completed")
 
         observation = claimed.observation
         interaction: A2AInteractionSpec | None = None
@@ -1087,6 +1092,35 @@ def _predates_park(
     )
 
 
+def _not_from_held_reply(
+    record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+) -> bool:
+    """A question row without the cursor of the reply command the call holds."""
+    command = record.continuation_command
+    return (
+        command is not None
+        and command.reply_id is not None
+        and observation.event_kind in {"input_required", "auth_required"}
+        and observation.cursor != command.command_id
+    )
+
+
+def _reply_round(
+    record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+) -> int | None:
+    """The round a reply's cursor opens: one past the round it replied to."""
+    if observation.cursor is None:
+        return None
+    return next(
+        (
+            binding.round + 1
+            for binding in record.client_replies
+            if binding.command_id == observation.cursor
+        ),
+        None,
+    )
+
+
 def _to_tool_observation(
     record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
 ) -> ToolObservation:
@@ -1145,6 +1179,7 @@ def _to_tool_observation(
             interaction_id=interaction_id,
             interaction_fingerprint=interaction_fingerprint,
             questions=questions,
+            reply_round=_reply_round(record, observation),
         )
     command = record.continuation_command
     return ToolObservation(
@@ -1163,7 +1198,8 @@ def _to_tool_observation(
                     for answer in command.answers
                 ],
             )
-            if command is not None
+            # A client reply's command carries no answers to record.
+            if command is not None and command.reply_id is None
             else None
         ),
     )

@@ -267,6 +267,9 @@ class ToolSuspension(ContractModel):
     interaction_id: str | None = None
     interaction_fingerprint: str | None = None
     questions: list[ToolInteractionQuestion] = Field(default_factory=list)
+    # Set only when the observation carries a client reply's cursor: the
+    # round of the question the Agent asks in answer to that reply.
+    reply_round: int | None = Field(default=None, ge=1)
 
 
 ToolExecutionOutcome = ToolResult | ToolSuspension
