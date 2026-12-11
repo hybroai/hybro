@@ -33,6 +33,7 @@ from .ingress import A2AObservationProcessor
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
     park_call_for_interaction,
+    unproven_re_ask,
 )
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
@@ -344,6 +345,17 @@ class A2ACallRecoveryService:
             and inspected.interaction_observation is not None
         ):
             observation = inspected.interaction_observation
+            if unproven_re_ask(record, observation):
+                # The replied question again, with no proof that the Agent
+                # got the reply: a stale snapshot. Record nothing.
+                return (
+                    await self._release(
+                        record,
+                        now=now,
+                        delay=record.runtime_policy.retry_backoff_initial_seconds,
+                    )
+                    is not None
+                )
             if observation.call_record_id is None:
                 observation = observation.model_copy(
                     update={"call_record_id": record.call_record_id}
@@ -510,10 +522,15 @@ class A2ACallRecoveryService:
         Such a call outlives the frozen Run deadline, including after a
         continuation, and keeps being polled until the wait ceiling.
         """
+        waiting_since = record.accepted_at
+        if record.client_replies:
+            # A client reply restarts the wait: the question may have been
+            # held for days before it.
+            waiting_since = max(waiting_since, record.client_replies[-1].committed_at)
         return (
             record.state in {"working", "continuation_pending"}
             and record.a2a_task_id is not None
-            and now - record.accepted_at <= self.call_wait_ceiling
+            and now - waiting_since <= self.call_wait_ceiling
         )
 
     async def _close_if_run_ended(self, record: AgentCallLedgerRecord) -> bool:
@@ -947,7 +964,16 @@ def dispatch_command(
         conversation_id=record.conversation_id,
         room_epoch=record.room_epoch,
         deadline_at=record.dispatch_snapshot.deadline_at,
+        observation_cursor=_reply_cursor(record),
     )
+
+
+def _reply_cursor(record: AgentCallLedgerRecord) -> str | None:
+    """A held client reply's command id: every observation then carries it."""
+    command = record.continuation_command
+    if command is None or command.reply_id is None:
+        return None
+    return command.command_id
 
 
 def _backoff(policy: A2ARuntimePolicy, attempts: int) -> int:

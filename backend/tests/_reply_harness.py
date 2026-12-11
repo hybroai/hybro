@@ -9,7 +9,7 @@ of the kernel.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,9 +25,16 @@ from execution.orchestrator.a2a_runtime.cancellation import (
 from execution.orchestrator.a2a_runtime.catalog import FrozenToolCatalog
 from execution.orchestrator.a2a_runtime.errors import AmbiguousRemoteEffectError
 from execution.orchestrator.a2a_runtime.hitl import A2AContinuationCoordinator
+from execution.orchestrator.a2a_runtime.in_memory import RunCheckpointReader
+from execution.orchestrator.a2a_runtime.ingress import A2AObservationProcessor
 from execution.orchestrator.a2a_runtime.models import (
     A2ADispatchReceipt,
     NormalizedA2AObservation,
+)
+from execution.orchestrator.a2a_runtime.recovery import (
+    A2ACallRecoveryService,
+    A2AContinuationRecoveryService,
+    A2AInboxRecoveryService,
 )
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import OrchestratorKernel
@@ -207,6 +214,18 @@ class Agent:
         return True
 
 
+class NoArtifacts:
+    async def materialize(self, *args, **kwargs):
+        return []
+
+    async def materialize_inbound_artifacts(self, **kwargs):
+        raise AssertionError("no inbound artifacts in these flows")
+
+
+async def _no_dispatch_recovery(record) -> None:
+    raise AssertionError("a held question's call is never re-dispatched")
+
+
 class AnyPrepared:
     """Prepared snapshots for whatever invocation the passthrough Run makes."""
 
@@ -316,6 +335,36 @@ class Flow:
             epoch_store=a2a.room_epochs,
             listener=self.listener,
             clock=FixedClock(),
+        )
+        checkpoints = RunCheckpointReader(self.store)
+        self.processor = A2AObservationProcessor(
+            inbox=ingress.inbox,
+            conflicts=ingress.conflicts,
+            ledger=ledger,
+            room_epochs=a2a.room_epochs,
+            artifacts=NoArtifacts(),
+            hitl=self.hitl,
+            sink=self.host.observation_sink(),
+            checkpoint_reader=checkpoints,
+            outcome_reader=checkpoints,
+        )
+        self.inbox_recovery = A2AInboxRecoveryService(
+            processor=self.processor, inbox=ingress.inbox
+        )
+        self.continuation_recovery = A2AContinuationRecoveryService(
+            self.continuation, ledger
+        )
+        self.call_recovery = A2ACallRecoveryService(
+            ledger=ledger,
+            checkpoints=checkpoints,
+            room_epochs=a2a.room_epochs,
+            dispatch=self.agent,
+            observations=ingress,
+            recover_dispatch=_no_dispatch_recovery,
+            hitl=self.hitl,
+            hitl_delivery=a2a.hitl_delivery,
+            run_store=self.store,
+            canonical_hitl_control=self.control,
         )
         self.router = DualRuntimeRouter(
             runtime=SimpleNamespace(
@@ -465,6 +514,33 @@ class Flow:
             run_id=self.run_id,
         )
 
+    async def observations_phase(self) -> int:
+        """Process every due inbox row, as the recovery cycle's phase does."""
+        return await self.inbox_recovery.recover_due(due_at=_later())
+
+    async def continuation_phase(self) -> int:
+        return await self.continuation_recovery.recover_due(due_at=_later())
+
+    async def calls_phase(self) -> int:
+        return await self.call_recovery.recover_due(due_at=_later())
+
+    async def recover_one_call(self) -> bool:
+        """Run general call recovery on the call, due now."""
+        call = await self.call()
+        due = call.model_copy(
+            update={
+                "claim_owner": None,
+                "claim_expires_at": None,
+                "next_attempt_at": datetime.now(UTC),
+                "state_version": call.state_version + 1,
+            }
+        )
+        assert (
+            await self.ledger.cas(due, expected_state_version=call.state_version)
+            == "accepted"
+        )
+        return await self.call_recovery.recover_call(due, now=datetime.now(UTC))
+
     async def settle_projection(self) -> None:
         """Emit the terminal Run's settlement, as the projection worker does.
 
@@ -497,6 +573,11 @@ class Flow:
         return await self.router.route_cancellation_by_user_message(
             run.request.user_message_id, reason="user_requested"
         )
+
+
+def _later() -> datetime:
+    """A due time past every backoff the flows schedule."""
+    return datetime.now(UTC) + timedelta(hours=1)
 
 
 __all__ = [
