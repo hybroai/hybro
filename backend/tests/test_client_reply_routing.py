@@ -528,3 +528,17 @@ async def test_run_questions_carry_the_round_and_the_reply_summaries():
     assert row.round == 1
     assert row.reply_summaries == [REPLY_TEXT]
     assert row.reply_round == 0
+
+
+@pytest.mark.asyncio
+async def test_no_reply_log_field_carries_the_text(caplog):
+    flow = await Flow.start()
+    flow.agent.continuations.append(_completes())
+
+    with caplog.at_level(logging.DEBUG):
+        assert await flow.reply() == "replied"
+
+    assert "reply_committed" in caplog.text
+    for record in caplog.records:
+        assert REPLY_TEXT not in record.getMessage()
+        assert all(REPLY_TEXT not in str(value) for value in vars(record).values())
