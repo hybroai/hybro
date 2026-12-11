@@ -290,7 +290,7 @@ async def test_replied_is_kept_after_the_step_ends():
     assert question.outcome == "replied"
 
 
-# -- An answer after a reply -------------------------
+# -- After a reply: an answer, and the next round's hold -------------------------
 
 
 async def _answer_code(h, body: SessionQuestionAnswer) -> str:
@@ -333,3 +333,34 @@ async def test_an_answer_to_a_replied_permission_question_still_needs_the_grant(
 
     assert await _answer_code(h, body) == "answer_not_granted"
     assert h.approvals.answer_calls == []
+
+
+def _re_asked(*, held: bool = False) -> object:
+    return _question(held=held, published=False).model_copy(update={"round": 1})
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_round_s_held_record_does_not_hold_the_re_ask():
+    # Round 0's replied record was lost, so the log's latest action for the
+    # question is still round 0's "held". The Agent asked again: round 1 is
+    # neither held nor published yet, and the client does not see it held.
+    h = await _held()
+    h.approvals.client_questions = [_re_asked()]
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    assert status.questions == []
+
+
+@pytest.mark.asyncio
+async def test_the_re_ask_s_own_held_record_shows_it_held():
+    h = await _held()
+    await _record(h, "replied")
+    await _record(h, "held", round=1)
+    h.approvals.client_questions = [_re_asked()]
+
+    status = await h.facade.check("sess-1", owner=OWNER, client=CI)
+
+    [question] = status.questions
+    assert question.status == "held"
+    assert question.round == 1

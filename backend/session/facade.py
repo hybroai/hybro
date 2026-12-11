@@ -2865,8 +2865,9 @@ class SessionFacade:
 
     async def _held_question_ids(
         self, record: SessionRecord, steps: list[SessionStepRecord]
-    ) -> set[str]:
-        """Questions whose ``held`` record the Session's log has seen."""
+    ) -> set[tuple[str, int]]:
+        """(question, round) pairs whose ``held`` record is the latest the
+        Session's log has seen for that question."""
         if not record.conversation_id or not steps:
             return set()
         outcomes = await self._waiter.outcomes(
@@ -2875,7 +2876,7 @@ class SessionFacade:
             after=min(step.event_seq for step in steps),
         )
         return {
-            question_id
+            (question_id, outcome.client_question_rounds.get(question_id, 0))
             for outcome in outcomes.values()
             for question_id, action in outcome.client_questions.items()
             if action == "held"

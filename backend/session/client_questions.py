@@ -63,7 +63,7 @@ class ClientQuestions:
         *,
         client,
         run_ids: list[str],
-        held_seen: Collection[str] = (),
+        held_seen: Collection[tuple[str, int]] = (),
         step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> list[SessionClientQuestion]:
         """Every question of these steps this client may read, in step order."""
@@ -84,7 +84,7 @@ class ClientQuestions:
         *,
         client,
         run_ids: list[str],
-        held_seen: Collection[str] = (),
+        held_seen: Collection[tuple[str, int]] = (),
         step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> ClientQuestionRead:
         """The read, and whether the grant itself could not be read."""
@@ -99,7 +99,9 @@ class ClientQuestions:
             step = message_steps.get(row.user_message_id)
             if step is None:
                 continue
-            if not row.held and row.interaction_id in held_seen:
+            # A held record counts only for the round it was written for: a
+            # re-ask after a reply is held once its own record says so.
+            if not row.held and (row.interaction_id, row.round) in held_seen:
                 row = row.model_copy(update={"held": True})
             agent_id, agent_name = (step_agents or {}).get(step.step_id, (None, None))
             question = _agent_question(
