@@ -350,7 +350,12 @@ async def test_a_sign_in_reply_stores_the_fixed_label():
     assert replied[0]["payload_public"]["reply_summary"] == (
         "Replied to the sign-in request"
     )
+    # The records are the frames the room and the Session stream send.
     assert all("482-113" not in str(record) for record in flow.records)
+    # The owner view's source.
+    [row] = await flow.router.get_run_questions("room-1", [flow.run_id])
+    assert row.reply_summaries == ["Replied to the sign-in request"]
+    assert "482-113" not in row.model_dump_json()
 
 
 @pytest.mark.asyncio
@@ -463,6 +468,96 @@ async def test_a_reply_then_a_pass_on_or_an_answer_is_not_pending():
     )
     assert await flow.reply("r-2") == "not_pending"
     assert len(flow.agent.messages) == 1
+
+
+async def _answer(flow: Flow) -> str:
+    return await flow.router.answer_client_question(
+        "room-1",
+        "interaction-1",
+        items=[ClientAnswerItem(item_id="q1", value="Rome")],
+        answer=None,
+        responder_id="user-1",
+        answered_by_client_id="client-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pass_on_then_a_reply_is_not_held():
+    flow = await Flow.start()
+    assert await flow.pass_on() == "passed_on"
+
+    assert await flow.reply() == "not_held"
+
+    assert (await flow.call()).client_replies == []
+    assert flow.agent.messages == []
+
+
+@pytest.mark.asyncio
+async def test_a_client_s_answer_then_a_reply_sends_only_the_answer():
+    flow = await Flow.start()
+    flow.agent.continuations.append(_completes())
+    assert await _answer(flow) == "answered"
+
+    assert await flow.reply() in {"not_pending", "not_held"}
+
+    assert (await flow.call()).client_replies == []
+    assert len(flow.agent.messages) == 1
+    assert flow.agent.messages[0].reply_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["reply", "answer"])
+async def test_a_reply_and_a_client_s_answer_at_once_send_one(first):
+    flow = await Flow.start()
+    flow.agent.continuations.extend([_completes(), _completes()])
+    calls = {"reply": lambda: flow.reply(), "answer": lambda: _answer(flow)}
+    second = "answer" if first == "reply" else "reply"
+
+    outcomes = await asyncio.gather(calls[first](), calls[second]())
+    await flow.settle_kicks()
+
+    won = dict(zip((first, second), outcomes, strict=True))
+    assert sorted(outcome in {"replied", "answered"} for outcome in outcomes) == [
+        False,
+        True,
+    ], won
+    assert len(flow.agent.messages) == 1
+    assert (await flow.call()).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_two_replies_with_different_ids_at_once_commit_one():
+    flow = await Flow.start()
+    flow.agent.continuations.extend([_completes(), _completes()])
+
+    outcomes = await asyncio.gather(
+        flow.reply("r-1", settle=False), flow.reply("r-2", "Other.", settle=False)
+    )
+    await flow.settle_kicks()
+
+    assert sorted(outcomes).count("replied") == 1, outcomes
+    assert len((await flow.call()).client_replies) == 1
+    assert len(flow.agent.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_client_s_answer_in_the_round_gap_is_busy_then_accepted():
+    flow = await Flow.start()
+    commit = await flow.commit()
+    flow.agent.continuations.append(
+        question_receipt(
+            question_spec(), observation_id="re-ask", cursor=commit.binding.command_id
+        )
+    )
+    call = await flow.call()
+    await flow.continuation.recover_call(call_record_id=call.call_record_id)
+
+    assert await _answer(flow) == "busy"
+
+    await flow.observations_phase()
+    await flow.drive()
+    flow.agent.continuations.append(_completes())
+    assert await _answer(flow) == "answered"
 
 
 @pytest.mark.asyncio
