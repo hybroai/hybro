@@ -36,6 +36,7 @@ from execution.orchestrator.a2a_runtime.recovery import (
     A2ACallRecoveryService,
     A2AContinuationRecoveryService,
     A2AInboxRecoveryService,
+    A2ARecoveryCycle,
 )
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import OrchestratorKernel
@@ -557,6 +558,27 @@ class Flow:
 
     async def calls_phase(self) -> int:
         return await self.call_recovery.recover_due(due_at=_later())
+
+    async def cycle(self) -> None:
+        """One full recovery cycle, in production order.
+
+        The phases this harness has no store for (cancellation, artifacts,
+        generic Runs, projection, watchdog) do nothing here.
+        """
+
+        async def nothing() -> None:
+            return None
+
+        await A2ARecoveryCycle(
+            cancellation=nothing,
+            continuation=self.continuation_phase,
+            observations=self.observations_phase,
+            calls=self.calls_phase,
+            artifacts=nothing,
+            generic_runs=nothing,
+            projection=nothing,
+            watchdog=nothing,
+        ).run_once()
 
     async def recover_one_call(self) -> bool:
         """Run general call recovery on the call, due now."""
