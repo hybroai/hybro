@@ -141,9 +141,35 @@ async def test_a_cancel_after_the_ingress_replay_parked_another_question_folds()
 
 # -- Room gone while the reply waits (row 20) --------------------------------
 #
-# A closed Session cancels its Run: the cancel tests above. A deleted room
-# retires its epoch; the room's deletion ends the Run, and a row for an
-# inactive room is never delivered, as for an owner's answer.
+# A closed Session cancels its Run with the close cause. A deleted room
+# retires its epoch and leaves its calls to the recovery cycle, which expires
+# them (``room_epoch_gone``); a row for an inactive room is never delivered,
+# as for an owner's answer.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continuation_state", ["pending", "dispatching"])
+async def test_a_closed_session_ends_the_step_with_the_reply_waiting(
+    continuation_state,
+):
+    flow = await Flow.start()
+    flow.kicks.close()
+    assert await flow.reply(settle=False) == "replied"
+    if continuation_state == "dispatching":
+        await flow.set_call(continuation_state="dispatching")
+    run = await flow.run()
+
+    # As ``SessionFacade`` closes a Step: the engine's cancel, close cause.
+    ack = await flow.router.route_cancellation_by_user_message(
+        run.request.user_message_id, reason="room_closed"
+    )
+    await flow.settle_projection()
+
+    assert ack.status == "canceled"
+    assert (await flow.run()).status == "canceled"
+    assert flow.agent.messages == []
+    assert flow.of_kind("hitl_response") == []
+    assert flow.fold()["turns"][0]["state"] == "canceled"
 
 
 async def _room_deleted(flow: Flow) -> None:
@@ -178,6 +204,7 @@ async def test_a_deleted_room_ends_the_reply_s_call_and_sends_nothing(
 
     call = await flow.call()
     assert call.state == "expired"
+    assert call.error_code == "room_epoch_gone"
     assert call.terminal_at is not None
     assert flow.agent.messages == []
     assert flow.agent.inspected == []
