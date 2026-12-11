@@ -5073,8 +5073,12 @@ passes `granted=None`), and calls Execution:
    it fails the route returns 503 `reply_unavailable`, the kick still starts,
    and a retry writes the record.
 
-The route returns 202 once the reply is committed. `ReplyKick` starts one
-task per call and command (at most 256 waiting, 16 sending): it sends through
+The route returns 202 once the reply is committed; when the call cannot be
+read back after the commit, it returns 503 `reply_unavailable` and the kick
+still starts. `ReplyKick` starts one task per call and command (at most 256
+waiting, 16 sending). Once it has a sending slot it sends only while the call
+still holds its command, unsent; a reply continuation recovery already sent
+is left to recovery, and the kick only wakes the Run. It sends through
 `recover_call` under the call's claim, sets the binding's `acknowledged_at`
 on a confirmed delivery, wakes the Run (also while it is parked), and starts
 the follow-up probes when the agent only acknowledged the task. The reply is
@@ -5096,7 +5100,9 @@ under it, and records its observation in its own round: ids
 `pass_on:<interaction>:<revision>` in round 0 and
 `pass_on:<interaction>:<revision>:<round>` above it. Its receipt reads
 `recorded`, `superseded` (a later round, or a reply in this one:
-`question_not_pending`) or nothing.
+`question_not_pending`) or nothing. A reply or a pass on re-checks the call
+as claimed, and releases the claim when it is done or fails, at the call's
+current version and only while the call carries the lease it set.
 
 A rule's ask on an opted-in Session needs `by_person: true` on the answer; a
 body that names a person on any other Session is 422 `invalid_request` with
