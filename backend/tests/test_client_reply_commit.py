@@ -403,3 +403,50 @@ async def test_a_failed_gate_read_after_the_claim_releases_it(monkeypatch):
         await flow.commit()
 
     assert (await flow.call()).claim_owner is None
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_loses_its_cas_releases_the_claim(monkeypatch):
+    flow = await Flow.start()
+    cas = flow.ledger.cas
+
+    async def another_writer_first(record, *, expected_state_version):
+        if record.client_replies:
+            # The ingress writes the call in between; the claim is copied.
+            current = await flow.call()
+            await cas(
+                current.model_copy(
+                    update={"state_version": current.state_version + 1}
+                ),
+                expected_state_version=current.state_version,
+            )
+        return await cas(record, expected_state_version=expected_state_version)
+
+    monkeypatch.setattr(flow.ledger, "cas", another_writer_first)
+
+    commit = await flow.commit()
+
+    assert commit.outcome == "busy"
+    call = await flow.call()
+    assert call.claim_owner is None
+    assert call.client_replies == []
+
+
+@pytest.mark.asyncio
+async def test_a_commit_whose_cas_fails_releases_the_claim(monkeypatch):
+    flow = await Flow.start()
+    cas = flow.ledger.cas
+
+    async def unreachable(record, *, expected_state_version):
+        if record.client_replies:
+            raise RuntimeError("store unreachable")
+        return await cas(record, expected_state_version=expected_state_version)
+
+    monkeypatch.setattr(flow.ledger, "cas", unreachable)
+
+    with pytest.raises(RuntimeError):
+        await flow.commit()
+
+    call = await flow.call()
+    assert call.claim_owner is None
+    assert call.client_replies == []

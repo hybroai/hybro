@@ -905,12 +905,16 @@ class A2AContinuationCoordinator:
             claim_expires_at=None,
             next_attempt_at=None,
         )
-        outcome = await self.ledger.cas(
-            resuming, expected_state_version=claimed.state_version
-        )
+        try:
+            outcome = await self.ledger.cas(
+                resuming, expected_state_version=claimed.state_version
+            )
+        except Exception:
+            await self._release_if_held(call_record_id)
+            raise
         if outcome in {"accepted", "replayed"}:
             return ReplyCommit("committed", binding)
-        latest = await self.ledger.load_by_record_id(call_record_id)
+        latest = await self._release_if_held(call_record_id)
         if latest is None:
             return ReplyCommit("moved")
         decided = _reply_precheck(
@@ -923,6 +927,25 @@ class A2AContinuationCoordinator:
         if decided is not None and decided.outcome in {"replayed", "moved"}:
             return decided
         return ReplyCommit("busy")
+
+    async def _release_if_held(
+        self, call_record_id: str
+    ) -> AgentCallLedgerRecord | None:
+        """Release a claim this worker still holds after its write failed.
+
+        Another writer copies the claim forward; left alone it refuses
+        replies, passes on and recovery until the lease ends. Returns the
+        call as read.
+        """
+        latest = await self.ledger.load_by_record_id(call_record_id)
+        if (
+            latest is not None
+            and latest.claim_owner == self.worker_id
+            and latest.claim_expires_at is not None
+            and latest.claim_expires_at > datetime.now(UTC)
+        ):
+            await self._release(latest)
+        return latest
 
     async def _reply_refusal(
         self,
