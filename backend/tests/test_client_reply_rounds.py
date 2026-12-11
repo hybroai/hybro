@@ -13,6 +13,7 @@ from tests._orchestrator_helpers import NeverCancelled
 from tests._reply_harness import (
     Flow,
     completed_receipt,
+    interaction_observation,
     question_receipt,
     question_spec,
 )
@@ -74,6 +75,59 @@ async def test_an_identical_re_ask_after_a_reply_is_held_at_round_one():
     second = await flow.commit("r-2", "Rome, then.")
     assert second.outcome == "committed"
     assert second.binding.round == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", [None, "reply"], ids=["first-ask", "round-0"])
+async def test_a_late_row_of_x_never_reaches_the_kernel_while_parked_on_y(cursor):
+    flow = await Flow.start()
+    # A cycle took the first park's row before the client replied.
+    await flow.observations_phase()
+    commit = await flow.commit()
+    command_id = commit.binding.command_id
+    flow.agent.continuations.append(
+        question_receipt(
+            question_spec("interaction-2", prompt="Which date?"),
+            observation_id="ask-y",
+            cursor=command_id,
+        )
+    )
+    call = await flow.call()
+    await flow.continuation.recover_call(call_record_id=call.call_record_id)
+    await flow.observations_phase()
+    await flow.drive()
+    entry = await flow.entry()
+    assert (entry.held_interaction_id, entry.client_question_round) == (
+        "interaction-2",
+        1,
+    )
+    records = len(flow.records)
+
+    # A row of X arrives late through the ingress.
+    await flow.ingress.record(
+        interaction_observation(
+            question_spec(),
+            observation_id="late-x",
+            cursor=command_id if cursor else None,
+        )
+    )
+    await flow.observations_phase()
+    await flow.drive()
+
+    entry = await flow.entry()
+    assert "late-x" not in entry.processed_observation_ids
+    assert (entry.held_interaction_id, entry.client_question_round) == (
+        "interaction-2",
+        1,
+    )
+    call = await flow.call()
+    assert call.pending_interaction_id == "interaction-2"
+    assert (await flow.run()).status == "waiting_external"
+    assert len(flow.records) == records
+    # The phase took the row and the ledger refused it; it waits to retry.
+    row = await flow.ingress.inbox.load("late-x")
+    assert row.attempt_count == 1
+    assert row.state == "pending"
 
 
 @pytest.mark.asyncio
