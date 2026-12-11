@@ -9,10 +9,11 @@ import pytest
 
 from client.protocols import ClientIdentity
 from common.errors import AppError
-from models.session import SessionQuestionReply
+from models.session import SessionQuestionAnswer, SessionQuestionReply
 from tests.test_session_client_questions import (
     Grants,
     _held_events,
+    _hitl_records,
     _question,
     _rule_ask_row,
     _run,
@@ -287,3 +288,48 @@ async def test_replied_is_kept_after_the_step_ends():
     question = await _owner_question(h)
 
     assert question.outcome == "replied"
+
+
+# -- An answer after a reply -------------------------
+
+
+async def _answer_code(h, body: SessionQuestionAnswer) -> str:
+    with pytest.raises(AppError) as error:
+        await h.facade.answer(
+            "sess-1",
+            "inter-1",
+            body,
+            owner=OWNER,
+            client=CI,
+        )
+    return error.value.code
+
+
+@pytest.mark.asyncio
+async def test_an_answer_to_a_replied_information_question_is_not_pending():
+    # The round gate drops the replied question from the client's read; a
+    # client without the grant may still answer an information question, so
+    # the refusal is that it is no longer pending.
+    h = await _held(granted=False)
+    await _record(h, "replied")
+    h.approvals.client_questions = []
+
+    body = SessionQuestionAnswer.model_validate(
+        {"items": [{"item_id": "inter-1-q1", "value": {"choice": "2026-12-07"}}]}
+    )
+
+    assert await _answer_code(h, body) == "question_not_pending"
+    assert h.approvals.answer_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_answer_to_a_replied_permission_question_still_needs_the_grant():
+    h = await _held(granted=False)
+    await _hitl_records(h, "inter-1")
+    await _record(h, "replied")
+    h.approvals.client_questions = []
+
+    body = SessionQuestionAnswer(answer="approve", by_person=True)
+
+    assert await _answer_code(h, body) == "answer_not_granted"
+    assert h.approvals.answer_calls == []

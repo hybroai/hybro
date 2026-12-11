@@ -966,7 +966,9 @@ class SessionFacade:
                 raise _error(*NOT_PENDING)
             raise _error("question_not_found", "Question not found")
         if outcome not in {"held", "passed_on"}:
-            if not granted:
+            # Replied: an information question needs no grant, so a client
+            # without one learns only that it is no longer pending.
+            if needs_grant and not granted:
                 raise _error(*NOT_GRANTED)
             raise _error(*NOT_PENDING)
         if needs_grant and not granted:
