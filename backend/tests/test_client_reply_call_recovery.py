@@ -7,11 +7,16 @@ counts from the reply (tests 9, 9c, 16, 20).
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from execution.orchestrator.a2a_runtime.errors import AmbiguousRemoteEffectError
+from execution.orchestrator.a2a_runtime.follow_up import (
+    ContinuationFollowUps,
+    ReplyKick,
+)
 from execution.orchestrator.a2a_runtime.models import (
     A2ADispatchReceipt,
     NormalizedA2AObservation,
@@ -93,6 +98,62 @@ async def test_call_recovery_finds_the_result_of_an_acknowledged_reply():
     assert (await flow.call()).state == "completed"
     assert flow.agent.inspected[-1].observation_cursor == command_id
     assert len(flow.agent.messages) == 1
+    await flow.observations_phase()
+    await flow.drive()
+    assert (await flow.run()).status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_the_continuation_phase_finds_the_result_of_an_acknowledged_reply():
+    flow = await Flow.start()
+    command_id = await _acknowledged(flow)
+    await _set_call(flow, next_attempt_at=datetime.now(UTC))
+    flow.agent.inspections.append(completed_receipt(cursor=command_id))
+
+    await flow.continuation_phase()
+
+    assert (await flow.call()).state == "completed"
+    # The continuation's own inspection: the reply's command.
+    assert flow.agent.inspected[-1].command_id == command_id
+    await flow.observations_phase()
+    await flow.drive()
+    assert (await flow.run()).status == "completed"
+    assert len(flow.agent.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_probe_finds_the_result_before_any_cycle():
+    flow = await Flow.start()
+
+    async def no_wait(_seconds: float) -> None:
+        # The time a probe waits passes: the call is due.
+        call = await flow.call()
+        if call.next_attempt_at is not None:
+            await flow.set_call(next_attempt_at=datetime.now(UTC))
+
+    follow_ups = ContinuationFollowUps(
+        continuation=flow.continuation,
+        call_ledger=flow.ledger,
+        run_store=flow.store,
+        sleep=no_wait,
+    )
+    flow.kicks = ReplyKick(
+        continuation=flow.continuation, call_ledger=flow.ledger, follow_ups=follow_ups
+    )
+    flow.router._runtime.reply_kicks = flow.kicks
+    flow.agent.continuations.append(accepted_receipt())
+    flow.agent.inspections.append(
+        lambda command: completed_receipt(cursor=command.command_id)
+    )
+
+    assert await flow.reply() == "replied"
+    while follow_ups._tasks:
+        await asyncio.gather(*follow_ups._tasks, return_exceptions=True)
+
+    assert (await flow.call()).state == "completed"
+    assert (await flow.run()).status == "completed"
+    assert len(flow.agent.messages) == 1
+    assert len(flow.agent.inspected) == 1
 
 
 @pytest.mark.asyncio
@@ -118,6 +179,18 @@ async def test_call_recovery_parks_a_re_ask_after_a_failed_poll():
     row = await flow.ingress.inbox.load("re-ask")
     assert row is not None
     assert row.observation.cursor == command_id
+    await _the_kernel_holds_round_one(flow)
+
+
+async def _the_kernel_holds_round_one(flow: Flow) -> None:
+    await flow.observations_phase()
+    await flow.drive()
+    entry = await flow.entry()
+    assert entry.held_interaction_id == "interaction-1"
+    assert entry.client_question_round == 1
+    [listed] = await flow.router.get_client_questions("room-1", [flow.run_id])
+    assert (listed.interaction_id, listed.round) == ("interaction-1", 1)
+    assert (await flow.run()).status == "waiting_external"
 
 
 @pytest.mark.asyncio
@@ -145,6 +218,7 @@ async def test_a_probe_that_fails_leaves_the_re_ask_to_call_recovery():
     call = await flow.call()
     assert call.state == "input_required"
     assert call.pending_interaction_id == "interaction-1"
+    await _the_kernel_holds_round_one(flow)
 
 
 @pytest.mark.asyncio

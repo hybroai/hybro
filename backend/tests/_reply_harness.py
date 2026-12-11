@@ -220,7 +220,8 @@ class Agent:
 
     async def inspect_continuation(self, command):
         self.inspected.append(command)
-        return self._next(self.inspections, "inspection")
+        receipt = self._next(self.inspections, "inspection")
+        return receipt(command) if callable(receipt) else receipt
 
     async def cancel(self, command):
         self.canceled.append(command)
