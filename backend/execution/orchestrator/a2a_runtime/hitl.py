@@ -18,6 +18,7 @@ from common.dto.hitl import (
 from common.observability import events as E
 from common.observability.logging import log_id
 from common.utils.logger import get_logger
+from common.utils.time import ensure_utc
 
 from ..models import TextPart, ToolResult
 from ..persistence import TERMINAL_RUN_STATUSES
@@ -33,8 +34,11 @@ from .errors import (
 from .ingress import ObservationIngressError
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
+    acknowledge_reply,
+    continuation_in_flight,
     emit_hitl_resolved_events,
     park_call_for_interaction,
+    unproven_re_ask,
 )
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
@@ -236,7 +240,13 @@ class A2AContinuationCoordinator:
                     return await self._finalized_state(call)
         if call.terminal_result is not None:
             raise ValueError("terminal call has no matching applied HITL answer")
-        if call.state == "resuming" and call.continuation_command is not None:
+        if (
+            call.state == "resuming"
+            and call.continuation_command is not None
+            and call.continuation_command.reply_id is None
+        ):
+            # A client reply's command is delivered by its kick and by
+            # recovery, never by an answer request.
             return await self.recover_call(call_record_id=call_record_id)
         self._validate_waiting_call(
             call,
@@ -319,7 +329,9 @@ class A2AContinuationCoordinator:
         answer_record = await self.hitl.read_answer_record(
             call.pending_interaction_id, call.interaction_revision
         )
-        if answer_record is None:
+        # On a replied call, an answer older than the latest park belongs to
+        # an earlier ask of this question; recovery never sends it again.
+        if answer_record is None or _answer_predates_park(call, answer_record):
             return call.state
         if (
             _digest(answer_record.authenticated_answerer_id)
@@ -1124,6 +1136,8 @@ class A2AContinuationCoordinator:
             call = await self._renew_and_verify(call)
             if call is None:
                 return "delivery_uncertain"
+            if not inspect:
+                call = acknowledge_reply(call, at=datetime.now(UTC))
             observation = inbox_record.observation
             if (
                 observation.event_kind != "terminal"
@@ -1171,15 +1185,25 @@ class A2AContinuationCoordinator:
                 # is an Agent no-progress terminal, not delivery uncertainty and
                 # not a new questionnaire round.
                 return await self._fail_no_progress(call)
+            if inspect and unproven_re_ask(call, receipt.interaction_observation):
+                # The replied question again, before any proof that the
+                # Agent got the reply: a stale snapshot. Record nothing.
+                return await self._mark_uncertain(call)
+            if not inspect:
+                call = acknowledge_reply(call, at=datetime.now(UTC))
             if _blocks_untyped_interaction_completion(
                 call, receipt.interaction_observation
             ):
                 return await self._mark_uncertain(call)
-            return await self._park_interaction(call, receipt.interaction_observation)
+            return await self._park_interaction(
+                call, receipt.interaction_observation, acknowledge=not inspect
+            )
         if receipt.outcome == "accepted":
             # Healthy still-working receipt is not delivery uncertainty —
             # reset the inspection budget so ordinary polls cannot expire
-            # a live remote task.
+            # a live remote task. The task left the question, so a reply
+            # was received.
+            call = acknowledge_reply(call, at=datetime.now(UTC))
             if call.state == "working":
                 # Recovery can re-enter an already-working call whose
                 # continuation was accepted. Reschedule without an illegal
@@ -1218,7 +1242,11 @@ class A2AContinuationCoordinator:
         return await self._mark_uncertain(call)
 
     async def _park_interaction(
-        self, call: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+        self,
+        call: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        *,
+        acknowledge: bool = False,
     ) -> str:
         if observation.call_record_id is None:
             observation = observation.model_copy(
@@ -1231,6 +1259,8 @@ class A2AContinuationCoordinator:
         call = await self._renew_and_verify(call)
         if call is None:
             return "delivery_uncertain"
+        if acknowledge:
+            call = acknowledge_reply(call, at=datetime.now(UTC))
         observation = inbox_record.observation
         if _blocks_untyped_interaction_completion(call, observation):
             # Continuation mid-flight can observe input_required after the A2A
@@ -1842,11 +1872,20 @@ def _blocks_untyped_interaction_completion(
     call: AgentCallLedgerRecord, observation: NormalizedA2AObservation
 ) -> bool:
     """Block untyped completion while a HITL continuation is still in flight."""
-    if call.answer_applied is None or call.continuation_command is None:
+    if not continuation_in_flight(call):
         return False
     if observation.event_kind not in {"input_required", "auth_required"}:
         return False
     return observation.interaction_spec is None
+
+
+def _answer_predates_park(
+    call: AgentCallLedgerRecord, answer_record: DurableHITLAnswerRecord
+) -> bool:
+    """On a call with client replies, the answer is older than the latest park."""
+    if not call.client_replies or call.parked_at is None:
+        return False
+    return ensure_utc(answer_record.applied_at) < ensure_utc(call.parked_at)
 
 
 def _answer_marker(record: DurableHITLAnswerRecord) -> HITLAnswerAppliedMarker:

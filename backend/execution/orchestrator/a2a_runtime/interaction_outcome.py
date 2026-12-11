@@ -27,7 +27,11 @@ from .hitl_prompt import (
     public_question_fields,
 )
 from .ledger import apply_observation, transition_call
-from .models import AgentCallLedgerRecord, NormalizedA2AObservation
+from .models import (
+    A2AClientReplyBinding,
+    AgentCallLedgerRecord,
+    NormalizedA2AObservation,
+)
 from .ports import HITLApplicationPort
 
 InteractionParkKind = Literal["typed_waiting", "untyped_completed", "invalid_failed"]
@@ -138,6 +142,69 @@ async def _emit_delivery_event(
         raise RuntimeError(f"canonical {event.event_type} was not durably delivered")
 
 
+def continuation_in_flight(call: AgentCallLedgerRecord) -> bool:
+    """The call holds an answer's or a client reply's continuation."""
+    command = call.continuation_command
+    if command is None:
+        return False
+    return call.answer_applied is not None or command.reply_id is not None
+
+
+def held_reply(call: AgentCallLedgerRecord) -> A2AClientReplyBinding | None:
+    """The binding of the reply command the call holds, if any."""
+    command = call.continuation_command
+    if command is None or command.reply_id is None:
+        return None
+    return next(
+        (
+            binding
+            for binding in call.client_replies
+            if binding.command_id == command.command_id
+        ),
+        None,
+    )
+
+
+def acknowledge_reply(
+    call: AgentCallLedgerRecord, *, at: datetime
+) -> AgentCallLedgerRecord:
+    """Set the held reply's proof of delivery, once, for the caller's next CAS."""
+    binding = held_reply(call)
+    if binding is None or binding.acknowledged_at is not None:
+        return call
+    replies = [
+        item.model_copy(update={"acknowledged_at": at})
+        if item.command_id == binding.command_id
+        else item
+        for item in call.client_replies
+    ]
+    return call.model_copy(update={"client_replies": replies})
+
+
+def unproven_re_ask(
+    call: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+) -> bool:
+    """The replied question again, before the Agent acknowledged the reply.
+
+    Such a row may be a stale snapshot of the task, so it opens no round.
+    """
+    binding = held_reply(call)
+    if binding is None or binding.acknowledged_at is not None:
+        return False
+    raw_spec = observation.interaction_spec
+    if raw_spec is None:
+        return False
+    try:
+        interaction = A2AInteractionSpec.model_validate(raw_spec)
+        fingerprint = _digest_json(interaction.model_dump(mode="json"))
+    except (ValidationError, ValueError):
+        return False
+    return (
+        interaction.interaction_id == binding.interaction_id
+        and fingerprint == binding.interaction_fingerprint
+    )
+
+
 async def park_call_for_interaction(
     *,
     call: AgentCallLedgerRecord,
@@ -174,11 +241,10 @@ async def park_call_for_interaction(
         )
         return waiting, "typed_waiting"
 
-    if (
-        call.answer_applied is not None
-        and call.continuation_command is not None
-        and observation.event_kind in {"input_required", "auth_required"}
-    ):
+    if continuation_in_flight(call) and observation.event_kind in {
+        "input_required",
+        "auth_required",
+    }:
         # Mid-continuation inspect/send can see input_required with a cleared
         # status.message (no typed spec). Completing that as an untyped tool
         # result ends the call and the kernel narrates the ask as a final
@@ -505,9 +571,13 @@ async def emit_hitl_resolved_events(
 __all__ = [
     "CanonicalHITLControlPublisher",
     "InteractionParkKind",
+    "acknowledge_reply",
+    "continuation_in_flight",
     "emit_hitl_request_events",
     "emit_hitl_resolved_events",
+    "held_reply",
     "park_call_for_interaction",
     "public_activity_message_id",
     "public_agent_label",
+    "unproven_re_ask",
 ]

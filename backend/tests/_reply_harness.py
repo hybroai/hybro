@@ -45,7 +45,7 @@ from execution.orchestrator.public_projection import (
 from execution.orchestrator_routing import DualRuntimeRouter
 from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
 from tests._in_memory_mongo import collection
-from tests._orchestrator_a2a_helpers import invocation, prepared
+from tests._orchestrator_a2a_helpers import binding, invocation, prepared
 from tests._orchestrator_helpers import (
     FixedClock,
     FixedIDs,
@@ -294,9 +294,11 @@ class Flow:
             id_factory=FixedIDs(),
         )
         self.kernel.canonical_event_reader = self.read_history
+        bindings = InMemoryAgentToolBindingStore()
+        await bindings.insert(binding())
         self.continuation = A2AContinuationCoordinator(
             ledger=ledger,
-            bindings=InMemoryAgentToolBindingStore(),
+            bindings=bindings,
             hitl=self.hitl,
             room_epochs=a2a.room_epochs,
             authorization=RefreshAuthorization(),
@@ -387,6 +389,20 @@ class Flow:
         )
 
     async def control(self, kind, run_id, interaction_id, request_ids) -> None:
+        """As ``container.publish_canonical_hitl_control`` builds the frame."""
+        payload = (
+            {
+                "interaction_id": interaction_id,
+                "request_ids": request_ids,
+                "requested_at": datetime.now(UTC),
+            }
+            if kind == "run_waiting_input"
+            else {
+                "interaction_id": interaction_id,
+                "resolved_request_ids": request_ids,
+                "resumed_at": datetime.now(UTC),
+            }
+        )
         await self.emit_checked(
             RunEventNotification(
                 conversation_id="room-1",
@@ -394,11 +410,7 @@ class Flow:
                 run_id=run_id,
                 seq=len(self.records) + 1,
                 run_event_type=kind,
-                payload={
-                    "interaction_id": interaction_id,
-                    "request_ids": request_ids,
-                    "requested_at": datetime.now(UTC),
-                },
+                payload=payload,
                 correlation_id=self.client_request_id,
             )
         )
