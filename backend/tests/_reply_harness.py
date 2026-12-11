@@ -13,8 +13,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from common.dto.delivery import DeliveryEmitStatus, RunEventNotification
+from common.dto.delivery import (
+    ClientQuestionEvent,
+    DeliveryEmitStatus,
+    RunEventNotification,
+)
 from common.dto.hitl import A2AInteractionSpec
+from delivery.event_publisher import _client_question_identity
 from delivery.snapshot import RoomEventFold
 from delivery.translator import to_sse_frame
 from execution.adapters.session_host import RoomSessionHost
@@ -302,6 +307,7 @@ class Flow:
         self.ledger = ledger
         self.ingress = ingress
         self.records: list[dict[str, Any]] = []
+        self.event_ids: set[str] = set()
         catalog = _catalog()
         run = make_passthrough_run()
         run = run.model_copy(
@@ -423,13 +429,18 @@ class Flow:
             room_seq=len(self.records) + 1,
         )
         # The room log keys a record by its event id and reads a repeat back
-        # instead of appending it (``RoomEventLog.append``).
+        # instead of appending it (``RoomEventLog.append``). A client
+        # question record's id is the publisher's, not in its frame.
         event_id = frame["data"].get("event_id")
-        if event_id and any(
-            record["payload_public"].get("event_id") == event_id
-            for record in self.records
-        ):
+        if isinstance(event, ClientQuestionEvent):
+            event_id = (
+                f"client_question:{event.conversation_id}:"
+                f"{_client_question_identity(event)}"
+            )
+        if event_id and event_id in self.event_ids:
             return DeliveryEmitStatus.DELIVERED
+        if event_id:
+            self.event_ids.add(event_id)
         self.records.append(
             {
                 "room_id": frame["conversation_id"],

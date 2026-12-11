@@ -269,6 +269,10 @@ async def test_failed_inspections_prove_nothing_and_expire_the_call():
     assert call.client_replies[0].acknowledged_at is None
     assert call.continuation_command.reply_text is None
     assert len(flow.agent.messages) == 1
+    # The Step fails through the expiry's row.
+    await flow.observations_phase()
+    await flow.drive()
+    assert (await flow.run()).status == "failed"
 
 
 @pytest.mark.asyncio

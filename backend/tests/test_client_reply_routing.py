@@ -408,6 +408,22 @@ async def test_the_summary_is_sanitized_and_cut():
     assert len(binding.summary) <= 500
 
 
+@pytest.mark.asyncio
+async def test_a_token_shaped_string_is_redacted_from_the_summary():
+    flow = await Flow.start()
+    flow.agent.continuations.append(_completes())
+    text = "Use Bearer ab12cd34ef56gh78 and api_key=xyz123 for the booking."
+
+    assert await flow.reply(text=text) == "replied"
+
+    [binding] = (await flow.call()).client_replies
+    assert "ab12cd34ef56gh78" not in binding.summary
+    assert "xyz123" not in binding.summary
+    assert "for the booking" in binding.summary
+    # The Agent gets the text as written.
+    assert flow.agent.messages[0].reply_text == text
+
+
 # -- Crash points (test 12) ------------------------------------------------------
 
 
