@@ -381,6 +381,9 @@ class Flow:
                     hitl=self.hitl,
                 ),
                 session_host=self.host,
+                observation_sink=self.host.observation_sink(),
+                observation_processor=self.processor,
+                observation_inbox=ingress.inbox,
                 public_secret_values=(),
             )
         )
@@ -540,6 +543,37 @@ class Flow:
             == "accepted"
         )
         return await self.call_recovery.recover_call(due, now=datetime.now(UTC))
+
+    async def pass_on(self, interaction_id: str = "interaction-1") -> str:
+        return await self.router.forward_agent_question("room-1", interaction_id)
+
+    async def set_entry(self, **updates) -> None:
+        """Change the Run's Agent-call entry, as a test's stand-in for a pass."""
+        run = await self.run()
+        batches = list(run.tool_batches)
+        entries = list(batches[0].entries)
+        entries[0] = entries[0].model_copy(update=updates)
+        batches[0] = batches[0].model_copy(update={"entries": entries})
+        changed = run.model_copy(
+            update={"tool_batches": batches, "state_version": run.state_version + 1}
+        )
+        result = await self.store.cas_mutate(
+            changed,
+            expected_state_version=run.state_version,
+            command_id=f"test-entry-{run.state_version}",
+        )
+        assert result.outcome in {"accepted", "replayed"}
+
+    async def set_call(self, **updates):
+        call = await self.call()
+        changed = call.model_copy(
+            update={**updates, "state_version": call.state_version + 1}
+        )
+        assert (
+            await self.ledger.cas(changed, expected_state_version=call.state_version)
+            == "accepted"
+        )
+        return changed
 
     async def settle_projection(self) -> None:
         """Emit the terminal Run's settlement, as the projection worker does.

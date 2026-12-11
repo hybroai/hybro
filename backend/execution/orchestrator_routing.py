@@ -91,7 +91,12 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
-from execution.orchestrator.run_state import client_question_action_observation
+from execution.orchestrator.run_state import (
+    client_question_action_observation,
+    client_question_call_entries,
+    client_question_call_entry,
+    pass_on_receipt,
+)
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RunFactory,
@@ -947,14 +952,9 @@ def _sanitized_question(
     return row.model_copy(update={"items": items})
 
 
-def _pass_on_recorded(run: Any, interaction_id: str) -> bool:
-    prefix = f"pass_on:{interaction_id}:"
-    return any(
-        item.startswith(prefix)
-        for batch in run.tool_batches
-        for entry in batch.entries
-        for item in entry.processed_observation_ids
-    )
+def _pass_on_recorded(run: Any, interaction_id: str, revision: int) -> bool:
+    """A pass on of this question with its receipt (rule 2 of R16, R18)."""
+    return pass_on_receipt(run, interaction_id, revision) == "recorded"
 
 
 def _publication_refused(run: Any, interaction_id: str) -> bool:
@@ -980,13 +980,13 @@ def _past_wake_grace(run: Any) -> bool:
 
 
 def _held_entry(run: Any, interaction_id: str) -> Any | None:
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if (
-                entry.held_interaction_id == interaction_id
-                or entry.interaction_id == interaction_id
-            ) and entry.state in {"input_required", "auth_required"}:
-                return entry
+    """The call entry waiting on the question; never a surface entry."""
+    for entry in client_question_call_entries(run):
+        if (
+            entry.held_interaction_id == interaction_id
+            or entry.interaction_id == interaction_id
+        ) and entry.state in {"input_required", "auth_required"}:
+            return entry
     return None
 
 
@@ -1589,12 +1589,16 @@ class DualRuntimeRouter:
         request = getattr(run, "request", None)
         if request is None or not getattr(request, "client_question_kinds", None):
             return "not_held"
+        revision = route.interaction_revision
         # The pre-check runs before the busy check and delivery, from the Run
         # and the stored published flag.
-        if _pass_on_recorded(run, interaction_id) or _publication_refused(
-            run, interaction_id
-        ):
-            return await self._client_action_outcome(run, interaction_id)
+        receipt = pass_on_receipt(run, interaction_id, revision)
+        if receipt == "superseded":
+            # A pass on of a round that is over: the question was asked again
+            # after a client reply and is held for the client again.
+            return "not_pending"
+        if receipt == "recorded" or _publication_refused(run, interaction_id):
+            return await self._client_action_outcome(run, interaction_id, revision)
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
         if getattr(run.recovery_claim, "owner_id", None) is not None:
@@ -1606,7 +1610,9 @@ class DualRuntimeRouter:
         ):
             # A lease-less pass stopped after its ``held`` record and before
             # its hold checkpoint.
-            await self._wake_recorded(run.run_id, interaction_id, allow_unrecorded=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, allow_unrecorded=True
+            )
             return "busy"
         entry = _held_entry(run, interaction_id)
         if entry is None:
@@ -1614,11 +1620,68 @@ class DualRuntimeRouter:
         observation = client_question_action_observation(
             call_id=entry.call_id,
             interaction_id=interaction_id,
-            interaction_revision=route.interaction_revision,
+            interaction_revision=revision,
             observed_at=datetime.now(UTC),
+            round=entry.client_question_round,
         )
         if observation.observation_id in entry.processed_observation_ids:
-            return await self._client_action_outcome(run, interaction_id)
+            return await self._client_action_outcome(run, interaction_id, revision)
+        # The call's claim fences the pass on against a client's reply (4.4).
+        claimed = await self._runtime.continuation.claim_parked(
+            route.call_record_id, interaction_id
+        )
+        if claimed == "moved":
+            # A reply is on its way to the Agent, or the Agent moved on.
+            return "not_pending"
+        if claimed == "busy":
+            return "busy"
+        try:
+            outcome = await self._pass_on_claimed(
+                conversation_id, interaction_id, revision, run.run_id, claimed
+            )
+        except asyncio.CancelledError:
+            # The pass may not have checkpointed the pass on yet: the claim
+            # is left to expire, so no reply commits before it does.
+            raise
+        except BaseException:
+            await self._runtime.continuation.release_claim(claimed)
+            raise
+        await self._runtime.continuation.release_claim(claimed)
+        return outcome
+
+    async def _pass_on_claimed(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        revision: int,
+        run_id: str,
+        call: Any,
+    ) -> str:
+        """Deliver the pass on under the call's claim, past the round gate."""
+        assert self._runtime is not None
+        run = await self._runtime.run_store.load(run_id)
+        if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if entry is None or entry.state not in {"input_required", "auth_required"}:
+            return "not_pending"
+        if (
+            entry.interaction_fingerprint != call.interaction_fingerprint
+            or entry.client_question_round != len(call.client_replies)
+        ):
+            # The Agent asked again after a reply; the kernel has not taken
+            # the new round yet.
+            return "busy"
+        # Built from the read under the claim, so it names the held round.
+        observation = client_question_action_observation(
+            call_id=entry.call_id,
+            interaction_id=interaction_id,
+            interaction_revision=revision,
+            observed_at=datetime.now(UTC),
+            round=entry.client_question_round,
+        )
+        if observation.observation_id in entry.processed_observation_ids:
+            return await self._client_action_outcome(run, interaction_id, revision)
 
         from container import ClientQuestionActionBusy, deliver_client_question_action
         from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
@@ -1630,21 +1693,29 @@ class DualRuntimeRouter:
         except asyncio.CancelledError:
             # The request went away; the shielded pass, or shutdown's cancel,
             # left a recorded action. Wake recovery due now.
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             raise
         except KernelCancellationPending:
             return "not_pending"
         except SessionShuttingDown:
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             return "unavailable"
         except ClientQuestionActionBusy:
             return "busy"
         except (SessionConflict, KernelConflict):
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, revision)
         except Exception as exc:
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             latest = await self._runtime.run_store.load(run.run_id)
-            if latest is not None and _pass_on_recorded(latest, interaction_id):
+            if latest is not None and _pass_on_recorded(
+                latest, interaction_id, revision
+            ):
                 # The action is durable; recovery, or the next retry, carries
                 # it. Answer from the pre-check instead of 502.
                 logger.emit(
@@ -1654,7 +1725,9 @@ class DualRuntimeRouter:
                     conversation_id=log_id(conversation_id),
                     interaction_id=log_id(interaction_id),
                 )
-                return await self._client_action_outcome(latest, interaction_id)
+                return await self._client_action_outcome(
+                    latest, interaction_id, revision
+                )
             # The ids only: an exception's text never reaches the log here.
             logger.emit(
                 E.SESSION_QUESTION_PASS_ON_FAILED,
@@ -1668,12 +1741,14 @@ class DualRuntimeRouter:
         latest = await self._runtime.run_store.load(run.run_id)
         if latest is None:
             return "not_pending"
-        return await self._client_action_outcome(latest, interaction_id)
+        return await self._client_action_outcome(latest, interaction_id, revision)
 
-    async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
+    async def _client_action_outcome(
+        self, run: Any, interaction_id: str, revision: int
+    ) -> str:
         if _publication_refused(run, interaction_id):
             return "not_pending"
-        recorded = _pass_on_recorded(run, interaction_id)
+        recorded = _pass_on_recorded(run, interaction_id, revision)
         if not recorded:
             if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
                 return "not_pending"
@@ -1683,25 +1758,26 @@ class DualRuntimeRouter:
                 and _past_wake_grace(run)
             ):
                 await self._wake_recorded(
-                    run.run_id, interaction_id, allow_unrecorded=True
+                    run.run_id, interaction_id, revision, allow_unrecorded=True
                 )
             return "busy"
         assert self._runtime is not None
         published = await self._runtime.hitl_port.is_published(interaction_id)
         if _publication_visible(run, published, interaction_id):
             if run.status == "running" and _past_wake_grace(run):
-                await self._wake_recorded(run.run_id, interaction_id)
+                await self._wake_recorded(run.run_id, interaction_id, revision)
             return "passed_on"
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
         if _past_wake_grace(run):
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, revision)
         return "pending"
 
     async def _wake_recorded(
         self,
         run_id: str,
         interaction_id: str,
+        revision: int,
         *,
         due_now: bool = False,
         allow_unrecorded: bool = False,
@@ -1718,7 +1794,9 @@ class DualRuntimeRouter:
             run = await self._runtime.run_store.load(run_id)
             if run is not None:
                 conversation_id = run.conversation_id
-            recorded = run is not None and _pass_on_recorded(run, interaction_id)
+            recorded = run is not None and _pass_on_recorded(
+                run, interaction_id, revision
+            )
             if (
                 run is None
                 or run.status in {"canceling", *TERMINAL_RUN_STATUSES}
