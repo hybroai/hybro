@@ -5151,7 +5151,9 @@ body that names a person on any other Session is 422 `invalid_request` with
   replayed permission question is 403 `answer_not_granted`; an information
   question on the record path still needs no grant and does not read the Run's
   question rows. A permission-shaped `hitl_request` for an ended one is 409
-  with the grant and 403 without it.
+  with the grant and 403 without it. A question the client replied to is 409
+  `question_not_pending` for every kind: it was held, never published, so its
+  log has no `hitl_request`.
   Anything else is 404. A repeated answer with the same client, digest and
   person mark resumes the continuation while the Run is active, so the answer
   is delivered and the parked Run wakes. It returns without resume only when

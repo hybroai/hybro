@@ -966,8 +966,10 @@ class SessionFacade:
                 raise _error(*NOT_PENDING)
             raise _error("question_not_found", "Question not found")
         if outcome not in {"held", "passed_on"}:
-            # Replied: an information question needs no grant, so a client
-            # without one learns only that it is no longer pending.
+            # Replied, so no longer pending. A held question is never
+            # published, so its log has no ``hitl_request`` and the refusal is
+            # 409 for every kind; the grant check covers only a question whose
+            # log does show one.
             if needs_grant and not granted:
                 raise _error(*NOT_GRANTED)
             raise _error(*NOT_PENDING)

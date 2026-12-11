@@ -13,7 +13,6 @@ from models.session import SessionQuestionAnswer, SessionQuestionReply
 from tests.test_session_client_questions import (
     Grants,
     _held_events,
-    _hitl_records,
     _question,
     _rule_ask_row,
     _run,
@@ -323,15 +322,17 @@ async def test_an_answer_to_a_replied_information_question_is_not_pending():
 
 
 @pytest.mark.asyncio
-async def test_an_answer_to_a_replied_permission_question_still_needs_the_grant():
+async def test_an_answer_to_a_replied_permission_question_is_not_pending():
+    # A held question is never published, so a replied one has no
+    # ``hitl_request`` in the log: a client whose grant was taken back after
+    # it replied learns only that the question is no longer pending.
     h = await _held(granted=False)
-    await _hitl_records(h, "inter-1")
     await _record(h, "replied")
     h.approvals.client_questions = []
 
     body = SessionQuestionAnswer(answer="approve", by_person=True)
 
-    assert await _answer_code(h, body) == "answer_not_granted"
+    assert await _answer_code(h, body) == "question_not_pending"
     assert h.approvals.answer_calls == []
 
 
