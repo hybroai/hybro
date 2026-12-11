@@ -415,9 +415,7 @@ async def test_a_commit_that_loses_its_cas_releases_the_claim(monkeypatch):
             # The ingress writes the call in between; the claim is copied.
             current = await flow.call()
             await cas(
-                current.model_copy(
-                    update={"state_version": current.state_version + 1}
-                ),
+                current.model_copy(update={"state_version": current.state_version + 1}),
                 expected_state_version=current.state_version,
             )
         return await cas(record, expected_state_version=expected_state_version)
