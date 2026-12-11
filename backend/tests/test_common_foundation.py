@@ -631,6 +631,7 @@ def test_protocol_methods_match_design_doc():
             "get_client_questions",
             "get_run_questions",
             "forward_agent_question",
+            "reply_client_question",
             "cancel_hitl_interaction",
         },
         protocols.RoomRouteReader: {"get_room_by_room_id"},
@@ -791,6 +792,10 @@ def test_protocol_methods_match_design_doc():
             "answered_by_person",
             "granted",
         ],
+    )
+    _assert_params(
+        protocols.HITLManager.reply_client_question,
+        ["self", "conversation_id", "interaction_id", "reply_id", "text", "granted"],
     )
     _assert_params(protocols.SSEConnectionLike.get_message, ["self", "timeout"])
     _assert_params(

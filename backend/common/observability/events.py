@@ -1033,6 +1033,20 @@ A2A_CALL_CLOSED_FOR_ENDED_RUN = define(
 HITL_CONTINUATION_FOLLOW_UP_FAILED = define(
     "hitl_continuation_follow_up_failed", WARNING, required={"call_record_id"}
 )
+# A client's reply is committed on the Agent call; its kick sends it.
+REPLY_COMMITTED = define(
+    "reply_committed",
+    INFO,
+    required={"conversation_id", "interaction_id", "reply_id", "call_record_id"},
+)
+# A reply's kick failed to send or to deliver the response; continuation
+# recovery or the observations phase finishes the call.
+REPLY_KICK_FAILED = define("reply_kick_failed", WARNING, required={"call_record_id"})
+# A reply's kick was not started: one is queued for its command, too many are
+# queued, or shutdown began. Continuation recovery sends the reply.
+REPLY_KICK_SKIPPED = define(
+    "reply_kick_skipped", INFO, required={"call_record_id", "reason"}
+)
 RUN_PASS_END_HOOK_FAILED = define(
     "run_pass_end_hook_failed", WARNING, required={"run_id", "conversation_id"}
 )
@@ -1163,6 +1177,12 @@ SESSION_QUESTION_ANSWER_FAILED = define(
     "session_question_answer_failed",
     WARNING,
     required={"session_id", "question_id", "client_id"},
+)
+# A reply could not be committed or recorded; the client gets 503.
+SESSION_QUESTION_REPLY_FAILED = define(
+    "session_question_reply_failed",
+    WARNING,
+    required={"conversation_id", "interaction_id"},
 )
 SESSION_QUESTION_STATUS_UNKNOWN = define(
     "session_question_status_unknown",

@@ -2457,8 +2457,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
                 if orchestrator_runtime is not None:
                     # Before the agents stop: a sleeping follow-up never
-                    # inspects a stopped Agent.
+                    # inspects a stopped Agent, and a reply's kick is left
+                    # to continuation recovery.
                     orchestrator_runtime.continuation_follow_ups.close()
+                    orchestrator_runtime.reply_kicks.close()
 
         shutdown_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
         if _session_close_sweep is not None:

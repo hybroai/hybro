@@ -24,6 +24,7 @@ from execution.orchestrator.a2a_runtime.cancellation import (
 )
 from execution.orchestrator.a2a_runtime.catalog import FrozenToolCatalog
 from execution.orchestrator.a2a_runtime.errors import AmbiguousRemoteEffectError
+from execution.orchestrator.a2a_runtime.follow_up import ReplyKick
 from execution.orchestrator.a2a_runtime.hitl import A2AContinuationCoordinator
 from execution.orchestrator.a2a_runtime.in_memory import RunCheckpointReader
 from execution.orchestrator.a2a_runtime.ingress import A2AObservationProcessor
@@ -74,8 +75,18 @@ OWNER = "owner-1"
 REPLY_TEXT = "The cheaper of Paris and Rome, if it has a direct flight."
 
 
+_ANSWER_KIND = {
+    "questionnaire": "text",
+    "policy_decision": "policy_decision",
+    "auth_challenge": "authorization_result",
+}
+
+
 def question_spec(
-    interaction_id: str = "interaction-1", *, prompt: str = "Which city?"
+    interaction_id: str = "interaction-1",
+    *,
+    prompt: str = "Which city?",
+    kind: str = "questionnaire",
 ) -> A2AInteractionSpec:
     return A2AInteractionSpec.model_validate(
         {
@@ -84,9 +95,9 @@ def question_spec(
             "questions": [
                 {
                     "question_id": "q1",
-                    "interaction_kind": "questionnaire",
+                    "interaction_kind": kind,
                     "prompt": prompt,
-                    "answer_kind": "text",
+                    "answer_kind": _ANSWER_KIND[kind],
                 }
             ],
         }
@@ -106,7 +117,11 @@ def interaction_observation(
         source_kind="direct",
         source_identity=identity,
         binding_scope="endpoint",
-        event_kind="input_required",
+        event_kind=(
+            "auth_required"
+            if spec.questions[0].interaction_kind.value == "auth_challenge"
+            else "input_required"
+        ),
         observed_at=observed_at or datetime.now(UTC),
         task_id="task-1",
         context_id="context-1",
@@ -194,7 +209,10 @@ class Agent:
         self.messages.append(command)
         if self.before_continue is not None:
             await self.before_continue(command)
-        return self._next(self.continuations, "continuation")
+        receipt = self._next(self.continuations, "continuation")
+        # A callable builds the receipt from the command, for a cursor the
+        # test cannot know before the commit.
+        return receipt(command) if callable(receipt) else receipt
 
     async def dispatch_model_reply(self, command):
         raise AssertionError("a passthrough Run never sends a model reply")
@@ -366,8 +384,13 @@ class Flow:
             run_store=self.store,
             canonical_hitl_control=self.control,
         )
+        self.kicks = ReplyKick(
+            continuation=self.continuation, call_ledger=ledger, follow_ups=None
+        )
         self.router = DualRuntimeRouter(
             runtime=SimpleNamespace(
+                tool_runtime=a2a,
+                reply_kicks=self.kicks,
                 hitl_port=self.hitl,
                 hitl_delivery=a2a.hitl_delivery,
                 run_store=self.store,
@@ -543,6 +566,33 @@ class Flow:
             == "accepted"
         )
         return await self.call_recovery.recover_call(due, now=datetime.now(UTC))
+
+    async def reply(
+        self,
+        reply_id: str = "r-1",
+        text: str = REPLY_TEXT,
+        *,
+        interaction_id: str = "interaction-1",
+        granted: bool | None = True,
+        settle: bool = True,
+    ) -> str:
+        """Reply through routing, then let the kick finish."""
+        outcome = await self.router.reply_client_question(
+            "room-1",
+            interaction_id,
+            reply_id=reply_id,
+            text=text,
+            granted=granted,
+        )
+        if settle:
+            await self.settle_kicks()
+        return outcome
+
+    async def settle_kicks(self) -> None:
+        import asyncio
+
+        while self.kicks._tasks:
+            await asyncio.gather(*self.kicks._tasks.values(), return_exceptions=True)
 
     async def pass_on(self, interaction_id: str = "interaction-1") -> str:
         return await self.router.forward_agent_question("room-1", interaction_id)

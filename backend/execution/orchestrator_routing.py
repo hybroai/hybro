@@ -23,6 +23,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -65,6 +66,11 @@ from execution.adapters.session_host import (
     CLIENT_QUESTION_SURFACE_EMITS,
     LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS,
 )
+from execution.orchestrator.a2a_runtime.hitl import (
+    REPLIES_PER_CALL,
+    REPLIES_PER_QUESTION,
+    reply_text_digest,
+)
 from execution.orchestrator.a2a_runtime.hitl_prompt import (
     prompt_type_for_question,
     public_question_fields,
@@ -95,6 +101,7 @@ from execution.orchestrator.run_state import (
     client_question_action_observation,
     client_question_call_entries,
     client_question_call_entry,
+    pass_on_in_round,
     pass_on_receipt,
 )
 from execution.orchestrator.session import (
@@ -1399,6 +1406,7 @@ class DualRuntimeRouter:
         call_record_id: str,
         *,
         answered_interaction_id: str | None = None,
+        skip_when_parked: bool = True,
     ) -> None:
         if self._runtime is None:
             return
@@ -1413,9 +1421,15 @@ class DualRuntimeRouter:
         # A different pending interaction is a real continuation round and its
         # observation must be delivered back to the kernel for model-first
         # presentation rather than auto-published by the A2A runtime.
-        if call.state in {"input_required", "auth_required"} and (
-            answered_interaction_id is None
-            or call.pending_interaction_id == answered_interaction_id
+        # A reply's wake turns the skip off: the Agent's response to a reply
+        # may park the call on a new question, or on the same one again.
+        if (
+            skip_when_parked
+            and call.state in {"input_required", "auth_required"}
+            and (
+                answered_interaction_id is None
+                or call.pending_interaction_id == answered_interaction_id
+            )
         ):
             return
 
@@ -1533,6 +1547,14 @@ class DualRuntimeRouter:
             )
             if answer is not None:
                 continue
+            entry = client_question_call_entry(run, call.call_record_id)
+            if entry is not None and (
+                entry.interaction_fingerprint != call.interaction_fingerprint
+                or entry.client_question_round != len(call.client_replies)
+            ):
+                # The round gate: the Agent asked again after a reply and the
+                # kernel has not taken the new round yet.
+                continue
             held = any(
                 entry.held_interaction_id == row.interaction_id
                 for batch in run.tool_batches
@@ -1558,6 +1580,8 @@ class DualRuntimeRouter:
                                     or ()
                                 ),
                             ),
+                            "round": len(call.client_replies),
+                            **_reply_fields(call, row.interaction_id),
                         }
                     ),
                     tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
@@ -2002,6 +2026,209 @@ class DualRuntimeRouter:
             return "unconfirmed"
         return "answered"
 
+    async def reply_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        """Commit a client's reply to a held question onto its Agent call.
+
+        Returns ``replied``, ``conflict``, ``not_found``, ``not_held``,
+        ``not_pending``, ``busy``, ``not_granted``, ``grant_unavailable``,
+        ``limit`` or ``unavailable``; the Session maps them to HTTP.
+        ``granted`` is the client's permission grant, ``None`` when it could
+        not be read. ``replied`` means the reply is committed: a kick sends it
+        now, and continuation recovery if the kick cannot.
+        """
+        if self._runtime is None:
+            return "not_found"
+        try:
+            return await self._reply(
+                conversation_id,
+                interaction_id,
+                reply_id=reply_id,
+                text=text,
+                granted=granted,
+            )
+        except Exception as exc:
+            # The store is unreachable or shutting down; nothing was sent. A
+            # retry with the same reply id is safe.
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "unavailable"
+
+    async def _reply(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        assert self._runtime is not None
+        read = await self._runtime.hitl_port.read_stored_interaction(interaction_id)
+        if read is None:
+            return "not_found"
+        spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_found"
+        run = await self._runtime.run_store.load(route.orchestration_run_id)
+        if run is None:
+            return "not_found"
+        if not run.request.client_question_kinds:
+            return "not_held"
+        call = await self._runtime.call_ledger.load_by_record_id(route.call_record_id)
+        if call is None:
+            return "not_pending"
+        # Rule 3: a reply id already bound answers from its binding, even
+        # after the Agent moved on.
+        bound = next(
+            (item for item in call.client_replies if item.reply_id == reply_id), None
+        )
+        if bound is not None:
+            if (
+                bound.interaction_id != interaction_id
+                or bound.text_digest != reply_text_digest(text)
+            ):
+                return "conflict"
+            return await self._replied(run, call, bound, spec)
+        # Rule 4: held now, in the call's current round.
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if not _parked_on_question(call, interaction_id):
+            return "not_pending"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if entry is not None and pass_on_in_round(
+            entry, interaction_id, call.interaction_revision
+        ):
+            return "not_held"
+        if run.status != "waiting_external":
+            return "busy"
+        if entry is None or entry.held_interaction_id != interaction_id:
+            return "not_held"
+        if entry.interaction_fingerprint != call.interaction_fingerprint or (
+            entry.client_question_round != len(call.client_replies)
+        ):
+            return "busy"
+        # Rule 5: permission and sign-in questions need the grant.
+        if any(
+            question.interaction_kind
+            in {
+                HITLInteractionKind.POLICY_DECISION,
+                HITLInteractionKind.AUTH_CHALLENGE,
+            }
+            for question in spec.questions
+        ):
+            if granted is None:
+                return "grant_unavailable"
+            if not granted:
+                return "not_granted"
+        # Rule 6: the limits.
+        same_question = sum(
+            1
+            for item in call.client_replies
+            if item.interaction_id == interaction_id
+            and item.interaction_fingerprint == call.interaction_fingerprint
+        )
+        if (
+            same_question >= REPLIES_PER_QUESTION
+            or len(call.client_replies) >= REPLIES_PER_CALL
+        ):
+            return "limit"
+        # Rule 7: the commit, which checks rules 3, 4 and 6 again under the
+        # call's claim.
+        commit = await self._runtime.continuation.commit_reply(
+            call_record_id=call.call_record_id,
+            interaction_id=interaction_id,
+            interaction_fingerprint=call.interaction_fingerprint,
+            reply_id=reply_id,
+            text=text,
+            summary=_reply_summary(
+                spec,
+                text,
+                tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
+            ),
+            run_id=run.run_id,
+        )
+        if commit.outcome in {"committed", "replayed"}:
+            assert commit.binding is not None
+            if commit.outcome == "committed":
+                logger.emit(
+                    E.REPLY_COMMITTED,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                    reply_id=log_id(reply_id),
+                    call_record_id=log_id(call.call_record_id),
+                    run_id=log_id(run.run_id),
+                )
+            latest = await self._runtime.call_ledger.load_by_record_id(
+                call.call_record_id
+            )
+            return await self._replied(run, latest, commit.binding, spec)
+        return {
+            "conflict": "conflict",
+            "moved": "not_pending",
+            "limit": "limit",
+            "not_held": "not_held",
+            "busy": "busy",
+        }[commit.outcome]
+
+    async def _replied(self, run: Any, call: Any, binding: Any, spec: Any) -> str:
+        """Write the ``replied`` record, then kick a reply not yet sent.
+
+        Both run on a first commit and on a retry, which repairs what a crash
+        after the commit left: the record is idempotent, and the kick starts
+        only while the call holds this reply's command, never sent. A kick on
+        a send already uncertain would be one more inspection toward the
+        call's limit, so recovery owns that call.
+        """
+        assert self._runtime is not None
+        recorded = True
+        try:
+            await self._runtime.tool_runtime.record_client_question(
+                conversation_id=run.conversation_id,
+                run_id=run.run_id,
+                client_request_id=run.client_request_id,
+                interaction_id=binding.interaction_id,
+                action="replied",
+                request_ids=[question.question_id for question in spec.questions],
+                round=binding.round,
+                reply_summary=binding.summary,
+            )
+        except Exception as exc:
+            recorded = False
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(run.conversation_id),
+                interaction_id=log_id(binding.interaction_id),
+                run_id=log_id(run.run_id),
+            )
+        command = getattr(call, "continuation_command", None)
+        kicks = getattr(self._runtime, "reply_kicks", None)
+        if (
+            kicks is not None
+            and command is not None
+            and command.command_id == binding.command_id
+            and call.continuation_state == "pending"
+        ):
+            kicks.start(
+                call.call_record_id,
+                command_id=binding.command_id,
+                question_id=binding.interaction_id,
+                wake=partial(self._wake_after_hitl_resume, skip_when_parked=False),
+            )
+        return "replied" if recorded else "unavailable"
+
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]
     ) -> list[ClientQuestion]:
@@ -2040,6 +2267,12 @@ class DualRuntimeRouter:
                             "held": held,
                             "published": _publication_visible(
                                 run, row.published, row.interaction_id
+                            ),
+                            "round": _latest_round(run, call, row.interaction_id),
+                            **(
+                                _reply_fields(call, row.interaction_id)
+                                if call is not None
+                                else {}
                             ),
                             "agent_label": (
                                 public_agent_label(
@@ -2406,6 +2639,66 @@ class DualRuntimeRouter:
                 logger.emit(E.EARLIER_TURN_RUN_LOAD_FAILED, exc=exc, turn_id=turn_id)
         runs[turn_id] = run
         return run
+
+
+def _reply_fields(call: Any, interaction_id: str) -> dict[str, Any]:
+    """The summaries of the call's replies to this interaction, in order, and
+    the round of the latest."""
+    bindings = [
+        binding
+        for binding in call.client_replies
+        if binding.interaction_id == interaction_id
+    ]
+    return {
+        "reply_summaries": [binding.summary for binding in bindings],
+        "reply_round": bindings[-1].round if bindings else None,
+    }
+
+
+def _latest_round(run: Any, call: Any, interaction_id: str) -> int:
+    """The latest round recorded for this interaction: the call entry's while
+    it is on the question, else that of its latest reply."""
+    if call is None:
+        return 0
+    entry = client_question_call_entry(run, call.call_record_id)
+    if entry is not None and entry.interaction_id == interaction_id:
+        return entry.client_question_round
+    rounds = [
+        binding.round
+        for binding in call.client_replies
+        if binding.interaction_id == interaction_id
+    ]
+    return max(rounds, default=0)
+
+
+_SIGN_IN_SUMMARY = "Replied to the sign-in request"
+_REPLY_SUMMARY_CHARS = 500
+
+
+def _reply_summary(
+    spec: A2AInteractionSpec, text: str, secret_values: tuple[str, ...]
+) -> str:
+    """What the owner's view shows of a reply (4.8).
+
+    A sign-in reply may carry a code or token the sanitizer does not know,
+    so it is never stored.
+    """
+    if any(
+        question.interaction_kind == HITLInteractionKind.AUTH_CHALLENGE
+        for question in spec.questions
+    ):
+        return _SIGN_IN_SUMMARY
+    return sanitize_public_text(text, secret_values=secret_values)[
+        :_REPLY_SUMMARY_CHARS
+    ]
+
+
+def _parked_on_question(call: Any, interaction_id: str) -> bool:
+    return (
+        call.state in {"input_required", "auth_required"}
+        and call.pending_interaction_id == interaction_id
+        and call.continuation_command is None
+    )
 
 
 def is_retriable_pass_on_failure(exc: BaseException) -> bool:

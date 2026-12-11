@@ -1927,6 +1927,11 @@ def _digest(value: str) -> str:
     return sha256(value.encode()).hexdigest()
 
 
+def reply_text_digest(text: str) -> str:
+    """The digest a reply binding keeps of the reply's text."""
+    return _digest(text)
+
+
 def _digest_json(value: object) -> str:
     canonical = json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
