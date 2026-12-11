@@ -790,8 +790,13 @@ class A2AContinuationCoordinator:
             if call is None or not _parked_on(call, interaction_id):
                 return "moved"
             claimed = await self._claim(await self._due_for_answer(call))
-            if claimed is not None:
-                return claimed
+            if claimed is None:
+                continue
+            if not _parked_on(claimed, interaction_id):
+                # The call moved between the read and the claim.
+                await self._release(claimed)
+                return "moved"
+            return claimed
         return "busy"
 
     async def release_claim(self, call: AgentCallLedgerRecord) -> None:
@@ -837,13 +842,22 @@ class A2AContinuationCoordinator:
                 break
         else:
             return ReplyCommit("busy")
-        if claimed.run_id != run_id or await self._run_blocks_continuation(claimed):
+        try:
+            refused = await self._reply_refusal(
+                claimed,
+                interaction_id=interaction_id,
+                interaction_fingerprint=interaction_fingerprint,
+                reply_id=reply_id,
+                text_digest=text_digest,
+                run_id=run_id,
+            )
+        except Exception:
+            # A failed read leaves no claim behind for its lease to outlast.
             await self._release(claimed)
-            return ReplyCommit("moved")
-        gate = await self._reply_gate(claimed, interaction_id)
-        if gate is not None:
+            raise
+        if refused is not None:
             await self._release(claimed)
-            return ReplyCommit(gate)
+            return refused
         now = datetime.now(UTC)
         assert claimed.interaction_revision is not None
         assert claimed.a2a_task_id is not None and claimed.a2a_context_id is not None
@@ -909,6 +923,32 @@ class A2AContinuationCoordinator:
         if decided is not None and decided.outcome in {"replayed", "moved"}:
             return decided
         return ReplyCommit("busy")
+
+    async def _reply_refusal(
+        self,
+        claimed: AgentCallLedgerRecord,
+        *,
+        interaction_id: str,
+        interaction_fingerprint: str,
+        reply_id: str,
+        text_digest: str,
+        run_id: str,
+    ) -> ReplyCommit | None:
+        """Rules 3, 4 and 6 again, on the call as claimed and its Run."""
+        decided = _reply_precheck(
+            claimed,
+            interaction_id=interaction_id,
+            interaction_fingerprint=interaction_fingerprint,
+            reply_id=reply_id,
+            text_digest=text_digest,
+        )
+        if decided is not None:
+            # The call moved between the read and the claim.
+            return decided
+        if claimed.run_id != run_id or await self._run_blocks_continuation(claimed):
+            return ReplyCommit("moved")
+        gate = await self._reply_gate(claimed, interaction_id)
+        return None if gate is None else ReplyCommit(gate)
 
     async def _reply_gate(
         self, call: AgentCallLedgerRecord, interaction_id: str

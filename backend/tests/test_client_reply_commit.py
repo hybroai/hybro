@@ -7,7 +7,10 @@ from hashlib import sha256
 
 import pytest
 
+from execution.orchestrator.a2a_runtime.ledger import transition_call
 from execution.orchestrator.a2a_runtime.models import A2AClientReplyBinding
+from execution.orchestrator.models import TextPart as ResultText
+from execution.orchestrator.models import ToolResult
 from tests._reply_harness import REPLY_TEXT, Flow
 
 
@@ -326,3 +329,77 @@ async def test_claim_parked_refuses_a_call_with_a_reply_in_flight():
         await flow.continuation.claim_parked(call.call_record_id, "interaction-1")
         == "moved"
     )
+
+
+async def _ends_before_the_claim(flow: Flow, monkeypatch) -> None:
+    """The call ends between the commit's read and its claim (review P3)."""
+    due_for_answer = flow.continuation._due_for_answer
+
+    async def ended(call):
+        current = await flow.call()
+        result = ToolResult(
+            call_id=current.invocation_id,
+            tool_name=current.tool_name,
+            status="canceled",
+            content=[ResultText(text="canceled")],
+            artifact_refs=[],
+        )
+        ended = transition_call(
+            current,
+            to_state="canceled",
+            updated_at=datetime.now(UTC),
+            terminal_result=result,
+            terminal_result_digest=sha256(
+                result.model_dump_json().encode()
+            ).hexdigest(),
+        )
+        assert (
+            await flow.ledger.cas(ended, expected_state_version=current.state_version)
+            == "accepted"
+        )
+        monkeypatch.setattr(flow.continuation, "_due_for_answer", due_for_answer)
+        return await flow.call()
+
+    monkeypatch.setattr(flow.continuation, "_due_for_answer", ended)
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_ends_before_the_commit_s_claim_has_moved(monkeypatch):
+    flow = await Flow.start()
+    await _ends_before_the_claim(flow, monkeypatch)
+
+    commit = await flow.commit()
+
+    assert commit.outcome == "moved"
+    call = await flow.call()
+    assert call.state == "canceled"
+    assert call.claim_owner is None
+    assert call.client_replies == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_ends_before_the_pass_on_s_claim_has_moved(monkeypatch):
+    flow = await Flow.start()
+    call = await flow.call()
+    await _ends_before_the_claim(flow, monkeypatch)
+
+    assert (
+        await flow.continuation.claim_parked(call.call_record_id, "interaction-1")
+        == "moved"
+    )
+    assert (await flow.call()).claim_owner is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_gate_read_after_the_claim_releases_it(monkeypatch):
+    flow = await Flow.start()
+
+    async def unreachable(*_args, **_kwargs):
+        raise RuntimeError("store unreachable")
+
+    monkeypatch.setattr(flow.continuation, "_reply_gate", unreachable)
+
+    with pytest.raises(RuntimeError):
+        await flow.commit()
+
+    assert (await flow.call()).claim_owner is None
