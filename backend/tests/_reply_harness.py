@@ -64,6 +64,7 @@ from tests.test_orchestrator_a2a_runtime import setup
 from tests.test_orchestrator_passthrough import make_passthrough_run
 
 OWNER = "owner-1"
+REPLY_TEXT = "The cheaper of Paris and Rome, if it has a direct flight."
 
 
 def question_spec(
@@ -428,6 +429,30 @@ class Flow:
         assert len(calls) == 1
         return calls[0]
 
+    async def entry(self):
+        """The Run's Agent-call entry."""
+        run = await self.run()
+        return run.tool_batches[0].entries[0]
+
+    async def commit(
+        self,
+        reply_id: str = "r-1",
+        text: str = REPLY_TEXT,
+        *,
+        interaction_id: str | None = None,
+        fingerprint: str | None = None,
+    ):
+        call = await self.call()
+        return await self.continuation.commit_reply(
+            call_record_id=call.call_record_id,
+            interaction_id=interaction_id or call.pending_interaction_id,
+            interaction_fingerprint=fingerprint or call.interaction_fingerprint,
+            reply_id=reply_id,
+            text=text,
+            summary=text[:500],
+            run_id=self.run_id,
+        )
+
     async def settle_projection(self) -> None:
         """Emit the terminal Run's settlement, as the projection worker does.
 
@@ -464,6 +489,7 @@ class Flow:
 
 __all__ = [
     "OWNER",
+    "REPLY_TEXT",
     "Agent",
     "AmbiguousRemoteEffectError",
     "Flow",

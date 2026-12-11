@@ -391,6 +391,10 @@ class ToolBatchEntry(ContractModel):
     # there. Keyed by interaction: reset with ``presented`` on a new round, so a
     # new question is not held until the kernel holds it.
     held_interaction_id: str | None = None
+    # The round of the question this entry holds: the number of client
+    # replies on its call when the Agent asked it. Round 0 is every question
+    # before the first reply.
+    client_question_round: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _entry_state_is_consistent(self) -> ToolBatchEntry:
