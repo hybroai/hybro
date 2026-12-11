@@ -420,6 +420,14 @@ class Flow:
             timestamp=datetime.now(UTC),
             room_seq=len(self.records) + 1,
         )
+        # The room log keys a record by its event id and reads a repeat back
+        # instead of appending it (``RoomEventLog.append``).
+        event_id = frame["data"].get("event_id")
+        if event_id and any(
+            record["payload_public"].get("event_id") == event_id
+            for record in self.records
+        ):
+            return DeliveryEmitStatus.DELIVERED
         self.records.append(
             {
                 "room_id": frame["conversation_id"],

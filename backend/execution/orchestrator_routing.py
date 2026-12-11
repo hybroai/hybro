@@ -1359,12 +1359,28 @@ class DualRuntimeRouter:
             )
             if abandoned not in {"accepted", "replayed", "absent"}:
                 raise HITLConflictError("HITL interaction could not be canceled")
+            if not await self._was_published(run, hitl_port, spec.interaction_id):
+                # Held for the client and never published: the open turn
+                # holds no request for it, so a canonical response would
+                # break the room's fold. Abandoning it is the whole cancel.
+                continue
             await self._emit_hitl_resolved_events(
                 conversation_id=run.conversation_id,
                 spec=spec,
                 route=route,
                 status="canceled",
             )
+
+    @staticmethod
+    async def _was_published(run: Any, hitl_port: Any, interaction_id: str) -> bool:
+        """Whether an interaction of this Run reached the owner.
+
+        A Run without held kinds publishes every interaction it parks on.
+        """
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return True
+        return bool(await hitl_port.is_published(interaction_id))
 
     async def _follow_up_acknowledged_answer(
         self, call_record_id: str, *, answered_interaction_id: str
