@@ -697,9 +697,9 @@ async def reply_session_question(
     202 means the reply is committed to the agent's call: it is sent at most
     once, and if its delivery cannot be confirmed the Step fails. The
     agent's next answer (a result, a new question, or the same question
-    again) comes on the Step: usually within seconds, and for an agent that
-    only acknowledges the reply, when Hybro next checks its task, about a
-    minute later. A retry with the same `reply_id` and text returns the same
+    again) comes on the Step: within seconds when the agent ends its task
+    within 15 seconds, otherwise when Hybro next checks the task, 30 to 90
+    seconds later. A retry with the same `reply_id` and text returns the same
     receipt and sends nothing again; the same `reply_id` with other text is
     `request_conflict`.
 

@@ -490,9 +490,11 @@ change removes the old path. Stage C is part of stage B.
      owner when it opted in with `agent_questions: "client"`. It passes a
      question on to the owner, answers it item by item with the person mark,
      and drops one by canceling its Step. A client that did not opt in keeps
-     today's behaviour. The reply to an agent, in its own words, lands
-     before the orchestrator answers agents' questions (stage B's questions
-     change).
+     today's behaviour. A client also replies to a held question in its own
+     words (`POST .../reply`): done, ahead of the orchestrator answering
+     agents' questions (stage B's questions change). The agent may answer
+     with the same question again, held as a new round, up to two replies
+     per round.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
      files and the agent's error detail. Done (A4): a client adds a file
@@ -563,12 +565,11 @@ change that builds each of these:
 - **A sign-in request can reach a client:** one that holds the grant and
   opted in. For every other client it stays with the owner.
 - **New Client API actions:** pass a Question on, cancel a Step to drop the
-  questions its work leaves open, add a file, and delete a Session's data.
-  A reply to an agent with text lands before the orchestrator answers
-  agents' questions (stage B's questions change); a client's cancel of a
-  permission question is out.
+  questions its work leaves open, add a file, delete a Session's data, and
+  reply to a held question with text. A client's cancel of a permission
+  question is out.
 - **A Question has more states** than pending, answered and canceled, among
-  them with client and dropped; it has no superseded state.
+  them with client, dropped and replied; it has no superseded state.
 - **An answer can carry a mark that a person gave it.** It is the client's
   own claim. On a Session that opted in, the core refuses an answer to a
   check rule's ask without it.

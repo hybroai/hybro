@@ -4705,6 +4705,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | body either `{"answer": "approve" \| "refuse"}` or `{"items": [{"item_id", "value"}], "by_person": bool}`; returns `session_id`, `question_id`, `answer` or `items_answered` (0 for an empty items list), `status` (`accepted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/pass-on` | releases a question an opted-in Session holds for its client to the owner; returns `session_id`, `step_id`, `question_id`, `client_request_id`, `status` (`passed_on`) |
+| POST | `/sessions/{session_id}/questions/{question_id}/reply` | body `{"reply_id", "text"}` (text 1 to 10,000 characters): replies in the client's own words to a question its opted-in Session holds; 202 with `session_id`, `step_id`, `question_id`, `reply_id`, `client_request_id`, `status` (`replied`) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
@@ -4741,7 +4742,13 @@ of it; a pass-on without a valid client token is refused before it takes a
 slot. Pass on errors
 add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
 `pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
-`pass_on_failed` 502. An answer on a held question has the same pass-on errors;
+`pass_on_failed` 502. The reply route accepts up to 128 KiB and has its own
+pool of sixteen, with the same token check before admission; its errors add
+`request_conflict` 409 (a `reply_id` used for other text),
+`question_not_pending`/`question_busy`/`reply_limit_reached` 409,
+`answer_not_granted` 403, `clients_unavailable` 503 and `reply_unavailable` 503,
+and its 422 names `session_id`, `question_id`, `reply_id`, `text` or `body`
+without echoing the text. An answer on a held question has the same pass-on errors;
 a transient store failure before dispatch is 503 `pass_on_unavailable`, any
 other failure before dispatch is 502 `answer_failed`, and a transient error
 after dispatch is 503 `answer_unconfirmed`; a sign-in answer is 403
@@ -4888,7 +4895,14 @@ server holds no frames for it.
 - Events. `step_state` (`SessionStepEvent`: `session_id`, `step_id`,
   `client_request_id`, `state`, `reason`, `at`) has `id: <room_seq>`.
   `run_started` and `run_resumed` give `working`, `run_waiting_input` gives
-  `waiting_on_owner`. `run_settled`, or a terminal `processing_status` of a
+  `waiting_on_owner`. On an opted-in Session a `client_question` `held`
+  record gives a `question` event, only when the record's round equals the
+  question list's `round`, and then `waiting_on_client`. The reader keeps,
+  per Step and in log order, the (question, round) pair held last; a
+  `replied` record that names that pair gives one `working` event (no
+  question read) and clears it; a `passed_on` record of the pair, a
+  `run_waiting_input` or the Step's end clears it, so a late `replied`
+  record after a newer hold or after the Step ended gives nothing. `run_settled`, or a terminal `processing_status` of a
   Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
   adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`,
   `reply_files`, `error`): the
@@ -4970,9 +4984,11 @@ publishing it, writes a `client_question` `held` record and leaves the Step
 `status` (`held`, `passed_on`, `with_owner`), the agent, `items` (each
 `item_id`, `label`, `text`, `answer_kind`, choices with labels and
 descriptions, `allow_other`, `required`) and `actions`. A held information
-question lists `pass_on` and `answer`; a held permission question `pass_on`
-and `answer` while the grant reads true; a held sign-in request `pass_on`
-only. A passed-on information question lists `answer`; a passed-on permission
+question lists `pass_on`, `answer` and `reply`; a held permission question
+`pass_on`, `answer` and `reply` while the grant reads true; a held sign-in
+request `pass_on`, and `reply` while the grant reads true. `round` counts the
+replies already sent on the question's call; a question the agent asked again
+after a reply lists only once the Run holds that round. A passed-on information question lists `answer`; a passed-on permission
 question `answer` while the grant reads true; a passed-on sign-in request
 none. A `with_owner` permission question lists `answer` while the grant reads
 true. A mixed-kind interaction surfaces to the owner as before.
@@ -5026,6 +5042,61 @@ interaction of a Run with held kinds until it is published (409), and the
 Inbox lists it only then. A client drops a held or passed-on question by
 canceling its Step; the Question then reads `dropped`. A closed Session or a
 Run that ended another way reads `unanswered`.
+
+Replies (`SessionFacade.reply`, `HITLManager.reply_client_question`,
+`execution/orchestrator_routing.py`, `a2a_runtime/hitl.py`, `ReplyKick` in
+`a2a_runtime/follow_up.py`). `POST .../reply` checks the Session (open, this
+client's, opted in), refuses a rule's ask with `question_not_held`, finds the
+Step whose `held` record names the question, reads the grant (a failed read
+passes `granted=None`), and calls Execution:
+
+1. A binding with the same `reply_id` on the question's call is a replay
+   (same question and text digest: the same receipt, and a missing `replied`
+   record is written) or `request_conflict`. This is checked first, so a
+   retry after the agent moved on still gets its receipt.
+2. The question must be held now: an ended Run or a call no longer parked is
+   `question_not_pending`; a recorded pass on in this round, or an entry that
+   does not hold the question, is `question_not_held`; a Run not
+   `waiting_external`, or one whose entry fails the round gate, is
+   `question_busy`. The round gate: the entry's interaction fingerprint
+   equals the call's, and its `client_question_round` equals the number of
+   reply bindings on the call.
+3. Permission and sign-in questions need `granted` true (`answer_not_granted`,
+   or `clients_unavailable` when unknown).
+4. Two replies per interaction and fingerprint, or 100 per call:
+   `reply_limit_reached`.
+5. The commit (`A2AHitlCoordinator.commit_reply`) takes the call's claim,
+   re-checks the gate on the Run read under it, and writes in one CAS on the
+   call ledger a reply continuation command and an `A2AClientReplyBinding`
+   (`reply_id`, interaction, fingerprint, round, text digest, summary). Then
+   a `client_question` `replied` record (round and summary) is written; if
+   it fails the route returns 503 `reply_unavailable`, the kick still starts,
+   and a retry writes the record.
+
+The route returns 202 once the reply is committed. `ReplyKick` starts one
+task per call and command (at most 256 waiting, 16 sending): it sends through
+`recover_call` under the call's claim, sets the binding's `acknowledged_at`
+on a confirmed delivery, wakes the Run (also while it is parked), and starts
+the follow-up probes when the agent only acknowledged the task. The reply is
+sent at most once: a delivery that cannot be confirmed fails the Step.
+Without the kick (crash, or the pool full) continuation recovery sends it
+within one cycle. Continuation recovery never resends an answer older than
+the call's latest park on a call with replies. The agent's response is read
+from the reply's command id: a result ends the call, a new question or the
+same question asked again parks it, and the kernel holds it as a new round
+(`ToolSuspension.reply_round`, `ToolBatchEntry.client_question_round`).
+The lag: a result in the reply's response arrives with the kick's wake; an
+acknowledged task is found by the follow-up probes up to 15 s, else by
+inspection in 30 to 90 s. Logs (`reply_committed`, `reply_kick_failed`,
+`reply_kick_skipped`, `session_question_reply_failed`) carry ids through
+`log_id` and never the text.
+
+A pass on takes the call's claim after its pre-check, checks the round gate
+under it, and records its observation in its own round: ids
+`pass_on:<interaction>:<revision>` in round 0 and
+`pass_on:<interaction>:<revision>:<round>` above it. Its receipt reads
+`recorded`, `superseded` (a later round, or a reply in this one:
+`question_not_pending`) or nothing.
 
 A rule's ask on an opted-in Session needs `by_person: true` on the answer; a
 body that names a person on any other Session is 422 `invalid_request` with
