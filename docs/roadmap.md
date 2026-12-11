@@ -493,8 +493,8 @@ change removes the old path. Stage C is part of stage B.
      today's behaviour. A client also replies to a held question in its own
      words (`POST .../reply`): done, ahead of the orchestrator answering
      agents' questions (stage B's questions change). The agent may answer
-     with the same question again, held as a new round, up to two replies
-     per round.
+     with the same question again, held as a new round; a question takes
+     at most two replies in all.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
      files and the agent's error detail. Done (A4): a client adds a file

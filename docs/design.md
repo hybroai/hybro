@@ -549,12 +549,12 @@ never applies it twice and returns the same receipt or 409.
 A client may also reply to a held question in its own words. The text goes to
 the agent unchanged, as the next message of its task, and the agent answers
 with a result, a new question, or the same question again, which the Step
-holds as a new round. A question takes at most two replies each time the agent
-asks it. The reply returns at once: it is committed, sent at most once, and
-the Step fails if its delivery cannot be confirmed. The agent's next answer
-reaches the Step within seconds, or, for an agent that only acknowledges the
-reply, 30 to 90 seconds later. The owner's record shows each reply, a short
-summary of it, and never the text of a sign-in reply.
+holds as a new round. A question takes at most two replies in all, however
+often the agent asks it again. The reply returns at once: it is committed,
+sent at most once, and the Step fails if its delivery cannot be confirmed.
+The agent's next answer reaches the Step within seconds, or, for an agent that
+only acknowledges the reply, 30 to 90 seconds later. The owner's record shows
+each reply, a short summary of it, and never the text of a sign-in reply.
 
 ## Evaluation
 

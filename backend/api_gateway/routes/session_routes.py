@@ -703,10 +703,10 @@ async def reply_session_question(
     receipt and sends nothing again; the same `reply_id` with other text is
     `request_conflict`.
 
-    A question has at most two replies per time the agent asks it, and a
-    call at most 100 (`reply_limit_reached`). A permission or sign-in
-    question needs a client the owner allowed to answer permission
-    questions (`answer_not_granted`). While the Step's Run is still
+    A question has at most two replies in all, however often the agent asks
+    it again, and a call at most 100 (`reply_limit_reached`). A permission
+    or sign-in question needs a client the owner allowed to answer
+    permission questions (`answer_not_granted`). While the Step's Run is still
     processing, or the agent has just asked again, the route answers
     `question_busy`; retry shortly. The text is never logged or echoed.
     """

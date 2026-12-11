@@ -333,7 +333,8 @@ reply in the client's own words with
 is committed; the text goes to the agent unchanged and is sent at most once,
 and a retry with the same `reply_id` returns the same receipt. The agent's
 next answer, or the same question again (a new `round`), arrives on the Step;
-a question takes at most two replies per round (`reply_limit_reached`).
+a question takes at most two replies in all, however often the agent asks it
+again (`reply_limit_reached`).
 Canceling the Step drops a question its work leaves open.
 `POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
 waiting step and returns it: it reads `failed` with reason
