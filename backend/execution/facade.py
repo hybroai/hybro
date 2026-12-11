@@ -1121,6 +1121,43 @@ class ExecutionFacade:
                 return "store_unavailable"
             return "failed"
 
+    async def reply_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        """Commit a client's reply shielded and tracked, so a disconnect
+        cannot stop it between the commit and its record."""
+        router = self._orchestrator_router
+        if router is None:
+            return "not_found"
+        task = self._task_factory(
+            router.reply_client_question(
+                conversation_id,
+                interaction_id,
+                reply_id=reply_id,
+                text=text,
+                granted=granted,
+            ),
+            name=f"execution-client-reply-{interaction_id}",
+        )
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
+        try:
+            return await asyncio.shield(task)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "unavailable"
+
     async def cancel_hitl_interaction(
         self,
         conversation_id: str,

@@ -298,9 +298,10 @@ class HITLRequestEvent(DeliveryEventBase):
 
 
 class ClientQuestionEvent(DeliveryEventBase):
-    """One client question record: held for the client, or passed on.
+    """One client question record: held for the client, passed on, or replied.
 
-    It never carries the question's prompt or any answer text.
+    It never carries the question's prompt or any answer text. A ``replied``
+    record carries the reply's sanitized summary, never its text.
     """
 
     event_type: Literal["client_question"] = "client_question"
@@ -308,8 +309,12 @@ class ClientQuestionEvent(DeliveryEventBase):
     interaction_id: str = Field(min_length=1)
     interaction_revision: int = Field(ge=1)
     request_ids: list[str] = Field(default_factory=list)
-    action: Literal["held", "passed_on"]
+    action: Literal["held", "passed_on", "replied"]
     client_request_id: str = Field(min_length=1)
+    # The round of the held question: the number of client replies on its
+    # call before it was asked. Bounded by the replies a call may hold.
+    round: int = Field(default=0, ge=0, le=100)
+    reply_summary: str | None = Field(default=None, max_length=500)
 
 
 class HITLResolvedEvent(DeliveryEventBase):

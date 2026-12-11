@@ -123,12 +123,22 @@ class CorrelatedOutcome:
     not_started: bool = False
     # The request's Questions by interaction id, in the order they were asked.
     questions: dict[str, AskedQuestion] = field(default_factory=dict)
-    # A question of this request is held for its client, until it is passed on
-    # or the Run settles.
-    held: bool = False
-    # interaction id -> its last client question action ("held" or "passed_on")
+    # The (interaction, round) held for the client: set by a ``held`` record,
+    # cleared by a ``passed_on`` or ``replied`` record of the same pair, by
+    # ``run_waiting_input`` or by the settlement. A record of another pair,
+    # such as a reply's record written after its re-ask was held, clears
+    # nothing.
+    held_question: tuple[str, int] | None = None
+    # interaction id -> the action of its latest round ("held", "passed_on"
+    # or "replied"), and that round
     client_questions: dict[str, str] = field(default_factory=dict)
+    client_question_rounds: dict[str, int] = field(default_factory=dict)
     _canceled_hitl_runs: set[str] = field(default_factory=set)
+
+    @property
+    def held(self) -> bool:
+        """A question of this request is held for its client."""
+        return self.held_question is not None
 
     @property
     def waiting_input(self) -> bool:
@@ -169,12 +179,12 @@ class CorrelatedOutcome:
         self._note_details(event_type, inner if isinstance(inner, dict) else {}, at)
         if event_type == _WAITING_INPUT:
             self.paused = True
-            self.held = False
+            self.held_question = None
         elif event_type == _RESUMED:
             self.paused = False
         if event_type == _SETTLED:
             self.paused = False
-            self.held = False
+            self.held_question = None
             settlement = payload.get("payload")
             self.settlement = settlement if isinstance(settlement, dict) else {}
             # A reject is an owner HITL cancel on this run before settlement.
@@ -203,17 +213,28 @@ class CorrelatedOutcome:
     ) -> None:
         if payload.get("client_request_id") != correlation_id:
             return
-        action = payload.get("action")
-        interaction_id = payload.get("interaction_id")
-        if isinstance(interaction_id, str) and action in {"held", "passed_on"}:
-            self.client_questions[interaction_id] = action
-        if action == "held":
-            self.held = True
-        elif action == "passed_on":
-            self.held = False
         at = _event_time(record.get("ts"))
         if at is not None and (self.last_event_at is None or at > self.last_event_at):
             self.last_event_at = at
+        action = payload.get("action")
+        interaction_id = payload.get("interaction_id")
+        round_ = payload.get("round", 0)
+        if (
+            not isinstance(interaction_id, str)
+            or action not in {"held", "passed_on", "replied"}
+            or not isinstance(round_, int)
+            or isinstance(round_, bool)
+        ):
+            return
+        if round_ >= self.client_question_rounds.get(interaction_id, 0):
+            # A late record of an earlier round leaves the latest one.
+            self.client_questions[interaction_id] = action
+            self.client_question_rounds[interaction_id] = round_
+        pair = (interaction_id, round_)
+        if action == "held":
+            self.held_question = pair
+        elif self.held_question == pair:
+            self.held_question = None
 
     def _absorb_status(self, payload: dict[str, Any], correlation_id: str) -> None:
         if (

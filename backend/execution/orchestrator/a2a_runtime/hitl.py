@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from common.dto.hitl import (
     A2AInteractionSpec,
@@ -17,10 +18,12 @@ from common.dto.hitl import (
 from common.observability import events as E
 from common.observability.logging import log_id
 from common.utils.logger import get_logger
+from common.utils.time import ensure_utc
 
 from ..models import TextPart, ToolResult
 from ..persistence import TERMINAL_RUN_STATUSES
 from ..public_text import SecretValuesSource, bind_secret_values
+from ..run_state import client_question_call_entry, pass_on_in_round
 from .errors import (
     AgentCardContractError,
     AmbiguousRemoteEffectError,
@@ -31,8 +34,11 @@ from .errors import (
 from .ingress import ObservationIngressError
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
+    acknowledge_reply,
+    continuation_in_flight,
     emit_hitl_resolved_events,
     park_call_for_interaction,
+    unproven_re_ask,
 )
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
@@ -40,6 +46,7 @@ from .ledger import (
     transition_call,
 )
 from .models import (
+    A2AClientReplyBinding,
     A2AContinuationCommand,
     A2AObservationInboxRecord,
     A2ARuntimePolicy,
@@ -62,6 +69,25 @@ from .ports import (
 from .terminal_interactions import TerminalInteractionFinalizer
 
 logger = get_logger(__name__)
+
+# Decision 17: two replies per question; R9: a storage bound per call.
+REPLIES_PER_QUESTION = 2
+REPLIES_PER_CALL = 100
+# A lost claim on a parked call is retried this many times, this far apart.
+PARKED_CLAIM_RETRIES = 3
+PARKED_CLAIM_RETRY_SECONDS = 0.05
+
+ReplyCommitOutcome = Literal[
+    "committed", "replayed", "conflict", "moved", "limit", "not_held", "busy"
+]
+
+
+@dataclass(frozen=True)
+class ReplyCommit:
+    """The commit's outcome, with the binding when the reply is on the call."""
+
+    outcome: ReplyCommitOutcome
+    binding: A2AClientReplyBinding | None = None
 
 
 class AuthReferenceVerificationPort(Protocol):
@@ -214,7 +240,13 @@ class A2AContinuationCoordinator:
                     return await self._finalized_state(call)
         if call.terminal_result is not None:
             raise ValueError("terminal call has no matching applied HITL answer")
-        if call.state == "resuming" and call.continuation_command is not None:
+        if (
+            call.state == "resuming"
+            and call.continuation_command is not None
+            and call.continuation_command.reply_id is None
+        ):
+            # A client reply's command is delivered by its kick and by
+            # recovery, never by an answer request.
             return await self.recover_call(call_record_id=call_record_id)
         self._validate_waiting_call(
             call,
@@ -297,7 +329,9 @@ class A2AContinuationCoordinator:
         answer_record = await self.hitl.read_answer_record(
             call.pending_interaction_id, call.interaction_revision
         )
-        if answer_record is None:
+        # On a replied call, an answer older than the latest park belongs to
+        # an earlier ask of this question; recovery never sends it again.
+        if answer_record is None or _answer_predates_park(call, answer_record):
             return call.state
         if (
             _digest(answer_record.authenticated_answerer_id)
@@ -739,6 +773,235 @@ class A2AContinuationCoordinator:
             return await self._finalized_state(persisted)
         return await self._deliver(persisted, inspect=False)
 
+    async def claim_parked(
+        self, call_record_id: str, interaction_id: str
+    ) -> AgentCallLedgerRecord | Literal["moved", "busy"]:
+        """Claim a call parked on ``interaction_id`` with nothing in flight.
+
+        A pass on and a reply take this claim while they check and write, so
+        they exclude each other. A lost claim is retried; still lost:
+        ``busy``. A call no longer parked on the question, or holding a
+        continuation command: ``moved``.
+        """
+        for attempt in range(PARKED_CLAIM_RETRIES + 1):
+            if attempt:
+                await asyncio.sleep(PARKED_CLAIM_RETRY_SECONDS)
+            call = await self.ledger.load_by_record_id(call_record_id)
+            if call is None or not _parked_on(call, interaction_id):
+                return "moved"
+            claimed = await self._claim(await self._due_for_answer(call))
+            if claimed is None:
+                continue
+            if not _parked_on(claimed, interaction_id):
+                # The call moved between the read and the claim.
+                await self._release_own(claimed)
+                return "moved"
+            return claimed
+        return "busy"
+
+    async def release_claim(self, call: AgentCallLedgerRecord) -> None:
+        """Release a claim ``claim_parked`` returned, due now."""
+        await self._release_own(call)
+
+    async def commit_reply(  # noqa: C901
+        self,
+        *,
+        call_record_id: str,
+        interaction_id: str,
+        interaction_fingerprint: str,
+        reply_id: str,
+        text: str,
+        summary: str,
+        run_id: str,
+    ) -> ReplyCommit:
+        """Commit a client's reply onto the call: one CAS, nothing sent.
+
+        The call goes ``resuming`` with the reply's continuation command and
+        a durable binding, the state an owner's answer leaves after its
+        command CAS. Delivery is continuation delivery's: the request's
+        background task, or continuation recovery. The Run is not written.
+        """
+        text_digest = _digest(text)
+        for attempt in range(PARKED_CLAIM_RETRIES + 1):
+            if attempt:
+                await asyncio.sleep(PARKED_CLAIM_RETRY_SECONDS)
+            call = await self.ledger.load_by_record_id(call_record_id)
+            if call is None:
+                return ReplyCommit("moved")
+            decided = _reply_precheck(
+                call,
+                interaction_id=interaction_id,
+                interaction_fingerprint=interaction_fingerprint,
+                reply_id=reply_id,
+                text_digest=text_digest,
+            )
+            if decided is not None:
+                return decided
+            claimed = await self._claim(await self._due_for_answer(call))
+            if claimed is not None:
+                break
+        else:
+            return ReplyCommit("busy")
+        try:
+            refused = await self._reply_refusal(
+                claimed,
+                interaction_id=interaction_id,
+                interaction_fingerprint=interaction_fingerprint,
+                reply_id=reply_id,
+                text_digest=text_digest,
+                run_id=run_id,
+            )
+        except Exception:
+            # A failed read leaves no claim behind for its lease to outlast.
+            await self._release_own(claimed)
+            raise
+        if refused is not None:
+            await self._release_own(claimed)
+            return refused
+        now = datetime.now(UTC)
+        assert claimed.interaction_revision is not None
+        assert claimed.a2a_task_id is not None and claimed.a2a_context_id is not None
+        command_id = "continuation-reply-" + _stable(
+            [call_record_id, interaction_id, interaction_fingerprint, reply_id]
+        )
+        command = A2AContinuationCommand(
+            command_id=command_id,
+            transport_kind=claimed.transport_kind,
+            call_record_id=claimed.call_record_id,
+            interaction_id=interaction_id,
+            interaction_revision=claimed.interaction_revision,
+            answer_digest=text_digest,
+            answers=[],
+            binding_id=claimed.binding_id,
+            binding_digest=claimed.binding_digest,
+            requesting_subject_digest=claimed.requesting_subject_digest,
+            task_id=claimed.a2a_task_id,
+            context_id=claimed.a2a_context_id,
+            conversation_id=claimed.conversation_id,
+            room_epoch=claimed.room_epoch,
+            created_at=now,
+            reply_id=reply_id,
+            reply_text=text,
+        )
+        binding = A2AClientReplyBinding(
+            reply_id=reply_id,
+            command_id=command_id,
+            interaction_id=interaction_id,
+            interaction_fingerprint=interaction_fingerprint,
+            round=len(claimed.client_replies),
+            text_digest=text_digest,
+            summary=summary,
+            committed_at=now,
+        )
+        resuming = transition_call(
+            claimed,
+            to_state="resuming",
+            updated_at=now,
+            continuation_command=command,
+            continuation_state="pending",
+            continuation_attempts=0,
+            client_replies=[*claimed.client_replies, binding],
+            claim_owner=None,
+            claim_expires_at=None,
+            next_attempt_at=None,
+        )
+        try:
+            outcome = await self.ledger.cas(
+                resuming, expected_state_version=claimed.state_version
+            )
+        except Exception:
+            await self._release_own(claimed)
+            raise
+        if outcome in {"accepted", "replayed"}:
+            return ReplyCommit("committed", binding)
+        latest = await self._release_own(claimed)
+        if latest is None:
+            return ReplyCommit("moved")
+        decided = _reply_precheck(
+            latest,
+            interaction_id=interaction_id,
+            interaction_fingerprint=interaction_fingerprint,
+            reply_id=reply_id,
+            text_digest=text_digest,
+        )
+        if decided is not None and decided.outcome in {"replayed", "moved"}:
+            return decided
+        return ReplyCommit("busy")
+
+    async def _release_own(
+        self, claimed: AgentCallLedgerRecord
+    ) -> AgentCallLedgerRecord | None:
+        """Release the claim ``claimed`` took, if the call still carries it.
+
+        Another writer copies a claim forward with a new version, so a
+        release at the claimed version would do nothing and the claim would
+        refuse replies, passes on and recovery until its lease ends. The
+        owner id is shared by every task, so the claim is this one's only
+        while the call carries the lease it set. Returns the call as read.
+        """
+        latest = await self.ledger.load_by_record_id(claimed.call_record_id)
+        if (
+            latest is not None
+            and latest.claim_owner == self.worker_id
+            and _same_lease(latest.claim_expires_at, claimed.claim_expires_at)
+        ):
+            await self._release(latest)
+        return latest
+
+    async def _reply_refusal(
+        self,
+        claimed: AgentCallLedgerRecord,
+        *,
+        interaction_id: str,
+        interaction_fingerprint: str,
+        reply_id: str,
+        text_digest: str,
+        run_id: str,
+    ) -> ReplyCommit | None:
+        """Rules 3, 4 and 6 again, on the call as claimed and its Run."""
+        decided = _reply_precheck(
+            claimed,
+            interaction_id=interaction_id,
+            interaction_fingerprint=interaction_fingerprint,
+            reply_id=reply_id,
+            text_digest=text_digest,
+        )
+        if decided is not None:
+            # The call moved between the read and the claim.
+            return decided
+        if claimed.run_id != run_id or await self._run_blocks_continuation(claimed):
+            return ReplyCommit("moved")
+        gate = await self._reply_gate(claimed, interaction_id)
+        return None if gate is None else ReplyCommit(gate)
+
+    async def _reply_gate(
+        self, call: AgentCallLedgerRecord, interaction_id: str
+    ) -> Literal["not_held", "busy"] | None:
+        """Whether the Run, read under the call's claim, holds this round.
+
+        The call entry must hold the question with no pass on in its current
+        round; then the round gate: the entry's fingerprint is the call's and
+        its round is the number of replies on the call.
+        """
+        if self.run_store is None:
+            raise RecoverableCheckpointError("a reply needs the Run store")
+        run = await self.run_store.load(call.run_id)
+        if run is None:
+            return "not_held"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if (
+            entry is None
+            or entry.held_interaction_id != interaction_id
+            or call.interaction_revision is None
+            or pass_on_in_round(entry, interaction_id, call.interaction_revision)
+        ):
+            return "not_held"
+        if entry.interaction_fingerprint != call.interaction_fingerprint or (
+            entry.client_question_round != len(call.client_replies)
+        ):
+            return "busy"
+        return None
+
     async def _terminalize_authorization_failure(
         self,
         call: AgentCallLedgerRecord,
@@ -937,6 +1200,8 @@ class A2AContinuationCoordinator:
             call = await self._renew_and_verify(call)
             if call is None:
                 return "delivery_uncertain"
+            if not inspect:
+                call = acknowledge_reply(call, at=datetime.now(UTC))
             observation = inbox_record.observation
             if (
                 observation.event_kind != "terminal"
@@ -984,15 +1249,25 @@ class A2AContinuationCoordinator:
                 # is an Agent no-progress terminal, not delivery uncertainty and
                 # not a new questionnaire round.
                 return await self._fail_no_progress(call)
+            if inspect and unproven_re_ask(call, receipt.interaction_observation):
+                # The replied question again, before any proof that the
+                # Agent got the reply: a stale snapshot. Record nothing.
+                return await self._mark_uncertain(call)
+            if not inspect:
+                call = acknowledge_reply(call, at=datetime.now(UTC))
             if _blocks_untyped_interaction_completion(
                 call, receipt.interaction_observation
             ):
                 return await self._mark_uncertain(call)
-            return await self._park_interaction(call, receipt.interaction_observation)
+            return await self._park_interaction(
+                call, receipt.interaction_observation, acknowledge=not inspect
+            )
         if receipt.outcome == "accepted":
             # Healthy still-working receipt is not delivery uncertainty —
             # reset the inspection budget so ordinary polls cannot expire
-            # a live remote task.
+            # a live remote task. The task left the question, so a reply
+            # was received.
+            call = acknowledge_reply(call, at=datetime.now(UTC))
             if call.state == "working":
                 # Recovery can re-enter an already-working call whose
                 # continuation was accepted. Reschedule without an illegal
@@ -1031,7 +1306,11 @@ class A2AContinuationCoordinator:
         return await self._mark_uncertain(call)
 
     async def _park_interaction(
-        self, call: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+        self,
+        call: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        *,
+        acknowledge: bool = False,
     ) -> str:
         if observation.call_record_id is None:
             observation = observation.model_copy(
@@ -1044,6 +1323,8 @@ class A2AContinuationCoordinator:
         call = await self._renew_and_verify(call)
         if call is None:
             return "delivery_uncertain"
+        if acknowledge:
+            call = acknowledge_reply(call, at=datetime.now(UTC))
         observation = inbox_record.observation
         if _blocks_untyped_interaction_completion(call, observation):
             # Continuation mid-flight can observe input_required after the A2A
@@ -1581,6 +1862,62 @@ class A2AContinuationCoordinator:
         )
 
 
+def _same_lease(stored: datetime | None, taken: datetime | None) -> bool:
+    """The same lease; a stored time keeps milliseconds only."""
+    return (
+        stored is not None
+        and taken is not None
+        and abs((stored - taken).total_seconds()) < 0.001
+    )
+
+
+def _parked_on(call: AgentCallLedgerRecord, interaction_id: str) -> bool:
+    """Parked on the question with nothing in flight and an addressable task."""
+    return (
+        call.state in {"input_required", "auth_required"}
+        and call.pending_interaction_id == interaction_id
+        and call.continuation_command is None
+        and call.answer_applied is None
+        and call.a2a_task_id is not None
+        and call.a2a_context_id is not None
+    )
+
+
+def _reply_precheck(
+    call: AgentCallLedgerRecord,
+    *,
+    interaction_id: str,
+    interaction_fingerprint: str,
+    reply_id: str,
+    text_digest: str,
+) -> ReplyCommit | None:
+    """Steps 1 and 2 of the commit: a bound ``reply_id``, the call, the limits."""
+    bound = next(
+        (item for item in call.client_replies if item.reply_id == reply_id), None
+    )
+    if bound is not None:
+        if bound.interaction_id == interaction_id and bound.text_digest == text_digest:
+            return ReplyCommit("replayed", bound)
+        return ReplyCommit("conflict")
+    if (
+        not _parked_on(call, interaction_id)
+        or call.interaction_fingerprint != interaction_fingerprint
+    ):
+        return ReplyCommit("moved")
+    to_question = sum(
+        1
+        for item in call.client_replies
+        if item.interaction_id == interaction_id
+        and item.interaction_fingerprint == interaction_fingerprint
+    )
+    if (
+        to_question >= REPLIES_PER_QUESTION
+        or len(call.client_replies) >= REPLIES_PER_CALL
+    ):
+        return ReplyCommit("limit")
+    return None
+
+
 def _repeats_answered_challenge(
     call: AgentCallLedgerRecord, observation: NormalizedA2AObservation
 ) -> bool:
@@ -1608,11 +1945,20 @@ def _blocks_untyped_interaction_completion(
     call: AgentCallLedgerRecord, observation: NormalizedA2AObservation
 ) -> bool:
     """Block untyped completion while a HITL continuation is still in flight."""
-    if call.answer_applied is None or call.continuation_command is None:
+    if not continuation_in_flight(call):
         return False
     if observation.event_kind not in {"input_required", "auth_required"}:
         return False
     return observation.interaction_spec is None
+
+
+def _answer_predates_park(
+    call: AgentCallLedgerRecord, answer_record: DurableHITLAnswerRecord
+) -> bool:
+    """On a call with client replies, the answer is older than the latest park."""
+    if not call.client_replies or call.parked_at is None:
+        return False
+    return ensure_utc(answer_record.applied_at) < ensure_utc(call.parked_at)
 
 
 def _answer_marker(record: DurableHITLAnswerRecord) -> HITLAnswerAppliedMarker:
@@ -1652,6 +1998,11 @@ def _stable(parts: list[str]) -> str:
 
 def _digest(value: str) -> str:
     return sha256(value.encode()).hexdigest()
+
+
+def reply_text_digest(text: str) -> str:
+    """The digest a reply binding keeps of the reply's text."""
+    return _digest(text)
 
 
 def _digest_json(value: object) -> str:

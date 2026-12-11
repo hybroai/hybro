@@ -345,7 +345,10 @@ shows `waiting_on_client` and lists the agent's questions in `questions`
 instead; the client passes each one on to you with
 `POST .../questions/<question_id>/pass-on`, or answers it item by item with
 `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
-`{"items": [{"item_id", "value"}], "by_person": true}`. A
+`{"items": [{"item_id", "value"}], "by_person": true}`, or replies in its own
+words with `POST .../questions/<question_id>/reply` and
+`{"reply_id": "<its own id>", "text": "..."}`. The agent may answer a reply
+with the same question again; the record shows each reply. A
 client you allowed to answer permission questions (**Can answer** under
 **Access**, **Clients**) also gets the question in `question`, and answers it
 with the same route and `{"answer": "approve"}` or `{"answer": "refuse"}`.

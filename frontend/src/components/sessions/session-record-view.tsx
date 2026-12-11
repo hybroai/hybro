@@ -248,7 +248,9 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   open: boolean
 }) {
   const askedBy = question.asked_by === 'system' ? 'Your check rules' : agent
-  const askedClient = question.outcome === 'with_client' || question.outcome === 'dropped'
+  const askedClient = question.outcome === 'with_client'
+    || question.outcome === 'dropped'
+    || question.outcome === 'replied'
   const entries: ReactNode[] = [
     <Entry
       key="asked"
@@ -267,6 +269,20 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
       {!open && question.items.length ? <Items items={question.items} /> : null}
     </Entry>,
   ]
+  // A replied question whose replies could not be read still shows the reply.
+  if (question.replies.length || question.outcome === 'replied') {
+    entries.push(
+      <Entry key="replies" actor="client" name={client} action="replied" at={null}>
+        {question.replies.length ? (
+          <ul className="space-y-1">
+            {question.replies.map((reply, index) => (
+              <li key={index} className="whitespace-pre-wrap break-words">{reply}</li>
+            ))}
+          </ul>
+        ) : null}
+      </Entry>,
+    )
+  }
   if (question.outcome === 'answered') {
     const by = answerer(question, step, client)
     entries.push(

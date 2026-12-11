@@ -210,7 +210,7 @@ bundled orchestrator has no private path.
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
 | Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. |
 | Follow events | Reads what happened to the session's steps, live. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
-| Answer a question | Answers an information question that an agent asked, item by item with the person mark, approves or refuses a permission question when allowed, or passes the question on to the owner. | `POST /sessions/{session_id}/questions/{question_id}/answer` and `POST .../pass-on`. A Session opts in with `agent_questions: "client"` when it opens; without it questions go to the owner as today. |
+| Answer a question | Answers an information question that an agent asked, item by item with the person mark, approves or refuses a permission question when allowed, replies to it in the client's own words, or passes the question on to the owner. | `POST /sessions/{session_id}/questions/{question_id}/answer` `POST .../pass-on` and `POST .../reply`. A Session opts in with `agent_questions: "client"` when it opens; without it questions go to the owner as today. |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
 | Delete a session | Removes the session and all its data, permanently. | `DELETE /sessions/{session_id}` closes the session, then deletes it. |
 
@@ -544,8 +544,17 @@ an answer to a check rule's ask must carry the client's claim that a person
 gave it. The answer waits for the agent as the owner's does: past the
 transport timeout it reads 503 `answer_unconfirmed`; the answer may or may
 not have reached the agent. Check the Session or Step before retrying; a retry
-never applies it twice and returns the same receipt or 409. The client's reply to an
-agent, in its own words, is the later change before stage B.
+never applies it twice and returns the same receipt or 409.
+
+A client may also reply to a held question in its own words. The text goes to
+the agent unchanged, as the next message of its task, and the agent answers
+with a result, a new question, or the same question again, which the Step
+holds as a new round. A question takes at most two replies in all, however
+often the agent asks it again. The reply returns at once: it is committed,
+sent at most once, and the Step fails if its delivery cannot be confirmed.
+The agent's next answer reaches the Step within seconds, or, for an agent that
+only acknowledges the reply, 30 to 90 seconds later. The owner's record shows
+each reply, a short summary of it, and never the text of a sign-in reply.
 
 ## Evaluation
 

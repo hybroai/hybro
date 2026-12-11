@@ -29,6 +29,7 @@ from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.run_state import KernelCancellationPending
 from execution.orchestrator_routing import DualRuntimeRouter
 from tests._orchestrator_helpers import FixedClock, FixedIDs, NeverCancelled
+from tests._parked_claim import ParkedClaim
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
 from tests.orchestrator_harness.fake_tools import RecordingFakeToolRuntime
 from tests.orchestrator_harness.in_memory import (
@@ -156,8 +157,9 @@ def _apply(store) -> None:
     return deliver
 
 
-class Continuation:
+class Continuation(ParkedClaim):
     def __init__(self, *, order=None, result="working", error=None) -> None:
+        super().__init__()
         self.order = order
         self.result = result
         self.error = error
@@ -230,6 +232,7 @@ async def _router(
         on_deliver=_publish_and_record(store, hitl, order if order is not None else [])
     )
     continuation = continuation or Continuation(order=order)
+    continuation.run_store = store
     runtime = SimpleNamespace(
         run_store=store,
         hitl_port=hitl,
@@ -817,10 +820,11 @@ async def test_a_cancel_during_the_pass_on_records_no_answer():
 @pytest.mark.asyncio
 async def test_the_same_answer_with_the_same_mark_replays_and_another_mark_is_refused():
     run = _held()
-    router, _store, hitl, sink, continuation = await _router(run, _text_spec())
+    router, store, hitl, sink, continuation = await _router(run, _text_spec())
 
     router._runtime.continuation = RecordingContinuation(hitl)
     continuation = router._runtime.continuation
+    continuation.run_store = store
 
     first = await _answer(router, items=[{"item_id": "q-1", "value": "x"}])
     router._runtime.call_ledger = _applied_ledger()
@@ -849,8 +853,9 @@ async def test_a_reordered_item_retry_replays_the_same_answer():
             answer_kind=HITLAnswerKind.TEXT,
         ),
     )
-    router, _store, hitl, sink, _continuation = await _router(run, spec)
+    router, store, hitl, sink, _continuation = await _router(run, spec)
     continuation = RecordingContinuation(hitl)
+    continuation.run_store = store
     router._runtime.continuation = continuation
     items = [
         {"item_id": "q-2", "value": "B"},

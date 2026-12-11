@@ -20,6 +20,7 @@ from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
 from execution.orchestrator.kernel import KernelConflict
 from execution.orchestrator.run_state import KernelCancellationPending
 from execution.orchestrator_routing import DualRuntimeRouter
+from tests._parked_claim import ParkedClaim
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 from tests.test_orchestrator_client_question_action import (
@@ -59,7 +60,9 @@ def _run(*, status="waiting_external", kinds=("questionnaire",)):
 
 def _with_recorded(run, *, recorded_id: str | None = None):
     held = run.tool_batches[0].entries[0]
-    observation_id = recorded_id or f"pass_on:{INTERACTION_ID}:{REVISION}"
+    # The in-memory HITL port stores every question at revision 1, and a
+    # pass-on id matches only its own revision.
+    observation_id = recorded_id or f"pass_on:{INTERACTION_ID}:1"
     entry = held.model_copy(
         update={
             "processed_observation_ids": [
@@ -136,6 +139,7 @@ async def _router(run, sink: Sink, *, publish: bool = False):
         observation_sink=sink,
         public_secret_values=(),
         call_ledger=SimpleNamespace(load_by_record_id=lambda _id: _call(run)),
+        continuation=ParkedClaim(store),
     )
     return DualRuntimeRouter(runtime=runtime), store, hitl
 
@@ -522,6 +526,7 @@ async def test_a_failed_wake_logs_an_event_that_validates(monkeypatch, caplog):
             await router._wake_recorded(
                 run.run_id,
                 INTERACTION_ID,
+                1,
                 due_now=True,
             )
     finally:
@@ -673,7 +678,7 @@ async def test_a_lease_less_pass_on_inside_the_grace_writes_no_wake_after_delive
     router, store, _hitl = await _router(run, sink)
     before = store.runs[run.run_id].recovery_claim.next_attempt_at
 
-    outcome = await router._client_action_outcome(run, INTERACTION_ID)
+    outcome = await router._client_action_outcome(run, INTERACTION_ID, 1)
 
     assert outcome == "busy"
     assert store.runs[run.run_id].recovery_claim.next_attempt_at == before

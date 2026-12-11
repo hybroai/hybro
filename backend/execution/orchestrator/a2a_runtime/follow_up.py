@@ -32,6 +32,11 @@ MAX_IN_FLIGHT = 32
 # The answer's wake: ``wake(call_record_id, answered_interaction_id=...)``.
 AnswerWake = Callable[..., Awaitable[None]]
 
+# At most this many reply sends at once; past this many queued kicks a new
+# one is skipped and continuation recovery sends its reply.
+MAX_REPLY_SENDS = 16
+MAX_QUEUED_KICKS = 256
+
 
 class ContinuationFollowUps:
     """Probes an acknowledged continuation, then runs the answer's wake.
@@ -166,3 +171,134 @@ class ContinuationFollowUps:
             if self._stopped:
                 return
             self._sleeping[call_record_id] = task  # type: ignore[assignment]
+
+
+class ReplyKick:
+    """Sends a committed client reply now, then delivers the Agent's response.
+
+    One task per (call, reply command): a kick for a command that already has
+    one queued or running is skipped, and so is one past ``MAX_QUEUED_KICKS``.
+    A skipped kick leaves the send to continuation recovery, which claims the
+    call as the kick does, so a reply is sent at most once. The send is
+    ``recover_call`` under at most ``MAX_REPLY_SENDS`` at once; then the
+    reply's wake delivers what the Agent answered, and an acknowledged reply
+    gets the answer's follow-up probes with the same wake. ``close`` cancels
+    every kick (shutdown); a kick canceled mid-send leaves the call to
+    continuation recovery, which inspects and never re-sends.
+    """
+
+    def __init__(
+        self,
+        *,
+        continuation: Any,
+        call_ledger: Any,
+        follow_ups: ContinuationFollowUps | None,
+    ) -> None:
+        self._continuation = continuation
+        self._ledger = call_ledger
+        self._follow_ups = follow_ups
+        self._sends = asyncio.Semaphore(MAX_REPLY_SENDS)
+        self._tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._stopped = False
+
+    def start(
+        self,
+        call_record_id: str,
+        *,
+        command_id: str,
+        question_id: str,
+        wake: AnswerWake,
+    ) -> bool:
+        """Start the kick; ``False`` when it was skipped."""
+        key = (call_record_id, command_id)
+        reason = None
+        if self._stopped:
+            reason = "stopped"
+        elif key in self._tasks:
+            reason = "queued"
+        elif len(self._tasks) >= MAX_QUEUED_KICKS:
+            reason = "full"
+        if reason is not None:
+            logger.emit(
+                E.REPLY_KICK_SKIPPED,
+                call_record_id=log_id(call_record_id),
+                reason=reason,
+            )
+            return False
+        task = traced_create_task(
+            self._kick(call_record_id, command_id, question_id, wake),
+            name=f"reply-kick:{call_record_id}",
+        )
+        self._tasks[key] = task
+
+        def done(finished: asyncio.Task[None]) -> None:
+            if self._tasks.get(key) is finished:
+                del self._tasks[key]
+
+        task.add_done_callback(done)
+        return True
+
+    async def _unsent(self, call_record_id: str, command_id: str) -> bool:
+        call = await self._ledger.load_by_record_id(call_record_id)
+        command = getattr(call, "continuation_command", None)
+        return (
+            command is not None
+            and command.command_id == command_id
+            and call.continuation_state == "pending"
+        )
+
+    def close(self) -> None:
+        """Start no more kicks and cancel the running ones (shutdown)."""
+        self._stopped = True
+        for task in list(self._tasks.values()):
+            task.cancel()
+
+    async def _kick(
+        self,
+        call_record_id: str,
+        command_id: str,
+        question_id: str,
+        wake: AnswerWake,
+    ) -> None:
+        async with self._sends:
+            try:
+                if await self._unsent(call_record_id, command_id):
+                    await self._continuation.recover_call(call_record_id=call_record_id)
+                else:
+                    # Continuation recovery sent it while this kick waited; a
+                    # send already uncertain is recovery's to inspect.
+                    logger.emit(
+                        E.REPLY_KICK_SKIPPED,
+                        call_record_id=log_id(call_record_id),
+                        reason="sent",
+                    )
+            except Exception as exc:
+                # Not CancelledError. The call is left to continuation
+                # recovery, or is already terminal and its row is delivered
+                # by the observations phase; the wake still runs.
+                logger.emit(
+                    E.REPLY_KICK_FAILED,
+                    exc=exc,
+                    call_record_id=log_id(call_record_id),
+                )
+        try:
+            await wake(call_record_id, answered_interaction_id=question_id)
+            call = await self._ledger.load_by_record_id(call_record_id)
+            if (
+                self._follow_ups is not None
+                and call is not None
+                and call.state == "working"
+                and call.continuation_state == "accepted"
+            ):
+                self._follow_ups.start(
+                    call_record_id,
+                    answered_interaction_id=question_id,
+                    wake=wake,
+                )
+        except Exception as exc:
+            # The recovery cycle delivers what is left.
+            logger.emit(
+                E.REPLY_KICK_FAILED,
+                exc=exc,
+                call_record_id=log_id(call_record_id),
+            )

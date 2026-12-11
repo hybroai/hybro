@@ -255,9 +255,12 @@ class InMemoryCollection:
         )
 
     async def replace_one(self, query, replacement, *, upsert=False, **_kwargs):
-        if upsert:
-            raise NotImplementedError("upsert")
         found = self._find(query)[:1]
+        if not found and upsert:
+            inserted = await self.insert_one(replacement)
+            return SimpleNamespace(
+                matched_count=0, modified_count=0, upserted_id=inserted.inserted_id
+            )
         if not found:
             return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=None)
         document = found[0]

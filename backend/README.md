@@ -199,8 +199,9 @@ The Client API is the eleven routes a client calls: `GET /agents/discovery`,
 `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
-`POST /sessions/{session_id}/close` and
-`POST /sessions/{session_id}/questions/{question_id}/answer`. Each takes an optional
+`POST /sessions/{session_id}/close`,
+`POST /sessions/{session_id}/questions/{question_id}/answer`,
+`POST .../pass-on` and `POST .../reply`. Each takes an optional
 `Authorization: Bearer <client token>` header:
 
 - A current token names the client on its sessions.
@@ -325,8 +326,16 @@ Hybro's message and no `agent_code`. When the results cannot be read,
 it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
 choices and the actions it may take. Pass one on with
 `POST /sessions/{session_id}/questions/{question_id}/pass-on`; a repeat
-returns the same receipt. Canceling the Step drops a question its work leaves
-open.
+returns the same receipt. A question whose actions include `reply` takes a
+reply in the client's own words with
+`POST /sessions/{session_id}/questions/{question_id}/reply` and
+`{"reply_id", "text"}` (1 to 10,000 characters). It returns 202 once the reply
+is committed; the text goes to the agent unchanged and is sent at most once,
+and a retry with the same `reply_id` returns the same receipt. The agent's
+next answer, or the same question again (a new `round`), arrives on the Step;
+a question takes at most two replies in all, however often the agent asks it
+again (`reply_limit_reached`).
+Canceling the Step drops a question its work leaves open.
 `POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
 waiting step and returns it: it reads `failed` with reason
 `canceled:client_canceled`. A step that has ended is returned unchanged. An

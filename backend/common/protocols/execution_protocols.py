@@ -88,6 +88,15 @@ class HITLManager(Protocol):
     async def forward_agent_question(
         self, conversation_id: str, interaction_id: str
     ) -> str: ...
+    async def reply_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str: ...
     async def cancel_hitl_interaction(
         self,
         conversation_id: str,

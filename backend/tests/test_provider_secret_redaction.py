@@ -679,10 +679,14 @@ async def test_live_rotation_in_router_client_questions_and_pending_hitl(tmp_pat
         state="input_required",
         pending_interaction_id=INTERACTION_ID,
         interaction_revision=1,
-        interaction_fingerprint="fp:router",
+        # The Run entry's fingerprint (``held_run``), so the round gate holds.
+        interaction_fingerprint=f"fp:{INTERACTION_ID}",
+        client_replies=[],
     )
     await hitl.create_or_replay(
-        call=call_row, interaction=spec, interaction_fingerprint="fp:router"
+        call=call_row,
+        interaction=spec,
+        interaction_fingerprint=call_row.interaction_fingerprint,
     )
     await hitl.publish(INTERACTION_ID, call_record_id=CALL_RECORD_ID)
 

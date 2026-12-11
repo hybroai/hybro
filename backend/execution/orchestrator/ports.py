@@ -146,8 +146,10 @@ class ToolRuntime(Protocol):
         run_id: str,
         client_request_id: str | None,
         interaction_id: str,
-        action: Literal["held", "passed_on"],
+        action: Literal["held", "passed_on", "replied"],
         request_ids: list[str],
+        round: int = 0,
+        reply_summary: str | None = None,
     ) -> None: ...
 
     async def is_interaction_published(self, interaction_id: str) -> bool: ...

@@ -1112,7 +1112,11 @@ segment.
   because the request was canceled. In a closed
   session, a Step the close ended reads as the agent stopped because the
   session was closed; it has no reply. A Step that settled before the close
-  keeps its reply or outcome. A pending question appears at the end of the
+  keeps its reply or outcome. A question its client held reads as the agent
+  asking the client; each of the client's replies (`replies`, a short
+  summary each, or a fixed label for a sign-in reply) follows as the client
+  having replied, and a question whose outcome is `replied` stays so whatever
+  follows. A pending question appears at the end of the
   record in the same `HitlResponseBar` card the chat composer uses (pending
   rows from `GET /rooms/{id}/hitl/pending` mapped with the shared
   `hitlLifecycleState`; Send calls `respondToHitlBatch`, Reject cancels through

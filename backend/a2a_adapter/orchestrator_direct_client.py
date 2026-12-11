@@ -99,6 +99,9 @@ class _DispatchCommand(Protocol):
     deadline_at: Any
     # url plus a SecretStr token, or None when push is not configured.
     push_notification: Any
+    # A held reply's command id, set only for an inspection while a reply is
+    # in flight: the observation then carries the reply's identity.
+    observation_cursor: str | None
 
 
 class _ContinuationCommand(Protocol):
@@ -117,6 +120,9 @@ class _ContinuationCommand(Protocol):
     conversation_id: str
     room_epoch: int
     created_at: Any
+    # A client's reply in its own words; None on an answer command.
+    reply_id: str | None
+    reply_text: str | None
 
 
 class _ModelReplyCommand(Protocol):
@@ -342,6 +348,16 @@ def _agent_error(
     if not isinstance(text, str) or not text.strip():
         return code, None
     return code, agent_error_text(text) or None
+
+
+def _reply_cursor(command: Any) -> str | None:
+    """A client reply's command id, the cursor of every observation it gets.
+
+    An answer command has no ``reply_id`` and passes no cursor, as before.
+    """
+    if getattr(command, "reply_id", None) is None:
+        return None
+    return command.command_id
 
 
 def _is_free_text_interaction(interaction_id: str | None) -> bool:
@@ -1180,6 +1196,17 @@ class OrchestratorDirectA2AClient:
     def _build_continuation_message(
         self, command: _ContinuationCommand, *, address: DirectCallAddress
     ) -> dict[str, Any]:
+        if _reply_cursor(command) is not None:
+            # A client's reply is the client's own words, sent as a plain
+            # A2A message like the model's reply; it has no typed answers.
+            return {
+                "role": "user",
+                "message_id": command.command_id,
+                "task_id": address.task_id,
+                "context_id": address.context_id,
+                "parts": [{"kind": "text", "text": command.reply_text or ""}],
+                "metadata": {"agent_id": address.agent_id},
+            }
         free_text = _is_free_text_interaction(command.interaction_id)
         text = _continuation_text(command.answers, bare=free_text)
         if free_text:
@@ -1451,6 +1478,7 @@ class OrchestratorDirectA2AClient:
                     task_id=task.id,
                     context_id=task.context_id,
                     agent_error_text=self._agent_error_text,
+                    cursor=getattr(command, "observation_cursor", None),
                 )
             )
             return self._receipt(
@@ -1474,6 +1502,7 @@ class OrchestratorDirectA2AClient:
                 task_id=task.id,
                 context_id=task.context_id,
                 agent_error_text=self._agent_error_text,
+                cursor=getattr(command, "observation_cursor", None),
             )
         )
         return self._receipt(
@@ -1571,6 +1600,7 @@ class OrchestratorDirectA2AClient:
         agent_id: str | None,
         task_id: str,
         context_id: str | None,
+        cursor: str | None = None,
     ) -> Any:
         event_kind = _event_kind(task)
         if event_kind in {"input_required", "auth_required"}:
@@ -1584,6 +1614,7 @@ class OrchestratorDirectA2AClient:
                     task_id=task_id,
                     context_id=context_id,
                     agent_error_text=self._agent_error_text,
+                    cursor=cursor,
                 )
             )
             return self._receipt(
@@ -1607,6 +1638,7 @@ class OrchestratorDirectA2AClient:
                 task_id=task_id,
                 context_id=context_id,
                 agent_error_text=self._agent_error_text,
+                cursor=cursor,
             )
         )
         return self._receipt(
@@ -1681,6 +1713,7 @@ class OrchestratorDirectA2AClient:
             agent_id=address.agent_id,
             task_id=task.id,
             context_id=task.context_id,
+            cursor=_reply_cursor(command),
         )
 
     async def send_model_reply(self, command: _ModelReplyCommand) -> Any:
@@ -1807,6 +1840,7 @@ class OrchestratorDirectA2AClient:
             agent_id=address.agent_id,
             task_id=task.id,
             context_id=task.context_id,
+            cursor=_reply_cursor(command),
         )
 
     async def cancel(self, command: _CancellationCommand) -> Any:

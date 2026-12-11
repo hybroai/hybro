@@ -63,6 +63,7 @@ function question(overrides: Record<string, unknown> = {}) {
     answered_by: null,
     answered_by_client_id: null,
     answered_by_person: null,
+    replies: [],
     ...overrides,
   }
 }
@@ -509,6 +510,49 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('The question is with the client.')).toBeNull()
     expect(within(record).queryByText('got no answer')).toBeNull()
     expect(within(record).queryByText('asked you')).toBeNull()
+  })
+
+  it('shows a question the client replied to, with its replies', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'working',
+      questions: [question({ outcome: 'replied', replies: ['Paris, if it is cheaper.'] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('replied')).toBeInTheDocument()
+    expect(within(record).getByText('Paris, if it is cheaper.')).toBeInTheDocument()
+    expect(within(record).queryByText('got no answer')).toBeNull()
+    expect(within(record).queryByText('asked you')).toBeNull()
+  })
+
+  it('shows that the client replied when its replies could not be read', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'working',
+      questions: [question({ outcome: 'replied', replies: [] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('replied')).toBeInTheDocument()
+  })
+
+  it('shows the earlier replies of a question the agent asked again', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'waiting_on_client',
+      questions: [question({ outcome: 'with_client', replies: ['Paris', 'Rome'] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('has the question')).toBeInTheDocument()
+    expect(within(record).getByText('Paris')).toBeInTheDocument()
+    expect(within(record).getByText('Rome')).toBeInTheDocument()
   })
 
   it('shows a dropped question without saying the agent asked you', async () => {

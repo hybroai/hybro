@@ -73,6 +73,7 @@ export type QuestionOutcome =
   | 'unanswered'
   | 'with_client'
   | 'dropped'
+  | 'replied'
 
 export interface SessionStepItem {
   /** The question's short header, when it has one. */
@@ -97,6 +98,9 @@ export interface SessionStepQuestion {
   answered_by_client_id: string | null
   // The answering client's claim that a person gave the answer.
   answered_by_person: boolean | null
+  // The client's replies to the question, in order: a short summary of each,
+  // or a fixed label for a sign-in request.
+  replies: string[]
 }
 
 /** One prompt from a client for one agent, with its result. */

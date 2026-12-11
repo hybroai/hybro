@@ -239,20 +239,121 @@ def held_call_answer_observation(
     )
 
 
+def pass_on_observation_id(interaction_id: str, revision: int, round: int) -> str:
+    """The pass on's observation id: today's at round 0, with the round above."""
+    base = f"pass_on:{interaction_id}:{revision}"
+    return base if round == 0 else f"{base}:{round}"
+
+
+def _pass_on_rounds(
+    entry: ToolBatchEntry, interaction_id: str, revision: int
+) -> set[int]:
+    """The rounds of the exact pass-on ids of this interaction on the entry."""
+    base = f"pass_on:{interaction_id}:{revision}"
+    rounds: set[int] = set()
+    for observation_id in entry.processed_observation_ids:
+        if observation_id == base:
+            rounds.add(0)
+            continue
+        if not observation_id.startswith(f"{base}:"):
+            continue
+        suffix = observation_id[len(base) + 1 :]
+        if suffix.isdecimal() and suffix == str(int(suffix)) and int(suffix) >= 1:
+            rounds.add(int(suffix))
+    return rounds
+
+
+def client_question_call_entries(
+    run: OrchestratorRunState,
+) -> list[ToolBatchEntry]:
+    """The Agent-call entries of a Run, never a surface entry.
+
+    A surface entry carries the same ``interaction_id`` as the call it
+    forwards, but never the call's pass-on ids or hold.
+    """
+    return [
+        entry
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.surface_for_call_record_id is None
+        and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
+    ]
+
+
+def client_question_call_entry(
+    run: OrchestratorRunState, call_record_id: str
+) -> ToolBatchEntry | None:
+    """The call entry whose Agent call is ``call_record_id``."""
+    return next(
+        (
+            entry
+            for entry in client_question_call_entries(run)
+            if entry.suspended_call_record_id == call_record_id
+        ),
+        None,
+    )
+
+
+def pass_on_in_round(entry: ToolBatchEntry, interaction_id: str, revision: int) -> bool:
+    """Rule 1: the call entry is on the question and passed it on this round.
+
+    A pass on of an earlier round no longer counts once a later round
+    opens, so a re-ask is held for the client again.
+    """
+    return (
+        entry.surface_for_call_record_id is None
+        and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
+        and entry.interaction_id == interaction_id
+        and entry.client_question_round
+        in _pass_on_rounds(entry, interaction_id, revision)
+    )
+
+
+def pass_on_receipt(
+    run: OrchestratorRunState, interaction_id: str, revision: int
+) -> Literal["recorded", "superseded", "none"]:
+    """Rule 2: whether a pass on of this question has its receipt.
+
+    ``recorded`` when rule 1 holds, or when the call entry moved on from the
+    question and holds a pass on of it of any round. ``superseded`` when the
+    call entry is on the question at a later round than every pass on of it,
+    and does not hold it: that pass on belongs to a round that is over.
+    """
+    for entry in client_question_call_entries(run):
+        rounds = _pass_on_rounds(entry, interaction_id, revision)
+        if entry.interaction_id != interaction_id:
+            if rounds:
+                return "recorded"
+            continue
+        if entry.client_question_round in rounds:
+            return "recorded"
+        if (
+            rounds
+            and entry.client_question_round > max(rounds)
+            and entry.held_interaction_id != interaction_id
+        ):
+            return "superseded"
+    return "none"
+
+
 def client_question_action_observation(
     *,
     call_id: str,
     interaction_id: str,
     interaction_revision: int,
     observed_at: datetime,
+    round: int = 0,
 ) -> ToolObservation:
     """Build the pass on of a held question.
 
-    Its identity is ``pass_on:<interaction>:<revision>``, shared with the
-    answer's own pass on, so the two can never pass a question on twice.
+    Its identity is ``pass_on:<interaction>:<revision>``, with ``:<round>``
+    above round 0, shared with the answer's own pass on, so the two can
+    never pass a question on twice in one round.
     """
     return ToolObservation(
-        observation_id=f"pass_on:{interaction_id}:{interaction_revision}",
+        observation_id=pass_on_observation_id(
+            interaction_id, interaction_revision, round
+        ),
         invocation_id=call_id,
         outcome=ClientQuestionAction(
             interaction_id=interaction_id,

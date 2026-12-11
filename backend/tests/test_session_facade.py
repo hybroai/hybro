@@ -495,6 +495,8 @@ class FakeApprovals:
     forward_calls: list[tuple[str, str]] = field(default_factory=list)
     answer_result: str = "answered"
     answer_calls: list[dict[str, object]] = field(default_factory=list)
+    reply_result: str = "replied"
+    reply_calls: list[dict[str, object]] = field(default_factory=list)
     resolved: list[tuple[str, str, list[dict[str, str]]]] = field(default_factory=list)
     resolved_kwargs: list[dict[str, object]] = field(default_factory=list)
     canceled: list[tuple[str, str, int]] = field(default_factory=list)
@@ -543,6 +545,20 @@ class FakeApprovals:
             }
         )
         return self.answer_result
+
+    async def reply_client_question(
+        self, conversation_id, interaction_id, *, reply_id, text, granted
+    ):
+        self.reply_calls.append(
+            {
+                "conversation_id": conversation_id,
+                "interaction_id": interaction_id,
+                "reply_id": reply_id,
+                "text": text,
+                "granted": granted,
+            }
+        )
+        return self.reply_result
 
     async def cancel_hitl_interaction(
         self, conversation_id, interaction_id, expected_version, *, cause

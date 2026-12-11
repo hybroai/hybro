@@ -23,6 +23,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -65,6 +66,11 @@ from execution.adapters.session_host import (
     CLIENT_QUESTION_SURFACE_EMITS,
     LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS,
 )
+from execution.orchestrator.a2a_runtime.hitl import (
+    REPLIES_PER_CALL,
+    REPLIES_PER_QUESTION,
+    reply_text_digest,
+)
 from execution.orchestrator.a2a_runtime.hitl_prompt import (
     prompt_type_for_question,
     public_question_fields,
@@ -91,7 +97,13 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
-from execution.orchestrator.run_state import client_question_action_observation
+from execution.orchestrator.run_state import (
+    client_question_action_observation,
+    client_question_call_entries,
+    client_question_call_entry,
+    pass_on_in_round,
+    pass_on_receipt,
+)
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RunFactory,
@@ -947,14 +959,9 @@ def _sanitized_question(
     return row.model_copy(update={"items": items})
 
 
-def _pass_on_recorded(run: Any, interaction_id: str) -> bool:
-    prefix = f"pass_on:{interaction_id}:"
-    return any(
-        item.startswith(prefix)
-        for batch in run.tool_batches
-        for entry in batch.entries
-        for item in entry.processed_observation_ids
-    )
+def _pass_on_recorded(run: Any, interaction_id: str, revision: int) -> bool:
+    """A pass on of this question with its receipt (rule 2 of R16, R18)."""
+    return pass_on_receipt(run, interaction_id, revision) == "recorded"
 
 
 def _publication_refused(run: Any, interaction_id: str) -> bool:
@@ -980,13 +987,13 @@ def _past_wake_grace(run: Any) -> bool:
 
 
 def _held_entry(run: Any, interaction_id: str) -> Any | None:
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if (
-                entry.held_interaction_id == interaction_id
-                or entry.interaction_id == interaction_id
-            ) and entry.state in {"input_required", "auth_required"}:
-                return entry
+    """The call entry waiting on the question; never a surface entry."""
+    for entry in client_question_call_entries(run):
+        if (
+            entry.held_interaction_id == interaction_id
+            or entry.interaction_id == interaction_id
+        ) and entry.state in {"input_required", "auth_required"}:
+            return entry
     return None
 
 
@@ -1352,12 +1359,28 @@ class DualRuntimeRouter:
             )
             if abandoned not in {"accepted", "replayed", "absent"}:
                 raise HITLConflictError("HITL interaction could not be canceled")
+            if not await self._was_published(run, hitl_port, spec.interaction_id):
+                # Held for the client and never published: the open turn
+                # holds no request for it, so a canonical response would
+                # break the room's fold. Abandoning it is the whole cancel.
+                continue
             await self._emit_hitl_resolved_events(
                 conversation_id=run.conversation_id,
                 spec=spec,
                 route=route,
                 status="canceled",
             )
+
+    @staticmethod
+    async def _was_published(run: Any, hitl_port: Any, interaction_id: str) -> bool:
+        """Whether an interaction of this Run reached the owner.
+
+        A Run without held kinds publishes every interaction it parks on.
+        """
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return True
+        return bool(await hitl_port.is_published(interaction_id))
 
     async def _follow_up_acknowledged_answer(
         self, call_record_id: str, *, answered_interaction_id: str
@@ -1399,6 +1422,7 @@ class DualRuntimeRouter:
         call_record_id: str,
         *,
         answered_interaction_id: str | None = None,
+        skip_when_parked: bool = True,
     ) -> None:
         if self._runtime is None:
             return
@@ -1413,9 +1437,15 @@ class DualRuntimeRouter:
         # A different pending interaction is a real continuation round and its
         # observation must be delivered back to the kernel for model-first
         # presentation rather than auto-published by the A2A runtime.
-        if call.state in {"input_required", "auth_required"} and (
-            answered_interaction_id is None
-            or call.pending_interaction_id == answered_interaction_id
+        # A reply's wake turns the skip off: the Agent's response to a reply
+        # may park the call on a new question, or on the same one again.
+        if (
+            skip_when_parked
+            and call.state in {"input_required", "auth_required"}
+            and (
+                answered_interaction_id is None
+                or call.pending_interaction_id == answered_interaction_id
+            )
         ):
             return
 
@@ -1533,6 +1563,14 @@ class DualRuntimeRouter:
             )
             if answer is not None:
                 continue
+            entry = client_question_call_entry(run, call.call_record_id)
+            if entry is not None and (
+                entry.interaction_fingerprint != call.interaction_fingerprint
+                or entry.client_question_round != len(call.client_replies)
+            ):
+                # The round gate: the Agent asked again after a reply and the
+                # kernel has not taken the new round yet.
+                continue
             held = any(
                 entry.held_interaction_id == row.interaction_id
                 for batch in run.tool_batches
@@ -1558,6 +1596,8 @@ class DualRuntimeRouter:
                                     or ()
                                 ),
                             ),
+                            "round": len(call.client_replies),
+                            **_reply_fields(call, row.interaction_id),
                         }
                     ),
                     tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
@@ -1589,12 +1629,16 @@ class DualRuntimeRouter:
         request = getattr(run, "request", None)
         if request is None or not getattr(request, "client_question_kinds", None):
             return "not_held"
+        revision = route.interaction_revision
         # The pre-check runs before the busy check and delivery, from the Run
         # and the stored published flag.
-        if _pass_on_recorded(run, interaction_id) or _publication_refused(
-            run, interaction_id
-        ):
-            return await self._client_action_outcome(run, interaction_id)
+        receipt = pass_on_receipt(run, interaction_id, revision)
+        if receipt == "superseded":
+            # A pass on of a round that is over: the question was asked again
+            # after a client reply and is held for the client again.
+            return "not_pending"
+        if receipt == "recorded" or _publication_refused(run, interaction_id):
+            return await self._client_action_outcome(run, interaction_id, revision)
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
         if getattr(run.recovery_claim, "owner_id", None) is not None:
@@ -1606,7 +1650,9 @@ class DualRuntimeRouter:
         ):
             # A lease-less pass stopped after its ``held`` record and before
             # its hold checkpoint.
-            await self._wake_recorded(run.run_id, interaction_id, allow_unrecorded=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, allow_unrecorded=True
+            )
             return "busy"
         entry = _held_entry(run, interaction_id)
         if entry is None:
@@ -1614,11 +1660,68 @@ class DualRuntimeRouter:
         observation = client_question_action_observation(
             call_id=entry.call_id,
             interaction_id=interaction_id,
-            interaction_revision=route.interaction_revision,
+            interaction_revision=revision,
             observed_at=datetime.now(UTC),
+            round=entry.client_question_round,
         )
         if observation.observation_id in entry.processed_observation_ids:
-            return await self._client_action_outcome(run, interaction_id)
+            return await self._client_action_outcome(run, interaction_id, revision)
+        # The call's claim fences the pass on against a client's reply (4.4).
+        claimed = await self._runtime.continuation.claim_parked(
+            route.call_record_id, interaction_id
+        )
+        if claimed == "moved":
+            # A reply is on its way to the Agent, or the Agent moved on.
+            return "not_pending"
+        if claimed == "busy":
+            return "busy"
+        try:
+            outcome = await self._pass_on_claimed(
+                conversation_id, interaction_id, revision, run.run_id, claimed
+            )
+        except asyncio.CancelledError:
+            # The pass may not have checkpointed the pass on yet: the claim
+            # is left to expire, so no reply commits before it does.
+            raise
+        except BaseException:
+            await self._runtime.continuation.release_claim(claimed)
+            raise
+        await self._runtime.continuation.release_claim(claimed)
+        return outcome
+
+    async def _pass_on_claimed(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        revision: int,
+        run_id: str,
+        call: Any,
+    ) -> str:
+        """Deliver the pass on under the call's claim, past the round gate."""
+        assert self._runtime is not None
+        run = await self._runtime.run_store.load(run_id)
+        if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if entry is None or entry.state not in {"input_required", "auth_required"}:
+            return "not_pending"
+        if (
+            entry.interaction_fingerprint != call.interaction_fingerprint
+            or entry.client_question_round != len(call.client_replies)
+        ):
+            # The Agent asked again after a reply; the kernel has not taken
+            # the new round yet.
+            return "busy"
+        # Built from the read under the claim, so it names the held round.
+        observation = client_question_action_observation(
+            call_id=entry.call_id,
+            interaction_id=interaction_id,
+            interaction_revision=revision,
+            observed_at=datetime.now(UTC),
+            round=entry.client_question_round,
+        )
+        if observation.observation_id in entry.processed_observation_ids:
+            return await self._client_action_outcome(run, interaction_id, revision)
 
         from container import ClientQuestionActionBusy, deliver_client_question_action
         from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
@@ -1630,21 +1733,29 @@ class DualRuntimeRouter:
         except asyncio.CancelledError:
             # The request went away; the shielded pass, or shutdown's cancel,
             # left a recorded action. Wake recovery due now.
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             raise
         except KernelCancellationPending:
             return "not_pending"
         except SessionShuttingDown:
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             return "unavailable"
         except ClientQuestionActionBusy:
             return "busy"
         except (SessionConflict, KernelConflict):
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, revision)
         except Exception as exc:
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             latest = await self._runtime.run_store.load(run.run_id)
-            if latest is not None and _pass_on_recorded(latest, interaction_id):
+            if latest is not None and _pass_on_recorded(
+                latest, interaction_id, revision
+            ):
                 # The action is durable; recovery, or the next retry, carries
                 # it. Answer from the pre-check instead of 502.
                 logger.emit(
@@ -1654,7 +1765,9 @@ class DualRuntimeRouter:
                     conversation_id=log_id(conversation_id),
                     interaction_id=log_id(interaction_id),
                 )
-                return await self._client_action_outcome(latest, interaction_id)
+                return await self._client_action_outcome(
+                    latest, interaction_id, revision
+                )
             # The ids only: an exception's text never reaches the log here.
             logger.emit(
                 E.SESSION_QUESTION_PASS_ON_FAILED,
@@ -1668,12 +1781,14 @@ class DualRuntimeRouter:
         latest = await self._runtime.run_store.load(run.run_id)
         if latest is None:
             return "not_pending"
-        return await self._client_action_outcome(latest, interaction_id)
+        return await self._client_action_outcome(latest, interaction_id, revision)
 
-    async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
+    async def _client_action_outcome(
+        self, run: Any, interaction_id: str, revision: int
+    ) -> str:
         if _publication_refused(run, interaction_id):
             return "not_pending"
-        recorded = _pass_on_recorded(run, interaction_id)
+        recorded = _pass_on_recorded(run, interaction_id, revision)
         if not recorded:
             if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
                 return "not_pending"
@@ -1683,25 +1798,26 @@ class DualRuntimeRouter:
                 and _past_wake_grace(run)
             ):
                 await self._wake_recorded(
-                    run.run_id, interaction_id, allow_unrecorded=True
+                    run.run_id, interaction_id, revision, allow_unrecorded=True
                 )
             return "busy"
         assert self._runtime is not None
         published = await self._runtime.hitl_port.is_published(interaction_id)
         if _publication_visible(run, published, interaction_id):
             if run.status == "running" and _past_wake_grace(run):
-                await self._wake_recorded(run.run_id, interaction_id)
+                await self._wake_recorded(run.run_id, interaction_id, revision)
             return "passed_on"
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
         if _past_wake_grace(run):
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, revision)
         return "pending"
 
     async def _wake_recorded(
         self,
         run_id: str,
         interaction_id: str,
+        revision: int,
         *,
         due_now: bool = False,
         allow_unrecorded: bool = False,
@@ -1718,7 +1834,9 @@ class DualRuntimeRouter:
             run = await self._runtime.run_store.load(run_id)
             if run is not None:
                 conversation_id = run.conversation_id
-            recorded = run is not None and _pass_on_recorded(run, interaction_id)
+            recorded = run is not None and _pass_on_recorded(
+                run, interaction_id, revision
+            )
             if (
                 run is None
                 or run.status in {"canceling", *TERMINAL_RUN_STATUSES}
@@ -1924,6 +2042,227 @@ class DualRuntimeRouter:
             return "unconfirmed"
         return "answered"
 
+    async def reply_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        """Commit a client's reply to a held question onto its Agent call.
+
+        Returns ``replied``, ``conflict``, ``not_found``, ``not_held``,
+        ``not_pending``, ``busy``, ``not_granted``, ``grant_unavailable``,
+        ``limit`` or ``unavailable``; the Session maps them to HTTP.
+        ``granted`` is the client's permission grant, ``None`` when it could
+        not be read. ``replied`` means the reply is committed: a kick sends it
+        now, and continuation recovery if the kick cannot.
+        """
+        if self._runtime is None:
+            return "not_found"
+        try:
+            return await self._reply(
+                conversation_id,
+                interaction_id,
+                reply_id=reply_id,
+                text=text,
+                granted=granted,
+            )
+        except Exception as exc:
+            # The store is unreachable or shutting down; nothing was sent. A
+            # retry with the same reply id is safe.
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "unavailable"
+
+    async def _reply(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        assert self._runtime is not None
+        read = await self._runtime.hitl_port.read_stored_interaction(interaction_id)
+        if read is None:
+            return "not_found"
+        spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_found"
+        run = await self._runtime.run_store.load(route.orchestration_run_id)
+        if run is None:
+            return "not_found"
+        if not run.request.client_question_kinds:
+            return "not_held"
+        call = await self._runtime.call_ledger.load_by_record_id(route.call_record_id)
+        if call is None:
+            return "not_pending"
+        # Rule 3: a reply id already bound answers from its binding, even
+        # after the Agent moved on.
+        bound = next(
+            (item for item in call.client_replies if item.reply_id == reply_id), None
+        )
+        if bound is not None:
+            if (
+                bound.interaction_id != interaction_id
+                or bound.text_digest != reply_text_digest(text)
+            ):
+                return "conflict"
+            return await self._replied(run, call, bound, spec)
+        # Rule 4: held now, in the call's current round.
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if not _parked_on_question(call, interaction_id):
+            return "not_pending"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if entry is not None and pass_on_in_round(
+            entry, interaction_id, call.interaction_revision
+        ):
+            return "not_held"
+        if run.status != "waiting_external":
+            return "busy"
+        if entry is None or entry.held_interaction_id != interaction_id:
+            return "not_held"
+        if entry.interaction_fingerprint != call.interaction_fingerprint or (
+            entry.client_question_round != len(call.client_replies)
+        ):
+            return "busy"
+        # Rule 5: permission and sign-in questions need the grant.
+        if any(
+            question.interaction_kind
+            in {
+                HITLInteractionKind.POLICY_DECISION,
+                HITLInteractionKind.AUTH_CHALLENGE,
+            }
+            for question in spec.questions
+        ):
+            if granted is None:
+                return "grant_unavailable"
+            if not granted:
+                return "not_granted"
+        # Rule 6: the limits.
+        same_question = sum(
+            1
+            for item in call.client_replies
+            if item.interaction_id == interaction_id
+            and item.interaction_fingerprint == call.interaction_fingerprint
+        )
+        if (
+            same_question >= REPLIES_PER_QUESTION
+            or len(call.client_replies) >= REPLIES_PER_CALL
+        ):
+            return "limit"
+        # Rule 7: the commit, which checks rules 3, 4 and 6 again under the
+        # call's claim.
+        commit = await self._runtime.continuation.commit_reply(
+            call_record_id=call.call_record_id,
+            interaction_id=interaction_id,
+            interaction_fingerprint=call.interaction_fingerprint,
+            reply_id=reply_id,
+            text=text,
+            summary=_reply_summary(
+                spec,
+                text,
+                tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
+            ),
+            run_id=run.run_id,
+        )
+        if commit.outcome in {"committed", "replayed"}:
+            assert commit.binding is not None
+            if commit.outcome == "committed":
+                logger.emit(
+                    E.REPLY_COMMITTED,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                    reply_id=log_id(reply_id),
+                    call_record_id=log_id(call.call_record_id),
+                    run_id=log_id(run.run_id),
+                )
+            try:
+                latest = await self._runtime.call_ledger.load_by_record_id(
+                    call.call_record_id
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTION_REPLY_FAILED,
+                    exc=exc,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                    run_id=log_id(run.run_id),
+                )
+                if commit.outcome == "committed":
+                    # The commit left this reply's command pending: send it.
+                    # A retry with the same reply id writes the record.
+                    self._start_kick(call.call_record_id, commit.binding)
+                return "unavailable"
+            return await self._replied(run, latest, commit.binding, spec)
+        return {
+            "conflict": "conflict",
+            "moved": "not_pending",
+            "limit": "limit",
+            "not_held": "not_held",
+            "busy": "busy",
+        }[commit.outcome]
+
+    async def _replied(self, run: Any, call: Any, binding: Any, spec: Any) -> str:
+        """Write the ``replied`` record, then kick a reply not yet sent.
+
+        Both run on a first commit and on a retry, which repairs what a crash
+        after the commit left: the record is idempotent, and the kick starts
+        only while the call holds this reply's command, never sent. A kick on
+        a send already uncertain would be one more inspection toward the
+        call's limit, so recovery owns that call.
+        """
+        assert self._runtime is not None
+        recorded = True
+        try:
+            await self._runtime.tool_runtime.record_client_question(
+                conversation_id=run.conversation_id,
+                run_id=run.run_id,
+                client_request_id=run.client_request_id,
+                interaction_id=binding.interaction_id,
+                action="replied",
+                request_ids=[question.question_id for question in spec.questions],
+                round=binding.round,
+                reply_summary=binding.summary,
+            )
+        except Exception as exc:
+            recorded = False
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(run.conversation_id),
+                interaction_id=log_id(binding.interaction_id),
+                run_id=log_id(run.run_id),
+            )
+        command = getattr(call, "continuation_command", None)
+        if (
+            command is not None
+            and command.command_id == binding.command_id
+            and call.continuation_state == "pending"
+        ):
+            self._start_kick(call.call_record_id, binding)
+        return "replied" if recorded else "unavailable"
+
+    def _start_kick(self, call_record_id: str, binding: Any) -> None:
+        kicks = getattr(self._runtime, "reply_kicks", None)
+        if kicks is None:
+            return
+        kicks.start(
+            call_record_id,
+            command_id=binding.command_id,
+            question_id=binding.interaction_id,
+            wake=partial(self._wake_after_hitl_resume, skip_when_parked=False),
+        )
+
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]
     ) -> list[ClientQuestion]:
@@ -1962,6 +2301,12 @@ class DualRuntimeRouter:
                             "held": held,
                             "published": _publication_visible(
                                 run, row.published, row.interaction_id
+                            ),
+                            "round": _latest_round(run, call, row.interaction_id),
+                            **(
+                                _reply_fields(call, row.interaction_id)
+                                if call is not None
+                                else {}
                             ),
                             "agent_label": (
                                 public_agent_label(
@@ -2328,6 +2673,66 @@ class DualRuntimeRouter:
                 logger.emit(E.EARLIER_TURN_RUN_LOAD_FAILED, exc=exc, turn_id=turn_id)
         runs[turn_id] = run
         return run
+
+
+def _reply_fields(call: Any, interaction_id: str) -> dict[str, Any]:
+    """The summaries of the call's replies to this interaction, in order, and
+    the round of the latest."""
+    bindings = [
+        binding
+        for binding in call.client_replies
+        if binding.interaction_id == interaction_id
+    ]
+    return {
+        "reply_summaries": [binding.summary for binding in bindings],
+        "reply_round": bindings[-1].round if bindings else None,
+    }
+
+
+def _latest_round(run: Any, call: Any, interaction_id: str) -> int:
+    """The latest round recorded for this interaction: the call entry's while
+    it is on the question, else that of its latest reply."""
+    if call is None:
+        return 0
+    entry = client_question_call_entry(run, call.call_record_id)
+    if entry is not None and entry.interaction_id == interaction_id:
+        return entry.client_question_round
+    rounds = [
+        binding.round
+        for binding in call.client_replies
+        if binding.interaction_id == interaction_id
+    ]
+    return max(rounds, default=0)
+
+
+_SIGN_IN_SUMMARY = "Replied to the sign-in request"
+_REPLY_SUMMARY_CHARS = 500
+
+
+def _reply_summary(
+    spec: A2AInteractionSpec, text: str, secret_values: tuple[str, ...]
+) -> str:
+    """What the owner's view shows of a reply (4.8).
+
+    A sign-in reply may carry a code or token the sanitizer does not know,
+    so it is never stored.
+    """
+    if any(
+        question.interaction_kind == HITLInteractionKind.AUTH_CHALLENGE
+        for question in spec.questions
+    ):
+        return _SIGN_IN_SUMMARY
+    return sanitize_public_text(text, secret_values=secret_values)[
+        :_REPLY_SUMMARY_CHARS
+    ]
+
+
+def _parked_on_question(call: Any, interaction_id: str) -> bool:
+    return (
+        call.state in {"input_required", "auth_required"}
+        and call.pending_interaction_id == interaction_id
+        and call.continuation_command is None
+    )
 
 
 def is_retriable_pass_on_failure(exc: BaseException) -> bool:

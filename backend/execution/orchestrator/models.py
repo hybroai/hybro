@@ -267,6 +267,9 @@ class ToolSuspension(ContractModel):
     interaction_id: str | None = None
     interaction_fingerprint: str | None = None
     questions: list[ToolInteractionQuestion] = Field(default_factory=list)
+    # Set only when the observation carries a client reply's cursor: the
+    # round of the question the Agent asks in answer to that reply.
+    reply_round: int | None = Field(default=None, ge=1)
 
 
 ToolExecutionOutcome = ToolResult | ToolSuspension
@@ -391,6 +394,10 @@ class ToolBatchEntry(ContractModel):
     # there. Keyed by interaction: reset with ``presented`` on a new round, so a
     # new question is not held until the kernel holds it.
     held_interaction_id: str | None = None
+    # The round of the question this entry holds: the number of client
+    # replies on its call when the Agent asked it. Round 0 is every question
+    # before the first reply.
+    client_question_round: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _entry_state_is_consistent(self) -> ToolBatchEntry:

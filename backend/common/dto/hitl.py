@@ -410,6 +410,13 @@ class ClientQuestion(FrozenDTO):
     published: bool = False
     abandoned: bool = False
     agent_label: str | None = None
+    # The question's round: on the client's list, the number of replies on
+    # its call; on a Run's list, the latest round recorded for it.
+    round: int = Field(default=0, ge=0, le=100)
+    # The summaries of the client's replies to this interaction, in order,
+    # and the round of the latest one.
+    reply_summaries: list[str] = Field(default_factory=list)
+    reply_round: int | None = Field(default=None, ge=0, le=100)
 
 
 class HITLRouteSnapshot(_HITLContract):

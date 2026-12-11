@@ -61,7 +61,10 @@ from execution.orchestrator.a2a_runtime.errors import (
     RecoverableAdapterError,
     RecoverableTransportError,
 )
-from execution.orchestrator.a2a_runtime.follow_up import ContinuationFollowUps
+from execution.orchestrator.a2a_runtime.follow_up import (
+    ContinuationFollowUps,
+    ReplyKick,
+)
 from execution.orchestrator.a2a_runtime.hitl import A2AContinuationCoordinator
 from execution.orchestrator.a2a_runtime.in_memory import RunCheckpointReader
 from execution.orchestrator.a2a_runtime.ingress import (
@@ -236,6 +239,7 @@ class OrchestratorRuntime:
     push_ingress: A2APushNotificationIngress
     pass_end_hooks: RunPassEndHooks
     continuation_follow_ups: ContinuationFollowUps
+    reply_kicks: ReplyKick
 
 
 _PROFILE_IDS = ("fast", "ultimate", "passthrough")
@@ -293,6 +297,7 @@ _RUNTIME_BINDINGS = (
     "push_ingress",
     "pass_end_hooks",
     "continuation_follow_ups",
+    "reply_kicks",
 )
 
 
@@ -1080,6 +1085,11 @@ def create_orchestrator_runtime(  # noqa: C901
         call_ledger=call_ledger,
         run_store=run_store,
     )
+    reply_kicks = ReplyKick(
+        continuation=continuation_coordinator,
+        call_ledger=call_ledger,
+        follow_ups=continuation_follow_ups,
+    )
 
     # Projection delivery is deliberately bound twice: as the recovery-cycle
     # projection phase AND as the standalone leader-gated projection job.
@@ -1129,6 +1139,7 @@ def create_orchestrator_runtime(  # noqa: C901
         push_ingress=push_ingress,
         pass_end_hooks=pass_end_hooks,
         continuation_follow_ups=continuation_follow_ups,
+        reply_kicks=reply_kicks,
     )
 
 

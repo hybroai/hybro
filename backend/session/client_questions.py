@@ -63,7 +63,7 @@ class ClientQuestions:
         *,
         client,
         run_ids: list[str],
-        held_seen: Collection[str] = (),
+        held_seen: Collection[tuple[str, int]] = (),
         step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> list[SessionClientQuestion]:
         """Every question of these steps this client may read, in step order."""
@@ -84,7 +84,7 @@ class ClientQuestions:
         *,
         client,
         run_ids: list[str],
-        held_seen: Collection[str] = (),
+        held_seen: Collection[tuple[str, int]] = (),
         step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> ClientQuestionRead:
         """The read, and whether the grant itself could not be read."""
@@ -99,7 +99,9 @@ class ClientQuestions:
             step = message_steps.get(row.user_message_id)
             if step is None:
                 continue
-            if not row.held and row.interaction_id in held_seen:
+            # A held record counts only for the round it was written for: a
+            # re-ask after a reply is held once its own record says so.
+            if not row.held and (row.interaction_id, row.round) in held_seen:
                 row = row.model_copy(update={"held": True})
             agent_id, agent_name = (step_agents or {}).get(step.step_id, (None, None))
             question = _agent_question(
@@ -237,17 +239,6 @@ def _agent_question(
         status = "with_owner"
     else:
         return None
-    actions: list[SessionClientAction]
-    if status == "held":
-        actions = ["pass_on"]
-        if kind == "information" or (kind == "permission" and granted):
-            actions.append("answer")
-    elif status == "with_owner":
-        actions = ["answer"]
-    elif kind == "information" or (kind == "permission" and granted):
-        actions = ["answer"]
-    else:
-        actions = []
     return SessionClientQuestion(
         question_id=row.interaction_id,
         step_id=step.step_id,
@@ -269,8 +260,25 @@ def _agent_question(
             )
             for item in row.items
         ],
-        actions=actions,
+        actions=_actions(status, kind, granted),
+        round=row.round,
     )
+
+
+def _actions(status: str, kind: str, granted: bool) -> list[SessionClientAction]:
+    answerable = kind == "information" or (kind == "permission" and granted)
+    if status == "held":
+        actions: list[SessionClientAction] = ["pass_on"]
+        if answerable:
+            actions.append("answer")
+        # A reply in the client's own words: an information question, and a
+        # permission or sign-in question only with the grant.
+        if kind == "information" or granted:
+            actions.append("reply")
+        return actions
+    if status == "with_owner" or answerable:
+        return ["answer"]
+    return []
 
 
 def _item_choices(item) -> list[SessionClientChoice]:
