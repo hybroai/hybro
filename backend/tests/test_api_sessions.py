@@ -259,6 +259,10 @@ class AccessStub:
             client_request_id="cr-1",
         )
 
+    async def reply(self, session_id: str, question_id: str, request):
+        self._raise()
+        raise NotImplementedError("tests/test_api_session_reply.py covers reply")
+
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
         self.canceled.append((session_id, step_id))

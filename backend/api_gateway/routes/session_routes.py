@@ -53,6 +53,8 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionQuestionPassedOn,
+    SessionQuestionReplied,
+    SessionQuestionReply,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -89,6 +91,7 @@ _ERROR_STATUS = {
     "questions_not_held": 409,
     "question_not_held": 409,
     "question_not_found": 404,
+    "reply_limit_reached": 409,
     "file_too_large": 413,
     "invalid_request": 422,
     "stream_limit": 429,
@@ -99,6 +102,7 @@ _ERROR_STATUS = {
     "answer_unconfirmed": 503,
     "pass_on_pending": 503,
     "pass_on_unavailable": 503,
+    "reply_unavailable": 503,
     "session_delete_incomplete": 503,
     "file_store_unavailable": 503,
     "results_unavailable": 503,
@@ -642,6 +646,122 @@ router.add_api_route(
             "unavailable",
         },
     },
+)
+
+
+_REPLY_FIELDS = ("session_id", "question_id", "reply_id", "text")
+_REPLY_FIELD_HINTS = {
+    "session_id": "session_id",
+    "question_id": "question_id",
+    "reply_id": "reply_id, the client's id for this reply",
+    "text": "text, 1 to 10,000 characters, not only whitespace",
+    "body": 'body, {"reply_id", "text"} and nothing else',
+}
+
+
+def _reply_fields(exc: RequestValidationError) -> list[str]:
+    """The fields at fault, from a fixed list: a key the client named (an
+    extra field) maps to ``body``, so no client text is repeated."""
+    names: set[str] = set()
+    for error in exc.errors():
+        loc = error.get("loc", ())
+        name = loc[1] if len(loc) > 1 else None
+        names.add(name if name in _REPLY_FIELDS else "body")
+    return sorted(names)
+
+
+class _ReplyRoute(APIRoute):
+    """A 422 that names the field at fault and never echoes the reply."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(_reply_fields(exc), _REPLY_FIELD_HINTS)
+
+        return handle
+
+
+async def reply_session_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    body: SessionQuestionReply,
+    sessions: SessionAccessDependency,
+) -> SessionQuestionReplied:
+    """Reply to a question this client holds, in its own words.
+
+    The text goes to the agent unchanged, as the next message of its task.
+    202 means the reply is committed to the agent's call: it is sent at most
+    once, and if its delivery cannot be confirmed the Step fails. The
+    agent's next answer (a result, a new question, or the same question
+    again) comes on the Step: usually within seconds, and for an agent that
+    only acknowledges the reply, when Hybro next checks its task, about a
+    minute later. A retry with the same `reply_id` and text returns the same
+    receipt and sends nothing again; the same `reply_id` with other text is
+    `request_conflict`.
+
+    A question has at most two replies per time the agent asks it, and a
+    call at most 100 (`reply_limit_reached`). A permission or sign-in
+    question needs a client the owner allowed to answer permission
+    questions (`answer_not_granted`). While the Step's Run is still
+    processing, or the agent has just asked again, the route answers
+    `question_busy`; retry shortly. The text is never logged or echoed.
+    """
+    try:
+        return await sessions.reply(session_id, question_id, body)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/questions/{question_id}/reply",
+    reply_session_question,
+    methods=["POST"],
+    status_code=202,
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        403: {
+            "model": SessionErrorResponse,
+            "description": "Not allowed to answer permission questions "
+            "(answer_not_granted), or a token-less request from another website",
+        },
+        404: {
+            "model": SessionErrorResponse,
+            "description": "The session or the question is unknown "
+            "(session_not_found, question_not_found)",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The session is closed (session_closed), its "
+            "questions wait for the owner (questions_not_held), the question "
+            "is not held for this client (question_not_held), is no longer "
+            "pending (question_not_pending), the step is still being "
+            "processed (question_busy; retry shortly), the reply_id was used "
+            "for another reply (request_conflict), or the question has had "
+            "as many replies as it may take (reply_limit_reached)",
+        },
+        413: {"description": "Request body exceeds 128 KiB"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": 'The body is not {"reply_id", "text"} with text of '
+            "1 to 10,000 characters, or a path parameter is invalid",
+        },
+        429: {
+            "description": "Reply concurrency limit reached; nothing was "
+            "recorded; retry after `Retry-After` seconds"
+        },
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients are unavailable (clients_unavailable), or "
+            "Hybro cannot take the reply now (reply_unavailable); retry with "
+            "the same reply_id",
+        },
+    },
+    route_class_override=_ReplyRoute,
 )
 
 

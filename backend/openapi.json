@@ -5904,6 +5904,131 @@
         }
       }
     },
+    "/api/v1/sessions/{session_id}/questions/{question_id}/reply": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Reply Session Question",
+        "description": "Reply to a question this client holds, in its own words.\n\nThe text goes to the agent unchanged, as the next message of its task.\n202 means the reply is committed to the agent's call: it is sent at most\nonce, and if its delivery cannot be confirmed the Step fails. The\nagent's next answer (a result, a new question, or the same question\nagain) comes on the Step: usually within seconds, and for an agent that\nonly acknowledges the reply, when Hybro next checks its task, about a\nminute later. A retry with the same `reply_id` and text returns the same\nreceipt and sends nothing again; the same `reply_id` with other text is\n`request_conflict`.\n\nA question has at most two replies per time the agent asks it, and a\ncall at most 100 (`reply_limit_reached`). A permission or sign-in\nquestion needs a client the owner allowed to answer permission\nquestions (`answer_not_granted`). While the Step's Run is still\nprocessing, or the agent has just asked again, the route answers\n`question_busy`; retry shortly. The text is never logged or echoed.",
+        "operationId": "reply_session_question_api_v1_sessions__session_id__questions__question_id__reply_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Question Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionQuestionReply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionQuestionReplied"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not allowed to answer permission questions (answer_not_granted), or a token-less request from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or the question is unknown (session_not_found, question_not_found)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session is closed (session_closed), its questions wait for the owner (questions_not_held), the question is not held for this client (question_not_held), is no longer pending (question_not_pending), the step is still being processed (question_busy; retry shortly), the reply_id was used for another reply (request_conflict), or the question has had as many replies as it may take (reply_limit_reached)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is not {\"reply_id\", \"text\"} with text of 1 to 10,000 characters, or a path parameter is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInvalidRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients are unavailable (clients_unavailable), or Hybro cannot take the reply now (reply_unavailable); retry with the same reply_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 128 KiB"
+          },
+          "429": {
+            "description": "Reply concurrency limit reached; nothing was recorded; retry after `Retry-After` seconds"
+          }
+        }
+      }
+    },
     "/api/v1/sessions/{session_id}/files": {
       "post": {
         "tags": [
@@ -9207,7 +9332,8 @@
               "error",
               "unanswered",
               "with_client",
-              "dropped"
+              "dropped",
+              "replied"
             ],
             "title": "Outcome"
           },
@@ -9229,6 +9355,14 @@
             },
             "type": "array",
             "title": "Answers"
+          },
+          "replies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Replies",
+            "description": "The client's replies to the question, in order, as sanitized summaries; a sign-in reply is a fixed label."
           },
           "answered_by": {
             "anyOf": [
@@ -9277,7 +9411,7 @@
           "outcome"
         ],
         "title": "SessionStepQuestion",
-        "description": "A Question a Step asked the owner, and how it ended.\n\n``outcome`` is what the event log recorded: ``answered`` (also an answer\nof \"no\" to an approval question), ``canceled``, ``expired`` or ``error``.\n``pending`` waits for an answer. ``unanswered`` is not recorded: the Step\nended before anyone answered, and the Step's ``state`` and ``reason`` say\nwhy."
+        "description": "A Question a Step asked the owner, and how it ended.\n\n``outcome`` is what the event log recorded: ``answered`` (also an answer\nof \"no\" to an approval question), ``canceled``, ``expired`` or ``error``.\n``pending`` waits for an answer. ``unanswered`` is not recorded: the Step\nended before anyone answered, and the Step's ``state`` and ``reason`` say\nwhy. ``replied``: the Step's client replied to the question in its own\nwords, in the question's latest round; ``replies`` lists every reply. A\nlater round of the same question has its own outcome."
       },
       "SessionSteps": {
         "properties": {
@@ -13311,11 +13445,20 @@
               "type": "string",
               "enum": [
                 "pass_on",
-                "answer"
+                "answer",
+                "reply"
               ]
             },
             "type": "array",
             "title": "Actions"
+          },
+          "round": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Round",
+            "description": "The question's round: 0 when first asked, one more each time the agent asks it again after a reply.",
+            "default": 0
           }
         },
         "type": "object",
@@ -13452,6 +13595,70 @@
         ],
         "title": "SessionQuestionPassedOn",
         "description": "A held question was released to the owner."
+      },
+      "SessionQuestionReplied": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "reply_id": {
+            "type": "string",
+            "title": "Reply Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "replied",
+            "title": "Status",
+            "default": "replied"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "step_id",
+          "question_id",
+          "reply_id",
+          "client_request_id"
+        ],
+        "title": "SessionQuestionReplied",
+        "description": "The reply is committed to the agent's call; the Step shows what follows."
+      },
+      "SessionQuestionReply": {
+        "properties": {
+          "reply_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Reply Id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reply_id",
+          "text"
+        ],
+        "title": "SessionQuestionReply",
+        "description": "A client's reply to a held question, in its own words.\n\nThe text is sent to the agent unchanged. ``reply_id`` is the client's\nidempotency key, unique within the Step: a retry with the same id and\ntext gets the same receipt and sends nothing again."
       },
       "SessionQuestionItemAnswer": {
         "properties": {

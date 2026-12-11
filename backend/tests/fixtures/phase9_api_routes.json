@@ -2712,5 +2712,34 @@
     "response_model": "SessionQuestionPassedOn",
     "status_code": null,
     "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "reply_session_question",
+    "openapi_response_codes": [
+      "202",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "413",
+      "422",
+      "429",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/reply",
+    "response_class": null,
+    "response_model": "SessionQuestionReplied",
+    "status_code": 202,
+    "streaming_response": null
   }
 ]
