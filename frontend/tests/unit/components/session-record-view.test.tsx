@@ -528,6 +528,19 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('asked you')).toBeNull()
   })
 
+  it('shows that the client replied when its replies could not be read', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'working',
+      questions: [question({ outcome: 'replied', replies: [] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('replied')).toBeInTheDocument()
+  })
+
   it('shows the earlier replies of a question the agent asked again', async () => {
     api.pending = []
     api.steps = [settledAt({

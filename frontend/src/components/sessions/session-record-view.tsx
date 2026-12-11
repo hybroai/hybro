@@ -269,14 +269,17 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
       {!open && question.items.length ? <Items items={question.items} /> : null}
     </Entry>,
   ]
-  if (question.replies.length) {
+  // A replied question whose replies could not be read still shows the reply.
+  if (question.replies.length || question.outcome === 'replied') {
     entries.push(
       <Entry key="replies" actor="client" name={client} action="replied" at={null}>
-        <ul className="space-y-1">
-          {question.replies.map((reply, index) => (
-            <li key={index} className="whitespace-pre-wrap break-words">{reply}</li>
-          ))}
-        </ul>
+        {question.replies.length ? (
+          <ul className="space-y-1">
+            {question.replies.map((reply, index) => (
+              <li key={index} className="whitespace-pre-wrap break-words">{reply}</li>
+            ))}
+          </ul>
+        ) : null}
       </Entry>,
     )
   }
