@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from chat.orchestrator.client import (
+    ClientApiRefused,
     SessionGone,
     StepReceipt,
     StepRefused,
@@ -134,7 +135,16 @@ class FakeCore:
         self.refused: dict[str, StepRefused] = {}
         self.fail: dict[str, BaseException] = {}
         self.cancel_errors: dict[str, BaseException] = {}
+        # Sessions the core closed: a call naming one answers 409
+        # ``session_closed``.
+        self.closed_sessions: set[str] = set()
+        self.deleted_sessions: list[str] = []
+        self.delete_done = True
         self._ids = itertools.count(1)
+
+    def _check_open(self, session_id: object) -> None:
+        if session_id in self.closed_sessions:
+            raise SessionGone(409, "session_closed")
 
     def _maybe_fail(self, name: str) -> None:
         error = self.fail.get(name)
@@ -150,7 +160,9 @@ class FakeCore:
                 "deadline": deadline,
             }
         )
-        return SESSION
+        # The room's first Session is SESSION; the next ones are numbered.
+        count = client_request_id.rsplit(":", 1)[-1]
+        return SESSION if count == "1" else f"{SESSION}-{count}"
 
     async def discover(self, group_id, *, waits, deadline) -> AgentDiscoveryResponse:
         self._maybe_fail("discover")
@@ -161,6 +173,7 @@ class FakeCore:
         self._maybe_fail("send_step")
         self.sends.append(dict(body))
         self.send_deadlines.append(deadline)
+        self._check_open(body.get("session_id"))
         refused = self.refused.get(str(body["agent_id"]))
         if refused is not None:
             raise refused
@@ -189,11 +202,17 @@ class FakeCore:
     async def read_step(self, session_id, step_id, *, waits, deadline):
         self._maybe_fail("read_step")
         self.reads.append(step_id)
+        self._check_open(session_id)
         self.read_deadlines.append(deadline)
-        return status_of(self.steps[step_id])
+        step = self.steps.get(step_id)
+        if step is None:
+            # The core answers an unknown Step 404 (``step_not_found``).
+            raise ClientApiRefused(404, "step_not_found")
+        return status_of(step)
 
     async def cancel_step(self, session_id, step_id, *, waits, deadline):
         self.cancels.append((step_id, deadline))
+        self._check_open(session_id)
         error = self.cancel_errors.get(step_id)
         if error is not None:
             raise error
@@ -208,6 +227,13 @@ class FakeCore:
             yield item
             if isinstance(item, StreamEndItem):
                 return
+
+    async def delete_session(self, session_id: str) -> bool:
+        self.deleted_sessions.append(session_id)
+        return self.delete_done
+
+    async def aclose(self) -> None:
+        self.closed = True
 
     def open_steps(self) -> list[str]:
         return [
@@ -419,6 +445,8 @@ async def wire(
     rooms = Rooms(room_agents if room_agents is not None else ["agent-a"])
     secret_list = secrets if isinstance(secrets, list) else []
     live = secrets if callable(secrets) else (lambda: tuple(secret_list))
+    # The rooms being deleted, shared by the writer and the turn (B4 2.8).
+    deleting: set[str] = set()
     writer = FrameWriter(
         publisher=publisher,
         room_events=room_events,
@@ -426,6 +454,7 @@ async def wire(
         get_room=rooms.get_room,
         secret_values=live,
         now=lambda: NOW,
+        deleting=deleting,
     )
     core = core or FakeCore()
     runtime = ScriptedModelRuntime(scripts)
@@ -452,6 +481,7 @@ async def wire(
         clock=clock,
         client_clock=lambda: manual.now,
         sleep=manual.sleep,
+        deleting=deleting,
     )
     return Wired(
         task=task,

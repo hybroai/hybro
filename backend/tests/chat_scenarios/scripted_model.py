@@ -5,7 +5,8 @@ runtime notice (a notice is a user message starting ``[runtime:``):
 ``[scenario:<name>:<n>]``, where the test makes ``n`` unique per send. The
 model-turn index is the number of distinct ``turn_id`` values seen earlier
 with the same marker, so a provider retry (the same ``turn_id``) gets the
-same step. Each request is appended to the record file as one JSON line.
+same step. Each request is appended to the record file as one JSON line;
+a restarted app reads the record back, so the index survives a restart.
 
 A script is a function of the step index and the request's tools that
 returns a ``Step``; scripts live in ``tests/chat_scenarios/scripts.py``.
@@ -43,12 +44,15 @@ class Step:
     ``deltas`` are streamed as text; ``calls`` follow as tool calls. ``fail``
     raises before any event: ``"retry_once"`` a retryable provider error on
     the turn's first request only, ``"retry_always"`` one on every request,
-    ``"provider_not_configured"`` always.
+    ``"provider_not_configured"`` always. ``hold`` stops the stream after
+    the deltas until the test releases it (``Rig.release``); the hold's key
+    is the marker's second part, so each send holds on its own.
     """
 
     deltas: tuple[str, ...] = ()
     calls: tuple[Call, ...] = ()
     fail: str | None = None
+    hold: bool = False
 
 
 Script = Callable[[int, list[str]], Step]
@@ -67,6 +71,22 @@ class ScriptedGateway:
         self._turns: dict[str, list[str]] = {}
         self._requests: dict[str, int] = {}
         self._lock = asyncio.Lock()
+        self._reload()
+
+    def _reload(self) -> None:
+        """Take the indexes from the record an earlier process of the same
+        rig wrote, so a restart does not replay a script's first step."""
+
+        if not self._record.exists():
+            return
+        for text in self._record.read_text(encoding="utf-8").splitlines():
+            if not text.strip():
+                continue
+            line = json.loads(text)
+            turn_ids = self._turns.setdefault(line["marker"], [])
+            if line["turn_id"] not in turn_ids:
+                turn_ids.append(line["turn_id"])
+            self._requests[line["turn_id"]] = line["attempt"]
 
     async def stream_turn_once(
         self,
@@ -91,6 +111,8 @@ class ScriptedGateway:
             raise _RetryableProviderError("provider unavailable")
         for delta in step.deltas:
             yield GatewayTurnEvent(kind="text_delta", delta=delta)
+        if step.hold:
+            await self._hold(marker)
         for position, call in enumerate(step.calls):
             call_id = f"call_{request.turn_id[-12:]}_{position}"
             tool_name = tools[call.tool] if isinstance(call.tool, int) else call.tool
@@ -116,6 +138,18 @@ class ScriptedGateway:
             kind="finish", finish_reason="tool_calls" if step.calls else "stop"
         )
 
+    async def _hold(self, marker: str) -> None:
+        """Mark the hold, then wait until the test releases it. A released
+        hold stays released, so a retry or a restart passes through."""
+
+        key = hold_key(marker)
+        holds = self._record.parent / "holds"
+        holds.mkdir(exist_ok=True)
+        (holds / f"{key}.held").touch()
+        release = holds / f"{key}.go"
+        while not release.exists():
+            await asyncio.sleep(0.05)
+
     def _write(
         self, request: GatewayTurnRequest, marker: str, index: int, attempt: int
     ) -> None:
@@ -130,6 +164,15 @@ class ScriptedGateway:
         }
         with self._record.open("a", encoding="utf-8") as record:
             record.write(json.dumps(line) + "\n")
+
+
+def hold_key(marker: str) -> str:
+    """The hold's key: the marker's second part."""
+
+    found = MARKER.fullmatch(marker)
+    if found is None:
+        raise ValueError("not a scenario marker")
+    return found.group(2)
 
 
 def _marker(request: GatewayTurnRequest) -> tuple[str, str]:
@@ -149,4 +192,4 @@ def _marker(request: GatewayTurnRequest) -> tuple[str, str]:
     raise RuntimeError("the request has no scenario marker")
 
 
-__all__ = ["Call", "ScriptedGateway", "Step"]
+__all__ = ["Call", "ScriptedGateway", "Step", "hold_key"]

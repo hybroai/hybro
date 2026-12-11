@@ -421,6 +421,42 @@ CHAT_STREAM_RECONNECT = define(
 CHAT_STREAM_READER_FAILED = define(
     "chat_stream_reader_failed", WARNING, required={"turn_id", "stage", "error_class"}
 )
+# Recovery took an open turn. status is its stored status; trigger is
+# done_callback, pass or cancel.
+CHAT_TURN_RECOVERED = define(
+    "chat_turn_recovered", INFO, required={"turn_id", "status", "trigger"}
+)
+# A recovery attempt ended with the turn still open; attempt counts this
+# process's failed attempts of the turn.
+CHAT_TURN_RECOVERY_FAILED = define(
+    "chat_turn_recovery_failed", ERROR, required={"turn_id", "error_class", "attempt"}
+)
+# A turn was ended failed interrupted without a run frame; cause is a fixed
+# code (room_gone, cap, invalid or room_deleting).
+CHAT_TURN_ENDED_FRAMELESS = define(
+    "chat_turn_ended_frameless", ERROR, required={"turn_id", "cause"}
+)
+# A room's Session closed under a turn before any Step was accepted, and the
+# turn opened the next one; session_count is the new Session's number.
+CHAT_SESSION_REOPENED = define(
+    "chat_session_reopened", INFO, required={"room_id", "session_count"}
+)
+# A Session delete the chat orchestrator sent is not done: error_class names
+# a failure with no answer, status and code a refusal.
+CHAT_SESSION_DELETE_FAILED = define(
+    "chat_session_delete_failed", WARNING, required={"session_id"}
+)
+# The chat orchestrator's state of a deleted room: its turns, its link and
+# its Sessions. done is False when the deletion is to be retried.
+CHAT_ROOM_STATE_DELETED = define(
+    "chat_room_state_deleted", INFO, required={"room_id", "done"}
+)
+# A turn's cancel moved on; phase is a fixed code.
+CHAT_TURN_CANCEL = define("chat_turn_cancel", INFO, required={"turn_id", "phase"})
+# One pass of the chat recovery failed; the next runs at the next interval.
+CHAT_RECOVERY_PASS_FAILED = define(
+    "chat_recovery_pass_failed", ERROR, required={"error_class"}
+)
 
 # common
 
@@ -953,6 +989,13 @@ HITL_CONTINUATION_RECOVERY_DEFERRED = define(
 # the call's failure CAS and its outcome mark; it delivers the row.
 HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
     "hitl_continuation_failure_row_taken",
+    WARNING,
+    required={"call_record_id", "observation_id"},
+)
+# The observations phase took a terminal answer's row between the live
+# executor's call CAS and its outcome mark; it finishes the row.
+A2A_EXECUTOR_OUTCOME_ROW_TAKEN = define(
+    "a2a_executor_outcome_row_taken",
     WARNING,
     required={"call_record_id", "observation_id"},
 )

@@ -22,9 +22,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from jsonschema import Draft202012Validator
 
 from chat.orchestrator import turns
-from chat.orchestrator.client import ClientApiError, StepRefused
+from chat.orchestrator.client import ClientApiError, SessionGone, StepRefused
 from chat.orchestrator.stream import ENDED_STATES
-from chat.orchestrator.task import TurnWriteConflict
+from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
 from chat.orchestrator.turns import TurnCall
 from common.observability import events as E
 from common.observability import log_id
@@ -185,13 +185,77 @@ def _entry_index(run: OrchestratorRunState, batch_index: int, call_id: str) -> i
     )
 
 
-async def execute_tool_batch(  # noqa: C901
+async def execute_tool_batch(
     host: ChatTurnHost,
     run: OrchestratorRunState,
     assistant: AssistantMessage,
     signal: CancellationSignal,
     *,
     lifecycle: KernelLifecycle | None = None,
+) -> KernelRunResult | Literal["retry"] | None:
+    """Run one batch. A cancel that ends one of its waits writes the calls
+    whose end was already applied, then marks the turn ``canceling`` and
+    returns ``cancellation_pending`` for the task's cancel finish.
+
+    In a resumed batch, the Steps that ended while the turn had no task
+    were never read: the cancel reads each open Step first, as recovery's
+    cancel close does, so a completed one is not closed as canceled.
+    """
+
+    host.in_batch = True
+    try:
+        return await _execute(host, run, assistant, signal, lifecycle=lifecycle)
+    except TurnCanceled:
+        await _write_applied(host, assistant)
+        host.in_batch = False
+        cause = host.task.cancel_cause
+        if host.resumed_batch and cause is not None:
+            host.task.begin_cancel()
+            await apply_open_steps(host)
+            # ``mark_canceling`` refuses once the cancel has begun.
+            await host.write_canceling(cause)
+            current = host.turn.loop_state
+            assert current is not None
+            return KernelRunResult("cancellation_pending", current)
+        # Outside the batch, the load marks the turn canceling.
+        current = await host._load(host.turn.turn_id)
+        return KernelRunResult("cancellation_pending", current)
+    finally:
+        host.in_batch = False
+
+
+async def _write_applied(host: ChatTurnHost, assistant: AssistantMessage) -> None:
+    """Write each call of the batch whose Step end a drain applied, so a
+    cancel does not close a completed Step as canceled. Best effort, as
+    ``_write_ended_for``: a lost or refused write is raised, another
+    failure logged."""
+
+    # host.py imports this module.
+    from chat.orchestrator.host import HostWriteError
+
+    batch_index = _batch_index(host.turn.loop_state, assistant)  # type: ignore[arg-type]
+    if batch_index is None:
+        return
+    try:
+        await _write_ended(host, assistant, batch_index, set())
+    except (TurnWriteConflict, HostWriteError):
+        raise
+    except Exception as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="write_ended",
+        )
+
+
+async def _execute(  # noqa: C901
+    host: ChatTurnHost,
+    run: OrchestratorRunState,
+    assistant: AssistantMessage,
+    signal: CancellationSignal,
+    *,
+    lifecycle: KernelLifecycle | None,
 ) -> KernelRunResult | Literal["retry"] | None:
     batch_index = _batch_index(run, assistant)
     if batch_index is None:
@@ -201,10 +265,17 @@ async def execute_tool_batch(  # noqa: C901
     rejected = False
     recoverable_declaration_failed = False
     accepted: list[ToolCall] = []
+    # Calls stored before a restart (plan 2.4): already checked, reserved
+    # and stored, so the resume runs them from their stored state.
+    stored = {call.model_call_id for call in _batch_calls(host, assistant)}
     for call in assistant.tool_calls:
         run = await host._load(run.run_id)
         entry_index = _entry_index(run, batch_index, call.call_id)
         entry = run.tool_batches[batch_index].entries[entry_index]
+        if call.call_id in stored:
+            if entry.state != "terminal":
+                accepted.append(call)
+            continue
         if (
             entry.state == "terminal"
             and entry.acceptance is None
@@ -232,7 +303,7 @@ async def execute_tool_batch(  # noqa: C901
             )
             continue
         if entry.state != "pending":
-            # Only PR 4's recovery finds a started call here.
+            # A started call is always stored.
             raise KernelConflict(f"unsupported recoverable tool state {entry.state}")
         try:
             resolved = host.tool_catalog.resolve(run, call.tool_name)
@@ -301,8 +372,16 @@ async def execute_tool_batch(  # noqa: C901
             )
         accepted.append(call)
 
+    if not accepted and stored and _closed_batch(_batch_calls(host, assistant)):
+        # A resume after the batch's ends were stored, before the close
+        # handler ran: the close ends the batch, as in ``_run_calls``.
+        ended = await host.session_gone()
+        if ended is not None:
+            return ended
     if accepted:
-        run = await _store_calls(host, run, assistant, accepted)
+        new = [call for call in accepted if call.call_id not in stored]
+        if new:
+            run = await _store_calls(host, run, assistant, new)
         ended = await _run_calls(host, assistant, batch_index, lifecycle)
         if ended is not None:
             return ended
@@ -380,51 +459,147 @@ async def _run_calls(  # noqa: C901
 ) -> KernelRunResult | None:
     """Send the batch's calls as slots free and wait until every Step ended.
 
+    The state comes from the stored calls, so a resume (plan 2.4) goes on
+    where the turn stopped: a call with a result is not sent, one with a
+    receipt is open (it counts against the limit) and read once by id, and
+    the rest are queued (a send is idempotent by step id).
+
     Returns the turn's end when the stream fails, else ``None``.
     """
 
     notes = host.notes
-    queue = [call.call_id for call in _batch_calls(host, assistant)]
-    notes.watch.update(call.step_id for call in _batch_calls(host, assistant))
+    calls = _batch_calls(host, assistant)
+    queue = [
+        call.call_id
+        for call in calls
+        if call.result is None and call.receipt_at is None
+    ]
+    open_calls = {
+        call.call_id
+        for call in calls
+        if call.result is None and call.receipt_at is not None
+    }
+    seeded = [call.call_id for call in calls if call.call_id in open_calls]
+    notes.watch.update(call.step_id for call in calls)
     limit = parallel_limit((await host._load(host.turn.turn_id)).profile)
-    open_calls: set[str] = set()
     read_once: set[str] = set()
     reader = host.start_reader()
+
+    async def restart_reader() -> None:
+        nonlocal reader
+        await host.stop_reader(reader)
+        reader = None
+        reader = host.start_reader()
+
+    async def session_gone() -> KernelRunResult | None:
+        """The close handler; after a switch, every call with no receipt and
+        no result is sent again in the new Session (a refused call has a
+        result)."""
+
+        nonlocal queue, seeded
+        ended = await host.session_gone()
+        if ended is not None:
+            return ended
+        queue = [
+            call.call_id
+            for call in _batch_calls(host, assistant)
+            if call.result is None and call.receipt_at is None
+        ]
+        open_calls.clear()
+        seeded = []
+        await restart_reader()
+        return None
+
     try:
         while True:
             # Cleared before the notes are read: a note applied during any
             # await below (a send, a read, a checkpoint) sets it again, so
             # the wait at the end returns at once.
             notes.changed.clear()
+            host.task.drain()
+            if (
+                notes.failed is not None
+                and notes.failed.reason == "session_closed"
+                and not host.has_receipt()
+            ):
+                # No Step was accepted: an end the old Session reported is
+                # its close's, dropped by the switch, never a result.
+                ended = await session_gone()
+                if ended is not None:
+                    return ended
+                continue
             # Ended calls are written before any later send, and before a
             # stream failure ends the turn: neither may close a completed
             # call as open.
             await _write_ended(host, assistant, batch_index, open_calls)
-            if notes.failed is not None:
+            failed = notes.failed
+            if failed is not None and failed.reason == "session_closed":
+                ended = await session_gone()
+                if ended is not None:
+                    return ended
+                continue
+            if failed is not None and failed.reason != "cursor_ahead":
                 run = await host._load(host.turn.turn_id)
-                return await host._terminate(
-                    run, status="failed", reason=notes.failed.reason
-                )
+                return await host._terminate(run, status="failed", reason=failed.reason)
             try:
+                if failed is not None and failed.reason == "cursor_ahead":
+                    # The core no longer holds the cursor: read each open
+                    # Step once, then the stream from its start.
+                    await host.stop_reader(reader)
+                    reader = None
+                    for call_id in sorted(open_calls):
+                        if await _read_open(host, host.call(call_id), batch_index):
+                            open_calls.discard(call_id)
+                    host.reset_cursor()
+                    reader = host.start_reader()
+                    continue
+                while seeded:
+                    call_id = seeded.pop(0)
+                    read_once.add(call_id)
+                    if await _read_open(host, host.call(call_id), batch_index):
+                        open_calls.discard(call_id)
                 while queue and len(open_calls) < limit:
                     call = host.call(queue.pop(0))
                     if await _send(host, call, assistant, batch_index, lifecycle):
                         open_calls.add(call.call_id)
-                if all(
-                    call.result is not None for call in _batch_calls(host, assistant)
-                ):
+                calls = _batch_calls(host, assistant)
+                if all(call.result is not None for call in calls):
+                    if _closed_batch(calls):
+                        ended = await session_gone()
+                        if ended is not None:
+                            return ended
                     return None
                 timeout = await _read_due(host, assistant, batch_index, read_once)
             except ClientApiError as error:
-                # The turn ends for the error; an end applied, or still
-                # queued, while the send or the read waited is written first.
-                await _write_ended_for(host, assistant, batch_index, open_calls, error)
-                raise
+                gone = isinstance(error, SessionGone)
+                if not gone or host.has_receipt():
+                    # An end applied, or still queued, while the send or the
+                    # read waited is written before the turn ends.
+                    await _write_ended_for(
+                        host, assistant, batch_index, open_calls, error
+                    )
+                if not gone:
+                    raise
+                ended = await session_gone()
+                if ended is not None:
+                    return ended
+                continue
             if timeout == 0.0:
                 continue
             await host.task.wait(_wake(notes.changed, timeout, host.sleep))
     finally:
         await host.stop_reader(reader)
+
+
+def _closed_batch(calls: list[TurnCall]) -> bool:
+    """Whether every call of the batch ended and the close ended one: the
+    core gives a Step ``closed`` only when its Session's close ended it,
+    and sends the Step states before ``session_closed``, so the close ends
+    the batch, as that note would."""
+
+    return all(call.result is not None for call in calls) and any(
+        call.step_state == "closed" for call in calls
+    )
 
 
 async def _write_ended(
@@ -434,7 +609,13 @@ async def _write_ended(
     open_calls: set[str],
 ) -> None:
     """Write each call of the batch whose Step the stream reported ended,
-    after applying every note still queued."""
+    after applying every note still queued.
+
+    A ``closed`` end of a call with no receipt is not written: whether the
+    close fails the turn or moves it to Session ``n + 1`` depends on the
+    stored receipts, and the call's resend is refused once the Session has
+    closed, which goes to the close handler. Any other end is the Step's
+    result and is written."""
 
     host.task.drain()
     for call in _batch_calls(host, assistant):
@@ -442,9 +623,10 @@ async def _write_ended(
             open_calls.discard(call.call_id)
             continue
         ended = host.notes.ended(call.step_id)
-        if ended is not None:
-            await _end_call(host, call, ended, batch_index)
-            open_calls.discard(call.call_id)
+        if ended is None or (ended.state == "closed" and call.receipt_at is None):
+            continue
+        await _end_call(host, call, ended, batch_index)
+        open_calls.discard(call.call_id)
 
 
 async def _write_ended_for(
@@ -552,6 +734,29 @@ async def _read_due(
     return next_due
 
 
+async def _read_open(host: ChatTurnHost, call: TurnCall, batch_index: int) -> bool:
+    """Read a call's Step once by id; write its end if it ended. Returns
+    whether it ended."""
+
+    if call.result is not None:
+        return True
+    logger.emit(
+        E.CHAT_STEP_READ_BY_ID,
+        turn_id=log_id(host.turn.turn_id),
+        step_id=log_id(call.step_id),
+    )
+    status = await host.client.read_step(
+        host.session_id,
+        call.step_id,
+        waits=host.task,
+        deadline=host.client_clock() + WAITING_CALL_SECONDS,
+    )
+    if status.state not in ENDED_STATES:
+        return False
+    await _end_call(host, call, status, batch_index)
+    return True
+
+
 async def _send(
     host: ChatTurnHost,
     call: TurnCall,
@@ -588,6 +793,7 @@ async def _send(
             "arguments": call.arguments,
         },
     )
+    host.wrote = True
     try:
         receipt = await host.client.send_step(
             call.send_body,
@@ -779,12 +985,72 @@ async def _end_batch(
     return "retry"
 
 
+async def apply_open_steps(host: ChatTurnHost) -> None:
+    """Read each started call's Step once by id and write the ended ones,
+    so a cancel that follows does not close a completed Step as canceled.
+
+    Best effort: a failed read is logged and the next call goes on. The
+    cancel has begun, so no cancel ends a read: all of them share the Step
+    cancels' 30-s deadline. A Session that is gone (404
+    ``session_not_found``) stops the reads and marks the link closed, as it
+    stops the Step cancels.
+    """
+
+    # host.py imports this module.
+    from chat.orchestrator.host import CANCEL_DEADLINE_SECONDS
+
+    deadline = host.client_clock() + CANCEL_DEADLINE_SECONDS
+    run = await host._load(host.turn.turn_id)
+    started = {
+        entry.opaque_public_call_id
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.opaque_public_call_id is not None and entry.state != "terminal"
+    }
+    for call in list(host.turn.calls):
+        if call.call_id not in started or call.result is not None:
+            continue
+        batch_index = next(
+            (
+                index
+                for index, batch in enumerate(run.tool_batches)
+                if batch.assistant_message_id == call.assistant_message_id
+            ),
+            None,
+        )
+        if batch_index is None:
+            continue
+        try:
+            status = await host.client.read_step(
+                host.session_id,
+                call.step_id,
+                waits=host.task,
+                deadline=deadline,
+            )
+        except SessionGone:
+            # The Session is gone, and its Steps with it: a closed Session's
+            # Steps still read.
+            await host.mark_link_closed()
+            return
+        except (ClientApiError, KernelConflict) as exc:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(host.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="read_open_step",
+            )
+            continue
+        if status.state in ENDED_STATES:
+            await _end_call(host, host.call(call.call_id), status, batch_index)
+
+
 __all__ = [
     "FIXED_TEXT",
     "MAX_PARALLEL_CALLS",
     "READ_AFTER",
     "STEP_RESULT_CODES",
     "WAITING_CALL_SECONDS",
+    "apply_open_steps",
     "execute_tool_batch",
     "parallel_limit",
     "refused_tool_result",

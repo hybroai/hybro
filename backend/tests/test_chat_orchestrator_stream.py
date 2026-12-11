@@ -9,15 +9,19 @@ from typing import Any
 import pytest
 
 from chat.orchestrator.client import (
+    ClientApiBadEvent,
     ClientApiBadResponse,
+    ClientApiRefused,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     RequestConflict,
     SessionClosedItem,
+    SessionGone,
     StepStateItem,
     StreamDropped,
     StreamEndItem,
     StreamLimited,
+    StreamOpenedItem,
 )
 from chat.orchestrator.stream import (
     FAILING_LIMIT_SECONDS,
@@ -281,7 +285,7 @@ async def test_a_quiet_connection_that_stayed_open_restarts_the_failure_clock():
 
     source = Quiet(
         [StreamDropped()],
-        [quiet, StreamEndItem("restart")],
+        [StreamOpenedItem(), quiet, StreamEndItem("restart")],
         [StreamDropped()],
         [],
     )
@@ -348,14 +352,24 @@ async def test_a_connection_that_delivered_restarts_the_failure_clock(caplog):
     [
         (StreamEndItem("unauthorized"), "client_api_unauthorized"),
         (ClientApiUnauthorized(401, "unauthorized"), "client_api_unauthorized"),
-        (StreamEndItem("closed"), "internal_error"),
-        (StreamEndItem("deleted"), "internal_error"),
+        # The Session closed or is gone: the close handler's (B4 2.6).
+        (StreamEndItem("closed"), "session_closed"),
+        (StreamEndItem("deleted"), "session_closed"),
         (
             SessionClosedItem(event=SessionClosedEvent(session_id="session-1")),
-            "internal_error",
+            "session_closed",
         ),
-        (RequestConflict(409, "cursor_ahead"), "internal_error"),
-        (ClientApiBadResponse(200, None), "internal_error"),
+        (SessionGone(409, "session_closed"), "session_closed"),
+        (SessionGone(404, "session_not_found"), "session_closed"),
+        (ClientApiRefused(409, "cursor_ahead"), "cursor_ahead"),
+        (RequestConflict(409, "cursor_ahead"), "cursor_ahead"),
+        # Not the Client API's answer: another program may hold the port.
+        (ClientApiBadResponse(200, None), "client_api_unavailable"),
+        (ClientApiRefused(404, None), "client_api_unavailable"),
+        # A delivered event that does not validate would be met again.
+        (ClientApiBadEvent(), "internal_error"),
+        # Another refusal of the stream is a bug.
+        (ClientApiRefused(409, "something_else"), "internal_error"),
         # The client's probe gave up or it was closed: neither changes.
         (ClientApiUnavailable("probe_timeout"), "client_api_unavailable"),
         (ClientApiUnavailable("closed"), "client_api_unavailable"),
@@ -447,10 +461,11 @@ def test_an_older_generations_failure_is_ignored():
     notes.apply(StreamFailed(current, "internal_error"))
 
     assert notes.failed == StreamFailed(current, "client_api_unauthorized")
-    # An older generation's step note still moves the cursor.
+    # An older generation's step note is dropped, its cursor too (B4 2.6).
     notes.watch.add("s1")
     notes.apply(StepNote(old, 11, _working("s1")))
-    assert notes.cursor == 11
+    assert notes.cursor is None
+    assert notes.steps == {}
 
 
 def test_a_new_generation_clears_the_failure():
@@ -461,3 +476,103 @@ def test_a_new_generation_clears_the_failure():
     notes.next_generation()
 
     assert notes.failed is None
+
+
+# -- B4: the reconnect log's status and the healthy-connection clock ---------------
+
+
+class Timed(Source):
+    """A ``Source`` whose callable items move the clock instead of yielding."""
+
+    async def events(self, session_id: str, *, after: str | None):
+        self.afters.append(after)
+        if not self.connections:
+            await asyncio.Event().wait()
+        for item in self.connections.pop(0):
+            if callable(item) and not isinstance(item, type):
+                item()
+                continue
+            if isinstance(item, BaseException):
+                raise item
+            if item is CLOSE:
+                return
+            yield item
+        if not self.connections:
+            await asyncio.Event().wait()
+
+
+async def test_a_server_error_logs_its_status(caplog):
+    caplog.set_level(logging.INFO)
+    source = Source([StreamDropped(503)], [StreamDropped()], [])
+    reader, _notes, clock = _reader(source)
+    reader.start()
+
+    for _ in range(2):
+        await clock.parked(1)
+        clock.advance_to_next()
+    await until(lambda: len(source.afters) == 3)
+
+    records = events(caplog, "chat_stream_reconnect")
+    assert [(r.reason, getattr(r, "status", None)) for r in records] == [
+        ("server_error", 503),
+        ("dropped", None),
+    ]
+    await stop_reader(reader, TURN)
+
+
+async def test_the_healthy_clock_starts_at_the_head_not_the_connect():
+    """A head after 59 s, then 60 s open, resets the backoff; a head after
+    59 s and a drop 2 s later does not, though the whole connection took
+    61 s."""
+
+    clock = ManualClock()
+
+    def later(seconds: float):
+        def move() -> None:
+            clock.now += seconds
+
+        return move
+
+    source = Timed(
+        [StreamDropped()],
+        [later(59.0), StreamOpenedItem(), later(60.0), StreamDropped()],
+        [StreamDropped()],
+        [later(59.0), StreamOpenedItem(), later(2.0), StreamDropped()],
+        [],
+    )
+    reader, notes, _clock = _reader(source, clock=clock)
+    task = reader.start()
+
+    delays = []
+    for _ in range(4):
+        await until(lambda: task.done() or clock.parked_count == 1)
+        before = clock.now
+        delays.append(clock.advance_to_next() - before)
+
+    # Drop (0.5); healthy, reset (0.5); drop (1.0); unhealthy, doubled (2.0).
+    assert delays == [0.5, 0.5, 1.0, 2.0]
+    assert _failures(notes) == []
+    await stop_reader(reader, TURN)
+
+
+async def test_a_connection_with_no_head_never_counts_as_open():
+    """A drop 61 s after the reader asked, before any head, is a failed
+    connection."""
+
+    clock = ManualClock()
+
+    def later() -> None:
+        clock.now += 61.0
+
+    source = Timed([StreamDropped()], [later, StreamDropped()], [])
+    reader, _notes, _clock = _reader(source, clock=clock)
+    task = reader.start()
+
+    delays = []
+    for _ in range(2):
+        await until(lambda: task.done() or clock.parked_count == 1)
+        before = clock.now
+        delays.append(clock.advance_to_next() - before)
+
+    assert delays == [0.5, 1.0]
+    await stop_reader(reader, TURN)

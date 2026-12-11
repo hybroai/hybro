@@ -13,7 +13,7 @@ The imports from ``execution`` are B1 debt, listed in
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Container
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,7 +26,7 @@ from chat.orchestrator.core_reads import (
 )
 from chat.orchestrator.memory import memory_user_text
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.task import LiveTurns
+from chat.orchestrator.task import CANCEL_REASON, LiveTurns
 from chat.orchestrator.turns import (
     ChatTurn,
     TurnRequestTaken,
@@ -100,6 +100,9 @@ class AcceptDeps:
     event_publisher: EventPublisher
     request_ids: ClientRequestIdResolver
     live: LiveTurns
+    # The rooms being deleted (plan 2.8): refused, and no status after the
+    # mark.
+    deleting: Container[str]
     driver_id: str
     # Starts the turn's task; called only for a stored turn still accepted.
     start: Callable[[ChatTurn], None]
@@ -182,7 +185,7 @@ async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | Execu
     if client_request_id != raw:
         request = request.model_copy(update={"client_request_id": client_request_id})
     room = await deps.get_room(request.conversation_id)
-    if room is None:
+    if room is None or request.conversation_id in deps.deleting:
         return _refusal(request, 404, ROOM_NOT_FOUND)
     if room.owner_product != "chat":
         return _refusal(request, 409, CHAT_ROOM_ONLY)
@@ -338,13 +341,24 @@ async def _store_and_start(
     if context is None:
         await _drop_claim(turn, deps)
         return persisted_ack
+    reason: str | None = None
     try:
         turn = await _write_message(send, turn, persisted_ack, deps)
         await _status(send, persisted_ack, SSEProcessingStatus.PROCESSING, deps)
         response = await deps.conversation.run_message_preflight_to_room(context)
         ack = room_response_to_execution_ack(response)
         terminal = _terminal_status(ack)
-        if terminal is not None:
+        stored = None if terminal is not None else await deps.store.get(turn.turn_id)
+        # Read after the last await: from here to the start nothing yields,
+        # so a cancel stored after this read finds the started task, whose
+        # runner also reads it.
+        cause = stored.cancel_requested if stored is not None else None
+        if terminal is None and cause is not None:
+            # Canceled before its task: a terminal status, as preflight's.
+            terminal = SSEProcessingStatus.CANCELED
+            reason = CANCEL_REASON
+            await _status(send, ack, terminal, deps)
+        elif terminal is not None:
             await _status(
                 send,
                 ack,
@@ -353,8 +367,11 @@ async def _store_and_start(
                 details=ack.preflight_details or ack.error,
             )
         else:
-            stored = await deps.store.get(turn.turn_id)
-            if stored is not None and stored.status == "accepted":
+            if (
+                stored is not None
+                and stored.status == "accepted"
+                and turn.room_id not in deps.deleting
+            ):
                 deps.start(stored)
                 logger.emit(
                     E.CHAT_TURN_ACCEPTED,
@@ -367,11 +384,13 @@ async def _store_and_start(
         raise
     # The terminal status is out: nothing after it, a cancel included, may
     # reach the start-failure path and send a second one.
-    await _end_terminal(turn, terminal.value, deps)
+    await _end_terminal(turn, terminal.value, deps, reason=reason)
     return ack
 
 
-async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
+async def _end_terminal(
+    turn: ChatTurn, status: str, deps: AcceptDeps, *, reason: str | None = None
+) -> None:
     """End the turn of a send preflight ended; its terminal status is out.
 
     A failed write is logged and tried once more from a fresh read, never
@@ -381,7 +400,7 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
     """
 
     try:
-        ended = await _end(turn, status, deps)
+        ended = await _end(turn, status, deps, reason=reason)
     except Exception as exc:
         logger.emit(
             E.CHAT_TURN_FAILED,
@@ -393,7 +412,7 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
             stored = await deps.store.get(turn.turn_id)
             if stored is None or stored.status != "accepted":
                 return
-            ended = await _end(stored, status, deps)
+            ended = await _end(stored, status, deps, reason=reason)
         except Exception as again:
             logger.emit(
                 E.CHAT_TURN_FAILED,
@@ -464,7 +483,7 @@ async def _status(
     """A preflight status, as the facade writes it; a failed write is logged
     and does not fail the send."""
 
-    if not ack.message_id:
+    if not ack.message_id or send.request.conversation_id in deps.deleting:
         return
     try:
         await emit_room_processing_status(
@@ -537,6 +556,8 @@ async def _start_failed(
             client_request_id=log_id(send.client_request_id),
             error_class=type(cleanup).__name__,
         )
+    if send.request.conversation_id in deps.deleting:
+        return
     try:
         await emit_room_processing_status(
             conversation_id=send.request.conversation_id,

@@ -1,4 +1,9 @@
-"""The rig's test-only send route into the bundled orchestrator.
+"""The rig's test-only routes into the bundled orchestrator.
+
+``POST /test/chat/messages/{message_id}/cancel`` (body ``room_id`` and an
+optional ``cause``) calls ``chat_orchestrator.cancel`` and answers its
+``CancellationAck``, or 404 when the message has no turn.
+``GET /test/chat/rooms/active?room_id=...`` answers ``active_turns``.
 
 ``POST /test/chat/rooms/{room_id}/messages`` takes the rooms send route's
 body and checks (copied from ``send_message`` in
@@ -12,7 +17,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 
 from api_gateway.dependencies import get_chat_rooms, get_room_store
@@ -129,3 +134,37 @@ async def send_to_orchestrator(
     )
     ack = await request.app.state.chat_orchestrator.accept(execution_request)
     return RoomCenterUserMessageResponse(**ack.model_dump())
+
+
+@router.post("/test/chat/messages/{message_id}/cancel")
+async def cancel_turn(
+    message_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+) -> dict[str, Any]:
+    body = await request.json()
+    room_id = body.get("room_id")
+    cause = body.get("cause", "user_requested")
+    if not isinstance(room_id, str) or cause not in {"user_requested", "room_closed"}:
+        raise HTTPException(status_code=400, detail="room_id and cause are required")
+    await _get_verified_room(room_id, user, store)
+    ack = await request.app.state.chat_orchestrator.cancel(
+        room_id, message_id, requested_by_user_id=user.user_id, cause=cause
+    )
+    if ack is None:
+        raise HTTPException(status_code=404, detail="no turn")
+    return ack.model_dump(mode="json")
+
+
+@router.get("/test/chat/rooms/active")
+async def active_turns(
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+    room_id: Annotated[list[str], Query()],
+) -> list[dict[str, Any]]:
+    for room in room_id:
+        await _get_verified_room(room, user, store)
+    turns = await request.app.state.chat_orchestrator.active_turns(room_id)
+    return [turn.model_dump(mode="json") for turn in turns]

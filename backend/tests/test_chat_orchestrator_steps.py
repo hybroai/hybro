@@ -362,7 +362,18 @@ async def test_end_frame_follows_the_result_status(state, outcome, failure_reaso
     (end,) = await _ends(wired)
     assert end["outcome"] == outcome
     assert end.get("failure_reason") == failure_reason
-    assert (await wired.stored()).status == "completed"
+    stored = await wired.stored()
+    # A ``closed`` Step means its Session's close ended it: the turn ends
+    # ``failed`` ``session_closed`` (O1, D4); every other end is a result.
+    expected = (
+        ("failed", "session_closed")
+        if state == "closed"
+        else (
+            "completed",
+            "completed",
+        )
+    )
+    assert (stored.status, stored.reason) == expected
 
 
 async def test_a_denied_call_is_not_a_declaration_failure():
@@ -680,12 +691,12 @@ async def test_queued_calls_have_no_public_id_when_the_turn_ends():
     runner = asyncio.create_task(wired.run())
 
     await until(lambda: len(core.sends) == 3)
-    core.push(StreamEndItem(reason="closed"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
     entries = stored.loop_state.tool_batches[0].entries
     assert [entry.opaque_public_call_id is not None for entry in entries] == [
         True,
@@ -717,12 +728,12 @@ async def test_an_end_that_arrives_with_the_stream_failure_is_written_first():
 
     await until(lambda: len(core.sends) == 1)
     core.end(core.sends[0]["client_request_id"])
-    core.push(StreamEndItem(reason="deleted"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
     assert stored.calls[0].result is not None
     (entry,) = stored.loop_state.tool_batches[0].entries
     assert entry.buffered_terminal_result.status == "completed"
@@ -927,7 +938,7 @@ async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
     first = core.sends[0]["client_request_id"]
     core.end(first)
     await until(lambda: wired.turn.calls[0].result is not None)
-    core.push(StreamEndItem(reason="deleted"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()

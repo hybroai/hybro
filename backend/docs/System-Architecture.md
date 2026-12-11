@@ -399,9 +399,15 @@ Chat history (`get_history_by_owner`) excludes containers with
 `owner_product="session"`, and chat writes refuse them (see [`session`](#session)).
 
 `chat.orchestrator` is the bundled orchestrator (roadmap Phase 4, B1): room
-chat's planner, a client of the Client API. Its entry is
-`chat.protocols.ChatOrchestratorPort.accept`; the rooms routes do not call
-it yet (B1 PR 7 moves room sends to it). The composition root builds it at
+chat's planner, a client of the Client API. Its entries are
+`chat.protocols.ChatOrchestratorPort.accept`, `cancel` (a turn by its room
+message: the request is stored on the turn as `cancel_requested` first,
+and a failed write raises; then the live task is told, a holder without a
+task is left to its runner or `accept`, which read the request, and an
+open turn not held here is recovered once; it answers a `CancellationAck`
+read from the stored turn after up to 10 s) and
+`active_turns` (the rooms' open turns as `RunInfo`); the rooms routes do
+not call them yet (B1 PR 7 moves room sends and cancels to them). The composition root builds it at
 every start (`facade.build_chat_orchestrator`, as
 `app.state.chat_orchestrator`), after the canonical runtime and the
 active-Run reader exist: `ClientService.ensure_managed_client()` makes sure
@@ -416,12 +422,54 @@ makes no HTTP call. The backend refuses to start under gunicorn
 (`refuse_several_workers`), before anything is written: a second worker's
 token would revoke the first's. Shutdown, before Execution's, cancels each
 running turn's task and closes the client; the turns stay open in MongoDB.
+The start's last step starts the recovery pass (`recovery.Recoveries`): it
+runs at once and then every `orchestrator_worker_interval_seconds`, at most
+300 s apart, and pages the open turns no task of this process holds. A
+turn's own task ending with the turn still open triggers a recovery too, as
+does a cancel of a turn with no task. Every runner reads the turn's stored
+cancel request before its body (a failed read is a failed attempt), so a
+cancel survives a failed recovery and a restart; the frameless end at the
+cap does not read it. Recovery ends each turn as its stored
+state says (`recovery._recover`): a turn whose room is gone gets the
+frameless end (`failed` `interrupted`, no frame); an unstarted one ends
+from the room log's terminal status or as a failed start; a `canceling`
+one gets the cancel finish; a `finalizing` one is completed and settled; a
+`settling` one finishes its settlement; a `waiting` turn not run by this
+process resumes its batch (`ChatTurnHost.resume_batch`: the stored calls'
+Steps are read, unsent ones sent, and the loop goes on); a decided
+termination is finished as decided; any other open turn, or one marked
+`left_open_at`, settles `failed` `interrupted`, or `canceled` when a cancel
+was requested (a `waiting` one has its open Steps read first). A failed
+closure leaves the turn open for the next recovery. A turn
+whose recovery failed six times over at least 600 s gets the frameless end.
+A room being deleted is left to its owner.
 `validate_runtime_bindings` requires `app.state.chat_orchestrator`. Its
 parts so far:
 
 - `facade.ChatOrchestrator`: the port. It holds the process's live set of
   turns and each turn's task, which runs the driver inside the turn's
-  `TurnTask`; the live set holds the turn until the task ends.
+  `TurnTask`; the live set holds the turn until the task ends. A cancel
+  marks the turn `canceling` (never inside a batch, whose Steps are
+  canceled and their ends written first), then ends it `canceled` with
+  `run_settled`, the canceled status and the cancel of its open Steps; a
+  turn already `finalizing` or `settling` finishes instead. A cancel of a
+  resumed batch reads its open Steps first: no reader watched them while
+  the turn had no task. These reads share one 30-s deadline, and a
+  Session that is gone (404 `session_not_found`) stops them and marks the
+  link closed, as it stops the cancels.
+  `delete_room_state` deletes a room's chat state for
+  `deletion.ChatRoomStateOwner`, the `RoomStateOwner` bound first, which
+  forwards to it once the composition root attaches it before the recovery
+  pass starts (a deletion waits up to 60 s for the attach; a failed start
+  answers not done). It marks the room deleting in memory, so the frame
+  writer, `accept` and the turn's Session open, status writes and final
+  store write nothing more for it (`frames.RoomDeleting`; the turn ends
+  `failed` `interrupted` with no frame); cancels the room's runner, or
+  waits for a hold without one, up to 10 s; then marks its link
+  `deleting` (read again on a lost write) and deletes the link's current
+  and past Sessions (`DELETE /sessions/{id}`); then deletes the room's
+  turns and link. Any step not done
+  answers not done, and the room deletion is retried.
 - `accept`: a chat send into a turn, as `ExecutionFacade.execute` takes a
   send today, with its texts and status frames. It refuses a mode other
   than `direct` or `supervisor`, a missing or too long `client_request_id`,
@@ -468,12 +516,15 @@ parts so far:
   holds their stores, each with `ensure_indexes`, and conditional replaces on
   `state_version`. A turn also holds the model loop's state (`loop_state`, an
   `OrchestratorRunState`), one `tool_targets` row per catalog tool (agent,
-  skill, label), and `settlement`, whose flags record how far the
-  settlement got; each call records the model's call id, its assistant
+  skill, label), `settlement`, whose flags record how far the
+  settlement got, `left_open_at` (its own task left it open) and
+  `cancel_requested` (a stored cancel's cause, which a checkout older than
+  the field cannot read); each call records the model's call id, its assistant
   message and when the core's receipt arrived. Every datetime in a turn,
   nested ones included, is made UTC and cut to milliseconds before it is
   validated, so a written copy equals what a read returns. The turn store
-  adds `delete` (only an unchanged turn with no stored message), `history`
+  adds `request_cancel` and `cancel_requested` (the stored cancel request),
+  `delete` (only an unchanged turn with no stored message), `history`
   (the room's last turns of one epoch with a user text, before a time,
   oldest first) and `transcripts` (the typed transcripts of at most 10
   turns).
@@ -485,7 +536,10 @@ parts so far:
   assembler does, with today's input schema less the ref fields: `task` only,
   at most 10,000 characters and not blank. `ChatToolCatalog` is the
   `ToolCatalog` the model loop reads.
-- `task.TurnTask`: the one writer of an open turn. Others enqueue messages;
+- `task.TurnTask`: the one writer of an open turn, except its
+  `cancel_requested`, which only the store's `request_cancel` writes (an
+  open turn not `settling`, the first cause kept, the version untouched)
+  and which `replace` never writes. Others enqueue messages;
   the task applies them in order while it sleeps or waits on a call, and a
   cancel ends the wait after the call's request is cancelled. A lost write
   fails the turn with `internal_error` if it is still open and has no loop
@@ -527,7 +581,10 @@ parts so far:
   Step with no event 60 s after its receipt is read once. The result the
   model sees comes from the ended Step: the reply, the core's error fields,
   or a fixed text with `run_not_started`, `step_canceled`, `step_failed`,
-  `session_closed` or `owner_rejected`.
+  `session_closed` or `owner_rejected`. The core gives a Step `closed` only
+  when its Session's close ended it, and sends the Step states before the
+  `session_closed` item: a batch whose calls all ended with one `closed`
+  goes to the close handler, as that item does.
 - `stream.StreamReader`: reads the Session's event stream for one batch,
   from the link's `stream_cursor`, and hands each `step_state` to the task.
   It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a
@@ -537,17 +594,33 @@ parts so far:
   and the backoff, and one that ended at once with nothing, or answered
   5xx, counts as failure. A client whose first-use probe gave up, or that is
   closed, ends it `client_api_unavailable` at once. `unauthorized` ends it
-  `client_api_unauthorized`, and a closed or deleted Session or any other
-  refusal ends it `internal_error`. The batch stops the reader on every exit
-  and writes the cursor back to the link.
+  `client_api_unauthorized`; a closed or deleted Session (`session_closed`
+  event, a `stream_end` of `closed` or `deleted`, or a 409
+  `session_closed` / 404 `session_not_found`) gives `session_closed`; a
+  cursor the core no longer holds gives `cursor_ahead`, on which the batch
+  reads each open Step once and restarts the stream from the start; a
+  malformed event gives `internal_error`, and a 5xx or a refusal with no
+  code `client_api_unavailable`. A Session closed under the room before
+  the turn's first receipt moves the turn to the room's next Session
+  (`chat-room:{room_id}:{n}`, logged `chat_session_reopened`) and resends
+  the batch there; after a receipt the turn ends `failed`
+  `session_closed`, and the room's next turn opens the next Session. A
+  Step the close ended before its call's receipt was stored is not stored
+  ended, so its resend's refusal goes to the close handler, and a resumed
+  batch whose calls all ended, one `closed`, goes to the close handler
+  too. The
+  batch stops the reader on every exit and writes the cursor back to the
+  link.
 - `memory`: the room's earlier turns of the same epoch as the model's
   background, through today's window (the last 10 messages, each cut to
   4,000 characters, starting with a user message), each kept turn with its
   record of the user's answers.
 - `core_reads`: the core reads the composition root injects, each typed
   by a Protocol here: `ClientRequestIdResolver` for the processing
-  statuses, and `PendingQuestionReader`, `ActiveRunReader` and
-  `RoomEpochReader` for `accept`'s refusals and the turn's epoch.
+  statuses, `PendingQuestionReader`, `ActiveRunReader` and
+  `RoomEpochReader` for `accept`'s refusals and the turn's epoch, and
+  `MessageStatusReader` for the recovery's check of a terminal processing
+  status in the room log.
 - `readers`: the detail route's and the quote check's reader of a turn's
   agent calls. `TurnCallDetailReader` applies the core's rule
   (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
@@ -748,7 +821,15 @@ registered on `events.CATALOG`. Code logs through
   (`status`, `reason`, and a completion gate's `decision`),
   `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
   `chat_step_read_by_id`, `chat_stream_reconnect` (`reason`) and
-  `chat_stream_reader_failed` (`stage`), every id through `log_id`. Its frame writer reuses
+  `chat_stream_reader_failed` (`stage`, and a refusal's `status`), every id
+  through `log_id`. B4 adds `chat_turn_cancel` (`phase`: `requested`,
+  `canceling` or `finish`), `chat_turn_recovered` (`status`, `trigger`),
+  `chat_turn_recovery_failed` (the error class, `attempt`),
+  `chat_turn_ended_frameless` (`cause`), `chat_recovery_pass_failed`,
+  `chat_session_reopened` (`room_id`, `session_count`),
+  `chat_session_delete_failed` (`session_id` through `log_id`, and the
+  error class of a failure with no answer, or a refusal's `status` and
+  `code`) and `chat_room_state_deleted` (`room_id`, `done`). Its frame writer reuses
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
@@ -1227,8 +1308,9 @@ the `room_files` deletion lifecycle through a narrow port.
   Session's `SessionFiles` (`upload`, `get_for_room_file`, and
   `get_for_room_files`, the ready files of a room among the ids given, in one
   read); declares `RoomStateOwner`,
-  which `RoomFiles.delete_room_state` calls for every bound owner (Approval,
-  Context Memory, and Conversation stores), `StaleRoomDeletionFinisher`
+  which `RoomFiles.delete_room_state` calls for every bound owner (the chat
+  orchestrator's owner first, then Approval, Context Memory, and
+  Conversation stores), `StaleRoomDeletionFinisher`
   (`RoomFiles.bind_stale_room_deletion`, implemented by
   `RoomDeletionService`), and `RoomLifecycleStore` (`room_files.ports`),
   implemented by Conversation's `RoomMongoRepository`.
@@ -1803,7 +1885,8 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 7) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
-`RoomStateOwner` (`MessageMongoRepository`, `RoomQuoteMongoRepository`,
+`RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
+`MessageMongoRepository`, `RoomQuoteMongoRepository`,
 `MemoryMongoRepository`, `ContentStorageMongoRepository`, `HITLRequestStore`,
 `HITLLifecycleStore`) and succeeds only if all report that no rows remain.
 `orchestrator_runs`, `orchestrator_run_events`,
@@ -1902,6 +1985,7 @@ port, or facade port, update the exact method inventory in
 | `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |
 | `ActiveRunReader` | `chat.orchestrator.core_reads` | `container._CanonicalActiveRunReader`, injected by the composition root | `accept`'s active-Run refusal |
 | `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
+| `MessageStatusReader` | `chat.orchestrator.core_reads` | `delivery.room_events.MongoRoomEventStore`, injected by the composition root | the recovery's check for a terminal `processing_status` of an unstarted turn's message |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |
@@ -3621,9 +3705,11 @@ retry the durable terminal winner without repeating the transport effect.
 Activation renews and verifies the Room epoch before and after the owner effect;
 inactive-epoch cleanup closes the exact prepared or attached interaction before
 consuming the inbox. General recovery compares semantic state, attempts, result,
-and future schedule rather than lease or version churn; orphan acceptances
-schedule at their TTL, dispatch failures use bounded backoff, and one record's
-outage cannot abort the recovery scan.
+and future schedule rather than lease or version churn. An acceptance the Run
+has not checkpointed is left untouched (no claim, no write) until its orphan
+TTL, since its owner may still checkpoint and claim it, and is expired at the
+TTL; dispatch failures use bounded backoff, and one record's outage cannot
+abort the recovery scan.
 
 Inbound remote artifacts use the guarded adapter with the SSRF-pinned fetch
 primitive and an epoch-fenced `RoomFilesEpochFencedArtifactOwner`, which holds
@@ -3897,6 +3983,17 @@ generic prompt.
   observations phase takes the row between the call CAS and the outcome mark,
   the coordinator logs `hitl_continuation_failure_row_taken` and returns the
   call's final state.
+- The live executor's two terminal paths (a dispatched terminal answer, and a
+  terminal the runtime records itself, such as a rejected dispatch) treat a
+  taken row the same way: when the observations phase claims the row between
+  the call CAS and the outcome mark, the runtime logs
+  `a2a_executor_outcome_row_taken` and returns the terminal result. The
+  observations phase finishes the row: it leaves it `outcome_pending` on the
+  executor route until the Run holds the outcome, or delivers it through the
+  sink once the Run is suspended. A row already routed to the sink, or deleted
+  between the mark's read and its write, is treated and logged the same way:
+  the sink route delivers the result, and a deleted row has nothing left to
+  finish.
 - After an answer, when the Agent acknowledged the continuation with `working`
   (the call is `working` with `continuation_state` `accepted`), the answer
   route starts `a2a_runtime.follow_up.ContinuationFollowUps`: up to four

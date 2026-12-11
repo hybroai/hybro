@@ -29,6 +29,7 @@ from api_gateway.machine_handoff import (
     remove_checkout_handoff,
 )
 from chat import ChatFacade
+from chat.orchestrator.deletion import ChatRoomStateOwner
 from chat.orchestrator.facade import build_chat_orchestrator
 from chat.orchestrator.readers import DispatchingAgentCallReader
 from chat.orchestrator.repository import (
@@ -676,6 +677,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     redis_kv_ready = False
     redis_streams_ready = False
     app.state.chat_orchestrator = None
+    # Bound before the orchestrator is built; a deletion waits for the attach.
+    chat_room_state_owner = ChatRoomStateOwner()
 
     async def close_chat_orchestrator() -> None:
         chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
@@ -1042,8 +1045,11 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
             # Room deletion asks each owning module to delete its own rows.
             # Orchestrator collections are cleaned per room epoch instead.
+            # The chat orchestrator's turns, link and Sessions go first,
+            # through an owner it is attached to once built (B4 2.8).
             file_storage.bind_room_state_owners(
                 (
+                    chat_room_state_owner,
                     _room_deps.message_repository,
                     RoomQuoteMongoRepository(mongo_dal),
                     MemoryMongoRepository(mongo=mongo_dal),
@@ -2250,6 +2256,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 active_runs=active_runs,
                 epochs=require_room_epoch_store(),
                 request_ids=execution_client_request_id_resolver,
+                message_statuses=_room_event_store,
+                find_message=_room_facade.get_user_message_by_idempotency_key,
+                interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
             )
             logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
             # The detail route and the quote check read a turn's calls through
@@ -2331,7 +2340,19 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             repository=DiagnosticsMongoRepository(mongo_dal),
         )
 
+        # The last startup step: the chat recovery pass. A turn it selects
+        # makes the orchestrator's first own-port call, whose probe waits
+        # for the listener.
+        chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
+        if chat_orchestrator is None:
+            chat_room_state_owner.fail()
+        else:
+            chat_room_state_owner.attach(chat_orchestrator.delete_room_state)
+            chat_orchestrator.start()
+
     except BaseException:
+        # A room deletion waiting for the chat orchestrator is not done.
+        chat_room_state_owner.fail()
         # Startup cleanup never replaces the original failure. Every opened
         # stage is attempted even if an earlier close fails.
         startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []

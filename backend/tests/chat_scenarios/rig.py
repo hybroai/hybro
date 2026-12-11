@@ -4,7 +4,14 @@ test's event loop.
 
 The subprocess gets a fresh ``HYBRO_HOME`` and its own database, no model
 provider, no bundled agents and no Redis. The rig reads only that home's
-``run/machine.json``, and only its token, never ``~/.hybro``.
+``run/machine.json``, and only its token, never ``~/.hybro``. The app's
+bundled orchestrator reaches its own port through the rig's fault proxy
+(``proxy.py``); ``restart`` stops the app and starts it again on the same
+home, database, port and agents.
+
+The rig sets the server parameter ``transactionLifetimeLimitSeconds`` of its
+MongoDB to a few seconds, for the whole server until it stops: one more reason
+that server must be a throwaway.
 """
 
 from __future__ import annotations
@@ -24,6 +31,10 @@ from typing import Any
 import httpx
 import uvicorn
 
+from execution.orchestrator.a2a_runtime.models import TERMINAL_AGENT_CALL_STATES
+from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
+from tests.chat_scenarios.proxy import FaultProxy
+from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
 from tests.fakes.a2a_v1_agent import A2A10AgentStub, completed_task_payload
 
@@ -33,9 +44,54 @@ READY_SECONDS = 60.0
 STOP_SECONDS = 10.0
 PROVIDER_KEYS = ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY")
 LOG_TAIL_BYTES = 20_000
+# The most of a scenario's own app log a failure dump holds.
+LOG_DUMP_BYTES = 2_000_000
 SCRIPT_MODULE = "tests.chat_scenarios.scripts"
 TURN_END_SECONDS = 60.0
 OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
+# The core's worker and the chat recovery pass run this often in the rig.
+WORKER_INTERVAL_SECONDS = 2
+HOLD_SECONDS = 30.0
+# MongoDB keeps a transaction whose client died, and its locks, until the
+# transaction outlives this limit (60 s by default). A scenario that kills the
+# app inside a room event's append would leave the room's next events waiting
+# for that long.
+RIG_TRANSACTION_LIFETIME_SECONDS = 5
+
+
+_CALL_FIELDS = (
+    "call_record_id",
+    "run_id",
+    "invocation_id",
+    "state",
+    "state_version",
+    "claim_owner",
+    "claim_expires_at",
+    "next_attempt_at",
+    "accepted_at",
+    "updated_at",
+)
+_RUN_FIELDS = (
+    "run_id",
+    "client_request_id",
+    "status",
+    "state_version",
+    "recovery_claim",
+    "created_at",
+    "updated_at",
+)
+_INBOX_FIELDS = (
+    "observation_id",
+    "call_record_id",
+    "state",
+    "state_version",
+    "delivery_route",
+    "delivery_state",
+    "claim_owner",
+    "claim_expires_at",
+    "next_attempt_at",
+    "attempt_count",
+)
 
 
 def free_port() -> int:
@@ -207,6 +263,16 @@ def _turn_summary(turn: dict[str, Any] | None) -> str:
     )
 
 
+def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
+    """A Step's Run document without its transcript and catalog."""
+
+    return {
+        key: value
+        for key, value in run.items()
+        if key not in {"transcript", "tool_catalog", "projection_outbox"}
+    }
+
+
 def _working(task_id: str, context_id: str) -> dict[str, Any]:
     return {
         "id": task_id,
@@ -268,10 +334,13 @@ class Rig:
         self.record_path = home / "model-requests.jsonl"
         self.port = free_port()
         self.origin = f"http://127.0.0.1:{self.port}"
+        self.proxy = FaultProxy(self.port, free_port())
         self.api_prefix = API_PREFIX
         self.api_url = self.origin + API_PREFIX
         self.database = f"hybro_rig_{secrets.token_hex(8)}"
         self.log_path = home / "app.log"
+        # Where the running scenario's lines start in the module's app log.
+        self.log_mark = 0
         self.client_token = ""
         self._machine_token = ""
         self.owner: httpx.AsyncClient | None = None
@@ -282,8 +351,23 @@ class Rig:
     # -- lifecycle -------------------------------------------------------------------
 
     async def start(self) -> None:
+        await asyncio.to_thread(self._limit_transaction_lifetime)
         self._write_home()
+        await self.proxy.start()
         self._log_file = self.log_path.open("wb")
+        await self._launch()
+        await self._set_up()
+
+    async def restart(self, *, kill: bool) -> None:
+        """Stop the app (SIGKILL when ``kill``, else SIGTERM and its graceful
+        window) and start it again with the same home, database, port and
+        agents; the owner stays signed in."""
+
+        await self._stop_process(kill=kill)
+        (self.home / "run" / "machine.json").unlink(missing_ok=True)
+        await self._launch()
+
+    async def _launch(self) -> None:
         self._process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -294,13 +378,29 @@ class Rig:
             SCRIPT_MODULE,
             "--record",
             str(self.record_path),
+            "--orchestrator-origin",
+            self.proxy.origin,
             cwd=BACKEND,
             env=self._environment(),
             stdout=self._log_file,
             stderr=asyncio.subprocess.STDOUT,
         )
         await self._wait_ready()
-        await self._set_up()
+
+    async def _stop_process(self, *, kill: bool) -> None:
+        process = self._process
+        if process is None or process.returncode is not None:
+            return
+        process.send_signal(signal.SIGKILL if kill else signal.SIGTERM)
+        try:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+
+    @property
+    def process(self) -> asyncio.subprocess.Process | None:
+        return self._process
 
     async def stop(self) -> None:
         for agent in self._agents:
@@ -312,14 +412,8 @@ class Rig:
         if self.owner is not None:
             await self.owner.aclose()
             self.owner = None
-        process = self._process
-        if process is not None and process.returncode is None:
-            process.send_signal(signal.SIGTERM)
-            try:
-                await asyncio.wait_for(process.wait(), STOP_SECONDS)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
+        await self._stop_process(kill=False)
+        await self.proxy.stop()
         if self._log_file is not None:
             self._log_file.close()
             self._log_file = None
@@ -331,6 +425,224 @@ class Rig:
         except OSError:
             return "(no app log)"
         return data[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
+
+    def mark_log(self) -> None:
+        """Note where the next scenario's lines start in the app log, which
+        the module's scenarios share."""
+
+        try:
+            self.log_mark = self.log_path.stat().st_size
+        except OSError:
+            self.log_mark = 0
+
+    def failure_dump(self) -> str:
+        """What a failed scenario leaves for its diagnosis: for the last turn
+        and every turn with a failed call, each call's result code and
+        message, its Step's Run document, and the proxy's requests that name
+        the turn's Session; the core's open Agent calls, open Runs and open
+        inbox rows, which show where a Step that never ran stopped; then the
+        scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end, since
+        pytest removes older temporary folders and the log with them."""
+
+        lines = [f"whole app log: {self.log_path}"]
+        try:
+            self._dump_turns(lines)
+        except Exception as exc:
+            lines.append(f"(dump stopped: {type(exc).__name__})")
+        try:
+            self._dump_open_work(lines)
+        except Exception as exc:
+            lines.append(f"(open work dump stopped: {type(exc).__name__})")
+        lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
+        try:
+            own = self.log_path.read_bytes()[self.log_mark :]
+            log = own[-LOG_DUMP_BYTES:].decode("utf-8", errors="replace")
+        except OSError as exc:
+            log = f"(no app log: {type(exc).__name__})"
+        lines.extend(["-- the scenario's app log --", log])
+        return "\n".join(lines)
+
+    def _dump_turns(self, lines: list[str]) -> None:
+        turns = self._find("chat_turns", {})
+        turns.sort(key=lambda turn: str(turn.get("updated_at")))
+        failed = [
+            turn
+            for turn in turns
+            if any(
+                isinstance(call.get("result"), dict)
+                and call["result"].get("error_code")
+                for call in turn.get("calls") or []
+            )
+        ]
+        chosen = {turn["turn_id"]: turn for turn in [*failed[-4:], *turns[-1:]]}
+        for turn in chosen.values():
+            lines.append(f"turn {_turn_summary(turn)}")
+            for call in turn.get("calls") or []:
+                result = call.get("result") or {}
+                lines.append(
+                    f"  call {call.get('call_id')} step {call.get('step_id')} "
+                    f"state={call.get('step_state')} "
+                    f"error_code={result.get('error_code')} "
+                    f"error_message={str(result.get('error_message'))[:500]!r}"
+                )
+                if result.get("error_code"):
+                    runs = self._find(
+                        "orchestrator_runs",
+                        {"client_request_id": call.get("step_id")},
+                    )
+                    for run in runs[:2]:
+                        lines.append(
+                            "    step run "
+                            + json.dumps(_run_summary(run), default=str)[:12000]
+                        )
+            session_id = turn.get("session_id")
+            if session_id:
+                seen = [
+                    f"{method} {path}"
+                    for method, path in self.proxy.requests
+                    if session_id in path
+                ]
+                lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
+
+    def _dump_open_work(self, lines: list[str]) -> None:
+        calls = self._find(
+            "orchestrator_agent_calls",
+            {"state": {"$nin": sorted(TERMINAL_AGENT_CALL_STATES)}},
+        )
+        lines.append(f"open agent calls ({len(calls)}):")
+        for call in calls[:50]:
+            lines.append(
+                "  "
+                + json.dumps({key: call.get(key) for key in _CALL_FIELDS}, default=str)
+            )
+        runs = self._find(
+            "orchestrator_runs", {"status": {"$in": list(NON_TERMINAL_RUN_STATUSES)}}
+        )
+        lines.append(f"open runs ({len(runs)}):")
+        for run in runs[:50]:
+            entries = [
+                {
+                    "call_id": entry.get("call_id"),
+                    "state": entry.get("state"),
+                    "accepted": entry.get("acceptance") is not None,
+                }
+                for batch in run.get("tool_batches") or []
+                for entry in batch.get("entries") or []
+            ]
+            summary = {key: run.get(key) for key in _RUN_FIELDS}
+            summary["entries"] = entries
+            lines.append("  " + json.dumps(summary, default=str)[:4000])
+        rows = self._find(
+            "orchestrator_a2a_observations",
+            {"state": {"$nin": ["completed", "quarantined"]}},
+        )
+        lines.append(f"open inbox rows ({len(rows)}):")
+        for row in rows[:50]:
+            lines.append(
+                "  "
+                + json.dumps({key: row.get(key) for key in _INBOX_FIELDS}, default=str)
+            )
+
+    # -- the scripted model's holds ------------------------------------------------
+
+    async def held(self, marker: str, *, seconds: float = HOLD_SECONDS) -> None:
+        """Wait until the model holds the send marked ``marker``."""
+
+        held = self.record_path.parent / "holds" / f"{hold_key(marker)}.held"
+        deadline = time.monotonic() + seconds
+        while not held.exists():
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    f"the model never held {marker}\n{self.log_tail()}"
+                )
+            await asyncio.sleep(0.05)
+
+    def release(self, marker: str) -> None:
+        holds = self.record_path.parent / "holds"
+        holds.mkdir(exist_ok=True)
+        (holds / f"{hold_key(marker)}.go").touch()
+
+    # -- faults ----------------------------------------------------------------------
+
+    def arm(self, point: str, action: str = "kill", *, content: str = "") -> None:
+        """Make the app exit (``kill``) or raise (``raise``) at ``point``
+        (``tests/chat_scenarios/faults.py``); ``content`` is what a point
+        reads from its file, such as ``event_commit``'s room."""
+
+        directory = self.home / "faults"
+        directory.mkdir(exist_ok=True)
+        (directory / f"{point}.{action}").write_text(content)
+
+    def disarm(self, point: str) -> None:
+        for action in ("kill", "raise"):
+            (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
+
+    async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:
+        """Wait until the app's process ended by itself (a ``kill`` fault)."""
+
+        process = self._process
+        assert process is not None
+        try:
+            await asyncio.wait_for(process.wait(), seconds)
+        except TimeoutError:
+            raise AssertionError(
+                f"the app did not exit within {seconds:.0f} s\n{self.log_tail()}"
+            ) from None
+
+    async def update_turn(
+        self, room_id: str, client_request_id: str, change: dict[str, Any]
+    ) -> None:
+        """Change a stored turn while the app is down (a seeded state)."""
+
+        await asyncio.to_thread(
+            self._update,
+            "chat_turns",
+            {"room_id": room_id, "client_request_id": client_request_id},
+            change,
+        )
+
+    async def update_link(self, room_id: str, change: dict[str, Any]) -> None:
+        """Change a room's stored Session link."""
+
+        await asyncio.to_thread(
+            self._update, "chat_room_sessions", {"room_id": room_id}, change
+        )
+
+    async def link(self, room_id: str) -> dict[str, Any] | None:
+        found = await self.find("chat_room_sessions", {"room_id": room_id})
+        return found[0] if found else None
+
+    async def close_session(self, session_id: str) -> None:
+        """The owner closes a Session, as the Panel does."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/sessions/{session_id}/record/close"
+        )
+        response.raise_for_status()
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete a room through the owner's route; the HTTP status."""
+
+        assert self.owner is not None
+        response = await self.owner.delete(
+            f"{self.api_url}/rooms/{room_id}", timeout=120.0
+        )
+        return response.status_code
+
+    async def remove(self, name: str, query: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._delete, name, query)
+
+    async def update(
+        self, name: str, query: dict[str, Any], change: dict[str, Any]
+    ) -> None:
+        await asyncio.to_thread(self._update, name, query, change)
+
+    async def insert(self, name: str, document: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._insert, name, document)
+
+    async def find(self, name: str, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._find, name, query)
 
     # -- agents ----------------------------------------------------------------------
 
@@ -392,6 +704,7 @@ class Rig:
                 "mongodb_db_name": self.database,
                 "frontend_origins": [self.origin],
                 "bundled_agents_manifest": "",
+                "orchestrator_worker_interval_seconds": WORKER_INTERVAL_SECONDS,
                 # Room files stay in the rig's home, not the user-data dir.
                 "hybro_file_dir": str(self.home / "files"),
             },
@@ -511,6 +824,28 @@ class Rig:
         )
         return {"http_status": response.status_code, **response.json()}
 
+    async def cancel(
+        self, room_id: str, message_id: str, *, cause: str = "user_requested"
+    ) -> dict[str, Any]:
+        """Cancel through the test route; its status and body."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/test/chat/messages/{message_id}/cancel",
+            json={"room_id": room_id, "cause": cause},
+            timeout=30.0,
+        )
+        return {"http_status": response.status_code, **response.json()}
+
+    async def active(self, room_ids: list[str]) -> list[dict[str, Any]]:
+        assert self.owner is not None
+        response = await self.owner.get(
+            f"{self.api_url}/test/chat/rooms/active",
+            params=[("room_id", room_id) for room_id in room_ids],
+        )
+        response.raise_for_status()
+        return response.json()
+
     async def turn(self, room_id: str, client_request_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(
             self._find_one,
@@ -600,6 +935,53 @@ class Rig:
         client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
         try:
             return list(client[self.database][name].find(query, {"_id": 0}).limit(1000))
+        finally:
+            client.close()
+
+    def _update(self, name: str, query: dict[str, Any], change: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            result = client[self.database][name].update_one(query, change)
+            assert result.matched_count == 1, query
+        finally:
+            client.close()
+
+    def _delete(self, name: str, query: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client[self.database][name].delete_many(query)
+        finally:
+            client.close()
+
+    def _insert(self, name: str, document: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client[self.database][name].insert_one(dict(document))
+        finally:
+            client.close()
+
+    def _limit_transaction_lifetime(self) -> None:
+        from pymongo import MongoClient
+        from pymongo.errors import OperationFailure
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client.admin.command(
+                "setParameter",
+                1,
+                transactionLifetimeLimitSeconds=RIG_TRANSACTION_LIFETIME_SECONDS,
+            )
+        except OperationFailure as exc:
+            raise RuntimeError(
+                "the rig's MongoDB must let it run setParameter "
+                "(transactionLifetimeLimitSeconds): use a throwaway server"
+            ) from exc
         finally:
             client.close()
 

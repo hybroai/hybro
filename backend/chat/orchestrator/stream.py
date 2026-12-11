@@ -21,15 +21,19 @@ from dataclasses import dataclass
 
 from chat.orchestrator.client import (
     ClientApi,
+    ClientApiBadEvent,
+    ClientApiBadResponse,
     ClientApiError,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     SessionClosedItem,
+    SessionGone,
     StepStateItem,
     StreamDropped,
     StreamEndItem,
     StreamItem,
     StreamLimited,
+    StreamOpenedItem,
 )
 from common.observability import events as E
 from common.observability import log_id
@@ -37,6 +41,9 @@ from common.utils.logger import get_logger
 from models.session import SessionStepEvent
 
 logger = get_logger(__name__)
+
+# The stream ends that mean the Session closed or is gone.
+_CLOSED_ENDS = frozenset({"closed", "deleted", "session_closed"})
 
 # The ended states of a Step (``models/session.py``, ``session/projection.py``).
 ENDED_STATES = frozenset({"completed", "failed", "denied", "rejected", "closed"})
@@ -63,7 +70,9 @@ class StepNote:
 
 @dataclass(frozen=True, slots=True)
 class StreamFailed:
-    """The reader ended; ``reason`` is a fixed code the turn ends with."""
+    """The reader ended; ``reason`` is a fixed code. ``session_closed`` goes
+    to the close handler and ``cursor_ahead`` to the cursor reset (B4 2.5,
+    2.6); any other reason is the one the turn ends with."""
 
     generation: int
     reason: str
@@ -89,6 +98,9 @@ class TurnNotes:
 
     def apply(self, message: object) -> None:
         if isinstance(message, StepNote):
+            if message.generation != self.generation:
+                # An older reader's note, left in the mailbox after it stopped.
+                return
             if message.event_id is not None and (
                 self.cursor is None or message.event_id > self.cursor
             ):
@@ -139,6 +151,8 @@ class StreamReader:
         self._ended = False
         # Whether the current connection delivered a ``step_state``.
         self._delivered = False
+        # When the current connection's 2xx head arrived; ``None`` before.
+        self._opened: float | None = None
         self.task: asyncio.Task[None] | None = None
 
     def start(self) -> asyncio.Task[None]:
@@ -155,9 +169,23 @@ class StreamReader:
         self._ended = True
         self._enqueue(StreamFailed(self._generation, reason))
 
-    def _reconnecting(self, reason: str) -> None:
+    def _failed(self, stage: str, exc: ClientApiError) -> None:
+        fields = {} if exc.status is None else {"status": exc.status}
         logger.emit(
-            E.CHAT_STREAM_RECONNECT, turn_id=log_id(self._turn_id), reason=reason
+            E.CHAT_STREAM_READER_FAILED,
+            turn_id=log_id(self._turn_id),
+            stage=stage,
+            error_class=type(exc).__name__,
+            **fields,
+        )
+
+    def _reconnecting(self, reason: str, status: int | None) -> None:
+        fields = {} if status is None else {"status": status}
+        logger.emit(
+            E.CHAT_STREAM_RECONNECT,
+            turn_id=log_id(self._turn_id),
+            reason=reason,
+            **fields,
         )
 
     async def _run(self) -> None:  # noqa: C901
@@ -165,18 +193,18 @@ class StreamReader:
         failing_since: float | None = None
         while True:
             self._delivered = False
-            opened: float | None = self._clock()
+            # The connection counts as open from its head only: a slow
+            # connect, or a 5xx however late, is not an open connection.
+            self._opened = None
+            status: int | None = None
             try:
                 reason = await self._read()
             except StreamLimited as exc:
                 reason, retry_after = "stream_limit", exc.retry_after
             except StreamDropped as exc:
                 reason = "dropped" if exc.status is None else "server_error"
+                status = exc.status
                 retry_after = None
-                if exc.status is not None:
-                    # A 5xx is an answer, not an open connection, however
-                    # long the connect and the answer took.
-                    opened = None
             except ClientApiUnauthorized:
                 return self._end("client_api_unauthorized")
             except ClientApiUnavailable:
@@ -185,18 +213,31 @@ class StreamReader:
                 # the third cause; the Session was opened after the probe
                 # answered, so a reader does not meet it.)
                 return self._end("client_api_unavailable")
-            except ClientApiError:
-                # session_closed, session_not_found, cursor_ahead, a response
-                # that is not the Client API's: PR 4 handles each.
+            except SessionGone:
+                return self._end("session_closed")
+            except ClientApiBadEvent as exc:
+                # A delivered event that does not validate is met again on
+                # a reconnect: a contract fault.
+                self._failed("bad_event", exc)
+                return self._end("internal_error")
+            except ClientApiError as exc:
+                if exc.code == "cursor_ahead":
+                    return self._end("cursor_ahead")
+                if isinstance(exc, ClientApiBadResponse) or exc.code is None:
+                    # Not the Client API's answer: another program may hold
+                    # the port, as ``_request`` reads it.
+                    self._failed("bad_response", exc)
+                    return self._end("client_api_unavailable")
                 return self._end("internal_error")
             else:
-                if reason in {"closed", "deleted", "session_closed"}:
-                    return self._end("internal_error")
+                if reason in _CLOSED_ENDS:
+                    return self._end("session_closed")
                 if reason == "unauthorized":
                     return self._end("client_api_unauthorized")
                 # restart, replaced, or the core closed the stream.
                 retry_after = None
             now = self._clock()
+            opened = self._opened
             if self._delivered or (
                 opened is not None and now - opened >= HEALTHY_CONNECTION_SECONDS
             ):
@@ -210,7 +251,7 @@ class StreamReader:
                 failing_since = now
             elif now - failing_since >= FAILING_LIMIT_SECONDS:
                 return self._end("client_api_unavailable")
-            self._reconnecting(reason)
+            self._reconnecting(reason, status)
             await self._sleep(delay)
             backoff = min(backoff * 2, _MAX_BACKOFF)
 
@@ -226,6 +267,9 @@ class StreamReader:
         return "ended"
 
     def _take(self, item: StreamItem) -> str | None:
+        if isinstance(item, StreamOpenedItem):
+            self._opened = self._clock()
+            return None
         if isinstance(item, StepStateItem):
             self._delivered = True
             if item.event_id is not None:

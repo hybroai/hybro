@@ -142,6 +142,9 @@ def _built(asked: list[httpx.Request]) -> ChatOrchestrator:
         active_runs=SimpleNamespace(get_runs_for_room=AsyncMock()),
         epochs=SimpleNamespace(read_active=AsyncMock()),
         request_ids=SimpleNamespace(resolve_client_request_id=AsyncMock()),
+        message_statuses=SimpleNamespace(has_status=AsyncMock(return_value=False)),
+        find_message=AsyncMock(return_value=None),
+        interval_seconds=30,
         transport=_refusing_transport(asked),
     )
 
@@ -182,6 +185,9 @@ def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
         "active_runs=active_runs",
         "epochs=require_room_epoch_store()",
         "request_ids=execution_client_request_id_resolver",
+        "message_statuses=_room_event_store",
+        "find_message=_room_facade.get_user_message_by_idempotency_key",
+        "interval_seconds=runtime.settings.orchestrator_worker_interval_seconds",
     ):
         assert argument in call, argument
     assert "app.state.llm_turn_gateway or llm_provider" in call
@@ -307,3 +313,33 @@ def test_the_ready_event_names_the_client_state(caplog):
 
     (record,) = events(caplog, "chat_orchestrator_ready")
     assert record.managed_client == "kept"
+
+
+# -- B4: the recovery pass (plan 2.7) -------------------------------------------------
+
+
+def test_start_is_the_last_startup_step():
+    source = _lifespan()
+    start = source.index("chat_orchestrator.start()")
+    rollback = source.index(
+        "except BaseException:", source.index("create_diagnostics_access")
+    )
+
+    assert (
+        source.index("app.state.diagnostics_access = create_diagnostics_access(")
+        < start
+    )
+    assert start < rollback
+    assert source[start:rollback].strip().splitlines()[1:] == []
+
+
+async def test_start_and_a_pass_with_no_open_turn_make_no_request():
+    asked: list[httpx.Request] = []
+    orchestrator = _built(asked)
+
+    orchestrator.start()
+    await orchestrator.recoveries.pass_once()
+    await asyncio.sleep(0)
+    await orchestrator.aclose()
+
+    assert asked == []

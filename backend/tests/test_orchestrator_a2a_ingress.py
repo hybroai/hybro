@@ -1537,6 +1537,64 @@ async def test_a_result_refused_because_the_run_is_running_is_deferred_uncounted
     assert len(sink.values) == 1
 
 
+class NotSuspended:
+    def __init__(self):
+        self.suspended = False
+
+    async def is_suspension_checkpointed(self, *args):
+        return self.suspended
+
+    async def is_acceptance_checkpointed(self, *args):
+        return True
+
+
+@pytest.mark.parametrize("then", ["outcome_checkpointed", "run_suspended"])
+async def test_a_taken_executor_row_is_finished_by_the_observations_phase(then):
+    # The live executor made the call terminal and lost the row to this phase
+    # before its outcome mark (``A2AAgentToolRuntime``, outcome row taken).
+    outcomes = _LateSuspensionOutcomes()
+    sink = _ApplyingSink(outcomes)
+    processor, inbox, ledger, _, _, _ = await setup_processor(
+        observation(), outcomes=outcomes, sink=sink
+    )
+    suspension = NotSuspended()
+    processor.checkpoint_reader = suspension
+    working = await ledger.load("run-1", "call-1")
+    terminal = apply_observation(
+        working,
+        observation(),
+        recent_limit=working.runtime_policy.recent_observation_id_limit,
+    )
+    assert (
+        await ledger.cas(terminal, expected_state_version=working.state_version)
+        == "accepted"
+    )
+
+    # The Run is running: the executor returns the result itself.
+    assert await processor.process("observation-1") == "accepted"
+    row = await inbox.load("observation-1")
+    assert (row.state, row.delivery_route) == ("outcome_pending", "executor")
+    assert row.outcome_digest == terminal.terminal_result_digest
+    assert sink.values == []
+    # Until the Run holds the outcome or is suspended, the row waits.
+    assert await processor.process("observation-1") == "accepted"
+    assert (await inbox.load("observation-1")).state == "outcome_pending"
+    assert sink.values == []
+
+    if then == "outcome_checkpointed":
+        outcomes.checkpointed = True
+    else:
+        # Recovery dispatched the call and discards the result: the Run is
+        # suspended and takes it through the sink.
+        suspension.suspended = True
+    assert await processor.process("observation-1") == "accepted"
+    row = await inbox.load("observation-1")
+    assert row.state == "completed"
+    assert len(sink.values) == (1 if then == "run_suspended" else 0)
+    assert await processor.process("observation-1") == "replayed"
+    assert len(sink.values) == (1 if then == "run_suspended" else 0)
+
+
 async def test_a_real_conflict_on_a_suspended_run_still_counts_and_quarantines():
     outcomes = RunningRunOutcomes()
     outcomes.running = False

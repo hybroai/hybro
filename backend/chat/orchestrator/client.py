@@ -56,6 +56,12 @@ _DISCOVERY_ROUTE = "GET /agents/discovery"
 _STEP_ROUTE = "GET /sessions/{session_id}/steps/{step_id}"
 _CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
 _EVENTS_ROUTE = "GET /sessions/{session_id}/events"
+_DELETE_ROUTE = "DELETE /sessions/{session_id}"
+# The answers that end a Session's delete: gone, already gone, or one Hybro
+# finishes on its own.
+_DELETE_DONE = frozenset(
+    {(404, "session_not_found"), (503, "session_delete_incomplete")}
+)
 
 
 class TurnWaits(Protocol):
@@ -147,6 +153,13 @@ class ClientApiBadResponse(ClientApiError):
     message = "the Client API's response was not understood"
 
 
+class ClientApiBadEvent(ClientApiError):
+    """A 2xx receipt or a delivered event that does not validate: a fault in
+    the contract, met again on a retry. Not a ``ClientApiBadResponse``."""
+
+    message = "a Client API receipt or event did not validate"
+
+
 class StreamLimited(ClientApiError):
     """429 ``stream_limit``: too many event streams; retry after
     ``retry_after`` seconds."""
@@ -169,6 +182,11 @@ class StreamDropped(ClientApiError):
 
 
 @dataclass(frozen=True, slots=True)
+class StreamOpenedItem:
+    """The connection's 2xx head arrived: the connection is open from here."""
+
+
+@dataclass(frozen=True, slots=True)
 class StepStateItem:
     """A ``step_state`` event: ``SessionStepEnded`` when the Step ended."""
 
@@ -186,7 +204,7 @@ class StreamEndItem:
     reason: str
 
 
-StreamItem = StepStateItem | SessionClosedItem | StreamEndItem
+StreamItem = StreamOpenedItem | StepStateItem | SessionClosedItem | StreamEndItem
 
 
 # -- receipts ------------------------------------------------------------------------
@@ -325,13 +343,50 @@ class ClientApi:
             deadline=deadline,
         )
 
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete a Session, once: whether the delete is done.
+
+        Not through ``_request``'s retry: one attempt, its 30-s timeout, no
+        backoff. A 2xx, 404 ``session_not_found`` and 503
+        ``session_delete_incomplete`` (Hybro finishes it) are done; any other
+        answer, a 404 with no code included, or no answer is not, and is
+        logged: some callers drop the answer.
+        """
+
+        try:
+            await self._ready(DirectWaits(), self._clock() + _TIMEOUT_SECONDS)
+            response = await self._try(
+                "DELETE",
+                f"/sessions/{quote(session_id, safe='')}",
+                None,
+                None,
+                DirectWaits(),
+            )
+        except ClientApiError as exc:
+            _delete_failed(session_id, error_class=type(exc).__name__)
+            return False
+        if response is None:
+            # ``_try`` answers a transport error with ``None``.
+            _delete_failed(session_id, error_class="TransportError")
+            return False
+        if 200 <= response.status_code < 300:
+            return True
+        refusal = self._refusal(_DELETE_ROUTE, response)
+        if (refusal.status, refusal.code) in _DELETE_DONE:
+            return True
+        fields: dict[str, Any] = {"status": response.status_code}
+        if refusal.code is not None:
+            fields["code"] = log_id(refusal.code)
+        _delete_failed(session_id, **fields)
+        return False
+
     async def events(
         self, session_id: str, *, after: str | None
     ) -> AsyncIterator[StreamItem]:
         """Read the Session's event stream from ``after`` (its last event id).
 
-        Yields ``step_state``, ``session_closed`` and ``stream_end`` items;
-        comments, ``question`` events and the opening ``retry:`` block are
+        Yields ``StreamOpenedItem`` once the 2xx head arrives, then
+        ``step_state``, ``session_closed`` and ``stream_end`` items; comments, ``question`` events and the opening ``retry:`` block are
         skipped. A refusal raises its error (429 as ``StreamLimited``); a
         5xx, or a connection that fails or sends nothing for 45 s, raises
         ``StreamDropped``. The stream simply ends when the core closes it.
@@ -362,6 +417,7 @@ class ClientApi:
                         refusal = self._refusal(_EVENTS_ROUTE, response)
                         raise StreamLimited(429, refusal.code, _retry_after(response))
                     raise self._refusal(_EVENTS_ROUTE, response)
+                yield StreamOpenedItem()
                 async for item in _parse_events(response.aiter_lines()):
                     yield item
         except httpx.TransportError:
@@ -533,7 +589,7 @@ class ClientApi:
         try:
             return receipt.model_validate(response.json())
         except (ValueError, ValidationError):
-            raise ClientApiBadResponse(response.status_code) from None
+            raise ClientApiBadEvent(response.status_code) from None
 
     @staticmethod
     def _refusal(route: str, response: httpx.Response) -> ClientApiError:
@@ -561,6 +617,10 @@ class ClientApi:
         if (status, code) == (409, "request_conflict"):
             return RequestConflict(status, code)
         return ClientApiRefused(status, code)
+
+
+def _delete_failed(session_id: str, **fields: Any) -> None:
+    logger.emit(E.CHAT_SESSION_DELETE_FAILED, session_id=log_id(session_id), **fields)
 
 
 def _step_path(session_id: str, step_id: str) -> str:
@@ -616,7 +676,7 @@ def _event_item(
             return SessionClosedItem(SessionClosedEvent.model_validate(payload))
         return StreamEndItem(SessionStreamEnd.model_validate(payload).reason)
     except (ValueError, ValidationError):
-        raise ClientApiBadResponse() from None
+        raise ClientApiBadEvent() from None
 
 
 def _detail(response: httpx.Response) -> object:
@@ -670,6 +730,8 @@ __all__ = [
     "StreamEndItem",
     "StreamItem",
     "StreamLimited",
+    "StreamOpenedItem",
+    "ClientApiBadEvent",
     "ClientApiBadResponse",
     "ClientApiError",
     "ClientApiRefused",

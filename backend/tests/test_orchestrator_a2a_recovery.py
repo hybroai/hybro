@@ -384,16 +384,73 @@ async def test_recover_due_count_uses_classified_durable_winner():
     assert await runtime.recover_due(due_at=NOW + timedelta(seconds=1)) == 1
 
 
-async def test_uncheckpointed_acceptance_schedules_once_at_orphan_ttl():
+async def test_an_uncheckpointed_acceptance_is_untouched_before_the_orphan_time():
+    # Its owner may still be about to checkpoint and claim it.
     record = ledger_record()
-    runtime, ledger, _ = await service(record, checkpointed=False)
-    assert await runtime.recover_due(due_at=NOW) == 1
+    runtime, ledger, recovered = await service(record, checkpointed=False)
+
+    assert await runtime.recover_due(due_at=NOW) == 0
+
+    assert await ledger.load_by_record_id(record.call_record_id) == record
+    assert recovered == []
+    assert await ledger.claim(
+        record.call_record_id,
+        expected_state_version=record.state_version,
+        owner_id="owner",
+        lease_expires_at=NOW + timedelta(seconds=30),
+        claimed_at=NOW,
+    )
+
+
+def _late_deadline(record):
+    return record.model_copy(
+        update={
+            "dispatch_snapshot": record.dispatch_snapshot.model_copy(
+                update={"deadline_at": NOW + timedelta(hours=1)}
+            )
+        }
+    )
+
+
+async def test_an_uncheckpointed_acceptance_expires_at_the_orphan_time():
+    record = _late_deadline(ledger_record())
+    ttl = timedelta(seconds=record.runtime_policy.orphan_acceptance_ttl_seconds)
+    runtime, ledger, recovered = await service(record, checkpointed=False)
+
+    assert not await runtime.recover_call(record, now=NOW + ttl - timedelta(seconds=1))
+    assert await ledger.load_by_record_id(record.call_record_id) == record
+
+    assert await runtime.recover_call(record, now=NOW + ttl)
+    persisted = await ledger.load_by_record_id(record.call_record_id)
+    assert persisted.state == "expired"
+    assert persisted.error_code == "orphan_acceptance"
+    assert recovered == []
+
+
+class FlippingCheckpoints(Checkpoints):
+    """Checkpointed at the first read, not at the next ones."""
+
+    def __init__(self):
+        super().__init__(True)
+        self.reads = 0
+
+    async def is_acceptance_checkpointed(self, *args):
+        self.reads += 1
+        return self.reads == 1
+
+
+async def test_an_acceptance_whose_checkpoint_read_changes_is_released_without_a_time():
+    record = ledger_record()
+    runtime, ledger, recovered = await service(record)
+    runtime.checkpoints = FlippingCheckpoints()
+
+    await runtime.recover_call(record, now=NOW)
+
     persisted = await ledger.load_by_record_id(record.call_record_id)
     assert persisted.state == "accepted"
-    assert persisted.next_attempt_at == NOW + timedelta(
-        seconds=record.runtime_policy.orphan_acceptance_ttl_seconds
-    )
-    assert await runtime.recover_due(due_at=NOW) == 0
+    assert persisted.claim_owner is None
+    assert persisted.next_attempt_at == NOW
+    assert recovered == []
 
 
 async def test_call_recovery_typed_interaction_parks_instead_of_completing():

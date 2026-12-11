@@ -10,6 +10,9 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from chat.orchestrator.client import (
+    ClientApiBadEvent,
+    ClientApiBadResponse,
+    ClientApiRefused,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     RequestConflict,
@@ -196,7 +199,10 @@ async def test_a_lost_first_write_writes_the_status_and_b2_fails_the_turn(caplog
 @pytest.mark.parametrize(
     ("call", "error", "reason"),
     [
-        ("open_session", SessionGone(404, "session_not_found"), "internal_error"),
+        ("open_session", SessionGone(404, "session_not_found"), "session_closed"),
+        ("discover", ClientApiBadResponse(200), "client_api_unavailable"),
+        ("discover", ClientApiRefused(404, None), "client_api_unavailable"),
+        ("discover", ClientApiBadEvent(200), "internal_error"),
         ("open_session", ClientApiUnavailable("deadline"), "client_api_unavailable"),
         ("discover", ClientApiUnavailable("deadline"), "client_api_unavailable"),
         (
@@ -222,27 +228,6 @@ async def test_a_client_error_at_start_settles_the_turn(call, error, reason, cap
     assert await wired.folded() == "failed"
     (record,) = events(caplog, "chat_turn_failed")
     assert record.error_class == type(error).__name__
-
-
-async def test_a_link_that_is_not_open_fails_the_turn():
-    wired = await wire([])
-    await wired.links.insert_if_absent(
-        RoomSessionLink(
-            room_id=ROOM,
-            session_id=SESSION,
-            session_count=1,
-            state="closed",
-            opened_at=NOW,
-            state_version=0,
-        )
-    )
-
-    await wired.run()
-
-    stored = await wired.stored()
-    assert stored.status == "failed"
-    assert stored.reason == "internal_error"
-    assert (await wired.kinds())[-2] == "run_settled"
 
 
 async def test_a_client_error_during_a_batch_settles_the_turn():
@@ -419,7 +404,7 @@ async def test_client_deadlines():
     wired.manual.now = 5.0
     from chat.orchestrator.client import StreamEndItem
 
-    core.push(StreamEndItem("closed"))
+    core.push(StreamEndItem("unauthorized"))
     await runner
 
     # While the turn runs: now plus the active time left (120 s at start).
@@ -579,7 +564,7 @@ async def test_open_steps_are_canceled_after_settled_and_a_failed_cancel_goes_on
         return await settle(turn, run)
 
     wired.writer.settle = counted  # type: ignore[method-assign]
-    core.push(StreamEndItem("closed"))
+    core.push(StreamEndItem("unauthorized"))
     await runner
 
     assert cancels_at_settle == [0]

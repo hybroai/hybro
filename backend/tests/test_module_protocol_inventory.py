@@ -169,8 +169,9 @@ EXPECTED_METHODS = {
         },
     },
     "chat.protocols": {
-        # Methods are added by the B1 PR that first calls them.
-        "ChatOrchestratorPort": {"accept"},
+        # Methods are added by the PR that first needs them; PR 7 calls
+        # ``cancel`` and ``active_turns``.
+        "ChatOrchestratorPort": {"accept", "active_turns", "cancel"},
         "ChatRooms": {
             "create_room",
             "delete_room",
@@ -370,6 +371,7 @@ CONSUMER_PORT_METHODS = {
     ("chat.orchestrator.core_reads", "ClientRequestIdResolver"): {
         "resolve_client_request_id"
     },
+    ("chat.orchestrator.core_reads", "MessageStatusReader"): {"has_status"},
     ("chat.orchestrator.frames", "RoomFramePublisher"): {
         "emit_checked",
         "emit_checked_identified",

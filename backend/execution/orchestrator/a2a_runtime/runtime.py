@@ -12,6 +12,9 @@ from typing import Any, Literal
 
 from common.dto.delivery import ClientQuestionEvent, DeliveryEmitStatus
 from common.dto.hitl import A2AInteractionSpec, HITLQuestionSpec
+from common.observability import events as E
+from common.observability.logging import log_id
+from common.utils.logger import get_logger
 
 from ..control import ClientCancellationRequested
 from ..models import (
@@ -83,6 +86,8 @@ from .ports import (
 from .push import A2APushRegistrar
 from .resources import verify_materialized_digests
 from .terminal_interactions import TerminalInteractionFinalizer
+
+logger = get_logger(__name__)
 
 
 class A2AAcceptanceConflict(RuntimeError):
@@ -707,10 +712,7 @@ class A2AAgentToolRuntime:
         if outcome not in {"accepted", "replayed"} or terminal.terminal_result is None:
             return await self._persisted_outcome_or_suspension(invocation)
         assert terminal.terminal_result_digest is not None
-        await self.observations.mark_executor_outcome(
-            observation.observation_id,
-            outcome_digest=terminal.terminal_result_digest,
-        )
+        await self._mark_executor_outcome(terminal, observation)
         return await self._finalized_terminal_or_suspension(terminal, invocation)
 
     async def _terminal(
@@ -751,11 +753,28 @@ class A2AAgentToolRuntime:
         if outcome not in {"accepted", "replayed"} or terminal.terminal_result is None:
             return await self._persisted_outcome_or_suspension(invocation)
         assert terminal.terminal_result_digest is not None
-        await self.observations.mark_executor_outcome(
-            observation.observation_id,
-            outcome_digest=terminal.terminal_result_digest,
-        )
+        await self._mark_executor_outcome(terminal, observation)
         return await self._finalized_terminal_or_suspension(terminal, invocation)
+
+    async def _mark_executor_outcome(
+        self,
+        terminal: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+    ) -> None:
+        assert terminal.terminal_result_digest is not None
+        try:
+            await self.observations.mark_executor_outcome(
+                observation.observation_id,
+                outcome_digest=terminal.terminal_result_digest,
+            )
+        except ObservationIngressError:
+            # The observations phase took the row after the call CAS; it
+            # finishes the row, and the call is final either way.
+            logger.emit(
+                E.A2A_EXECUTOR_OUTCOME_ROW_TAKEN,
+                call_record_id=log_id(terminal.call_record_id),
+                observation_id=log_id(observation.observation_id),
+            )
 
     async def _persisted_outcome_or_suspension(
         self, invocation: ToolInvocation

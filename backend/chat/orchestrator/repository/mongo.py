@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
 from pymongo.errors import DuplicateKeyError
 
 from chat.orchestrator.turns import (
     OPEN_TURN_STATUSES,
+    CancelCause,
     ChatTurn,
     RoomSessionLink,
     TurnMemory,
@@ -23,6 +24,8 @@ CHAT_TURNS_COLLECTION = "chat_turns"
 CHAT_ROOM_SESSIONS_COLLECTION = "chat_room_sessions"
 
 _PROJECTION = {"_id": 0}
+# The open statuses a cancel request may be stored on.
+_CANCELABLE_STATUSES = tuple(s for s in OPEN_TURN_STATUSES if s != "settling")
 _MEMORY_PROJECTION = {
     "_id": 0,
     "turn_id": 1,
@@ -69,6 +72,8 @@ CHAT_TURN_INDEXES = (
     _Index("chat_turn_user_message", (("room_id", 1), ("user_message_id", 1))),
     _Index("chat_turn_room_created", (("room_id", 1), ("created_at", 1))),
     _Index("chat_turn_status_driver", (("status", 1), ("driver_id", 1))),
+    # The recovery pass pages the open turns by turn id.
+    _Index("chat_turn_status_turn", (("status", 1), ("turn_id", 1))),
 )
 
 CHAT_ROOM_SESSION_INDEXES = (
@@ -146,13 +151,41 @@ class MongoChatTurnStore:
         """Write ``turn`` whole if the stored version is ``expected_version``.
 
         ``turn`` already carries the new version; no ``$inc`` beside the
-        ``$set``, which MongoDB refuses for the same path.
+        ``$set``, which MongoDB refuses for the same path. The cancel request
+        is left out: its one writer is ``request_cancel``, so a stale copy
+        cannot clear it.
         """
 
         return await self._turns.update_one(
             {"turn_id": turn.turn_id, "state_version": expected_version},
-            {"$set": turn.model_dump()},
+            {"$set": turn.model_dump(exclude={"cancel_requested"})},
         )
+
+    async def request_cancel(self, turn_id: str, cause: CancelCause) -> bool:
+        """Store a cancel request on an open turn not ``settling``; the first
+        cause is kept. The version and ``updated_at`` stay, so no task's
+        write loses its check. Whether this call set it."""
+
+        return await self._turns.update_one(
+            {
+                "turn_id": turn_id,
+                "status": {"$in": list(_CANCELABLE_STATUSES)},
+                # Matches a turn stored without the field too.
+                "cancel_requested": None,
+            },
+            {"$set": {"cancel_requested": cause}},
+        )
+
+    async def cancel_requested(self, turn_id: str) -> CancelCause | None:
+        """The turn's stored cancel request, or ``None`` (none, or no turn)."""
+
+        document = await self._turns.find_one(
+            {"turn_id": turn_id}, projection={"_id": 0, "cancel_requested": 1}
+        )
+        cause = None if document is None else document.get("cancel_requested")
+        if cause is not None and cause not in get_args(CancelCause):
+            raise ValueError("the turn's stored cancel request is not a cause")
+        return cause
 
     async def delete(self, turn_id: str, expected_version: int) -> bool:
         """Delete a turn whose message was never stored, if it is unchanged.
@@ -167,6 +200,69 @@ class MongoChatTurnStore:
                 "state_version": expected_version,
                 "user_message_id": None,
             }
+        )
+
+    async def open_page(self, after: str | None, limit: int) -> list[dict[str, Any]]:
+        """Up to ``limit`` open turns after the turn id ``after``, in turn-id
+        order, as raw documents: the recovery pass validates each on its own.
+        """
+
+        query: dict[str, Any] = {"status": {"$in": list(OPEN_TURN_STATUSES)}}
+        if after is not None:
+            query["turn_id"] = {"$gt": after}
+        return await self._turns.find(
+            query, projection=_PROJECTION, sort=[("turn_id", 1)], limit=limit
+        )
+
+    async def open_in_rooms(self, room_ids: list[str]) -> list[ChatTurn]:
+        """The open turn of each room in ``room_ids``: at most one per room
+        (the ``chat_turn_open_room_unique`` index)."""
+
+        if not room_ids:
+            return []
+        documents = await self._turns.find(
+            {
+                "room_id": {"$in": list(room_ids)},
+                "status": {"$in": list(OPEN_TURN_STATUSES)},
+            },
+            projection=_PROJECTION,
+            limit=len(room_ids),
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
+    async def claim(
+        self, turn: ChatTurn, driver_id: str, now: datetime
+    ) -> ChatTurn | None:
+        """Write ``driver_id`` on ``turn`` if its stored version is unchanged;
+        the claimed copy, or ``None`` when another writer moved it."""
+
+        claimed = ChatTurn.model_validate(
+            {
+                **turn.model_dump(),
+                "driver_id": driver_id,
+                "state_version": turn.state_version + 1,
+                "updated_at": now,
+            }
+        )
+        if not await self.replace(claimed, turn.state_version):
+            return None
+        return claimed
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete every turn of a room being deleted."""
+
+        return await self._turns.delete_many({"room_id": room_id})
+
+    async def end_frameless_raw(self, turn_id: str, now: datetime) -> bool:
+        """End an open turn ``failed`` ``interrupted`` without reading it.
+
+        Only for a stored document that no longer validates as a
+        ``ChatTurn`` and has reached the recovery cap.
+        """
+
+        return await self._turns.update_one(
+            {"turn_id": turn_id, "status": {"$in": list(OPEN_TURN_STATUSES)}},
+            {"$set": {"status": "failed", "reason": "interrupted", "updated_at": now}},
         )
 
     async def history(
@@ -251,6 +347,11 @@ class MongoRoomSessionLinkStore:
             {"room_id": link.room_id, "state_version": expected_version},
             {"$set": link.model_dump()},
         )
+
+    async def delete(self, room_id: str) -> bool:
+        """Delete the link of a room being deleted."""
+
+        return await self._links.delete_one({"room_id": room_id})
 
 
 __all__ = [

@@ -56,3 +56,110 @@ async def test_a_retried_open_returns_the_same_session_with_no_step(rig):
     response = await rig.owner.get(f"{rig.api_url}/sessions/{first}/steps")
     assert response.status_code == 200, response.text
     assert response.json() == {"session_id": first, "steps": []}
+
+
+# -- B4: the fault proxy, the model's hold and a restart -----------------------
+
+
+async def _send(rig, room_id, tag):
+    request_id = secrets.token_hex(8)
+    ack = await rig.send(room_id, f"hi {tag}", client_request_id=request_id)
+    assert ack["success"] is True, ack
+    return request_id
+
+
+async def test_the_app_reaches_its_own_port_through_the_proxy(rig):
+    from tests.chat_scenarios.checks import finished, marker
+
+    agent_id, _agent = await rig.add_agent(name="ProxyAgent")
+    room_id = await rig.create_room([agent_id])
+    tag = marker("text")
+
+    request_id = await _send(rig, room_id, tag)
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert rig.proxy.seen("GET", "/health") >= 1
+    assert rig.proxy.seen("POST", "/api/v1/sessions") >= 1
+
+
+async def test_a_fault_answers_the_chosen_route_and_the_rest_pass(rig):
+    from tests.chat_scenarios.checks import finished, marker
+    from tests.chat_scenarios.proxy import Fault, coded
+
+    agent_id, _agent = await rig.add_agent(name="FaultAgent")
+    room_id = await rig.create_room([agent_id])
+    tag = marker("text")
+    fault = rig.proxy.add(
+        Fault("GET", "/api/v1/agents/discovery", **coded(503, "busy"), times=1)
+    )
+    try:
+        request_id = await _send(rig, room_id, tag)
+        done = await finished(rig, room_id, request_id, tag)
+    finally:
+        rig.proxy.clear()
+
+    # The client retried the 503 and the second discovery passed through.
+    assert fault.hits == 1
+    assert done.turn["status"] == "completed"
+
+
+async def test_the_proxy_counts_only_the_apps_own_requests():
+    from tests.chat_scenarios.proxy import FaultProxy
+
+    proxy = FaultProxy(upstream_port=0, port=0)
+    # Something outside the rig knocks on the proxy's port.
+    proxy.requests.append(("GET", "/.well-known/agent-card.json"))
+    assert proxy.own_requests() == []
+
+    proxy.requests += [("GET", "/health"), ("POST", "/api/v1/sessions")]
+    assert proxy.own_requests() == [("GET", "/health"), ("POST", "/api/v1/sessions")]
+
+
+async def test_the_model_holds_until_the_test_releases_it(rig):
+    from tests.chat_scenarios.checks import finished, marker
+
+    agent_id, _agent = await rig.add_agent(name="HoldAgent")
+    room_id = await rig.create_room([agent_id])
+    tag = marker("held_text")
+
+    request_id = await _send(rig, room_id, tag)
+    await rig.held(tag)
+    held = await rig.turn(room_id, request_id)
+    assert held is not None and held["status"] == "running"
+    rig.release(tag)
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert done.answer()["message_content"]["message_text"] == "Held then done."
+
+
+async def test_the_proxy_refuses_while_the_app_is_down_and_a_restart_keeps_the_rig(
+    rig,
+):
+    import httpx
+
+    from tests.chat_scenarios.checks import finished, marker
+
+    agent_id, _agent = await rig.add_agent(name="RestartAgent")
+    room_id = await rig.create_room([agent_id])
+    port = rig.port
+
+    await rig._stop_process(kill=True)
+    async with httpx.AsyncClient(trust_env=False, timeout=5.0) as http:
+        with pytest.raises(httpx.TransportError):
+            await http.get(f"{rig.proxy.origin}/health")
+    (rig.home / "run" / "machine.json").unlink(missing_ok=True)
+    await rig._launch()
+
+    assert rig.port == port
+    tag = marker("text")
+    request_id = await _send(rig, room_id, tag)
+    done = await finished(rig, room_id, request_id, tag)
+    assert done.turn["status"] == "completed"
+
+    await rig.restart(kill=False)
+    tag = marker("text")
+    request_id = await _send(rig, room_id, tag)
+    done = await finished(rig, room_id, request_id, tag)
+    assert done.turn["status"] == "completed"

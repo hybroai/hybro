@@ -535,6 +535,12 @@ change removes the old path. Stage C is part of stage B.
      tests run chat end to end on the switch.
    - The Sessions page filters by client and pages a Session's steps, since
      every chat room becomes a long Session.
+   - A turn's lifecycle: done (B4). A turn can be canceled, and the cancel
+     is stored, so it survives a failed recovery and a restart; a restart
+     resumes a turn that waits on its steps and ends every other open turn
+     as its stored state says; a Session closed under a room moves the
+     room's next turn to a new Session; and deleting a room deletes its
+     turns and Sessions. Chat does not reach it until the switch.
 3. **Stage C: Room chat switches over** in stage B's last two changes: one
    wires chat to the orchestrator and ends chat Runs open at the upgrade, one
    removes the old path. The check's caller then moves into `session`, a
@@ -630,7 +636,9 @@ An existing client or owner can notice these changes:
 - The retired chat settings are ignored in `config.json` and on
   `PUT /settings`, with a startup warning.
 - Each chat room is listed on the Sessions page as a Session of "Hybro
-  Orchestrator Agent".
+  Orchestrator Agent". Closing it there fails a turn whose step was already
+  accepted, and the room's next turn opens a new Session; deleting the room
+  deletes its Sessions.
 
 Chat after the switch: a call is retried at most twice on a transport
 error; a call carries at most 10,000 characters and 10 files; the person's

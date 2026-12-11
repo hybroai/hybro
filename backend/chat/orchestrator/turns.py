@@ -37,6 +37,8 @@ TurnStatus = Literal[
     "budget_exhausted",
 ]
 LinkState = Literal["open", "closed", "deleting"]
+# Why a turn is canceled: the user's Stop or its room's close.
+CancelCause = Literal["user_requested", "room_closed"]
 
 
 def _utc_milliseconds(value: datetime) -> datetime:
@@ -141,6 +143,13 @@ class ChatTurn(_Record):
     loop_state: OrchestratorRunState | None = None
     tool_targets: list[ToolTarget] = Field(default_factory=list)
     settlement: TurnSettlement | None = None
+    # Set, best effort, when the turn's own task left it open (B3 O8, O10):
+    # recovery then closes the turn instead of resuming it.
+    left_open_at: datetime | None = None
+    # A cancel request, stored before any task is told, and read by every
+    # runner before its body. Its one writer is the store's
+    # ``request_cancel``; ``replace`` never writes it.
+    cancel_requested: CancelCause | None = None
     state_version: int = Field(ge=0)
     created_at: datetime
     updated_at: datetime
@@ -232,6 +241,7 @@ def call_id(turn_id: str, index: int) -> str:
 
 __all__ = [
     "OPEN_TURN_STATUSES",
+    "CancelCause",
     "ChatTurn",
     "LinkState",
     "RoomSessionLink",

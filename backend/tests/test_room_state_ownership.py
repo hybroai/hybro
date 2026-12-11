@@ -213,3 +213,21 @@ def test_container_wires_room_files_with_the_conversation_repository():
 
     assert "room_lifecycle=RoomMongoRepository(mongo_dal)" in call
     assert '"rooms"' not in call
+
+
+def test_the_chat_owner_is_bound_first_and_attached_before_the_start():
+    """B4 2.8: a forwarding owner, bound first, waits for the attach; the
+    attach comes before the recovery pass starts; a failed startup releases
+    its wait."""
+
+    source = (BACKEND / "container.py").read_text()
+    start = source.index("bind_room_state_owners(")
+    bound = source[start : source.index("\n            )\n", start)]
+    owners = bound.split("(", 2)[2]
+    assert owners.lstrip().startswith("chat_room_state_owner,")
+
+    attach = source.index("chat_room_state_owner.attach(")
+    first_pass = source.index("chat_orchestrator.start()")
+    assert attach < first_pass
+    rollback = source.index("except BaseException:", first_pass)
+    assert "chat_room_state_owner.fail()" in source[rollback : rollback + 600]
