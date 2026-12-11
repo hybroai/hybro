@@ -2186,9 +2186,23 @@ class DualRuntimeRouter:
                     call_record_id=log_id(call.call_record_id),
                     run_id=log_id(run.run_id),
                 )
-            latest = await self._runtime.call_ledger.load_by_record_id(
-                call.call_record_id
-            )
+            try:
+                latest = await self._runtime.call_ledger.load_by_record_id(
+                    call.call_record_id
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTION_REPLY_FAILED,
+                    exc=exc,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                    run_id=log_id(run.run_id),
+                )
+                if commit.outcome == "committed":
+                    # The commit left this reply's command pending: send it.
+                    # A retry with the same reply id writes the record.
+                    self._start_kick(call.call_record_id, commit.binding)
+                return "unavailable"
             return await self._replied(run, latest, commit.binding, spec)
         return {
             "conflict": "conflict",
@@ -2230,20 +2244,24 @@ class DualRuntimeRouter:
                 run_id=log_id(run.run_id),
             )
         command = getattr(call, "continuation_command", None)
-        kicks = getattr(self._runtime, "reply_kicks", None)
         if (
-            kicks is not None
-            and command is not None
+            command is not None
             and command.command_id == binding.command_id
             and call.continuation_state == "pending"
         ):
-            kicks.start(
-                call.call_record_id,
-                command_id=binding.command_id,
-                question_id=binding.interaction_id,
-                wake=partial(self._wake_after_hitl_resume, skip_when_parked=False),
-            )
+            self._start_kick(call.call_record_id, binding)
         return "replied" if recorded else "unavailable"
+
+    def _start_kick(self, call_record_id: str, binding: Any) -> None:
+        kicks = getattr(self._runtime, "reply_kicks", None)
+        if kicks is None:
+            return
+        kicks.start(
+            call_record_id,
+            command_id=binding.command_id,
+            question_id=binding.interaction_id,
+            wake=partial(self._wake_after_hitl_resume, skip_when_parked=False),
+        )
 
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]

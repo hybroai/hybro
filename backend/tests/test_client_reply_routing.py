@@ -13,7 +13,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from common.dto.hitl import ClientAnswerItem
-from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
+from execution.orchestrator.a2a_runtime import follow_up
+from execution.orchestrator.a2a_runtime.errors import (
+    AmbiguousRemoteEffectError,
+    RecoverableCheckpointError,
+)
 from tests._reply_harness import (
     REPLY_TEXT,
     Flow,
@@ -119,6 +123,39 @@ async def test_a_failed_record_after_the_commit_still_sends_and_a_retry_records(
 
     assert len(flow.agent.messages) == 1
     assert [a for _x, a, _r in _actions(flow)] == ["held", "replied"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_after_the_commit_still_kicks_the_send(monkeypatch):
+    flow = await Flow.start()
+    flow.agent.continuations.append(_completes())
+    ledger = flow.router._runtime.call_ledger
+    commit_reply = flow.continuation.commit_reply
+    armed = []
+    load = ledger.load_by_record_id
+
+    async def committed(**kwargs):
+        result = await commit_reply(**kwargs)
+        armed.append(True)
+        return result
+
+    async def failing_once(call_record_id):
+        if armed:
+            armed.clear()
+            raise RuntimeError("store unreachable")
+        return await load(call_record_id)
+
+    monkeypatch.setattr(flow.continuation, "commit_reply", committed)
+    monkeypatch.setattr(ledger, "load_by_record_id", failing_once)
+
+    assert await flow.reply() == "unavailable"
+
+    assert len(flow.agent.messages) == 1
+    assert (await flow.call()).state == "completed"
+    # A retry writes the missing record and sends nothing again.
+    assert await flow.reply() == "replied"
+    assert [a for _x, a, _r in _actions(flow)] == ["held", "replied"]
+    assert len(flow.agent.messages) == 1
 
 
 @pytest.mark.asyncio
@@ -406,6 +443,29 @@ async def test_a_retry_starts_a_kick_only_for_a_reply_never_sent():
 
     assert len(flow.agent.messages) == 1
     assert (await flow.run()).status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_queued_kick_after_recovery_sent_the_reply_does_nothing():
+    flow = await Flow.start()
+    flow.agent.continuations.append(AmbiguousRemoteEffectError("timed out"))
+    # Every send slot is busy: the kick waits in the queue.
+    for _ in range(follow_up.MAX_REPLY_SENDS):
+        await flow.kicks._sends.acquire()
+    assert await flow.reply(settle=False) == "replied"
+
+    await flow.continuation_phase()
+    assert (await flow.call()).continuation_state == "delivery_uncertain"
+    # The kick waited past the call's backoff.
+    await flow.set_call(next_attempt_at=datetime.now(UTC))
+    flow.agent.inspections.append(accepted_receipt())
+    for _ in range(follow_up.MAX_REPLY_SENDS):
+        flow.kicks._sends.release()
+    await flow.settle_kicks()
+
+    # No second send and no inspection toward the call's limit.
+    assert len(flow.agent.messages) == 1
+    assert flow.agent.inspected == []
 
 
 @pytest.mark.asyncio

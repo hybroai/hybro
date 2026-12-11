@@ -1042,8 +1042,9 @@ REPLY_COMMITTED = define(
 # A reply's kick failed to send or to deliver the response; continuation
 # recovery or the observations phase finishes the call.
 REPLY_KICK_FAILED = define("reply_kick_failed", WARNING, required={"call_record_id"})
-# A reply's kick was not started: one is queued for its command, too many are
-# queued, or shutdown began. Continuation recovery sends the reply.
+# A reply's kick was not started (one is queued for its command, too many are
+# queued, or shutdown began), or it found the reply already sent. Continuation
+# recovery sends, or inspects, the reply.
 REPLY_KICK_SKIPPED = define(
     "reply_kick_skipped", INFO, required={"call_record_id", "reason"}
 )

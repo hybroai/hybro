@@ -226,7 +226,7 @@ class ReplyKick:
             )
             return False
         task = traced_create_task(
-            self._kick(call_record_id, question_id, wake),
+            self._kick(call_record_id, command_id, question_id, wake),
             name=f"reply-kick:{call_record_id}",
         )
         self._tasks[key] = task
@@ -238,6 +238,15 @@ class ReplyKick:
         task.add_done_callback(done)
         return True
 
+    async def _unsent(self, call_record_id: str, command_id: str) -> bool:
+        call = await self._ledger.load_by_record_id(call_record_id)
+        command = getattr(call, "continuation_command", None)
+        return (
+            command is not None
+            and command.command_id == command_id
+            and call.continuation_state == "pending"
+        )
+
     def close(self) -> None:
         """Start no more kicks and cancel the running ones (shutdown)."""
         self._stopped = True
@@ -245,11 +254,24 @@ class ReplyKick:
             task.cancel()
 
     async def _kick(
-        self, call_record_id: str, question_id: str, wake: AnswerWake
+        self,
+        call_record_id: str,
+        command_id: str,
+        question_id: str,
+        wake: AnswerWake,
     ) -> None:
         async with self._sends:
             try:
-                await self._continuation.recover_call(call_record_id=call_record_id)
+                if await self._unsent(call_record_id, command_id):
+                    await self._continuation.recover_call(call_record_id=call_record_id)
+                else:
+                    # Continuation recovery sent it while this kick waited; a
+                    # send already uncertain is recovery's to inspect.
+                    logger.emit(
+                        E.REPLY_KICK_SKIPPED,
+                        call_record_id=log_id(call_record_id),
+                        reason="sent",
+                    )
             except Exception as exc:
                 # Not CancelledError. The call is left to continuation
                 # recovery, or is already terminal and its row is delivered

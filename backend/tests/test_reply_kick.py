@@ -33,14 +33,37 @@ class Continuation:
             self.running -= 1
 
 
-class Ledger:
-    def __init__(
-        self, state: str = "working", continuation_state: str | None = "accepted"
-    ):
-        self.call = SimpleNamespace(state=state, continuation_state=continuation_state)
+class _AnyCommand:
+    """Equal to every command id: the call holds the kick's own command."""
 
-    async def load_by_record_id(self, _call_record_id: str):
-        return self.call
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class Ledger:
+    """The call holds the reply's command, unsent, until ``sent_by`` sent it;
+    then it reads ``state`` and ``continuation_state``."""
+
+    def __init__(
+        self,
+        sent_by: Continuation,
+        state: str = "working",
+        continuation_state: str | None = "accepted",
+    ):
+        self.sent_by = sent_by
+        self.call = SimpleNamespace(state=state, continuation_state=continuation_state)
+        self.pending = SimpleNamespace(
+            state="resuming",
+            continuation_state="pending",
+            continuation_command=SimpleNamespace(command_id=_AnyCommand()),
+        )
+
+    async def load_by_record_id(self, call_record_id: str):
+        if call_record_id in self.sent_by.sent:
+            return self.call
+        return self.pending
 
 
 class FollowUps:
@@ -67,7 +90,9 @@ async def _settle(kick: ReplyKick) -> None:
 @pytest.mark.asyncio
 async def test_sixteen_send_at_once_and_the_seventeenth_waits():
     continuation = Continuation()
-    kick = ReplyKick(continuation=continuation, call_ledger=Ledger(), follow_ups=None)
+    kick = ReplyKick(
+        continuation=continuation, call_ledger=Ledger(continuation), follow_ups=None
+    )
     wake = Wakes()
 
     for index in range(17):
@@ -89,7 +114,10 @@ async def test_sixteen_send_at_once_and_the_seventeenth_waits():
 @pytest.mark.asyncio
 async def test_a_kick_for_a_queued_command_is_skipped(caplog):
     continuation = Continuation()
-    kick = ReplyKick(continuation=continuation, call_ledger=Ledger(), follow_ups=None)
+    ledger = Ledger(continuation)
+    # Each command is the call's pending one when its kick runs.
+    ledger.call = ledger.pending
+    kick = ReplyKick(continuation=continuation, call_ledger=ledger, follow_ups=None)
     wake = Wakes()
 
     assert kick.start("call-1", command_id="c-1", question_id="q", wake=wake)
@@ -108,7 +136,9 @@ async def test_a_kick_for_a_queued_command_is_skipped(caplog):
 async def test_past_the_queue_bound_a_kick_is_skipped(monkeypatch):
     monkeypatch.setattr(follow_up, "MAX_QUEUED_KICKS", 3)
     continuation = Continuation()
-    kick = ReplyKick(continuation=continuation, call_ledger=Ledger(), follow_ups=None)
+    kick = ReplyKick(
+        continuation=continuation, call_ledger=Ledger(continuation), follow_ups=None
+    )
     wake = Wakes()
 
     started = [
@@ -126,7 +156,9 @@ async def test_past_the_queue_bound_a_kick_is_skipped(monkeypatch):
 async def test_a_failed_send_is_logged_and_the_wake_still_runs(caplog):
     continuation = Continuation(error=ValueError("taken row"))
     continuation.release.set()
-    kick = ReplyKick(continuation=continuation, call_ledger=Ledger(), follow_ups=None)
+    kick = ReplyKick(
+        continuation=continuation, call_ledger=Ledger(continuation), follow_ups=None
+    )
     wake = Wakes()
 
     with caplog.at_level(logging.WARNING):
@@ -143,7 +175,9 @@ async def test_an_acknowledged_reply_gets_the_follow_up_with_the_wake():
     continuation.release.set()
     follow_ups = FollowUps()
     kick = ReplyKick(
-        continuation=continuation, call_ledger=Ledger(), follow_ups=follow_ups
+        continuation=continuation,
+        call_ledger=Ledger(continuation),
+        follow_ups=follow_ups,
     )
 
     kick.start("call-1", command_id="c", question_id="q-1", wake=Wakes())
@@ -159,7 +193,9 @@ async def test_a_reply_not_acknowledged_gets_no_follow_up():
     follow_ups = FollowUps()
     kick = ReplyKick(
         continuation=continuation,
-        call_ledger=Ledger(state="input_required", continuation_state=None),
+        call_ledger=Ledger(
+            continuation, state="input_required", continuation_state=None
+        ),
         follow_ups=follow_ups,
     )
 
@@ -172,7 +208,9 @@ async def test_a_reply_not_acknowledged_gets_no_follow_up():
 @pytest.mark.asyncio
 async def test_close_cancels_the_kicks_and_starts_no_more():
     continuation = Continuation()
-    kick = ReplyKick(continuation=continuation, call_ledger=Ledger(), follow_ups=None)
+    kick = ReplyKick(
+        continuation=continuation, call_ledger=Ledger(continuation), follow_ups=None
+    )
     wake = Wakes()
     kick.start("call-1", command_id="c", question_id="q", wake=wake)
     await asyncio.sleep(0)
@@ -183,3 +221,26 @@ async def test_close_cancels_the_kicks_and_starts_no_more():
     assert continuation.sent == []
     assert wake.calls == []
     assert not kick.start("call-2", command_id="c", question_id="q", wake=wake)
+
+
+@pytest.mark.asyncio
+async def test_a_kick_whose_command_was_already_sent_does_nothing(caplog):
+    continuation = Continuation()
+    continuation.release.set()
+    ledger = Ledger(continuation)
+    ledger.pending = SimpleNamespace(
+        state="working",
+        continuation_state="delivery_uncertain",
+        continuation_command=SimpleNamespace(command_id="c"),
+    )
+    wake = Wakes()
+    kick = ReplyKick(continuation=continuation, call_ledger=ledger, follow_ups=None)
+
+    with caplog.at_level(logging.INFO):
+        kick.start("call-1", command_id="c", question_id="q", wake=wake)
+        await _settle(kick)
+
+    assert continuation.sent == []
+    # The wake still runs: recovery's send may have landed.
+    assert wake.calls == [("call-1", "q")]
+    assert "reply_kick_skipped" in caplog.text
