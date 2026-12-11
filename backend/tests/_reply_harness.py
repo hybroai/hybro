@@ -1,0 +1,475 @@
+"""A passthrough Run on the real A2A runtime, for held-question flows.
+
+Real: the A2A runtime, call ledger, inbox, ingress, continuation coordinator,
+cancellation coordinator, recovery services, kernel, routing, the Mongo Run
+store (on the in-memory Mongo), the public projection and the room fold.
+Fake: the Agent's transport, whose receipts the test scripts, and the clock
+of the kernel.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+from common.dto.delivery import DeliveryEmitStatus, RunEventNotification
+from common.dto.hitl import A2AInteractionSpec
+from delivery.snapshot import RoomEventFold
+from delivery.translator import to_sse_frame
+from execution.adapters.session_host import RoomSessionHost
+from execution.model_loop.context import ContextCompiler
+from execution.orchestrator.a2a_runtime.cancellation import (
+    A2ACancellationCoordinator,
+)
+from execution.orchestrator.a2a_runtime.catalog import FrozenToolCatalog
+from execution.orchestrator.a2a_runtime.errors import AmbiguousRemoteEffectError
+from execution.orchestrator.a2a_runtime.hitl import A2AContinuationCoordinator
+from execution.orchestrator.a2a_runtime.models import (
+    A2ADispatchReceipt,
+    NormalizedA2AObservation,
+)
+from execution.orchestrator.budget import BudgetPolicy
+from execution.orchestrator.kernel import OrchestratorKernel
+from execution.orchestrator.lifecycle import SessionEvent
+from execution.orchestrator.models import (
+    FrozenToolCatalogEntry,
+    FrozenToolCatalogSnapshot,
+    TextPart,
+)
+from execution.orchestrator.projection import SettlingProjectionDriver
+from execution.orchestrator.public_projection import (
+    PublicProjectionTranslator,
+    canonical_settlement_payload,
+)
+from execution.orchestrator_routing import DualRuntimeRouter
+from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
+from tests._in_memory_mongo import collection
+from tests._orchestrator_a2a_helpers import invocation, prepared
+from tests._orchestrator_helpers import (
+    FixedClock,
+    FixedIDs,
+    NeverCancelled,
+    ScriptedModelRuntime,
+)
+from tests.orchestrator_harness.a2a_in_memory import (
+    InMemoryAgentToolBindingStore,
+    InMemoryHITLApplicationPort,
+)
+from tests.test_orchestrator_a2a_hitl_recovery_auth import (
+    Authorization as RefreshAuthorization,
+)
+from tests.test_orchestrator_a2a_hitl_recovery_auth import TrustedAuthReferences
+from tests.test_orchestrator_a2a_runtime import setup
+from tests.test_orchestrator_passthrough import make_passthrough_run
+
+OWNER = "owner-1"
+
+
+def question_spec(
+    interaction_id: str = "interaction-1", *, prompt: str = "Which city?"
+) -> A2AInteractionSpec:
+    return A2AInteractionSpec.model_validate(
+        {
+            "schema_version": 1,
+            "interaction_id": interaction_id,
+            "questions": [
+                {
+                    "question_id": "q1",
+                    "interaction_kind": "questionnaire",
+                    "prompt": prompt,
+                    "answer_kind": "text",
+                }
+            ],
+        }
+    )
+
+
+def interaction_observation(
+    spec: A2AInteractionSpec,
+    *,
+    observation_id: str,
+    observed_at: datetime | None = None,
+    cursor: str | None = None,
+) -> NormalizedA2AObservation:
+    identity = f"direct:{observation_id}"
+    return NormalizedA2AObservation(
+        observation_id=observation_id,
+        source_kind="direct",
+        source_identity=identity,
+        binding_scope="endpoint",
+        event_kind="input_required",
+        observed_at=observed_at or datetime.now(UTC),
+        task_id="task-1",
+        context_id="context-1",
+        cursor=cursor,
+        interaction_spec=spec.model_dump(mode="json"),
+    )
+
+
+def question_receipt(
+    spec: A2AInteractionSpec,
+    *,
+    observation_id: str = "first-ask",
+    cursor: str | None = None,
+) -> A2ADispatchReceipt:
+    return A2ADispatchReceipt(
+        outcome="interaction",
+        task_id="task-1",
+        context_id="context-1",
+        interaction_observation=interaction_observation(
+            spec, observation_id=observation_id, cursor=cursor
+        ),
+    )
+
+
+def completed_receipt(
+    text: str = "Booked.", *, observation_id: str = "result", cursor=None
+) -> A2ADispatchReceipt:
+    return A2ADispatchReceipt(
+        outcome="terminal",
+        task_id="task-1",
+        context_id="context-1",
+        terminal_observation=NormalizedA2AObservation(
+            observation_id=observation_id,
+            source_kind="direct",
+            source_identity=f"direct:{observation_id}",
+            binding_scope="endpoint",
+            event_kind="terminal",
+            status="completed",
+            observed_at=datetime.now(UTC),
+            task_id="task-1",
+            context_id="context-1",
+            cursor=cursor,
+            content=[TextPart(text=text)],
+        ),
+    )
+
+
+def accepted_receipt() -> A2ADispatchReceipt:
+    return A2ADispatchReceipt(
+        outcome="accepted", task_id="task-1", context_id="context-1"
+    )
+
+
+class Agent:
+    """The Agent's transport. Each method pops its scripted receipt."""
+
+    def __init__(self) -> None:
+        self.dispatches: list[A2ADispatchReceipt] = []
+        self.continuations: list[Any] = []
+        self.inspections: list[Any] = []
+        self.commands: list[Any] = []
+        self.messages: list[Any] = []
+        self.inspected: list[Any] = []
+        self.canceled: list[Any] = []
+        self.before_continue = None
+
+    @staticmethod
+    def _next(queue: list[Any], kind: str):
+        if not queue:
+            raise AssertionError(f"no scripted {kind} receipt")
+        item = queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def dispatch(self, command):
+        self.commands.append(command)
+        return self._next(self.dispatches, "dispatch")
+
+    async def inspect(self, command):
+        self.inspected.append(command)
+        return self._next(self.inspections, "inspection")
+
+    async def continue_task(self, command):
+        self.messages.append(command)
+        if self.before_continue is not None:
+            await self.before_continue(command)
+        return self._next(self.continuations, "continuation")
+
+    async def dispatch_model_reply(self, command):
+        raise AssertionError("a passthrough Run never sends a model reply")
+
+    async def inspect_continuation(self, command):
+        self.inspected.append(command)
+        return self._next(self.inspections, "inspection")
+
+    async def cancel(self, command):
+        self.canceled.append(command)
+        return accepted_receipt()
+
+    async def inspect_cancellation(self, command):
+        return accepted_receipt()
+
+    def is_command_retry_safe(self, transport_kind):
+        return True
+
+
+class AnyPrepared:
+    """Prepared snapshots for whatever invocation the passthrough Run makes."""
+
+    async def read_prepared(self, call):
+        snapshot = prepared()
+        return snapshot.model_copy(
+            update={"run_id": call.run_id, "invocation_id": call.invocation_id}
+        )
+
+
+def _catalog() -> FrozenToolCatalogSnapshot:
+    resolved = invocation().tool
+    return FrozenToolCatalogSnapshot(
+        catalog_id="catalog-1",
+        entries=[
+            FrozenToolCatalogEntry(
+                definition=resolved.definition,
+                binding=resolved.binding,
+                agent_display_name="Agent",
+            )
+        ],
+        created_at=datetime.now(UTC),
+    )
+
+
+class Flow:
+    """One passthrough Run, its Agent call, and every event it emitted."""
+
+    @classmethod
+    async def start(
+        cls,
+        *,
+        kinds: tuple[str, ...] = ("questionnaire",),
+        spec: A2AInteractionSpec | None = None,
+    ) -> Flow:
+        flow = cls()
+        await flow._build(kinds)
+        flow.agent.dispatches.append(question_receipt(spec or question_spec()))
+        await flow.drive()
+        return flow
+
+    async def _build(self, kinds: tuple[str, ...]) -> None:
+        self.agent = Agent()
+        self.hitl = InMemoryHITLApplicationPort()
+        self.store = MongoOrchestratorRunStore(
+            collection("orchestrator_runs"),
+            collection("orchestrator_recovery_leases"),
+        )
+        a2a, ledger, _authorization, _dispatch, ingress = await setup(
+            dispatch=self.agent, hitl=self.hitl, run_store=self.store
+        )
+        a2a.prepared_reader = AnyPrepared()
+        self.a2a = a2a
+        self.ledger = ledger
+        self.ingress = ingress
+        self.records: list[dict[str, Any]] = []
+        catalog = _catalog()
+        run = make_passthrough_run()
+        run = run.model_copy(
+            update={
+                "tool_catalog": catalog,
+                "request": run.request.model_copy(
+                    update={"client_question_kinds": list(kinds)}
+                ),
+            }
+        )
+        self.run_id = run.run_id
+        self.client_request_id = run.client_request_id
+        assert (await self.store.create(run, command_id="create")).outcome == (
+            "accepted"
+        )
+        self.translator = PublicProjectionTranslator()
+        self.catalog = catalog
+        a2a.hitl_delivery = SimpleNamespace(emit_checked=self.emit_checked)
+        a2a.canonical_hitl_control = self.control
+        self.kernel = OrchestratorKernel(
+            run_store=self.store,
+            model_runtime=ScriptedModelRuntime([]),
+            tool_runtime=a2a,
+            tool_catalog=FrozenToolCatalog(catalog),
+            context_compiler=ContextCompiler(),
+            budget_policy=BudgetPolicy(),
+            projection_driver=SettlingProjectionDriver(self.store),
+            clock=FixedClock(),
+            id_factory=FixedIDs(),
+        )
+        self.kernel.canonical_event_reader = self.read_history
+        self.continuation = A2AContinuationCoordinator(
+            ledger=ledger,
+            bindings=InMemoryAgentToolBindingStore(),
+            hitl=self.hitl,
+            room_epochs=a2a.room_epochs,
+            authorization=RefreshAuthorization(),
+            auth_references=TrustedAuthReferences(),
+            dispatch=self.agent,
+            observations=ingress,
+            inbox=ingress.inbox,
+            hitl_delivery=a2a.hitl_delivery,
+            run_store=self.store,
+            canonical_hitl_control=self.control,
+        )
+        self.host = RoomSessionHost(
+            kernel_factory=lambda _: self.kernel,
+            run_store=self.store,
+            epoch_store=a2a.room_epochs,
+            listener=self.listener,
+            clock=FixedClock(),
+        )
+        self.router = DualRuntimeRouter(
+            runtime=SimpleNamespace(
+                hitl_port=self.hitl,
+                hitl_delivery=a2a.hitl_delivery,
+                run_store=self.store,
+                call_ledger=ledger,
+                continuation=self.continuation,
+                cancellation_coordinator=A2ACancellationCoordinator(
+                    ledger=ledger,
+                    room_epochs=a2a.room_epochs,
+                    dispatch=self.agent,
+                    observations=ingress,
+                    hitl=self.hitl,
+                ),
+                session_host=self.host,
+                public_secret_values=(),
+            )
+        )
+        await self.lifecycle("run_started", run, {"mode": "passthrough"})
+
+    # -- Events ------------------------------------------------------------
+
+    async def emit_checked(self, event) -> DeliveryEmitStatus:
+        frame = to_sse_frame(
+            event,
+            timestamp=datetime.now(UTC),
+            room_seq=len(self.records) + 1,
+        )
+        self.records.append(
+            {
+                "room_id": frame["conversation_id"],
+                "room_seq": len(self.records) + 1,
+                "kind": frame["type"],
+                "ts": frame["timestamp"],
+                "payload_public": frame["data"],
+            }
+        )
+        return DeliveryEmitStatus.DELIVERED
+
+    async def listener(self, event) -> None:
+        projected = self.translator.translate(event, catalog=self.catalog)
+        if projected is None:
+            return
+        await self.emit_checked(
+            RunEventNotification(
+                conversation_id="room-1",
+                event_id=projected.event_id,
+                run_id=self.run_id,
+                seq=projected.seq,
+                run_event_type=projected.kind,
+                payload=projected.payload,
+                correlation_id=self.client_request_id,
+            )
+        )
+
+    async def lifecycle(self, event_type, current, payload) -> None:
+        await self.listener(
+            SessionEvent(
+                event_type=event_type,
+                session_id=current.session_id,
+                run_id=current.run_id,
+                causation_id=current.request.user_message_id,
+                sequence=current.state_version,
+                timestamp=datetime.now(UTC),
+                payload=payload,
+                conversation_id=current.conversation_id,
+                user_message_id=current.request.user_message_id,
+                client_request_id=current.client_request_id,
+            )
+        )
+
+    async def control(self, kind, run_id, interaction_id, request_ids) -> None:
+        await self.emit_checked(
+            RunEventNotification(
+                conversation_id="room-1",
+                event_id=f"public:{run_id}:{kind}:{interaction_id}",
+                run_id=run_id,
+                seq=len(self.records) + 1,
+                run_event_type=kind,
+                payload={
+                    "interaction_id": interaction_id,
+                    "request_ids": request_ids,
+                    "requested_at": datetime.now(UTC),
+                },
+                correlation_id=self.client_request_id,
+            )
+        )
+
+    async def read_history(self, *_args) -> list[dict[str, Any]]:
+        return list(self.records)
+
+    def kinds(self) -> list[str]:
+        return [record["kind"] for record in self.records]
+
+    def of_kind(self, kind: str) -> list[dict[str, Any]]:
+        return [record for record in self.records if record["kind"] == kind]
+
+    # -- Driving -----------------------------------------------------------
+
+    async def drive(self):
+        return await self.kernel.run(
+            self.run_id, signal=NeverCancelled(), lifecycle=self.lifecycle
+        )
+
+    async def run(self):
+        loaded = await self.store.load(self.run_id)
+        assert loaded is not None
+        return loaded
+
+    async def call(self):
+        calls = await self.ledger.list_for_run(self.run_id)
+        assert len(calls) == 1
+        return calls[0]
+
+    async def settle_projection(self) -> None:
+        """Emit the terminal Run's settlement, as the projection worker does.
+
+        The in-memory Mongo has no ``aggregate``, so the worker's due read
+        cannot run here; its terminal projector is applied directly.
+        """
+        current = await self.run()
+        assert current.status in {"completed", "failed", "canceled"}
+        await self.emit_checked(
+            RunEventNotification(
+                conversation_id=current.conversation_id,
+                event_id=f"public:{current.run_id}:run_settled",
+                run_id=current.run_id,
+                seq=current.state_version,
+                run_event_type="run_settled",
+                payload=canonical_settlement_payload(current),
+                correlation_id=current.client_request_id,
+            )
+        )
+
+    def fold(self) -> dict[str, Any]:
+        """Fold the emitted history from scratch; every record must apply."""
+        fold = RoomEventFold()
+        for record in self.records:
+            assert fold.apply(record), record
+        return fold.state(room_seq=len(self.records))
+
+    async def cancel(self):
+        run = await self.run()
+        return await self.router.route_cancellation_by_user_message(
+            run.request.user_message_id, reason="user_requested"
+        )
+
+
+__all__ = [
+    "OWNER",
+    "Agent",
+    "AmbiguousRemoteEffectError",
+    "Flow",
+    "accepted_receipt",
+    "completed_receipt",
+    "interaction_observation",
+    "question_receipt",
+    "question_spec",
+]
