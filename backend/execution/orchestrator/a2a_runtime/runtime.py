@@ -1219,17 +1219,24 @@ class A2AAgentToolRuntime:
         run_id: str,
         client_request_id: str | None,
         interaction_id: str,
-        action: Literal["held", "passed_on"],
+        action: Literal["held", "passed_on", "replied"],
         request_ids: list[str],
+        round: int = 0,
+        reply_summary: str | None = None,
     ) -> None:
         """Log one client question record through the durable publisher.
 
         A question the HITL store no longer holds (abandoned, or ended with
-        its Run) writes nothing.
+        its Run) writes nothing, except ``replied``: the Agent's outcome may
+        abandon the question before the reply's request writes its record.
         """
         if self.hitl is None or self.hitl_delivery is None or not client_request_id:
             return
-        parked = await self.hitl.read_interaction(interaction_id)
+        parked = (
+            await self.hitl.read_stored_interaction(interaction_id)
+            if action == "replied"
+            else await self.hitl.read_interaction(interaction_id)
+        )
         if parked is None:
             return
         _interaction, route, _fingerprint = parked
@@ -1241,6 +1248,8 @@ class A2AAgentToolRuntime:
             request_ids=list(request_ids),
             action=action,
             client_request_id=client_request_id,
+            round=round,
+            reply_summary=reply_summary,
         )
         checked = getattr(self.hitl_delivery, "emit_checked", None)
         status = checked(event) if callable(checked) else self.hitl_delivery.emit(event)
