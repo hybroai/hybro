@@ -237,17 +237,6 @@ def _agent_question(
         status = "with_owner"
     else:
         return None
-    actions: list[SessionClientAction]
-    if status == "held":
-        actions = ["pass_on"]
-        if kind == "information" or (kind == "permission" and granted):
-            actions.append("answer")
-    elif status == "with_owner":
-        actions = ["answer"]
-    elif kind == "information" or (kind == "permission" and granted):
-        actions = ["answer"]
-    else:
-        actions = []
     return SessionClientQuestion(
         question_id=row.interaction_id,
         step_id=step.step_id,
@@ -269,8 +258,25 @@ def _agent_question(
             )
             for item in row.items
         ],
-        actions=actions,
+        actions=_actions(status, kind, granted),
+        round=row.round,
     )
+
+
+def _actions(status: str, kind: str, granted: bool) -> list[SessionClientAction]:
+    answerable = kind == "information" or (kind == "permission" and granted)
+    if status == "held":
+        actions: list[SessionClientAction] = ["pass_on"]
+        if answerable:
+            actions.append("answer")
+        # A reply in the client's own words: an information question, and a
+        # permission or sign-in question only with the grant.
+        if kind == "information" or granted:
+            actions.append("reply")
+        return actions
+    if status == "with_owner" or answerable:
+        return ["answer"]
+    return []
 
 
 def _item_choices(item) -> list[SessionClientChoice]:

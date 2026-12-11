@@ -363,7 +363,7 @@ class SessionClientItem(BaseModel):
 
 
 SessionClientQuestionStatus = Literal["held", "passed_on", "with_owner"]
-SessionClientAction = Literal["pass_on", "answer"]
+SessionClientAction = Literal["pass_on", "answer", "reply"]
 
 
 class SessionClientQuestion(BaseModel):
@@ -379,6 +379,13 @@ class SessionClientQuestion(BaseModel):
     agent_name: str | None = None
     items: list[SessionClientItem] = Field(default_factory=list)
     actions: list[SessionClientAction] = Field(default_factory=list)
+    round: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="The question's round: 0 when first asked, one more each "
+        "time the agent asks it again after a reply.",
+    )
 
 
 class SessionStatus(BaseModel):
@@ -554,6 +561,44 @@ class SessionQuestionAnswer(BaseModel):
         return self
 
 
+# A reply is sent to the agent unchanged, up to this many characters.
+SESSION_REPLY_MAX_CHARS = 10_000
+
+
+class SessionQuestionReply(BaseModel):
+    """A client's reply to a held question, in its own words.
+
+    The text is sent to the agent unchanged. ``reply_id`` is the client's
+    idempotency key, unique within the Step: a retry with the same id and
+    text gets the same receipt and sends nothing again.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    reply_id: SessionIdentifier
+    text: Annotated[
+        str, StringConstraints(min_length=1, max_length=SESSION_REPLY_MAX_CHARS)
+    ]
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("text is blank")
+        return value
+
+
+class SessionQuestionReplied(BaseModel):
+    """The reply is committed to the agent's call; the Step shows what follows."""
+
+    session_id: str
+    step_id: str
+    question_id: str
+    reply_id: str
+    client_request_id: str
+    status: Literal["replied"] = "replied"
+
+
 class SessionQuestionPassedOn(BaseModel):
     """A held question was released to the owner."""
 
@@ -638,6 +683,7 @@ QuestionOutcome = Literal[
     "unanswered",
     "with_client",
     "dropped",
+    "replied",
 ]
 
 
@@ -657,7 +703,9 @@ class SessionStepQuestion(BaseModel):
     of "no" to an approval question), ``canceled``, ``expired`` or ``error``.
     ``pending`` waits for an answer. ``unanswered`` is not recorded: the Step
     ended before anyone answered, and the Step's ``state`` and ``reason`` say
-    why.
+    why. ``replied``: the Step's client replied to the question in its own
+    words, in the question's latest round; ``replies`` lists every reply. A
+    later round of the same question has its own outcome.
     """
 
     question_id: str
@@ -672,6 +720,11 @@ class SessionStepQuestion(BaseModel):
     outcome: QuestionOutcome
     resolved_at: datetime | None = None
     answers: list[SessionStepItem] = Field(default_factory=list)
+    replies: list[str] = Field(
+        default_factory=list,
+        description="The client's replies to the question, in order, as "
+        "sanitized summaries; a sign-in reply is a fixed label.",
+    )
     answered_by: Literal["owner", "client"] | None = Field(
         default=None,
         description="Who answered an answered question: ``owner``, or "
@@ -774,6 +827,8 @@ __all__ = [
     "SessionQuestionAnswered",
     "SessionQuestionItemAnswer",
     "SessionQuestionPassedOn",
+    "SessionQuestionReplied",
+    "SessionQuestionReply",
     "SessionReceiptStatus",
     "QuestionOutcome",
     "SessionStep",

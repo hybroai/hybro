@@ -22,6 +22,8 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionQuestionPassedOn,
+    SessionQuestionReplied,
+    SessionQuestionReply,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -108,6 +110,13 @@ class BoundSessionAccess:
     ) -> SessionQuestionPassedOn:
         return await self._service.pass_on(
             session_id, question_id, owner=self._owner, client=self._client
+        )
+
+    async def reply(
+        self, session_id: str, question_id: str, request: SessionQuestionReply
+    ) -> SessionQuestionReplied:
+        return await self._service.reply(
+            session_id, question_id, request, owner=self._owner, client=self._client
         )
 
     async def follow(
