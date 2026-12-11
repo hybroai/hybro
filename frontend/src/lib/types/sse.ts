@@ -326,8 +326,12 @@ export interface ClientQuestionData {
   interaction_id: string
   interaction_revision: number
   request_ids: string[]
-  action: 'held' | 'passed_on'
+  action: 'held' | 'passed_on' | 'replied'
   client_request_id: string
+  // Which time the agent asked the question: 0, or absent, for the first.
+  round?: number
+  // A replied record's summary of the reply.
+  reply_summary?: string
 }
 
 export type RoomSSEFrameMap = {
