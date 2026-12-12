@@ -21,7 +21,7 @@ from common.dto import (
     StepResult,
 )
 from common.dto.execution import OwnerCancelCause
-from common.dto.hitl import ClientAnswerItem, ClientQuestion
+from common.dto.hitl import ClientAnswerItem, ClientQuestion, PassOnStage
 from common.errors import NotFoundError
 from common.observability import bind_log_context, log_id, traced_create_task
 from common.observability import events as E
@@ -1007,6 +1007,17 @@ class ExecutionFacade:
         if router is None:
             return []
         return await router.get_client_questions(conversation_id, run_ids)
+
+    async def get_pass_on_stages(
+        self,
+        conversation_id: str,
+        run_id: str,
+        questions: list[tuple[str, int]],
+    ) -> list[PassOnStage]:
+        router = self._orchestrator_router
+        if router is None:
+            return []
+        return await router.get_pass_on_stages(conversation_id, run_id, questions)
 
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]

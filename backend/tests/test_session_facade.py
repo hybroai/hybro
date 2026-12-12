@@ -491,6 +491,11 @@ class FakeApprovals:
     client_questions_error: Exception | None = None
     run_questions: list[object] = field(default_factory=list)
     run_questions_error: Exception | None = None
+    pass_on_stages: list[object] = field(default_factory=list)
+    pass_on_stages_error: Exception | None = None
+    pass_on_stage_calls: list[tuple[str, str, list[tuple[str, int]]]] = field(
+        default_factory=list
+    )
     forward_result: str = "passed_on"
     forward_calls: list[tuple[str, str]] = field(default_factory=list)
     answer_result: str = "answered"
@@ -515,6 +520,12 @@ class FakeApprovals:
         if self.run_questions_error is not None:
             raise self.run_questions_error
         return list(self.run_questions)
+
+    async def get_pass_on_stages(self, conversation_id, run_id, questions):
+        self.pass_on_stage_calls.append((conversation_id, run_id, list(questions)))
+        if self.pass_on_stages_error is not None:
+            raise self.pass_on_stages_error
+        return list(self.pass_on_stages)
 
     async def forward_agent_question(self, conversation_id, interaction_id):
         self.forward_calls.append((conversation_id, interaction_id))
