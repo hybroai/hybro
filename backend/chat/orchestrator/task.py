@@ -78,7 +78,7 @@ class CardState:
     an event set when none is, and the closing flag. One backend process
     runs the turn, so memory is enough."""
 
-    __slots__ = ("closing", "inflight", "pin", "pin_unknown", "zero")
+    __slots__ = ("closing", "inflight", "pin", "pin_texts", "pin_unknown", "zero")
 
     def __init__(self) -> None:
         self.inflight = 0
@@ -88,6 +88,7 @@ class CardState:
         # The mapped answer of an attempt whose delivery is unclear, and
         # whether an earlier attempt's fate is unknown (a recovered card).
         self.pin: object | None = None
+        self.pin_texts: dict[str, str] | None = None
         self.pin_unknown = False
 
 

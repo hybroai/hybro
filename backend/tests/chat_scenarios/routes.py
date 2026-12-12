@@ -4,6 +4,10 @@
 optional ``cause``) calls ``chat_orchestrator.cancel`` and answers its
 ``CancellationAck``, or 404 when the message has no turn.
 ``GET /test/chat/rooms/active?room_id=...`` answers ``active_turns``.
+``GET /test/chat/rooms/{room_id}/questions``, ``POST .../questions/answer``
+and ``POST .../questions/{interaction_id}/cancel`` call the card port
+(``pending_questions``, ``answer_question``, ``cancel_question``) with the
+rooms HITL routes' bodies; PR 7 wires those routes to the port.
 
 ``POST /test/chat/rooms/{room_id}/messages`` takes the rooms send route's
 body and checks (copied from ``send_message`` in
@@ -168,6 +172,70 @@ async def active_turns(
         await _get_verified_room(room, user, store)
     turns = await request.app.state.chat_orchestrator.active_turns(room_id)
     return [turn.model_dump(mode="json") for turn in turns]
+
+
+@router.get("/test/chat/rooms/{room_id}/questions")
+async def pending_questions(
+    room_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+) -> dict[str, Any]:
+    await _get_verified_room(room_id, user, store)
+    port = request.app.state.chat_orchestrator
+    return {"requests": await port.pending_questions(room_id)}
+
+
+@router.post("/test/chat/rooms/{room_id}/questions/answer")
+async def answer_question(
+    room_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+) -> dict[str, Any]:
+    """The respond-batch body: ``interaction_id``, ``answers`` and an
+    optional ``client_request_id``."""
+
+    from chat.protocols import ChatQuestionRefused
+
+    await _get_verified_room(room_id, user, store)
+    body = await request.json()
+    try:
+        return await request.app.state.chat_orchestrator.answer_question(
+            room_id,
+            body["interaction_id"],
+            body["answers"],
+            body.get("client_request_id"),
+        )
+    except ChatQuestionRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+
+
+@router.post("/test/chat/rooms/{room_id}/questions/{interaction_id}/cancel")
+async def cancel_question(
+    room_id: str,
+    interaction_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+) -> dict[str, Any]:
+    """The interaction cancel body: ``expected_interaction_version`` and an
+    optional ``client_request_id``."""
+
+    from chat.protocols import ChatQuestionRefused
+
+    await _get_verified_room(room_id, user, store)
+    body = await request.json()
+    try:
+        return await request.app.state.chat_orchestrator.cancel_question(
+            room_id,
+            interaction_id,
+            body["expected_interaction_version"],
+            body.get("client_request_id"),
+            requested_by_user_id=user.user_id,
+        )
+    except ChatQuestionRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
 
 
 @router.get("/test/chat/sessions/{session_id}/steps/{step_id}")

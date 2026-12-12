@@ -72,6 +72,17 @@ class StepNote:
 
 
 @dataclass(frozen=True, slots=True)
+class AnswerNote:
+    """The port's outcome for a card answer (B5 plan 4.8): ``accepted``
+    with its texts, ``refused`` (a 409), ``uncertain`` (a 503) or ``failed``.
+    Enqueued on every exit, before the in-flight count drops."""
+
+    interaction_id: str
+    outcome: str
+    texts: dict[str, str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class StreamFailed:
     """The reader ended; ``reason`` is a fixed code. ``session_closed`` goes
     to the close handler and ``cursor_ahead`` to the cursor reset (B4 2.5,
@@ -93,6 +104,8 @@ class TurnNotes:
         # sets ``questioned``; a note only marks a Step due (I4).
         self.due: set[str] = set()
         self.questioned: set[str] = set()
+        # The port's answer outcomes, in order, not yet applied by the task.
+        self.answers: list[AnswerNote] = []
         self.cursor: int | None = None
         self.failed: StreamFailed | None = None
         self.changed = asyncio.Event()
@@ -124,6 +137,9 @@ class TurnNotes:
             state = message.event.state
             if state in _WAITING or (state == "working" and step_id in self.questioned):
                 self.due.add(step_id)
+            self.changed.set()
+        elif isinstance(message, AnswerNote):
+            self.answers.append(message)
             self.changed.set()
         elif isinstance(message, StreamFailed):
             if message.generation != self.generation or self.failed is not None:
@@ -320,6 +336,7 @@ async def stop_reader(reader: StreamReader | None, turn_id: str) -> None:
 
 __all__ = [
     "ENDED_STATES",
+    "AnswerNote",
     "StepNote",
     "StreamFailed",
     "StreamReader",

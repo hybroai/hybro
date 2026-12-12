@@ -80,6 +80,14 @@ def _five_calls(index: int, tools: list[str]) -> Step:
     return Step(deltas=("Five done.",))
 
 
+def _two_calls(index: int, tools: list[str]) -> Step:
+    """Two calls to the first tool in one batch, then the answer."""
+
+    if index == 0 and tools:
+        return Step(calls=tuple(Call(0, {"task": f"task {n}"}) for n in range(2)))
+    return Step(deltas=("Two done.",))
+
+
 def _held_text(index: int, tools: list[str]) -> Step:
     """Text, held after its first delta until the test releases it."""
 
@@ -159,6 +167,7 @@ SCRIPTS: dict[str, Script] = {
     "unknown_tool": _unknown_tool,
     "budget": _budget,
     "five_calls": _five_calls,
+    "two_calls": _two_calls,
     "held_text": _held_text,
     "held_call": _held_call,
     "retry": _retry,

@@ -419,6 +419,17 @@ CHAT_STEP_QUESTION_HELD = define(
 CHAT_STEP_QUESTION_UNSUPPORTED = define(
     "chat_step_question_unsupported", WARNING, required={"turn_id", "step_id"}
 )
+# The person's answer on a chat card was accepted, refused by the core, or
+# the card canceled (B5 plan 4.8).
+CHAT_QUESTION_ANSWERED = define(
+    "chat_question_answered", INFO, required={"turn_id", "interaction_id"}
+)
+CHAT_QUESTION_ANSWER_REFUSED = define(
+    "chat_question_answer_refused", WARNING, required={"turn_id", "interaction_id"}
+)
+CHAT_QUESTION_CANCELED = define(
+    "chat_question_canceled", INFO, required={"turn_id", "interaction_id"}
+)
 # A Step with no stream event 60 s after its receipt was read by id.
 CHAT_STEP_READ_BY_ID = define(
     "chat_step_read_by_id", INFO, required={"turn_id", "step_id"}

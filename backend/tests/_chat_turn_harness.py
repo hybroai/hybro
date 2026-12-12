@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from chat.orchestrator.client import (
+    CallOutcome,
     ClientApiRefused,
     FileNotFound,
     SessionGone,
@@ -159,6 +160,10 @@ class FakeCore:
         # What a read of a Step that has not ended answers, in order; the
         # last one repeats. A Step with none reads as its stored event.
         self.statuses: dict[str, list[SessionStepStatus]] = {}
+        # The answers sent, and what each answers, in order (the last
+        # repeats); an outcome may be an Event the answer waits on first.
+        self.answers: list[tuple[str, dict[str, Any]]] = []
+        self.answer_outcomes: list[Any] = []
         self._ids = itertools.count(1)
         # File adds (B6 3.5): each answers a new copy id.
         self.adds: list[dict[str, Any]] = []
@@ -279,6 +284,19 @@ class FakeCore:
         if queued and step.state not in ENDED_STATES:
             return queued.pop(0) if len(queued) > 1 else queued[0]
         return status_of(step)
+
+    async def answer(self, session_id, question_id, *, body, waits, deadline):
+        self.answers.append((question_id, dict(body)))
+        queued = self.answer_outcomes
+        outcome = (
+            (queued.pop(0) if len(queued) > 1 else queued[0])
+            if queued
+            else CallOutcome(status=200)
+        )
+        if isinstance(outcome, asyncio.Event):
+            await outcome.wait()
+            return CallOutcome(status=200)
+        return outcome
 
     def waiting(self, step_id: str, state: str = "waiting_on_client") -> None:
         """Push a ``step_state`` note of a Step that waits (or works)."""

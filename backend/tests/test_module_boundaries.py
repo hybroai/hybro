@@ -80,6 +80,8 @@ DOMAIN_IMPORT_DEBT = frozenset(
         ("chat/orchestrator/steps.py", "execution.orchestrator.tools"),
         # B5: accepted by the owner (Q4), removed in PR 8.
         ("chat/orchestrator/questions.py", "approval.validation"),
+        ("chat/orchestrator/answers.py", "approval.exceptions"),
+        ("chat/orchestrator/answers.py", "execution.orchestrator_routing"),
         ("chat/orchestrator/questions.py", "execution.orchestrator.models"),
         ("chat/orchestrator/questions.py", "execution.orchestrator.run_state"),
         ("chat/orchestrator/driver.py", "context_memory.projection"),

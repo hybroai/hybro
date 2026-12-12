@@ -593,6 +593,7 @@ async def _run_calls(  # noqa: C901
             # Ended calls are written before any later send, and before a
             # stream failure ends the turn: neither may close a completed
             # call as open.
+            await apply_answers(host)
             await _write_ended(host, assistant, batch_index, open_calls)
             if host.question_end is not None:
                 return await _question_end(host)
@@ -663,6 +664,13 @@ async def _run_calls(  # noqa: C901
             await host.task.wait(_wake(notes.changed, timeout, host.sleep))
     finally:
         await host.stop_reader(reader)
+
+
+async def apply_answers(host: ChatTurnHost) -> None:
+    """Apply the port's answer notes, in order, then show the next card."""
+
+    if await questions.settle_answers(host):
+        await questions.show_next(host)
 
 
 async def _question_end(host: ChatTurnHost) -> KernelRunResult:
@@ -1078,6 +1086,10 @@ async def _reconcile_cards(
         if action is None:
             decided = False
             continue
+        if host.task.card(card.interaction_id).inflight:
+            # I5: the port's answer in flight closes the card; its note
+            # leaves the Step due again.
+            continue
         current = questions.card_state(card, status.question_states)
         shown = None if current == "later" else current
         if (
@@ -1334,6 +1346,8 @@ async def _end_call(
     assert call.model_call_id is not None
     states = list(getattr(step, "question_states", None) or [])
     shown = questions.carded(host, call.step_id)
+    # I5: closing a shown card waits for the answer in flight and applies
+    # its note first (questions.close_card).
     for card in questions.open_cards(host, call.step_id):
         action, current = questions.end_change(card, states)
         await questions.close_card(

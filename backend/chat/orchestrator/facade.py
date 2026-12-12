@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from chat.orchestrator import answers as answer_port
 from chat.orchestrator.accept import AcceptDeps, accept
 from chat.orchestrator.client import ClientApi
 from chat.orchestrator.core_reads import (
@@ -129,6 +130,15 @@ class ChatOrchestrator:
             now=now,
             sleep=turn_deps.sleep,
         )
+        self._answers = answer_port.AnswerDeps(
+            store=turn_deps.store,
+            tasks=self._tasks,
+            client=turn_deps.client,
+            frames=turn_deps.frames,
+            client_clock=turn_deps.client_clock,
+            sleep=turn_deps.sleep,
+            cancel=self._cancel_turn,
+        )
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
         return await accept(request, self._accept)
@@ -223,6 +233,48 @@ class ChatOrchestrator:
                     stage="cancel_launch",
                 )
                 return
+
+    async def pending_questions(self, room_id: str) -> list[dict[str, Any]]:
+        return await answer_port.pending_questions(self._answers, room_id)
+
+    async def answer_question(
+        self,
+        room_id: str,
+        interaction_id: str,
+        answers: list[dict[str, Any]],
+        client_request_id: str | None,
+    ) -> dict[str, Any]:
+        return await answer_port.answer_question(
+            self._answers, room_id, interaction_id, answers, client_request_id
+        )
+
+    async def cancel_question(
+        self,
+        room_id: str,
+        interaction_id: str,
+        expected_interaction_version: int,
+        client_request_id: str | None,
+        *,
+        requested_by_user_id: str,
+    ) -> dict[str, Any]:
+        return await answer_port.cancel_question(
+            self._answers,
+            room_id,
+            interaction_id,
+            expected_interaction_version,
+            client_request_id,
+            requested_by_user_id=requested_by_user_id,
+        )
+
+    async def _cancel_turn(self, turn: ChatTurn, requested_by_user_id: str) -> None:
+        """A card's cancel: the turn's cancel, by its user message."""
+
+        if turn.user_message_id is not None:
+            await self.cancel(
+                turn.room_id,
+                turn.user_message_id,
+                requested_by_user_id=requested_by_user_id,
+            )
 
     async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
         """The open turns of ``room_ids``, as the canonical reader maps Runs

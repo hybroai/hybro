@@ -20,7 +20,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal
 
 from approval.validation import deterministic_request_id
-from chat.orchestrator.stream import ENDED_STATES
+from chat.orchestrator.stream import ENDED_STATES, AnswerNote
 from chat.orchestrator.turns import QuestionKind, QuestionRequest, TurnQuestion
 from execution.orchestrator.models import ToolBatchEntry, ToolInteractionQuestion
 from execution.orchestrator.run_state import RULE_ASK_APPROVE, RULE_ASK_REJECT
@@ -32,7 +32,9 @@ from models.session import (
 )
 
 if TYPE_CHECKING:
+    from chat.orchestrator.frames import FrameWriter
     from chat.orchestrator.host import ChatTurnHost
+    from chat.orchestrator.turns import ChatTurn
 
 # The core's interaction kind of each client question kind
 # (``session/client_questions.py`` ``_KIND``, read the other way).
@@ -397,6 +399,9 @@ __all__ = [
     "CardAction",
     "StepOutcome",
     "answer_text",
+    "apply_answer",
+    "write_close",
+    "settle_answers",
     "carded",
     "close_all",
     "close_card",
@@ -560,6 +565,15 @@ async def close_card(
 
     if action == "keep":
         return
+    if card.status == "shown":
+        # The closing flag, then the answer in flight, then its note: an
+        # accepted answer closed the card (4.8, "Closing flag").
+        await host.task.close_card(card.interaction_id)
+        await settle_answers(host)
+        found = _open(host, card.interaction_id)
+        if found is None:
+            return
+        card = found
     decided_by = None if current is None else current.status
     if action in ("queue", "drop"):
         await _store(
@@ -576,7 +590,7 @@ async def close_card(
         return
     answered = action == "answered" or inbox_reject
     status = "answered" if answered else action
-    text = answer_text(card, current) if answered else None
+    texts = _answer_texts(host, card, current) if answered else None
     closed = await _store(
         host,
         card.model_copy(
@@ -585,48 +599,141 @@ async def close_card(
                 "cause": cause,
                 "decided_by": decided_by,
                 "interaction_version": card.interaction_version + 1,
-                "answer": (
-                    None
-                    if text is None
-                    else {request.request_id: text for request in card.requests}
-                ),
+                "answer": texts,
             }
         ),
         card,
     )
     await _write_close(
-        host, closed, "responded" if answered else status, text, resumed=answered
+        host, closed, "responded" if answered else status, texts, resumed=answered
     )
+
+
+def _answer_texts(
+    host: ChatTurnHost, card: TurnQuestion, current: SessionQuestionState | None
+) -> dict[str, str] | None:
+    """A rule's ask shows its decision; an agent's question answered by
+    this client shows the pinned text, unless an earlier attempt's fate is
+    unknown; one the owner answered shows none (4.8)."""
+
+    text = answer_text(card, current)
+    if text is not None:
+        return {request.request_id: text for request in card.requests}
+    state = host.task.card(card.interaction_id)
+    if (
+        current is not None
+        and current.answered_by == "client"
+        and state.pin is not None
+        and not state.pin_unknown
+    ):
+        return state.pin_texts
+    return None
+
+
+def _open(host: ChatTurnHost, interaction_id: str) -> TurnQuestion | None:
+    return next(
+        (
+            item
+            for item in host.turn.questions
+            if item.open and item.interaction_id == interaction_id
+        ),
+        None,
+    )
+
+
+async def settle_answers(host: ChatTurnHost) -> bool:
+    """Apply the port's answer notes in order; whether there were any."""
+
+    host.task.drain()
+    notes = host.notes.answers
+    if not notes:
+        return False
+    host.notes.answers = []
+    for note in notes:
+        await apply_answer(host, note)
+    return True
+
+
+async def apply_answer(host: ChatTurnHost, note: AnswerNote) -> None:
+    """The task's side of a port answer (4.8): an accepted one is
+    checkpointed ``answered`` (its frames are the port's); any other only
+    leaves the card's Step due for a read once no answer is in flight."""
+
+    card = _open(host, note.interaction_id)
+    if card is None:
+        return
+    state = host.task.card(note.interaction_id)
+    if note.outcome == "accepted":
+        state.pin = state.pin_texts = None
+        await _store(
+            host,
+            card.model_copy(
+                update={
+                    "status": "answered",
+                    "cause": "card",
+                    "decided_by": "answered",
+                    "interaction_version": card.interaction_version + 1,
+                    "answer": note.texts,
+                }
+            ),
+            card,
+        )
+        return
+    if not state.inflight and card.step_id is not None:
+        host.notes.due.add(card.step_id)
 
 
 async def _write_close(
     host: ChatTurnHost,
     card: TurnQuestion,
     response: str,
-    text: str | None,
+    texts: dict[str, str] | None,
     *,
     resumed: bool,
     requested: set[str] | None = None,
 ) -> None:
-    frames = host.deps.frames
+    await write_close(
+        host.deps.frames,
+        host.turn,
+        card,
+        response,
+        texts,
+        resumed=resumed,
+        requested=requested,
+    )
+
+
+async def write_close(
+    frames: FrameWriter,
+    turn: ChatTurn,
+    card: TurnQuestion,
+    response: str,
+    texts: dict[str, str] | None,
+    *,
+    resumed: bool,
+    requested: set[str] | None = None,
+) -> None:
+    """A card's ``hitl_response`` per request, then ``run_resumed`` for an
+    answer. The port writes an accepted answer's through this too."""
+
     count = len(card.requests)
     for index, request in enumerate(card.requests):
         if requested is not None and request.request_id not in requested:
             continue
         await frames.hitl_response(
-            host.turn,
+            turn,
             interaction_id=card.interaction_id,
             request_id=request.request_id,
-            message_id=card.message_id or host.turn.turn_id,
+            message_id=card.message_id or turn.turn_id,
             source="supervisor",
             status=response,
-            answer_text=text,
+            answer_text=None if texts is None else texts.get(request.request_id),
             question_count=count,
             question_index=index,
         )
     if resumed:
         await frames.control(
-            host.turn,
+            turn,
             "run_resumed",
             card.interaction_id,
             [request.request_id for request in card.requests],
