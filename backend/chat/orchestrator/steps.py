@@ -1845,8 +1845,8 @@ async def apply_open_steps(host: ChatTurnHost) -> None:
             )
             continue
         if status.state in ENDED_STATES and not undecided_end(status):
-            # A partial end decides nothing; the cancel that follows ends
-            # the call.
+            # A partial end decides nothing: the turn's close ends its
+            # entry.
             await _end_call(host, host.call(call.call_id), status)
 
 
