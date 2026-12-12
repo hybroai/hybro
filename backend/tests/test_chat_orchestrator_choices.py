@@ -1255,3 +1255,76 @@ async def test_a_passed_on_question_read_with_no_items_shows_no_empty_card():
     assert [request.item_id for request in shown.requests] == ["city"]
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs():
+    from tests._chat_turn_harness import agent
+    from tests.test_chat_orchestrator_recovery import restart
+
+    core = FakeCore([agent("agent-a"), agent("agent-b")])
+    core.auto_end = None
+    wired = await wire(
+        [
+            tool_events(task_call("c1"), task_call("d1", agent_id="agent-b")),
+            tool_events(
+                task_call("j1", task="Paris"),
+                task_call("j2", agent_id="agent-b", task="Rome"),
+            ),
+            tool_events(task_call("x1", agent_id="agent-b")),
+            final_events("done"),
+        ],
+        core=core,
+        room_agents=["agent-a", "agent-b"],
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) >= 2)
+    first, second = (send["client_request_id"] for send in core.sends)
+    core.statuses[first] = [held(first, "qa")]
+    core.statuses[second] = [held(second, "qb")]
+    core.question_steps.update({"qa": first, "qb": second})
+    core.waiting(first)
+    core.waiting(second)
+    await until(lambda: len(core.replies) == 2)
+    await until(
+        lambda: all(
+            entry_of(wired, call_id).state == "waiting_external"
+            for call_id in ("j1", "j2")
+        )
+    )
+    core.end(second, reply="Rome it is")
+    await until(lambda: entry_of(wired, "j2").state == "terminal")
+    # agent-a asks again; the model calls agent-b meanwhile.
+    core.statuses[first] = [
+        read(
+            first,
+            states=[state("qa", status="replied"), state("qa", round=1)],
+            questions_=[
+                asked(first, "qa", round=1, items=[item(text="Which district?")])
+            ],
+        )
+    ]
+    core.waiting(first)
+    await until(lambda: len(core.sends) == 3)
+    third = core.sends[2]["client_request_id"]
+    # The first batch waits only on the replied question (c1's), which j1
+    # stands for: a resume passes it by, as the kernel passes a parked one.
+    from types import SimpleNamespace
+
+    from chat.orchestrator import choices
+
+    first_batch = wired.turn.loop_state.tool_batches[0]
+    assert [entry.state for entry in first_batch.entries] == [
+        "waiting_external",
+        "terminal",
+    ]
+    assert choices.parked(SimpleNamespace(turn=wired.turn), first_batch)
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+    restart(wired)
+    recovering = await _recovering(wired)
+    core.end(third, reply="done there")
+    # The resumed batch is x1's: its end asks the model again.
+    await until(lambda: len(wired.runtime.requests) == 4)
+    recovering.cancel()
+    await asyncio.gather(recovering, return_exceptions=True)

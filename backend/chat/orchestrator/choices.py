@@ -155,7 +155,7 @@ def working(host: ChatTurnHost, *, due: set[str] | None = None) -> bool:
         for entry in batch.entries:
             if entry.state == "terminal" or _held(entry):
                 continue
-            if entry.state == "waiting_external" and entry.call_id in replaced:
+            if _superseded(entry, replaced):
                 continue
             if _is_surface(entry) and entry.state in questions.PARKED_STATES:
                 continue
@@ -200,17 +200,41 @@ def presentable(run: OrchestratorRunState) -> bool:
     )
 
 
-def only_decisions(run: OrchestratorRunState) -> bool:
-    """Every open entry of every batch is a presented held question."""
+def _superseded(entry: ToolBatchEntry, replaced: frozenset[str]) -> bool:
+    """An entry whose question was replied to: it waits on the Step with
+    the newer call that stands for it (``_replaced``)."""
 
+    return entry.state == "waiting_external" and entry.call_id in replaced
+
+
+def only_decisions(host: ChatTurnHost) -> bool:
+    """Every open entry of every batch is a presented held question, or a
+    replied one that the Step's newer call stands for."""
+
+    run = host.turn.loop_state
+    assert run is not None
+    replaced = _replaced(host)
     open_ = [
         entry
         for batch in run.tool_batches
         if not batch.results_flushed
         for entry in batch.entries
-        if entry.state != "terminal"
+        if entry.state != "terminal" and not _superseded(entry, replaced)
     ]
     return bool(open_) and all(_held(entry) and entry.presented for entry in open_)
+
+
+def parked(host: ChatTurnHost, batch: ToolCallBatch) -> bool:
+    """A batch a resume does not re-enter: the kernel's parked batch
+    (K ``_batch_is_parked``), where a replied entry counts as presented."""
+
+    replaced = _replaced(host)
+    return bool(batch.entries) and all(
+        (entry.state == "terminal" and entry.result_flushed)
+        or (entry.state in questions.PARKED_STATES and entry.presented)
+        or _superseded(entry, replaced)
+        for entry in batch.entries
+    )
 
 
 def should_present(host: ChatTurnHost) -> bool:
@@ -238,7 +262,7 @@ def should_decide(host: ChatTurnHost, due: set[str]) -> bool:
     assert run is not None
     if working(host, due=due) or visible_input(host):
         return False
-    return presentable(run) or only_decisions(run)
+    return presentable(run) or only_decisions(host)
 
 
 async def decide(

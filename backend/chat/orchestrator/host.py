@@ -90,7 +90,6 @@ from execution.orchestrator.run_state import (
     UUIDFactory,
     _assistant_text,
     _batch_internal_turn_id,
-    _batch_is_parked,
     _canonical_final_turn_closure,
     _canonical_turn_closure,
     _finalization_candidate,
@@ -1855,7 +1854,7 @@ class ChatTurnHost:
             (
                 batch
                 for batch in run.tool_batches
-                if not batch.results_flushed and not _batch_is_parked(batch)
+                if not batch.results_flushed and not choices.parked(self, batch)
             ),
             None,
         )
