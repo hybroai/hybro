@@ -243,13 +243,22 @@ async def test_a_call_that_ended_before_publication_is_canceled(status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["completed", "failed", "canceled"])
+@pytest.mark.parametrize(
+    "status", ["running", "waiting_external", "completed", "failed", "canceled"]
+)
 async def test_an_ended_call_whose_question_reached_publication_has_no_stage(
     status,
 ):
     run = _run(status=status, state="terminal")
 
     assert await _stages(run, Q) == []
+
+
+@pytest.mark.asyncio
+async def test_an_ended_call_with_a_pending_surface_entry_is_passing_on():
+    run = _run(state="terminal", surfaces=(_surface("s-1", state="pending"),))
+
+    assert await _stages(run) == [_stage("passing_on")]
 
 
 @pytest.mark.asyncio
