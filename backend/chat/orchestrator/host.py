@@ -963,7 +963,7 @@ class ChatTurnHost:
         self, link: RoomSessionLink, *, deadline: float
     ) -> RoomSessionLink:
         """Open the room's Session ``n + 1`` and write the link: the old id
-        to ``past_session_ids``, open, no cursor. The request id makes a
+        to ``past_session_ids``, open, no cursor, an empty file map. The request id makes a
         retry after a crash return the same Session."""
 
         count = link.session_count + 1
@@ -983,6 +983,8 @@ class ChatTurnHost:
                 "stream_cursor": None,
                 "opened_at": self.clock.now(),
                 "state_version": link.state_version + 1,
+                # The map names copies in the old Session only.
+                "files": {},
             }
         )
         if not await self.deps.links.replace(opened, link.state_version):

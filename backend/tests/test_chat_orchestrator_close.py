@@ -138,6 +138,20 @@ async def test_a_send_meeting_a_closed_session_opens_the_next_and_sends_there(ca
     assert await wired.folded() == "completed"
 
 
+async def test_the_next_session_starts_with_an_empty_file_map():
+    # B6 3.1: the map names copies in the old Session only.
+    core = FakeCore()
+    wired = await wire(_two_turns(task_call("c1")), core=core)
+    await _link(wired, files={"0" * 32: "copy-in-session-1"})
+    core.closed_sessions.add(SESSION)
+
+    await wired.run()
+
+    link = await wired.links.get(ROOM)
+    assert link is not None
+    assert (link.session_id, link.files) == (SESSION_2, {})
+
+
 async def test_a_404_session_not_found_is_a_closed_session():
     core = FakeCore()
     wired = await wire(_two_turns(task_call("c1")), core=core)

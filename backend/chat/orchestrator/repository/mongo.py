@@ -9,6 +9,7 @@ from typing import Any, get_args
 from pymongo.errors import DuplicateKeyError
 
 from chat.orchestrator.turns import (
+    CHAT_FILE_ID,
     OPEN_TURN_STATUSES,
     CancelCause,
     ChatTurn,
@@ -34,6 +35,15 @@ _MEMORY_PROJECTION = {
     "memory_answer_text": 1,
     "room_epoch": 1,
     "created_at": 1,
+    # B6's earlier files: what the turn offered, what its calls returned and
+    # who returned them; never the transcript, a task or a send body.
+    "session_id": 1,
+    "files": 1,
+    "calls.tool_name": 1,
+    "calls.reply_files": 1,
+    "tool_targets.tool_name": 1,
+    "tool_targets.label": 1,
+    "tool_targets.agent_name": 1,
 }
 # The history window keeps at most 10 messages, so 10 turns at most.
 MAX_TRANSCRIPT_TURNS = 10
@@ -346,6 +356,28 @@ class MongoRoomSessionLinkStore:
         return await self._links.update_one(
             {"room_id": link.room_id, "state_version": expected_version},
             {"$set": link.model_dump()},
+        )
+
+    async def set_file(
+        self, room_id: str, session_id: str, chat_file_id: str, copy_id: str
+    ) -> bool:
+        """Record ``copy_id`` as the copy of ``chat_file_id`` in the open
+        link's Session ``session_id``; whether the link matched.
+
+        One conditional update that also bumps the version, so a writer that
+        read the link before it loses its check instead of writing back a
+        stale map. A link that is closed, moved or being deleted matches
+        nothing.
+        """
+
+        if not CHAT_FILE_ID.fullmatch(chat_file_id):
+            raise ValueError("a file map key is a chat file id")
+        return await self._links.update_one(
+            {"room_id": room_id, "session_id": session_id, "state": "open"},
+            {
+                "$set": {f"files.{chat_file_id}": copy_id},
+                "$inc": {"state_version": 1},
+            },
         )
 
     async def delete(self, room_id: str) -> bool:
