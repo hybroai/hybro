@@ -71,6 +71,11 @@ describe('useSessions', () => {
     expect(result.current.isPlaceholderData).toBe(true)
     expect(result.current.data).toEqual(rows)
 
+    api.listSessions.mockReturnValueOnce(pending)
+    rerender({ userId: 'user-2', enabled: true })
+    expect(result.current.isPlaceholderData).toBe(false)
+    expect(result.current.data).toBeUndefined()
+
     rerender({ userId: '', enabled: false })
     expect(result.current.data).toBeUndefined()
     client.clear()
