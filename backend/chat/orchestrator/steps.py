@@ -22,7 +22,22 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from jsonschema import Draft202012Validator
 
 from chat.orchestrator import turns
-from chat.orchestrator.client import ClientApiError, SessionGone, StepRefused
+from chat.orchestrator.catalog import MAX_CALL_FILES, accepts_text
+from chat.orchestrator.client import (
+    ClientApiError,
+    FileNotFound,
+    SessionGone,
+    StepReceipt,
+    StepRefused,
+)
+from chat.orchestrator.files import (
+    FILE_NOT_FOUND,
+    FileFailure,
+    call_file_refs,
+    resolve_files,
+    step_text,
+)
+from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.stream import ENDED_STATES
 from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
 from chat.orchestrator.turns import TurnCall
@@ -45,6 +60,7 @@ from execution.orchestrator.run_state import (
     KernelRunResult,
     _canonical_turn_closure,
     _flush_batch,
+    _merge_artifact_refs,
     _tool_error,
     _tool_schema_validation_message,
 )
@@ -74,6 +90,9 @@ STEP_RESULT_CODES = (
     "step_failed",
     "session_closed",
     "owner_rejected",
+    "file_not_found",
+    "file_too_large",
+    "files_too_large",
 )
 
 StepView = SessionStepEvent | SessionStepStatus
@@ -122,17 +141,21 @@ def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> Tool
     The fixed reasons win over ``error``: a ``canceled:<code>`` Step carries
     an error too. A ``failed`` Step's reason can be free text, so it is
     matched against the fixed reasons and never copied into a code.
+
+    The completed row and the error row name the Step's returned files by
+    ref, in order (B6 3.7); the fixed rows name none.
     """
 
     state = step.state
     reply = getattr(step, "reply", None)
+    refs = [artifact_ref(file.file_id) for file in getattr(step, "reply_files", [])]
     if state == "completed":
         return ToolResult(
             call_id=model_call_id,
             tool_name=tool_name,
             status="completed",
             content=[TextPart(text=reply)] if reply else [],
-            artifact_refs=[],
+            artifact_refs=refs,
         )
     if state == "denied":
         return _tool_error(
@@ -156,7 +179,7 @@ def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> Tool
             tool_name=tool_name,
             status="failed",
             content=[TextPart(text=error.message)] if error.message else [],
-            artifact_refs=[],
+            artifact_refs=refs,
             error_code=error.code,
             error_message=error.message,
             agent_error_code=error.agent_code,
@@ -344,6 +367,21 @@ async def _execute(  # noqa: C901
             rejected = True
             recoverable_declaration_failed = True
             continue
+        if len(call_file_refs(call.arguments)) > MAX_CALL_FILES:
+            # The schema caps each ref field; JSON Schema cannot cap their sum.
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(
+                    call, "invalid_tool_call", "At most 10 files per call."
+                ),
+                command=f"invalid-tool:{call.call_id}",
+            )
+            rejected = True
+            recoverable_declaration_failed = True
+            continue
         try:
             host.budget_policy.before_tool_call(
                 run.budget, run.profile, now=host.clock.now()
@@ -400,11 +438,16 @@ async def _store_calls(
     assistant: AssistantMessage,
     accepted: list[ToolCall],
 ) -> OrchestratorRunState:
-    """One checkpoint with every accepted call and its whole send body; the
-    turn waits from here (its clock stops)."""
+    """One checkpoint with every accepted call and its send body, without
+    its files (``_send`` resolves them per Session); the turn waits from
+    here (its clock stops)."""
 
     turn = host.turn
     targets = {target.tool_name: target for target in turn.tool_targets}
+    assert run.tool_catalog is not None
+    modes = {
+        entry.definition.name: entry.input_modes for entry in run.tool_catalog.entries
+    }
     remaining = (run.budget.deadline_at - host.clock.now()).total_seconds()
     time_limit = max(1, math.floor(remaining))
     calls = list(turn.calls)
@@ -415,7 +458,11 @@ async def _store_calls(
         body: dict[str, object] = {
             "session_id": turn.session_id,
             "agent_id": target.agent_id,
-            "text": call.arguments["task"],
+            "text": step_text(
+                call.arguments["task"],
+                turn.person_text,
+                accepts_text(modes.get(call.tool_name, [])),
+            ),
             "client_request_id": step_id,
             "time_limit_seconds": time_limit,
         }
@@ -432,6 +479,7 @@ async def _store_calls(
                 send_body=body,
                 model_call_id=call.call_id,
                 assistant_message_id=assistant.message_id,
+                file_refs=call_file_refs(call.arguments),
             )
         )
     return await host._commit(
@@ -794,20 +842,8 @@ async def _send(
         },
     )
     host.wrote = True
-    try:
-        receipt = await host.client.send_step(
-            call.send_body,
-            waits=host.task,
-            deadline=host.client_clock() + WAITING_CALL_SECONDS,
-        )
-    except StepRefused as exc:
-        await _end_result(
-            host,
-            call,
-            refused_tool_result(call.model_call_id, call.tool_name, exc.code),
-            "refused",
-            batch_index,
-        )
+    receipt = await _send_with_files(host, call, batch_index)
+    if receipt is None:
         return False
     run = await host._load(host.turn.turn_id)
     await host._commit(
@@ -834,16 +870,137 @@ async def _send(
     return True
 
 
-async def _end_call(
-    host: ChatTurnHost, call: TurnCall, step: StepView, batch_index: int
+async def _send_with_files(
+    host: ChatTurnHost, call: TurnCall, batch_index: int
+) -> StepReceipt | None:
+    """Resolve the call's files in the turn's Session when its body has
+    none, then send. A send refused ``file_not_found`` (a copy was swept;
+    the core recorded nothing) copies the call's attachments again, once.
+    ``None`` when the call ended without a Step."""
+
+    assert call.send_body is not None
+    if call.file_refs and "files" not in call.send_body:
+        resolved = await _resolve(host, call, "chat-files")
+        if isinstance(resolved, FileFailure):
+            return await _end_file_failure(host, call, resolved, batch_index)
+        call = resolved
+    try:
+        return await _send_body(host, call)
+    except FileNotFound:
+        if call.files_recopied or not _has_attachment(host, call):
+            return await _end_file_failure(host, call, FILE_NOT_FOUND, batch_index)
+    except StepRefused as exc:
+        return await _end_refused(host, call, exc, batch_index)
+    resolved = await _resolve(host, call, "chat-recopy")
+    if isinstance(resolved, FileFailure):
+        return await _end_file_failure(host, call, resolved, batch_index)
+    logger.emit(
+        E.CHAT_FILE_RECOPIED,
+        turn_id=log_id(host.turn.turn_id),
+        step_id=log_id(resolved.step_id),
+    )
+    try:
+        return await _send_body(host, resolved)
+    except FileNotFound:
+        return await _end_file_failure(host, resolved, FILE_NOT_FOUND, batch_index)
+    except StepRefused as exc:
+        return await _end_refused(host, resolved, exc, batch_index)
+
+
+async def _send_body(host: ChatTurnHost, call: TurnCall) -> StepReceipt:
+    assert call.send_body is not None
+    return await host.client.send_step(
+        call.send_body,
+        waits=host.task,
+        deadline=host.client_clock() + WAITING_CALL_SECONDS,
+    )
+
+
+def _has_attachment(host: ChatTurnHost, call: TurnCall) -> bool:
+    attachments = {file.ref_id for file in host.turn.files if file.kind == "attachment"}
+    return any(ref in attachments for ref in call.file_refs)
+
+
+async def _resolve(
+    host: ChatTurnHost, call: TurnCall, kind: Literal["chat-files", "chat-recopy"]
+) -> TurnCall | FileFailure:
+    """Resolve the call's files in the turn's Session and store them in its
+    body, in one checkpoint named for the call and the Session: after a
+    switch the same call is resolved again under a new id."""
+
+    recopy = kind == "chat-recopy"
+    files = await resolve_files(host, call, recopy=recopy)
+    if isinstance(files, FileFailure):
+        return files
+    assert call.send_body is not None
+    changes: dict[str, object] = {"send_body": {**call.send_body, "files": files}}
+    if recopy:
+        changes["files_recopied"] = True
+    run = await host._load(host.turn.turn_id)
+    await host._commit(
+        run,
+        updates={},
+        command_id=f"{kind}:{call.call_id}:{host.session_id}",
+        turn_changes={"calls": host.calls_with(call.call_id, **changes)},
+    )
+    return host.call(call.call_id)
+
+
+async def _end_refused(
+    host: ChatTurnHost, call: TurnCall, exc: StepRefused, batch_index: int
 ) -> None:
+    """A send the core refused: the call's failed result."""
+
     assert call.model_call_id is not None
     await _end_result(
         host,
         call,
-        step_tool_result(call.model_call_id, call.tool_name, step),
+        refused_tool_result(call.model_call_id, call.tool_name, exc.code),
+        "refused",
+        batch_index,
+    )
+
+
+async def _end_file_failure(
+    host: ChatTurnHost, call: TurnCall, failure: FileFailure, batch_index: int
+) -> None:
+    """A call whose files cannot be sent: its failed result, stored as a
+    refused send's (never ``closed``, which reads as a Session close)."""
+
+    assert call.model_call_id is not None
+    await _end_result(
+        host,
+        call,
+        _tool_error(
+            ToolCall(
+                call_id=call.model_call_id, tool_name=call.tool_name, arguments={}
+            ),
+            failure.code,
+            failure.message,
+        ),
+        "refused",
+        batch_index,
+    )
+
+
+async def _end_call(
+    host: ChatTurnHost, call: TurnCall, step: StepView, batch_index: int
+) -> None:
+    assert call.model_call_id is not None
+    result = step_tool_result(call.model_call_id, call.tool_name, step)
+    await _end_result(
+        host,
+        call,
+        result,
         step.state,
         batch_index,
+        # Only the files the model sees: a fixed row names none, and no
+        # later turn may offer what this one never did.
+        reply_files=[
+            file.model_dump(mode="json") for file in getattr(step, "reply_files", [])
+        ]
+        if result.artifact_refs
+        else [],
     )
 
 
@@ -853,9 +1010,12 @@ async def _end_result(
     result: ToolResult,
     state: str,
     batch_index: int,
+    *,
+    reply_files: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Checkpoint an ended call: its Step's state and result, and the batch
-    entry's terminal result. Its end frame is written when the batch ends."""
+    """Checkpoint an ended call: its Step's state, result and returned
+    files, and the batch entry's terminal result. Its end frame is written
+    when the batch ends."""
 
     assert call.model_call_id is not None
     validate_tool_result_correlation(
@@ -876,6 +1036,7 @@ async def _end_result(
                 call.call_id,
                 step_state=state,
                 result=result.model_dump(mode="json"),
+                reply_files=reply_files or [],
             )
         },
     )
@@ -889,17 +1050,31 @@ async def _end_batch(
     *,
     recoverable_declaration_failed: bool,
 ) -> Literal["retry"] | None:
-    """Flush the batch, restart the clock, then write its end frames."""
+    """Flush the batch and fold its returned files into the run's refs (the
+    loop adds them to the manifest before the next model turn), restart the
+    clock, then write its end frames."""
 
     run = await host._load(host.turn.turn_id)
     batches = list(run.tool_batches)
+    artifact_refs = _merge_artifact_refs(
+        run.artifact_refs,
+        [
+            entry.buffered_terminal_result
+            for entry in batches[batch_index].entries
+            if entry.buffered_terminal_result is not None
+        ],
+    )
     transcript, flushed = _flush_batch(
         run.transcript, batches[batch_index], host.clock.now()
     )
     batches[batch_index] = flushed
     run = await host._commit(
         run,
-        updates={"tool_batches": batches, "transcript": transcript},
+        updates={
+            "tool_batches": batches,
+            "transcript": transcript,
+            "artifact_refs": artifact_refs,
+        },
         command_id=f"chat-batch-end:{assistant.message_id}",
         status="running",
     )

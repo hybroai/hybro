@@ -4,6 +4,7 @@ set."""
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 
@@ -163,3 +164,110 @@ async def test_the_proxy_refuses_while_the_app_is_down_and_a_restart_keeps_the_r
     request_id = await _send(rig, room_id, tag)
     done = await finished(rig, room_id, request_id, tag)
     assert done.turn["status"] == "completed"
+
+
+# -- B6: files through the rig ------------------------------------------------------
+
+
+async def _step_end(api, session_id, step_id, *, seconds=30.0):
+    deadline = time.monotonic() + seconds
+    while True:
+        status = await api.read_step(
+            session_id,
+            step_id,
+            waits=DirectWaits(),
+            deadline=time.monotonic() + 30,
+        )
+        if status.state in {"completed", "failed", "canceled", "closed"}:
+            return status
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the Step did not end: {status.state}")
+        await asyncio.sleep(0.2)
+
+
+async def test_a_step_with_files_reaches_the_agent_and_returns_reply_files(rig):
+    # The stub's file artifact and the core's decode, before any
+    # orchestrator code depends on them (B6 plan, commit 1).
+    agent_id, agent = await rig.add_agent(
+        name="FileSelfCheck",
+        input_modes=["text", "file"],
+        files=[("out.csv", "text/csv", b"a,b\n1,2\n")],
+    )
+    api = ClientApi(
+        origin=rig.origin, api_prefix=rig.api_prefix, token=rig.client_token
+    )
+    try:
+        session_id = await api.open_session(
+            client_request_id=f"rig-files-{secrets.token_hex(8)}",
+            title="Rig files",
+            waits=DirectWaits(),
+            deadline=time.monotonic() + 30,
+        )
+        added = await api.add_file(
+            session_id,
+            name="notes.txt",
+            mime_type="text/plain",
+            content=b"hello file",
+            waits=DirectWaits(),
+            deadline=time.monotonic() + 30,
+        )
+        step_id = f"rig-step-{secrets.token_hex(8)}"
+        await api.send_step(
+            {
+                "session_id": session_id,
+                "agent_id": agent_id,
+                "text": "read the file",
+                "client_request_id": step_id,
+                "files": [added.file_id],
+            },
+            waits=DirectWaits(),
+            deadline=time.monotonic() + 30,
+        )
+        ended = await _step_end(api, session_id, step_id)
+    finally:
+        await api.aclose()
+
+    assert ended.state == "completed", ended
+    assert agent.received == ["read the file"]
+    # The agent gets the Session file by its id, with its bytes and MIME.
+    assert agent.received_files(0) == [(added.file_id, "text/plain", b"hello file")]
+    [returned] = ended.reply_files
+    assert (returned.name, returned.mime_type, returned.size_bytes) == (
+        "out.csv",
+        "text/csv",
+        8,
+    )
+    # The owner downloads a returned file.
+    response = await rig.owner.get(f"{rig.api_url}/files/{returned.file_id}/content")
+    assert response.status_code == 200, response.text
+    assert response.content == b"a,b\n1,2\n"
+    assert {f["file_id"] for f in await rig.session_files(session_id)} >= {
+        added.file_id,
+        returned.file_id,
+    }
+
+
+async def test_a_send_with_attachments_stores_them_on_the_message(rig):
+    from tests.chat_scenarios.checks import finished, marker
+
+    agent_id, _agent = await rig.add_agent(name="AttachAgent")
+    room_id = await rig.create_room([agent_id])
+    file_id = await rig.upload(room_id, "notes.txt", "text/plain", b"attached")
+    tag = marker("text")
+    request_id = secrets.token_hex(8)
+
+    ack = await rig.send(
+        room_id, f"hi {tag}", client_request_id=request_id, attachments=[file_id]
+    )
+    assert ack["success"] is True, ack
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    [message] = [
+        item
+        for item in await rig.messages(room_id)
+        if item.get("message_type") == "user"
+    ]
+    attachments = message["message_content"]["attachments"]
+    assert [item["file_id"] for item in attachments] == [file_id]
+    assert attachments[0]["file_name"] == "notes.txt"

@@ -17,6 +17,7 @@ that server must be a throwaway.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -117,7 +118,9 @@ class ScenarioAgent(A2A10AgentStub):
     ``fail`` ends the task ``failed`` with that text instead. ``acknowledge``
     makes a non-streaming agent whose send answers a working task; the task
     completes on ``GetTask`` once ``gate`` is set. ``open_now`` and ``open_most`` count requests waiting;
-    ``shared`` counts them across agents.
+    ``shared`` counts them across agents. ``files`` (``(name, mime, bytes)``)
+    adds one file artifact each to a completed task; ``received_files(i)``
+    gives request ``i``'s file parts.
     """
 
     def __init__(
@@ -130,6 +133,7 @@ class ScenarioAgent(A2A10AgentStub):
         fail: str | None = None,
         acknowledge: bool = False,
         shared: Concurrency | None = None,
+        files: list[tuple[str, str, bytes]] | None = None,
         **stub_options: Any,
     ) -> None:
         super().__init__(**stub_options)
@@ -140,9 +144,12 @@ class ScenarioAgent(A2A10AgentStub):
         self.fail = fail
         self.acknowledge = acknowledge
         self.shared = shared
+        self.files = list(files or [])
         self.open_now = 0
         self.open_most = 0
         self.received: list[str] = []
+        # Each request's message parts, in the order ``received`` has them.
+        self.received_parts: list[list[dict[str, Any]]] = []
         self.started: list[str] = []
         self._contexts: dict[str, str] = {}
 
@@ -154,6 +161,7 @@ class ScenarioAgent(A2A10AgentStub):
             self.requests.append(body)
             text = _message_text(body)
             self.received.append(text)
+            self.received_parts.append(_message_parts(body))
             # Each request is its own task, as a real agent's is.
             task_id = f"task-{secrets.token_hex(8)}"
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
@@ -167,6 +175,7 @@ class ScenarioAgent(A2A10AgentStub):
             self.requests.append(body)
             text = _message_text(body)
             self.received.append(text)
+            self.received_parts.append(_message_parts(body))
             self.started.append(text)
             task_id = f"task-{secrets.token_hex(8)}"
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
@@ -193,6 +202,37 @@ class ScenarioAgent(A2A10AgentStub):
             return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         return await super()._rpc(request)
 
+    def received_files(self, index: int) -> list[tuple[str, str, bytes]]:
+        """Request ``index``'s file parts as ``(name, mime, bytes)``."""
+
+        return [
+            (
+                str(part.get("filename") or ""),
+                str(part.get("mediaType") or ""),
+                base64.b64decode(part["raw"]),
+            )
+            for part in self.received_parts[index]
+            if "raw" in part
+        ]
+
+    def _completed(self, task_id: str, context_id: str, text: str) -> dict[str, Any]:
+        task = completed_task_payload(task_id=task_id, context_id=context_id, text=text)
+        for position, (name, mime, content) in enumerate(self.files):
+            task["artifacts"].append(
+                {
+                    "artifactId": f"file-{position}",
+                    "name": name,
+                    "parts": [
+                        {
+                            "raw": base64.b64encode(content).decode("ascii"),
+                            "filename": name,
+                            "mediaType": mime,
+                        }
+                    ],
+                }
+            )
+        return task
+
     async def _reply(self, request_id: Any, text: str, task_id: str, context_id: str):
         self.started.append(text)
         self.open_now += 1
@@ -211,9 +251,7 @@ class ScenarioAgent(A2A10AgentStub):
                 task = _failed(task_id, context_id, self.fail)
             else:
                 reply = text if self.echo else self.reply
-                task = completed_task_payload(
-                    task_id=task_id, context_id=context_id, text=reply
-                )
+                task = self._completed(task_id, context_id, reply)
         finally:
             self.open_now -= 1
             if shared is not None:
@@ -279,6 +317,11 @@ def _working(task_id: str, context_id: str) -> dict[str, Any]:
         "contextId": context_id,
         "status": {"state": "TASK_STATE_WORKING"},
     }
+
+
+def _message_parts(body: dict[str, Any]) -> list[dict[str, Any]]:
+    message = (body.get("params") or {}).get("message") or {}
+    return [part for part in message.get("parts") or [] if isinstance(part, dict)]
 
 
 def _message_text(body: dict[str, Any]) -> str:
@@ -647,9 +690,14 @@ class Rig:
     # -- agents ----------------------------------------------------------------------
 
     async def add_agent(
-        self, *, name: str = "TestAgent", **options: Any
+        self,
+        *,
+        name: str = "TestAgent",
+        input_modes: list[str] | None = None,
+        **options: Any,
     ) -> tuple[str, ScenarioAgent]:
-        """Serve a fake agent on a loopback port and register it as the owner."""
+        """Serve a fake agent on a loopback port and register it as the owner;
+        ``input_modes`` are its card's default input modes (``text``)."""
 
         assert self.owner is not None
         port = free_port()
@@ -660,6 +708,7 @@ class Rig:
                 url=url,
                 # An acknowledging agent answers the plain send.
                 capabilities={"streaming": not options.get("acknowledge")},
+                default_input_modes=input_modes,
             ),
             **options,
         )
@@ -802,8 +851,13 @@ class Rig:
         scope: dict[str, Any] | None = None,
         client_request_id: str | None = None,
         extra: dict[str, Any] | None = None,
+        attachments: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Send through the test route; the acknowledgement's body."""
+        """Send through the test route; the acknowledgement's body.
+
+        ``attachments`` are uploaded file ids, sent as the chat page sends
+        them: a top-level ``attachments`` list of ``{"file_id": id}``.
+        """
 
         assert self.owner is not None
         message = {
@@ -813,16 +867,42 @@ class Rig:
             "message_content": {"message_text": text},
             **(extra or {}),
         }
+        body: dict[str, Any] = {
+            "message": message,
+            "client_request_id": client_request_id or secrets.token_hex(8),
+            "mode": mode,
+            "agent_scope": scope or {"source": "room_default"},
+        }
+        if attachments:
+            body["attachments"] = [{"file_id": file_id} for file_id in attachments]
         response = await self.owner.post(
-            f"{self.api_url}/test/chat/rooms/{room_id}/messages",
-            json={
-                "message": message,
-                "client_request_id": client_request_id or secrets.token_hex(8),
-                "mode": mode,
-                "agent_scope": scope or {"source": "room_default"},
-            },
+            f"{self.api_url}/test/chat/rooms/{room_id}/messages", json=body
         )
         return {"http_status": response.status_code, **response.json()}
+
+    async def upload(self, room_id: str, name: str, mime: str, content: bytes) -> str:
+        """Upload a file to the room as the owner (``POST /files/upload``);
+        its chat file id."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/files/upload",
+            data={"conversation_id": room_id},
+            files={"file": (name, content, mime)},
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        return response.json()["file_id"]
+
+    async def session_files(self, session_id: str) -> list[dict[str, Any]]:
+        """The ``room_files`` documents of the Session's container."""
+
+        sessions = await self.find("sessions", {"session_id": session_id})
+        assert sessions, session_id
+        container = sessions[0].get("conversation_id")
+        if not container:
+            return []
+        return await self.find("room_files", {"room_id": container})
 
     async def cancel(
         self, room_id: str, message_id: str, *, cause: str = "user_requested"

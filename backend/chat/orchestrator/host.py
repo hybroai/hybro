@@ -26,7 +26,9 @@ from chat.orchestrator import steps
 from chat.orchestrator.catalog import ChatToolCatalog
 from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
+from chat.orchestrator.files import ChatFileReader
 from chat.orchestrator.frames import FrameWriter, RoomDeleting
+from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
     MongoRoomSessionLinkStore,
@@ -68,6 +70,7 @@ from execution.orchestrator.models import (
     OrchestratorProfile,
     OrchestratorRunState,
     PendingTermination,
+    PreparedResourceRef,
     RecoveryClaim,
     ResolvedTool,
     SessionNotice,
@@ -197,12 +200,17 @@ class TurnDeps:
     # The rooms being deleted in this process (plan 2.8), shared with the
     # frame writer and ``accept``.
     deleting: set[str] = field(default_factory=set)
+    # A chat attachment's text for the first user message (today's
+    # ``_attachment_text``); ``None`` reads no text.
+    attachment_text: Callable[[Any], Awaitable[str | None]] | None = None
+    # The chat room's files a call's attachments are copied from (B6 3.5);
+    # ``None`` ends a call that names a file ``file_not_found``.
+    chat_files: ChatFileReader | None = None
 
 
 class ChatTurnHost:
     supervisor_hitl = None
     context_compactor = None
-    artifact_metadata_reader = None
 
     def __init__(self, task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
         self.task = task
@@ -264,6 +272,36 @@ class ChatTurnHost:
             else max(0.0, (state.budget.deadline_at - self.clock.now()).total_seconds())
         )
         return self.client_clock() + remaining
+
+    def other_session_refs(self) -> frozenset[str]:
+        """The refs of the turn's files returned in a Session that is no
+        longer the turn's: never offered, never sent (B6 3.3)."""
+
+        turn = self.turn
+        return frozenset(
+            file.ref_id
+            for file in turn.files
+            if file.kind == "artifact" and file.session_id != turn.session_id
+        )
+
+    async def artifact_metadata_reader(
+        self, ref_id: str, *, conversation_id: str, room_epoch: int
+    ) -> PreparedResourceRef | None:
+        """A file a call of the turn returned, as the manifest's ref (B6 3.7);
+        ``None`` for a ref no call returned."""
+
+        for call in self.turn.calls:
+            for reply in call.reply_files:
+                if artifact_ref(str(reply.get("file_id") or "")) == ref_id:
+                    return PreparedResourceRef(
+                        ref_id=ref_id,
+                        kind="artifact",
+                        source_message_id=self.turn.user_message_id,
+                        mime_type=reply.get("mime_type"),
+                        size_bytes=int(reply.get("size_bytes") or 0),
+                        content_digest="",
+                    )
+        return None
 
     def call(self, call_id: str) -> TurnCall:
         return next(call for call in self.turn.calls if call.call_id == call_id)
@@ -963,7 +1001,7 @@ class ChatTurnHost:
         self, link: RoomSessionLink, *, deadline: float
     ) -> RoomSessionLink:
         """Open the room's Session ``n + 1`` and write the link: the old id
-        to ``past_session_ids``, open, no cursor. The request id makes a
+        to ``past_session_ids``, open, no cursor, an empty file map. The request id makes a
         retry after a crash return the same Session."""
 
         count = link.session_count + 1
@@ -983,6 +1021,8 @@ class ChatTurnHost:
                 "stream_cursor": None,
                 "opened_at": self.clock.now(),
                 "state_version": link.state_version + 1,
+                # The map names copies in the old Session only.
+                "files": {},
             }
         )
         if not await self.deps.links.replace(opened, link.state_version):
@@ -1067,7 +1107,9 @@ class ChatTurnHost:
     async def _move_to(self, link: RoomSessionLink) -> None:
         """Move the turn to ``link``'s Session: drop the old Session's
         stream state, then one write of the turn's Session and of each
-        unsent body. The caller restarts the reader and sends again."""
+        unsent call: its body names the new Session and no files (they are
+        resolved there again), and its re-copy is unused. The caller
+        restarts the reader and sends again."""
 
         self.notes.cursor = None
         self.link_cursor = link.stream_cursor
@@ -1077,7 +1119,13 @@ class ChatTurnHost:
             self.notes.steps.pop(call.step_id, None)
         calls = [
             call.model_copy(
-                update={"send_body": {**call.send_body, "session_id": link.session_id}}
+                update={
+                    "send_body": {
+                        **{k: v for k, v in call.send_body.items() if k != "files"},
+                        "session_id": link.session_id,
+                    },
+                    "files_recopied": False,
+                }
             )
             if call.send_body is not None
             and call.receipt_at is None
@@ -1737,7 +1785,9 @@ class ChatTurnHost:
         run = turn.loop_state
         if run is None or run.tool_catalog is None:
             raise KernelConflict("a waiting turn has no loop state or catalog")
-        self.tool_catalog = ChatToolCatalog(run.tool_catalog, turn.turn_id)
+        self.tool_catalog = ChatToolCatalog(
+            run.tool_catalog, turn.turn_id, self.other_session_refs
+        )
         # The repair first: the close handler may end the turn, and every
         # end needs the room log's starts (plan 2.4, "The entry").
         run = await self.repair()

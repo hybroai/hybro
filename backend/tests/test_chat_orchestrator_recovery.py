@@ -1419,3 +1419,37 @@ async def test_a_cancel_of_a_live_batch_reads_no_step():
     assert stored.status == "canceled"
     assert core.reads == []
     assert [step for step, _ in core.cancels] == [core.sends[0]["client_request_id"]]
+
+
+# -- B6: the person's text after a restart (3.1) ------------------------------------
+
+
+async def test_a_resumed_waiting_turn_stores_its_next_calls_with_the_persons_text():
+    """D17 reads ``turn.person_text``: a turn resumed after a restart runs
+    no ``_initial_state``, and its later calls still carry the message."""
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        [
+            tool_events(task_call("c1")),
+            tool_events(task_call("c2", task="next")),
+            final_events("done"),
+        ],
+        core=core,
+        text="the question",
+    )
+    await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
+    core.end(core.sends[0]["client_request_id"])
+    core.auto_end = "completed"
+    orchestrator = orchestrator_for(wired)
+
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.person_text == "the question"
+    second = stored.calls[1].send_body
+    assert second is not None
+    assert second["text"] == "next\n\n[The user's original message]\nthe question"

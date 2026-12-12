@@ -27,6 +27,7 @@ from common.utils.logger import get_logger
 from models.agent_network import AgentDiscoveryResponse
 from models.session import (
     SessionClosedEvent,
+    SessionFile,
     SessionState,
     SessionStepEnded,
     SessionStepEvent,
@@ -57,6 +58,7 @@ _STEP_ROUTE = "GET /sessions/{session_id}/steps/{step_id}"
 _CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
 _EVENTS_ROUTE = "GET /sessions/{session_id}/events"
 _DELETE_ROUTE = "DELETE /sessions/{session_id}"
+_FILES_ROUTE = "POST /sessions/{session_id}/files"
 # The answers that end a Session's delete: gone, already gone, or one Hybro
 # finishes on its own.
 _DELETE_DONE = frozenset(
@@ -129,6 +131,13 @@ class RequestConflict(ClientApiError):
 
 class PayloadTooLarge(ClientApiError):
     message = "the request body is too large"
+
+
+class FileNotFound(ClientApiError):
+    """404 ``file_not_found``: a file the Step points at is not a ready file
+    of the Session. The core recorded nothing for the send."""
+
+    message = "a file of the Step is not a file of the Session"
 
 
 class InvalidRequest(ClientApiError):
@@ -298,6 +307,32 @@ class ClientApi:
             StepReceipt,
             waits=waits,
             deadline=deadline,
+        )
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        name: str,
+        mime_type: str,
+        content: bytes,
+        waits: TurnWaits,
+        deadline: float,
+    ) -> SessionFile:
+        """Add one file to the Session, as one multipart part ``file``.
+
+        No idempotency key: a retry after a lost answer stores a second
+        copy, which the core sweeps after a day when no Step points at it.
+        """
+
+        return await self._request(
+            _FILES_ROUTE,
+            f"/sessions/{quote(session_id, safe='')}/files",
+            None,
+            SessionFile,
+            waits=waits,
+            deadline=deadline,
+            files={"file": (name, content, mime_type)},
         )
 
     async def discover(
@@ -508,6 +543,7 @@ class ClientApi:
         deadline: float,
         method: str = "POST",
         params: dict[str, str] | None = None,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> M:
         """Send ``body`` until a final answer or until no retry may start.
 
@@ -522,7 +558,7 @@ class ClientApi:
             self._raise_deadline()
         delay = _RETRY_FIRST_DELAY
         while True:
-            response = await self._try(method, path, body, params, waits)
+            response = await self._try(method, path, body, params, waits, files)
             if response is not None and 200 <= response.status_code < 300:
                 return self._receipt(response, receipt)
             if response is not None and response.status_code == 429:
@@ -546,13 +582,14 @@ class ClientApi:
         body: dict[str, Any] | None,
         params: dict[str, str] | None,
         waits: TurnWaits,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> httpx.Response | None:
         """One attempt; ``None`` for a transport error, which is retried."""
 
         if self._closed:
             raise ClientApiUnavailable("closed")
         try:
-            return await waits.wait(self._attempt(method, path, body, params))
+            return await waits.wait(self._attempt(method, path, body, params, files))
         except httpx.TransportError:
             return None
         except httpx.RequestError:
@@ -571,12 +608,14 @@ class ClientApi:
         path: str,
         body: dict[str, Any] | None,
         params: dict[str, str] | None,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> httpx.Response:
         return await self._http.request(
             method,
             self._base + path,
             json=body,
             params=params,
+            files=files,
             headers={"Authorization": f"Bearer {self._token}"},
         )
 
@@ -616,6 +655,8 @@ class ClientApi:
             return StepRefused(status, code)
         if (status, code) == (409, "request_conflict"):
             return RequestConflict(status, code)
+        if (status, code) == (404, "file_not_found"):
+            return FileNotFound(status, code)
         return ClientApiRefused(status, code)
 
 
@@ -738,6 +779,7 @@ __all__ = [
     "ClientApiUnauthorized",
     "ClientApiUnavailable",
     "DirectWaits",
+    "FileNotFound",
     "InvalidRequest",
     "PayloadTooLarge",
     "RequestConflict",

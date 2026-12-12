@@ -417,8 +417,10 @@ live and granted (`chat_orchestrator_ready` logs `created`, `kept` or
 into the orchestrator's `ClientApi` and replaces the previous start's. The
 client calls this backend at `http://127.0.0.1:8000` (the `create_app`
 argument `orchestrator_origin` overrides it, for tests only, as
-`llm_turn_gateway` replaces the gateway under its model runtime). Startup
-makes no HTTP call. The backend refuses to start under gunicorn
+`llm_turn_gateway` replaces the gateway under its model runtime). It also
+takes the `room_files` service as `chat_files` (a call's attachments are
+copied from it) and today's attachment text reader as `attachment_text`.
+Startup makes no HTTP call. The backend refuses to start under gunicorn
 (`refuse_several_workers`), before anything is written: a second worker's
 token would revoke the first's. Shutdown, before Execution's, cancels each
 running turn's task and closes the client; the turns stay open in MongoDB.
@@ -503,6 +505,9 @@ parts so far:
   (with `group_id` for a saved group), reads and cancels one Step
   (`GET /sessions/{id}/steps/{step_id}`, `POST .../cancel`) with the same
   rules, and returns a send's receipt with its `step_id` and `state`.
+  `add_file` copies a chat file into a Session (`POST /sessions/{id}/files`,
+  one multipart part with the file's name and MIME type); a send refused 404
+  `file_not_found` raises `FileNotFound`.
   `events` reads `GET /sessions/{id}/events` as server-sent events, with
   `Last-Event-ID` when it has a cursor, a 45-s read timeout over the core's
   15-s heartbeat and 30 s to connect: it yields `step_state`,
@@ -520,7 +525,20 @@ parts so far:
   settlement got, `left_open_at` (its own task left it open) and
   `cancel_requested` (a stored cancel's cause, which a checkout older than
   the field cannot read); each call records the model's call id, its assistant
-  message and when the core's receipt arrived. Every datetime in a turn,
+  message and when the core's receipt arrived. For files (B6), a turn holds
+  `files` (the files it offers at its start, oldest first: the earlier
+  files, then its own attachments, so a later turn's newest-first
+  selection evicts the oldest past 20; each with its kind, chat or
+  Session file id, MIME type, size, the Session of a returned file and the
+  user message that first offered it) and `person_text` (the person's raw message, cut to 10,000
+  characters); each call holds `file_refs` (the refs the model named),
+  `reply_files` (the Step's returned files, kept only when the result the
+  model sees names them: the completed and error rows) and
+  `files_recopied`. The link holds `files`, the file map: chat file id to its copy in the link's
+  current Session, emptied when the next Session opens. `set_file` writes
+  one entry with a version bump, only on the open link of that Session, so
+  every read-then-replace writer of the link loses its check instead of
+  writing back a stale map. Every datetime in a turn,
   nested ones included, is made UTC and cut to milliseconds before it is
   validated, so a written copy equals what a read returns. The turn store
   adds `request_cancel` and `cancel_requested` (the stored cancel request),
@@ -533,9 +551,13 @@ parts so far:
   every listed one (`all_agents`, and `saved_group`, whose read names the
   group). Each agent gives one tool per skill, or one whole-agent tool, named
   by `deterministic_tool_name` and labelled and described as today's
-  assembler does, with today's input schema less the ref fields: `task` only,
-  at most 10,000 characters and not blank. `ChatToolCatalog` is the
-  `ToolCatalog` the model loop reads.
+  assembler does; its base schema is `task` only, at most 10,000 characters
+  and not blank. `ChatToolCatalog` is the `ToolCatalog` the model loop
+  reads: each model turn's schema adds, from the run's resource manifest,
+  `attachment_refs` and `artifact_refs` enums of the refs the agent takes
+  (the core's `resource_is_compatible`), unique, at most 10 each, with no
+  `context_refs`; a file returned in a Session that is no longer the turn's
+  is never offered (`ChatTurnHost.other_session_refs`, read at each use).
 - `task.TurnTask`: the one writer of an open turn, except its
   `cancel_requested`, which only the store's `request_cancel` writes (an
   open turn not `settling`, the first cause kept, the version untouched)
@@ -555,7 +577,13 @@ parts so far:
   scope is read from preflight's envelope on the stored message
   (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
   `candidate_scope_group_id` for `saved_group`), since preflight replaces the
-  `agent_scope` the send stored. An empty scope, or a saved group without its
+  `agent_scope` the send stored. The first user message carries today's
+  attachment blocks (each attachment's text, read once through the
+  composition root's `attachment_text`; a failed read fails the start), and
+  the run's resource manifest names the message's attachments and the
+  earlier files; the turn writes `files` and `person_text` with its loop
+  state. A message of attachments only gives the model the fixed line
+  `[The user sent files without text.]` as its text. An empty scope, or a saved group without its
   id, ends `failed` `no_agents_in_scope`. A Client API error, the event
   stream's end and the loop's own ends settle the turn through the host, after
   it tries to write the batch's calls that ended (a failed write is logged);
@@ -577,11 +605,23 @@ parts so far:
   first (unknown tool, schema, call budget, deadline); the accepted calls and
   their whole send bodies are stored in one write, then sent at most 3 open
   at once in `fast` and 4 in `ultimate` (1 when the profile is sequential),
-  each with a 600-s client deadline. The batch waits on the event stream; a
-  Step with no event 60 s after its receipt is read once. The result the
-  model sees comes from the ended Step: the reply, the core's error fields,
-  or a fixed text with `run_not_started`, `step_canceled`, `step_failed`,
-  `session_closed` or `owner_rejected`. The core gives a Step `closed` only
+  each with a 600-s client deadline. A call naming more than 10 files in
+  all is `invalid_tool_call` before any send. A Step's text is the task,
+  then, when the agent takes text and room is left within 10,000
+  characters, `[The user's original message]` and the turn's
+  `person_text` (D17). A call's body is stored without its files; before
+  its first send in a Session, `files.resolve_files` turns its refs into
+  that Session's file ids and stores them in one checkpoint named for the
+  call and the Session (`chat-files:{call_id}:{session_id}`), so a resend
+  after a Session switch resolves them again. The batch waits on the event
+  stream; a Step with no event 60 s after its receipt is read once. The
+  result the model sees comes from the ended Step: the reply and the
+  returned files as `/api/v1/files/{file_id}/content` refs, the core's
+  error fields, or a fixed text with `run_not_started`, `step_canceled`,
+  `step_failed`, `session_closed` or `owner_rejected`. A batch's returned
+  files join the run's `artifact_refs`, and the host's
+  `artifact_metadata_reader` adds them to the manifest before the next
+  model turn. The core gives a Step `closed` only
   when its Session's close ended it, and sends the Step states before the
   `session_closed` item: a batch whose calls all ended with one `closed`
   goes to the close handler, as that item does.
@@ -614,7 +654,30 @@ parts so far:
 - `memory`: the room's earlier turns of the same epoch as the model's
   background, through today's window (the last 10 messages, each cut to
   4,000 characters, starting with a user message), each kept turn with its
-  record of the user's answers.
+  record of the user's answers and its files, and the files of older turns
+  on the first message. The earlier files are today's selection from the
+  last 50 turns, newest first, at most 20: attachments, inherited files and
+  returned files, labelled with their producer; a file returned in another
+  Session than the link's open one is skipped before the cap, and
+  attachments of earlier Sessions are still offered (they are copied again).
+  Since a turn stores its files oldest first, past 20 the oldest are
+  evicted; today's router, whose manifest lists a Run's attachments first,
+  can evict the newest turn's uploads instead.
+- `files`: a call's files at send. Each attachment is checked against the
+  chat room (`ChatFileReader.get_for_room_file`, a ready file of the room)
+  and the stored sizes together against 25 MiB (`files_too_large`) before
+  any copy; then it is copied into the turn's Session once (read at most
+  5 MiB, `ClientApi.add_file`, the copy's id kept in the link's file map),
+  one copy at a time. A returned file is sent as it is when it is a file of
+  the turn's Session, else the call ends `file_not_found` with no request.
+  A missing chat file is `file_not_found`, a file over 5 MiB or a 413 on the
+  copy `file_too_large`; a storage or Mongo error leaves the turn open. A
+  send refused `file_not_found` (a copy was swept) copies the call's
+  attachments again once, rewrites its body
+  (`chat-recopy:{call_id}:{session_id}`) and logs `chat_file_recopied`; a
+  second refusal ends the call `file_not_found`. A call ended for its files
+  has its start and end frames and is stored as a refused send. A Session
+  switch drops each unsent body's files and its re-copy.
 - `core_reads`: the core reads the composition root injects, each typed
   by a Protocol here: `ClientRequestIdResolver` for the processing
   statuses, `PendingQuestionReader`, `ActiveRunReader` and
@@ -626,8 +689,9 @@ parts so far:
   (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
   `turn_` id answers as a `run-` id does (`None` for an unknown id or
   another room's turn); `DispatchingAgentCallReader` sends a `turn_` id
-  there and every other id to the core's reader. Returned files are not
-  listed yet.
+  there and every other id to the core's reader. Each read loads the turn
+  once and lists the call's returned files with their ids, names, MIME types
+  and sizes from the call's `reply_files`.
 - `frames.FrameWriter`: writes a turn's room frames (run events, the control
   and question frames, the final answer, `run_settled` and each
   `processing_status`) with the ids, fields and parents the kernel's writers
@@ -1980,6 +2044,7 @@ port, or facade port, update the exact method inventory in
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` | crosses to `delivery` through the composition root; the frame writer's publisher |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
+| `ChatFileReader` | `chat.orchestrator.files` | `room_files.service.RoomFiles`, injected by the composition root | a call's attachments: the room's ready file and its bytes, copied into the Session |
 | `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | the core's side of `readers.DispatchingAgentCallReader` |
 | `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
 | `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |

@@ -250,3 +250,8 @@ def test_the_step_result_events_are_defined_with_their_levels():
     assert events.STEP_RESULT_PARSE_FAILED.name == "step_result_parse_failed"
     assert events.STEP_RESULT_PARSE_FAILED.level == logging.WARNING
     assert events.STEP_RESULT_PARSE_FAILED.required >= {"run_id"}
+
+
+def test_the_chat_file_recopied_event_names_the_turn_and_the_step():
+    # B6 3.5: never a file name or path.
+    assert events.CHAT_FILE_RECOPIED.required == frozenset({"turn_id", "step_id"})

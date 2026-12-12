@@ -26,6 +26,7 @@ from chat.orchestrator.core_reads import (
     RoomEpochReader,
 )
 from chat.orchestrator.driver import run_turn
+from chat.orchestrator.files import ChatFileReader
 from chat.orchestrator.frames import FrameWriter, RoomFramePublisher, RoomFrameReader
 from chat.orchestrator.host import TurnDeps
 from chat.orchestrator.readers import TurnCallDetailReader
@@ -447,6 +448,8 @@ def build_chat_orchestrator(
     message_statuses: MessageStatusReader,
     find_message: Callable[[str, str], Awaitable[dict[str, Any] | None]],
     interval_seconds: float,
+    chat_files: ChatFileReader,
+    attachment_text: Callable[[Any], Awaitable[str | None]],
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ChatOrchestrator:
     """The orchestrator over the core's stores and reads; no HTTP call.
@@ -454,7 +457,9 @@ def build_chat_orchestrator(
     ``profiles`` returns an ``OrchestratorProfile`` and ``model_runtime`` is
     a ``ModelRuntime``; they are typed ``Any`` here because naming them would
     add debt imports (``TurnDeps`` types them). ``token`` goes only into the
-    client.
+    client. ``chat_files`` are the chat room's files a call's attachments
+    are copied from; ``attachment_text`` reads an attachment's text for a
+    turn's first user message (B6 3.9).
     """
 
     async def get_user_message(message_id: str) -> MessageRecord | None:
@@ -488,6 +493,8 @@ def build_chat_orchestrator(
         context_compiler=context_compiler,
         secret_values=secret_values,
         deleting=deleting,
+        attachment_text=attachment_text,
+        chat_files=chat_files,
     )
     return ChatOrchestrator(
         turn_deps=turn_deps,

@@ -19,6 +19,7 @@ from chat.orchestrator.client import (
     ClientApiUnauthorized,
     ClientApiUnavailable,
     DirectWaits,
+    FileNotFound,
     InvalidRequest,
     PayloadTooLarge,
     RequestConflict,
@@ -1191,3 +1192,103 @@ async def test_delete_session_on_a_closed_client_is_not_done(caplog):
         "session-1",
         "ClientApiUnavailable",
     )
+
+
+# -- B6: a Session's files ----------------------------------------------------------
+
+SESSION_FILE = {
+    "file_id": "copy-1",
+    "name": "notes.txt",
+    "mime_type": "text/plain",
+    "size_bytes": 5,
+}
+
+
+async def _add(api, clock, *, waits=None, deadline=100.0):
+    return await api.add_file(
+        "session-1",
+        name="notes.txt",
+        mime_type="text/plain",
+        content=b"hello",
+        waits=waits or InstantWaits(clock),
+        deadline=clock.now + deadline,
+    )
+
+
+async def test_add_file_posts_one_multipart_part_with_its_name_and_mime():
+    clock = ManualClock()
+    server = Server(ok(SESSION_FILE))
+    api = make_api(server, clock)
+
+    added = await _add(api, clock)
+
+    assert added.model_dump() == SESSION_FILE
+    [request] = server.requests
+    assert request.method == "POST"
+    assert request.url.path == "/api/v1/sessions/session-1/files"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    body = request.read()
+    assert b'name="file"; filename="notes.txt"' in body
+    assert b"Content-Type: text/plain" in body
+    assert b"\r\n\r\nhello\r\n" in body
+    # One part only.
+    assert body.count(b"Content-Disposition") == 1
+    await api.aclose()
+
+
+async def test_add_file_waits_retry_after_on_429():
+    clock = ManualClock()
+    server = Server(
+        httpx.Response(429, headers={"Retry-After": "3"}, json={"detail": "busy"}),
+        ok(SESSION_FILE),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    added = await _add(api, clock, waits=waits)
+
+    assert added.file_id == "copy-1"
+    assert waits.slept == [3.0]
+    assert len(server.requests) == 2
+    # The retry sends the same bytes.
+    assert b"hello" in server.requests[1].read()
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (coded(413, "file_too_large"), PayloadTooLarge),
+        (httpx.Response(413, json={"detail": "Payload too large"}), PayloadTooLarge),
+        (coded(409, "session_closed"), SessionGone),
+        (coded(404, "session_not_found"), SessionGone),
+    ],
+)
+async def test_add_file_refusals_map_as_a_send(response, error, caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    api = make_api(Server(response), clock)
+
+    with pytest.raises(error):
+        await _add(api, clock)
+
+    [record] = events(caplog, "chat_client_api_refused")
+    # The route's pattern, never the real path.
+    assert record.route == "POST /sessions/{session_id}/files"
+    await api.aclose()
+
+
+async def test_a_send_refused_file_not_found_raises_file_not_found():
+    clock = ManualClock()
+    server = Server(coded(404, "file_not_found"))
+    api = make_api(server, clock)
+
+    with pytest.raises(FileNotFound) as raised:
+        await _send(api, clock)
+
+    assert isinstance(raised.value, ClientApiError)
+    assert not isinstance(raised.value, StepRefused)
+    assert (raised.value.status, raised.value.code) == (404, "file_not_found")
+    assert len(server.requests) == 1
+    await api.aclose()

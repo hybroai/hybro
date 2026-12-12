@@ -284,6 +284,9 @@ def test_the_new_codes_are_listed_once():
         "step_failed",
         "session_closed",
         "owner_rejected",
+        "file_not_found",
+        "file_too_large",
+        "files_too_large",
     }
 
 
@@ -492,7 +495,8 @@ async def test_the_sent_body_is_the_stored_body():
     assert call.send_body == {
         "session_id": "session-1",
         "agent_id": "agent-a",
-        "text": "Plan a trip",
+        # D17: the person's message after the task (B6 3.6).
+        "text": "Plan a trip\n\n[The user's original message]\nhello",
         "client_request_id": call.step_id,
         "time_limit_seconds": 120,
         "skill_id": "plan",
@@ -524,7 +528,7 @@ async def test_open_step_limit_with_a_batch_of_six(profile_id, limit):
     await runner
 
     assert [send["text"] for send in core.sends] == [
-        f"task {index}" for index in range(6)
+        f"task {index}\n\n[The user's original message]\nhello" for index in range(6)
     ]
     starts = await _starts(wired)
     assert [start["tool_call_id"] for start in starts] == [

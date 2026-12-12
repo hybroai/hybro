@@ -20,6 +20,7 @@ from agent.protocols import AgentGroupStore
 from chat.orchestrator.catalog import (
     TASK_MAX_LENGTH,
     ChatToolCatalog,
+    accepts_text,
     build_catalog,
     scope_agent_ids,
 )
@@ -220,7 +221,7 @@ def _run(catalog):
 
 def test_list_and_resolve_check_the_turn_and_its_catalog():
     built = build_catalog(TURN, [_agent("alpha", "a")], created_at=NOW)
-    catalog = ChatToolCatalog(built.snapshot, TURN)
+    catalog = ChatToolCatalog(built.snapshot, TURN, frozenset)
     run = _run(built.snapshot)
     name = built.snapshot.entries[0].definition.name
 
@@ -235,3 +236,150 @@ def test_list_and_resolve_check_the_turn_and_its_catalog():
     other = build_catalog(TURN, [_agent("bravo")], created_at=NOW).snapshot
     with pytest.raises(ValueError):
         catalog.resolve(_run(other), name)
+
+
+# -- B6: the per-run schema --------------------------------------------------------
+
+
+def _modes_agent(agent_id, modes):
+    agent = _agent(agent_id)
+    return agent.model_copy(update={"input_modes": modes})
+
+
+def _manifest(*refs):
+    from execution.orchestrator.models import PreparedResourceRef
+
+    return RunResourceManifestSnapshot(
+        manifest_id="manifest-1",
+        refs=[
+            PreparedResourceRef(
+                ref_id=ref_id,
+                kind=kind,
+                source_message_id="user-1",
+                mime_type=mime,
+                content_digest="",
+            )
+            for ref_id, kind, mime in refs
+        ],
+        content_digest="digest-1",
+    )
+
+
+MANIFEST = _manifest(
+    ("ctx:message:user-1", "context", "text/plain"),
+    ("b" * 32, "attachment", "text/plain"),
+    ("a" * 32, "attachment", "image/png"),
+    ("/api/v1/files/r1/content", "artifact", "text/csv"),
+    ("/api/v1/files/r2/content", "artifact", None),
+)
+
+
+@pytest.mark.parametrize(
+    "modes",
+    [["text", "file"], ["text"], ["image/*"], ["text/plain", "text/csv"], []],
+)
+def test_the_per_run_schema_is_the_frozen_catalogs_with_b6s_differences(modes):
+    from execution.orchestrator.a2a_runtime.catalog import FrozenToolCatalog
+
+    built = build_catalog(TURN, [_modes_agent("alpha", modes)], created_at=NOW)
+    run = _run(built.snapshot).model_copy(update={"resource_manifest": MANIFEST})
+    [ours] = ChatToolCatalog(built.snapshot, TURN, frozenset).list_tools(run)
+    [today] = FrozenToolCatalog(built.snapshot).list_tools(run)
+
+    expected = dict(today.input_schema)
+    properties = dict(expected["properties"])
+    # Q1: no context_refs; the task keeps the new path's limit and pattern.
+    properties.pop("context_refs", None)
+    properties["task"] = {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": TASK_MAX_LENGTH,
+        "pattern": "\\S",
+    }
+    for field in ("artifact_refs", "attachment_refs"):
+        if field in properties:
+            properties[field] = {**properties[field], "maxItems": 10}
+    expected["properties"] = properties
+    assert ours.input_schema == expected
+    assert ours.model_copy(update={"input_schema": {}}) == today.model_copy(
+        update={"input_schema": {}}
+    )
+    # resolve gives the same per-run definition.
+    resolved = ChatToolCatalog(built.snapshot, TURN, frozenset).resolve(run, ours.name)
+    assert resolved.definition == ours
+
+
+def test_a_mime_the_agent_refuses_is_not_listed_and_no_refs_means_no_field():
+    built = build_catalog(TURN, [_modes_agent("alpha", ["image/*"])], created_at=NOW)
+    run = _run(built.snapshot).model_copy(update={"resource_manifest": MANIFEST})
+
+    [tool] = ChatToolCatalog(built.snapshot, TURN, frozenset).list_tools(run)
+
+    assert tool.input_schema["properties"]["attachment_refs"]["items"]["enum"] == [
+        "a" * 32
+    ]
+    assert "artifact_refs" not in tool.input_schema["properties"]
+
+    text_only = build_catalog(TURN, [_modes_agent("bravo", ["text"])], created_at=NOW)
+    run = _run(text_only.snapshot).model_copy(update={"resource_manifest": MANIFEST})
+    [tool] = ChatToolCatalog(text_only.snapshot, TURN, frozenset).list_tools(run)
+    assert set(tool.input_schema["properties"]) == {"task"}
+
+
+def test_no_manifest_gives_the_base_schema():
+    built = build_catalog(TURN, [_modes_agent("alpha", ["file"])], created_at=NOW)
+    run = _run(built.snapshot)
+    assert run.resource_manifest is None
+
+    assert ChatToolCatalog(built.snapshot, TURN, frozenset).list_tools(run) == [
+        built.snapshot.entries[0].definition
+    ]
+
+
+def test_each_target_carries_its_agent_name():
+    agents = [_agent("alpha", "a", "b", name="Alpha  "), _agent("bravo", name="  ")]
+    built = build_catalog(TURN, agents, created_at=NOW)
+
+    assert [(t.tool_name, t.agent_name) for t in built.targets] == [
+        (e.definition.name, e.agent_display_name) for e in built.snapshot.entries
+    ]
+    assert [t.agent_name for t in built.targets] == ["Alpha", "Alpha", None]
+
+
+def test_an_artifact_of_another_session_is_left_out_on_every_call():
+    built = build_catalog(TURN, [_modes_agent("alpha", ["file"])], created_at=NOW)
+    run = _run(built.snapshot).model_copy(update={"resource_manifest": MANIFEST})
+    other: set[str] = set()
+    catalog = ChatToolCatalog(built.snapshot, TURN, lambda: frozenset(other))
+
+    def artifacts():
+        [tool] = catalog.list_tools(run)
+        field = tool.input_schema["properties"].get("artifact_refs")
+        return None if field is None else field["items"]["enum"]
+
+    assert artifacts() == ["/api/v1/files/r1/content", "/api/v1/files/r2/content"]
+    # A switch writes the new Session: the filter reads it again each call.
+    other.add("/api/v1/files/r1/content")
+    assert artifacts() == ["/api/v1/files/r2/content"]
+    name = built.snapshot.entries[0].definition.name
+    resolved = catalog.resolve(run, name).definition.input_schema
+    assert resolved["properties"]["artifact_refs"]["items"]["enum"] == [
+        "/api/v1/files/r2/content"
+    ]
+    other.add("/api/v1/files/r2/content")
+    assert artifacts() is None
+    # Attachments are never filtered.
+    [tool] = catalog.list_tools(run)
+    assert len(tool.input_schema["properties"]["attachment_refs"]["items"]["enum"]) == 2
+
+
+@pytest.mark.parametrize(
+    "modes",
+    [["text"], ["TEXT/PLAIN"], ["file"], ["*/*"], ["image/*"], [], ["text/*"]],
+)
+def test_accepts_text_is_the_context_refs_rule(modes):
+    from execution.orchestrator.a2a_runtime.resources import resource_is_compatible
+
+    assert accepts_text(modes) is resource_is_compatible(
+        kind="context", mime_type="text/plain", input_modes=modes
+    )

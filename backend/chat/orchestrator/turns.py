@@ -6,6 +6,7 @@ B1 debt, listed in ``tests/test_module_boundaries.py`` and removed in PR 8.
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -39,6 +40,11 @@ TurnStatus = Literal[
 LinkState = Literal["open", "closed", "deleting"]
 # Why a turn is canceled: the user's Stop or its room's close.
 CancelCause = Literal["user_requested", "room_closed"]
+# A chat file id (``room_files.normalize_file_id``): the key of a link's file
+# map, so it can never hold ``.`` or ``$``.
+CHAT_FILE_ID = re.compile(r"^[0-9a-f]{32}$")
+# The most of the person's text a Step can carry (A8 D4).
+PERSON_TEXT_LIMIT = 10_000
 
 
 def _utc_milliseconds(value: datetime) -> datetime:
@@ -86,6 +92,8 @@ class ToolTarget(_Record):
     agent_id: str
     skill_id: str | None = None
     label: str
+    # The agent's name, for an earlier file's producer label.
+    agent_name: str | None = None
 
 
 class TurnSettlement(_Record):
@@ -116,10 +124,32 @@ class TurnCall(_Record):
     assistant_message_id: str | None = None
     # When the core's receipt arrived, for the 60-s read.
     receipt_at: datetime | None = None
+    # The refs the model named, artifacts then attachments, in its order.
+    file_refs: list[str] = Field(default_factory=list)
+    # The Step's ``reply_files`` as the core gave them.
+    reply_files: list[dict[str, Any]] = Field(default_factory=list)
+    # The one re-copy after a send's ``file_not_found`` was used.
+    files_recopied: bool = False
 
     _utc_times = field_validator("receipt_at")(
         lambda value: None if value is None else _utc_milliseconds(value)
     )
+
+
+class TurnFile(_Record):
+    """One file a turn offers the model by reference."""
+
+    ref_id: str
+    kind: Literal["attachment", "artifact"]
+    file_id: str
+    name: str = ""
+    mime_type: str | None = None
+    size_bytes: int = Field(default=0, ge=0)
+    content_digest: str = ""
+    # The Session that holds a returned file; ``None`` for an attachment.
+    session_id: str | None = None
+    # The user message of the turn that first offered the file.
+    source_message_id: str | None = None
 
 
 class ChatTurn(_Record):
@@ -150,6 +180,14 @@ class ChatTurn(_Record):
     # runner before its body. Its one writer is the store's
     # ``request_cancel``; ``replace`` never writes it.
     cancel_requested: CancelCause | None = None
+    # The files the turn offers at its start, oldest first: the earlier
+    # files, then its attachments (newest last), so a later turn's
+    # newest-first selection evicts the oldest. Written once, with the loop
+    # state.
+    files: list[TurnFile] = Field(default_factory=list)
+    # The person's stored message text, cut to a Step's limit, written at
+    # turn start so a resumed turn builds the same Step text.
+    person_text: str = Field(default="", max_length=PERSON_TEXT_LIMIT)
     state_version: int = Field(ge=0)
     created_at: datetime
     updated_at: datetime
@@ -165,6 +203,21 @@ class ChatTurn(_Record):
         return _normalized(data)
 
 
+class MemoryCall(_Record):
+    """An earlier turn's call, as the history read projects it."""
+
+    tool_name: str
+    reply_files: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class MemoryTarget(_Record):
+    """An earlier turn's tool target, as the history read projects it."""
+
+    tool_name: str
+    label: str
+    agent_name: str | None = None
+
+
 class TurnMemory(_Record):
     """One earlier turn of the room, as the history read projects it."""
 
@@ -173,6 +226,10 @@ class TurnMemory(_Record):
     memory_user_text: str
     memory_answer_text: str | None = None
     room_epoch: int
+    session_id: str | None = None
+    files: list[TurnFile] = Field(default_factory=list)
+    calls: list[MemoryCall] = Field(default_factory=list)
+    tool_targets: list[MemoryTarget] = Field(default_factory=list)
     created_at: datetime
 
     _utc_times = field_validator("created_at")(_utc_milliseconds)
@@ -199,8 +256,18 @@ class RoomSessionLink(_Record):
     stream_cursor: int | None = None
     opened_at: datetime
     state_version: int = Field(ge=0)
+    # The file map of the current Session: chat file id to the id of its
+    # copy in the Session. Emptied when the next Session opens.
+    files: dict[str, str] = Field(default_factory=dict)
 
     _utc_times = field_validator("opened_at")(_utc_milliseconds)
+
+    @field_validator("files")
+    @classmethod
+    def _chat_file_keys(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(not CHAT_FILE_ID.fullmatch(key) for key in value):
+            raise ValueError("a file map key is a chat file id")
+        return value
 
 
 class TurnRoomBusy(Exception):
@@ -240,12 +307,17 @@ def call_id(turn_id: str, index: int) -> str:
 
 
 __all__ = [
+    "CHAT_FILE_ID",
     "OPEN_TURN_STATUSES",
+    "PERSON_TEXT_LIMIT",
     "CancelCause",
     "ChatTurn",
     "LinkState",
     "RoomSessionLink",
+    "MemoryCall",
+    "MemoryTarget",
     "TurnCall",
+    "TurnFile",
     "TurnRequestTaken",
     "TurnRoomBusy",
     "TurnMemory",

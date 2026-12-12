@@ -748,3 +748,226 @@ async def test_cancel_requested_reads_the_cause_or_none():
 def test_cancel_requested_is_optional():
     assert turn().cancel_requested is None
     assert turn(cancel_requested="room_closed").cancel_requested == "room_closed"
+
+
+# -- B6: files --------------------------------------------------------------------
+
+CHAT_FILE = "0" * 31 + "a"
+OTHER_FILE = "0" * 31 + "b"
+
+
+async def _link_store() -> tuple[FakeMongo, MongoRoomSessionLinkStore]:
+    mongo = FakeMongo()
+    store = MongoRoomSessionLinkStore(mongo)
+    await store.ensure_indexes()
+    return mongo, store
+
+
+async def test_a_turn_and_a_link_written_before_files_load_with_defaults():
+    mongo, store = await _turn_store()
+    stored = turn(
+        status="waiting",
+        tool_targets=[{"tool_name": "t", "agent_id": "a", "label": "A"}],
+        calls=[{"call_id": "inv_x", "tool_name": "t", "step_id": "s:0"}],
+    ).model_dump()
+    for key in ("files", "person_text"):
+        stored.pop(key)
+    for key in ("file_refs", "reply_files", "files_recopied"):
+        stored["calls"][0].pop(key)
+    stored["tool_targets"][0].pop("agent_name")
+    await mongo.collection("chat_turns").insert_one(stored)
+
+    loaded = await store.get(stored["turn_id"])
+
+    assert loaded is not None
+    assert (loaded.files, loaded.person_text) == ([], "")
+    assert loaded.calls[0].file_refs == []
+    assert loaded.calls[0].reply_files == []
+    assert loaded.calls[0].files_recopied is False
+    assert loaded.tool_targets[0].agent_name is None
+
+    mongo, links = await _link_store()
+    old = link().model_dump()
+    old.pop("files")
+    await mongo.collection("chat_room_sessions").insert_one(old)
+    assert (await links.get("room-1")).files == {}
+
+
+async def test_set_file_sets_one_entry_and_bumps_the_version():
+    _mongo, store = await _link_store()
+    await store.insert_if_absent(link(files={OTHER_FILE: "copy-0"}))
+
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-1") is True
+
+    stored = await store.get("room-1")
+    assert stored.files == {OTHER_FILE: "copy-0", CHAT_FILE: "copy-1"}
+    assert stored.state_version == 1
+    # Overwriting an entry is a set too.
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-2") is True
+    stored = await store.get("room-1")
+    assert stored.files[CHAT_FILE] == "copy-2"
+    assert stored.state_version == 2
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"state": "closed"},
+        {"state": "deleting"},
+        {"session_id": "session-2"},
+    ],
+)
+async def test_set_file_matches_nothing_on_a_closed_moved_or_deleting_link(stored):
+    _mongo, store = await _link_store()
+    await store.insert_if_absent(link(**stored))
+
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-1") is False
+    unchanged = await store.get("room-1")
+    assert unchanged.files == {}
+    assert unchanged.state_version == 0
+
+
+async def test_a_stale_replace_after_set_file_loses_its_check():
+    _mongo, store = await _link_store()
+    read = await store.insert_if_absent(link())
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-1")
+
+    closed = read.model_copy(update={"state": "closed", "state_version": 1})
+    assert await store.replace(closed, read.state_version) is False
+    assert (await store.get("room-1")).files == {CHAT_FILE: "copy-1"}
+
+
+@pytest.mark.parametrize(
+    "key", ["", "A" * 32, "0" * 31, "0" * 33, "files.x", "$set", "0" * 30 + ".a"]
+)
+async def test_set_file_refuses_a_key_that_is_not_a_chat_file_id(key):
+    mongo, store = await _link_store()
+    await store.insert_if_absent(link())
+
+    with pytest.raises(ValueError):
+        await store.set_file("room-1", "session-1", key, "copy-1")
+
+    [row] = mongo.collection("chat_room_sessions").rows
+    assert row["files"] == {} and row["state_version"] == 0
+
+
+def test_a_link_refuses_a_file_map_key_that_is_not_a_chat_file_id():
+    with pytest.raises(ValueError):
+        link(files={"files.x": "copy-1"})
+
+
+async def test_files_and_person_text_round_trip():
+    _mongo, store = await _turn_store()
+    stored = await store.insert(
+        turn(
+            person_text="the person's words",
+            files=[
+                {
+                    "ref_id": CHAT_FILE,
+                    "kind": "attachment",
+                    "file_id": CHAT_FILE,
+                    "name": "notes.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 5,
+                    "content_digest": "d" * 64,
+                    "source_message_id": "user-1",
+                }
+            ],
+            calls=[
+                {
+                    "call_id": "inv_x",
+                    "tool_name": "t",
+                    "step_id": "s:0",
+                    "file_refs": [CHAT_FILE],
+                    "reply_files": [
+                        {
+                            "file_id": "r1",
+                            "name": "out.csv",
+                            "mime_type": "text/csv",
+                            "size_bytes": 8,
+                        }
+                    ],
+                    "files_recopied": True,
+                }
+            ],
+        )
+    )
+
+    assert await store.get(stored.turn_id) == stored
+
+
+async def test_history_projects_files_calls_and_targets_without_the_transcript():
+    mongo, store = await _turn_store()
+    reply = {
+        "file_id": "r1",
+        "name": "out.csv",
+        "mime_type": "text/csv",
+        "size_bytes": 8,
+    }
+    await store.insert(
+        turn(
+            status="completed",
+            user_message_id="user-1",
+            memory_user_text="question",
+            session_id="session-1",
+            files=[
+                {
+                    "ref_id": CHAT_FILE,
+                    "kind": "attachment",
+                    "file_id": CHAT_FILE,
+                    "name": "notes.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 5,
+                }
+            ],
+            tool_targets=[
+                {
+                    "tool_name": "t",
+                    "agent_id": "a",
+                    "skill_id": "s",
+                    "label": "A - S",
+                    "agent_name": "A",
+                }
+            ],
+            calls=[
+                {
+                    "call_id": "inv_x",
+                    "tool_name": "t",
+                    "step_id": "s:0",
+                    "arguments": {"task": "private task"},
+                    "send_body": {"text": "private task"},
+                    "reply_files": [reply],
+                }
+            ],
+            loop_state=_loop_state(),
+        )
+    )
+
+    [memory] = await store.history(
+        "room-1", room_epoch=1, before=NOW + timedelta(seconds=1), limit=50
+    )
+
+    assert memory.session_id == "session-1"
+    assert [item.file_id for item in memory.files] == [CHAT_FILE]
+    assert [(call.tool_name, call.reply_files) for call in memory.calls] == [
+        ("t", [reply])
+    ]
+    assert [
+        (target.tool_name, target.agent_name, target.label)
+        for target in memory.tool_targets
+    ] == [("t", "A", "A - S")]
+    # The read never carries a transcript, a task or a send body.
+    [row] = await mongo.collection("chat_turns").find(
+        {}, projection=_MEMORY_PROJECTION_FOR_TEST
+    )
+    assert "loop_state" not in row
+    assert all(set(call) <= {"tool_name", "reply_files"} for call in row["calls"])
+
+
+def _memory_projection():
+    from chat.orchestrator.repository.mongo import _MEMORY_PROJECTION
+
+    return _MEMORY_PROJECTION
+
+
+_MEMORY_PROJECTION_FOR_TEST = _memory_projection()

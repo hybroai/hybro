@@ -5,7 +5,9 @@ It implements the subset the session store uses: equality, ``$ne``, ``$in``,
 ``$and``, the
 update operators ``$set``, ``$setOnInsert``, ``$max``, ``$inc`` and ``$unset``,
 upserts, sorting, limits, and unique indexes (a duplicate raises
-``DuplicateKeyError`` as the server does).
+``DuplicateKeyError`` as the server does). A ``$set`` path may name one
+level of a nested document (``files.<key>``), and a projection one level of a
+nested document or of each document of an array (``calls.tool_name``).
 """
 
 from __future__ import annotations
@@ -119,11 +121,19 @@ class FakeCollection:
             return doc
         kept = {key for key, flag in projection.items() if flag and key != "_id"}
         projected = {key: value for key, value in doc.items() if key in kept}
-        # One level of a dotted path, such as ``loop_state.transcript``.
-        for path in kept:
+        # One level of a dotted path, such as ``loop_state.transcript``, or of
+        # each document of an array, such as ``calls.tool_name``.
+        for path in sorted(kept):
             head, dot, tail = path.partition(".")
-            if dot and isinstance(doc.get(head), dict) and tail in doc[head]:
+            if not dot:
+                continue
+            if isinstance(doc.get(head), dict) and tail in doc[head]:
                 projected.setdefault(head, {})[tail] = doc[head][tail]
+            elif isinstance(doc.get(head), list):
+                items = projected.setdefault(head, [{} for _ in doc[head]])
+                for item, source in zip(items, doc[head], strict=True):
+                    if isinstance(source, dict) and tail in source:
+                        item[tail] = source[tail]
         if projection.get("_id", 1):
             projected["_id"] = doc["_id"]
         return projected
@@ -167,6 +177,12 @@ class FakeCollection:
     def _apply(self, row: dict[str, Any], update: dict, *, inserting: bool) -> bool:
         changed = False
         for key, value in update.get("$set", {}).items():
+            head, dot, tail = key.partition(".")
+            if dot:
+                nested = row.setdefault(head, {})
+                changed |= nested.get(tail, _MISSING) != value
+                nested[tail] = deepcopy(value)
+                continue
             changed |= row.get(key, _MISSING) != value
             row[key] = deepcopy(value)
         if inserting:
