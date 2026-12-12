@@ -224,6 +224,8 @@ class ClientEvents:
             replied_at=status.replied_at,
             reply_files=status.reply_files,
             error=status.error,
+            question_states=status.question_states,
+            question_states_partial=status.question_states_partial,
         )
 
     async def step_for(self, request_id: str) -> SessionStepRecord | None:

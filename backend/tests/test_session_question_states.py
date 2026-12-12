@@ -535,3 +535,94 @@ async def test_an_empty_list_and_no_partial_are_left_out_of_the_json():
 
     assert "question_states" not in body
     assert "question_states_partial" not in body
+
+
+# -- The ended step_state event -----------------------------------------------
+
+
+async def _ended_frames(h, *, after: int = 0) -> list[Any]:
+    async def current() -> bool:
+        return True
+
+    stream = await h.facade.follow(
+        "sess-1", after=after, still_current=current, owner=OWNER, client=CI
+    )
+    frames = stream.frames()
+    out = []
+    async for frame in frames:
+        if frame.event == "step_state":
+            out.append(frame)
+            if "text" in frame.data:
+                break
+        if len(out) > 10:
+            break
+    await frames.aclose()
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_pass_on_reads_canceled_before_in_and_after_the_end():
+    h, log = await _harness()
+    await log.run_event("run_started")
+    await log.client("held")
+    h.approvals.pass_on_stages = [_stage("canceled")]
+    canceled = [("inter-1", "canceled", 0, None, None)]
+    assert _states(await _read(h)) == canceled
+    settled_at = await log.run_event(
+        "run_settled", {"status": "canceled", "cancellation_code": "user_requested"}
+    )
+    # A record after the end: the ended event reads only up to its own.
+    await log.client("held", question="inter-9")
+
+    frames = await _ended_frames(h)
+
+    started, ended = frames[0], frames[-1]
+    # Only an ended step_state carries the list.
+    assert all("question_states" not in frame.data for frame in frames[:-1])
+    assert started.data["state"] == "working"
+    assert ended.id == settled_at
+    assert [
+        (item["question_id"], item["status"], item["seq"])
+        for item in ended.data["question_states"]
+    ] == [("inter-1", "canceled", None)]
+    assert _states(await _read(h))[0] == canceled[0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_read_on_the_ended_event_is_partial(caplog):
+    h, log = await _harness()
+    await log.run_event("run_started")
+    held = await log.client("held")
+    await log.run_event("run_settled", {"status": "failed"})
+    h.approvals.pass_on_stages_error = RuntimeError("store down")
+
+    with caplog.at_level(logging.WARNING):
+        frames = await _ended_frames(h)
+
+    ended = frames[-1]
+    assert ended.data["question_states_partial"] is True
+    assert [
+        (item["status"], item["seq"]) for item in ended.data["question_states"]
+    ] == [("held", held)]
+    assert "session_questions_read_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_ended_event_with_no_held_question_reads_no_run():
+    h, log = await _harness(grants=Grants(True))
+    await log.run_event("run_started")
+    await log.request(source="system", prompt_type="approval")
+    await log.waiting()
+    await log.response(answer_text="Reject")
+    await log.run_event("run_resumed", {"interaction_id": "inter-1"})
+    await log.run_event(
+        "run_settled", {"status": "canceled", "cancellation_code": "owner_refused"}
+    )
+
+    ended = (await _ended_frames(h))[-1]
+
+    assert ended.data["state"] == "rejected"
+    assert [
+        (item["status"], item["decision"]) for item in ended.data["question_states"]
+    ] == [("answered", "reject")]
+    assert h.approvals.pass_on_stage_calls == []

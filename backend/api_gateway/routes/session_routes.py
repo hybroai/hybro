@@ -930,7 +930,8 @@ async def follow_session_events(
 
     - `step_state` (`SessionStepEvent`): a Step is `working` or
       `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
-      the agent, the reply and the times, as `GET` of the Step reads.
+      the agent, the reply and the times, as `GET` of the Step reads, and on
+      an opted-in Session its `question_states` at that point of the log.
     - `question` (`SessionClientQuestion`), without an id: an opted-in
       Session's client is shown a question, before its `step_state`.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
@@ -939,7 +940,10 @@ async def follow_session_events(
       `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.
 
     Only what the other Client API routes show is sent: never the owner's
-    questions, answers or the agents' interim output. A comment line keeps
+    questions, answers or the agents' interim output. The one decision of the
+    owner an ended state carries is the `decision` (`approve` or `reject`) of
+    a check rule's question, in `question_states`, for a client allowed to
+    answer permission questions, as `GET` of the Step shows it. A comment line keeps
     the connection open every 15 s. At most four streams of one session are
     open; a fifth ends the oldest with `replaced`.
 

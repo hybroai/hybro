@@ -4905,7 +4905,9 @@ server holds no frames for it.
   record after a newer hold or after the Step ended gives nothing. `run_settled`, or a terminal `processing_status` of a
   Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
   adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`,
-  `reply_files`, `error`): the
+  `reply_files`, `error`, and on an opted-in Session `question_states` and
+  `question_states_partial`; other `step_state` and `question` events do
+  not carry them): the
   Step read of `GET /sessions/{session_id}/steps/{step_id}`, its scan bounded
   at the record that ended it (`SessionWaiter.scan(until=)`), with the record
   re-read so a close's cancels read `closed`. `session_closed`
@@ -5045,8 +5047,9 @@ Run that ended another way reads `unanswered`.
 
 Question states (`QuestionTrack` in `session/waiter.py`,
 `ClientQuestions.states` in `session/client_questions.py`,
-`HITLManager.get_pass_on_stages`). On an opted-in Session a Step read and
-the cancel route's body list `question_states`:
+`HITLManager.get_pass_on_stages`). On an opted-in Session a Step read, the
+cancel route's body and an ended `step_state` event (its read bounded at the
+record that ended the Step) list `question_states`:
 each of the Step's questions with `question_id`, `round`, `asked_by`,
 `status`, `decision`, `answered_by`, `seq` and `at`. They come from the same
 log scan as the Step's `state`, with nothing new written. A `client_question`

@@ -550,7 +550,12 @@ class SessionStepEvent(BaseModel):
 
 class SessionStepEnded(SessionStepEvent):
     """A ``step_state`` event of a Step that ended: its Step read at that
-    point of the log, without its question."""
+    point of the log, without its question.
+
+    On an opted-in Session it carries ``question_states`` as a Step read at
+    that point lists them, so a granted client also reads the owner's
+    decision on a check rule's question here.
+    """
 
     text: str
     agent_id: str | None = None
@@ -566,6 +571,20 @@ class SessionStepEnded(SessionStepEvent):
         default=None,
         description="Why the Step's call to its agent did not succeed; null otherwise.",
     )
+    question_states: list[SessionQuestionState] = Field(
+        default_factory=list,
+        description="What became of each question of the Step on an opted-in "
+        "Session, as the Step read lists them at this point of the log; absent "
+        "when empty.",
+        exclude_if=lambda value: not value,
+    )
+    question_states_partial: bool = Field(
+        default=False,
+        description="True when part of `question_states` could not be read; "
+        "read the Step. Absent when false.",
+        exclude_if=lambda value: not value,
+    )
+
     _utc_ended_times = field_validator("sent_at", "replied_at")(_utc)
 
 
