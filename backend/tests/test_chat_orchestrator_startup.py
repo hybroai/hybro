@@ -114,6 +114,13 @@ def _refusing_transport(asked: list[httpx.Request]) -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
+_CHAT_FILES = SimpleNamespace(get_for_room_file=AsyncMock(), get_bytes=AsyncMock())
+
+
+async def _attachment_text(attachment):
+    return None
+
+
 def _built(asked: list[httpx.Request]) -> ChatOrchestrator:
     async def get_room(room_id):
         return None
@@ -145,8 +152,19 @@ def _built(asked: list[httpx.Request]) -> ChatOrchestrator:
         message_statuses=SimpleNamespace(has_status=AsyncMock(return_value=False)),
         find_message=AsyncMock(return_value=None),
         interval_seconds=30,
+        chat_files=_CHAT_FILES,  # type: ignore[arg-type]
+        attachment_text=_attachment_text,
         transport=_refusing_transport(asked),
     )
+
+
+def test_the_build_gives_each_turn_the_chat_files_and_the_attachment_text():
+    # B6 3.9: copies read the chat room's files; the first user message
+    # carries today's attachment text.
+    deps = _built([])._turn_deps
+
+    assert deps.chat_files is _CHAT_FILES
+    assert deps.attachment_text is _attachment_text
 
 
 async def test_building_and_closing_the_orchestrator_makes_no_request():
@@ -188,6 +206,8 @@ def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
         "message_statuses=_room_event_store",
         "find_message=_room_facade.get_user_message_by_idempotency_key",
         "interval_seconds=runtime.settings.orchestrator_worker_interval_seconds",
+        "chat_files=file_storage",
+        "attachment_text=_attachment_text",
     ):
         assert argument in call, argument
     assert "app.state.llm_turn_gateway or llm_provider" in call

@@ -6,7 +6,13 @@ A request with no tools (the wrap-up turn) always gets text.
 
 from __future__ import annotations
 
-from tests.chat_scenarios.scripted_model import Call, Script, Step
+from tests.chat_scenarios.scripted_model import (
+    ARTIFACTS,
+    ATTACHMENTS,
+    Call,
+    Script,
+    Step,
+)
 
 
 def _text(index: int, tools: list[str]) -> Step:
@@ -100,6 +106,51 @@ def _no_provider(index: int, tools: list[str]) -> Step:
     return Step(fail="provider_not_configured")
 
 
+def _calls(*steps: tuple[Call, ...], answer: str = "Files done.") -> Script:
+    """One batch per model turn while there are tools, then the answer."""
+
+    def script(index: int, tools: list[str]) -> Step:
+        if index < len(steps) and tools:
+            return Step(calls=steps[index])
+        return Step(deltas=(answer,))
+
+    return script
+
+
+def _task(task: str, **refs: object) -> Call:
+    return Call(0, {"task": task, **refs})
+
+
+# B6: files (tests/chat_scenarios/test_turn_files.py).
+_FILES = {
+    "files_in": _calls((_task("summarize", attachment_refs=ATTACHMENTS),)),
+    "files_out": _calls(
+        (_task("make it"),), (_task("use it", artifact_refs=ARTIFACTS),)
+    ),
+    "earlier_files": _calls(
+        (_task("again", attachment_refs=[ATTACHMENTS[0]], artifact_refs=ARTIFACTS),)
+    ),
+    "first_attachment": _calls((_task("one", attachment_refs=[ATTACHMENTS[0]]),)),
+    "all_attachments": _calls((_task("all", attachment_refs=ATTACHMENTS),)),
+    "ten_files": _calls(
+        (_task("make it"),),
+        (_task("eleven", attachment_refs=ATTACHMENTS, artifact_refs=ARTIFACTS),),
+        (_task("ten", attachment_refs=ATTACHMENTS),),
+    ),
+    "long_task": _calls((_task("t" * 10_000),)),
+    "long_task_9000": _calls((_task("t" * 9_000),)),
+    "two_file_calls": _calls(
+        (
+            _task("attachment", attachment_refs=[ATTACHMENTS[0]]),
+            _task("returned", artifact_refs=ARTIFACTS),
+        )
+    ),
+    "copy_then_more": _calls(
+        (_task("first", attachment_refs=ATTACHMENTS),), (_task("second"),)
+    ),
+}
+
+
 SCRIPTS: dict[str, Script] = {
     "text": _text,
     "one_call": _one_call,
@@ -113,4 +164,5 @@ SCRIPTS: dict[str, Script] = {
     "retry": _retry,
     "retry_always": _retry_always,
     "no_provider": _no_provider,
+    **_FILES,
 }
