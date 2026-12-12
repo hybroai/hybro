@@ -1211,3 +1211,47 @@ async def test_a_crash_at_a_failed_surface_drops_neither_its_card_nor_its_entry(
     assert surface.error_code == "surface_publication_failed"
     assert wired.turn.questions[0].status == "dropped"
     assert (await wired.stored()).status == "completed"
+
+
+async def test_a_passed_on_question_read_with_no_items_shows_no_empty_card():
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id, items=[])],
+        ),
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        ),
+    ]
+    reads = len(core.reads)
+    core.waiting(step_id, "waiting_on_owner")
+    await until(lambda: len(core.reads) > reads)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    # The read lists the question with no items: it decides nothing yet.
+    assert wired.turn.questions[0].status == "passing_on"
+
+    for _ in range(10):
+        if wired.turn.questions[0].status == "shown":
+            break
+        await wired.manual.parked(1)
+        wired.manual.advance_to_next()
+        for _ in range(50):
+            await asyncio.sleep(0)
+    shown = wired.turn.questions[0]
+    assert shown.status == "shown"
+    assert [request.item_id for request in shown.requests] == ["city"]
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)

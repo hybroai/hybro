@@ -248,13 +248,16 @@ def published_requests(
     host: ChatTurnHost, card: TurnQuestion, status: SessionStepStatus
 ) -> TurnQuestion | None:
     """A ``passing_on`` card with the requests of its passed-on question,
-    from the read (4.5.1); ``None`` when the read lists no such question."""
+    from the read (4.5.1); ``None`` when the read lists no such question,
+    or lists it with no items."""
 
     question = next(
         (
             item
             for item in status.questions
-            if item.question_id == card.interaction_id and item.round == card.round
+            if item.question_id == card.interaction_id
+            and item.round == card.round
+            and item.items
         ),
         None,
     )

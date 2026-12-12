@@ -1243,7 +1243,8 @@ async def _reconcile_cards(
         current = questions.card_state(card, status.question_states)
         shown = None if current == "later" else current
         if card.status == "passing_on":
-            await _pass_on_read(host, card, status, action, shown)
+            if not await _pass_on_read(host, card, status, action, shown):
+                decided = False
             continue
         if (
             action == "canceled"
@@ -1263,25 +1264,28 @@ async def _pass_on_read(
     status: SessionStepStatus,
     action: questions.CardAction,
     current: SessionQuestionState | None,
-) -> None:
+) -> bool:
     """A ``passing_on`` card's read (4.5.1): published, it is queued with
     its question's requests; still ``held``, the pass-on is sent again or
-    has failed; otherwise the card table decides."""
+    has failed; otherwise the card table decides. Returns ``False`` when
+    the read is undecided: published, but its question's items are not
+    listed yet (I6)."""
 
     if current is not None and current.status in ("held", "passing_on"):
         if choices.pass_on_read(host, host.pass_ons, card, status) == "failed":
             await choices.surface_failed(host, card)
-        return
+        return True
     if action == "queue":
         filled = questions.published_requests(host, card, status)
         if filled is None:
-            return
+            return False
         await questions.close_card(host, filled, "queue", current, cause="read")
-        return
+        return True
     if action != "keep":
         # Never published (the core refused it, or the call moved on): the
         # surface entry fails at once (K:1581-1597).
         await choices.surface_failed(host, card)
+    return True
 
 
 def _first(at: int | None, position: int) -> int:
