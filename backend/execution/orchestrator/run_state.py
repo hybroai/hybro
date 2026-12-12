@@ -245,7 +245,7 @@ def pass_on_observation_id(interaction_id: str, revision: int, round: int) -> st
     return base if round == 0 else f"{base}:{round}"
 
 
-def _pass_on_rounds(
+def pass_on_rounds(
     entry: ToolBatchEntry, interaction_id: str, revision: int
 ) -> set[int]:
     """The rounds of the exact pass-on ids of this interaction on the entry."""
@@ -305,7 +305,7 @@ def pass_on_in_round(entry: ToolBatchEntry, interaction_id: str, revision: int) 
         and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
         and entry.interaction_id == interaction_id
         and entry.client_question_round
-        in _pass_on_rounds(entry, interaction_id, revision)
+        in pass_on_rounds(entry, interaction_id, revision)
     )
 
 
@@ -320,7 +320,7 @@ def pass_on_receipt(
     and does not hold it: that pass on belongs to a round that is over.
     """
     for entry in client_question_call_entries(run):
-        rounds = _pass_on_rounds(entry, interaction_id, revision)
+        rounds = pass_on_rounds(entry, interaction_id, revision)
         if entry.interaction_id != interaction_id:
             if rounds:
                 return "recorded"

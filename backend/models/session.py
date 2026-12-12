@@ -388,6 +388,63 @@ class SessionClientQuestion(BaseModel):
     )
 
 
+SessionQuestionStatusValue = Literal[
+    "held",
+    "passing_on",
+    "passed_on",
+    "with_owner",
+    "replied",
+    "answered",
+    "canceled",
+    "expired",
+]
+
+
+class SessionQuestionState(BaseModel):
+    """What became of one question of a Step, at its latest round.
+
+    Read from the Step's event log, and from the Step's Run for a pass on
+    the log does not show yet. ``held``: the question waits for its client.
+    ``passing_on``: the client passed it on and Hybro is publishing it.
+    ``passed_on``: published to the owner after a pass on; ``with_owner``:
+    published to the owner without being held. ``replied``: the client
+    replied in its own words. ``answered``, ``canceled``, ``expired``: how
+    it ended. A status never moves back within a round; a later round starts
+    over. An answer's text is never included.
+    """
+
+    question_id: str
+    round: int = Field(
+        ge=0,
+        le=100,
+        description="The question's round: 0 when first asked, one more each "
+        "time the agent asks it again after a reply.",
+    )
+    asked_by: Literal["agent", "system"]
+    status: SessionQuestionStatusValue
+    decision: Literal["approve", "reject"] | None = Field(
+        default=None,
+        description="A check rule's question answered by the owner or a "
+        "client: its Approve or Reject. Absent otherwise.",
+        exclude_if=lambda value: value is None,
+    )
+    answered_by: Literal["owner", "client"] | None = Field(
+        default=None,
+        description="Who answered an `answered` question. Absent otherwise.",
+        exclude_if=lambda value: value is None,
+    )
+    seq: int | None = Field(
+        default=None,
+        description="The event log record that set the status; null when the "
+        "status was read from the Step's Run ahead of the log.",
+    )
+    at: datetime | None = Field(
+        default=None, description="That record's time; null with `seq`."
+    )
+
+    _utc_times = field_validator("at")(_utc)
+
+
 class SessionStatus(BaseModel):
     """The client's view of a session. It never carries the container id."""
 
@@ -419,7 +476,12 @@ class SessionStepStatus(BaseModel):
     """The client's view of one Step of its session.
 
     ``reason`` is ``canceled:client_canceled`` for a Step its client canceled.
-    It never carries the owner's decisions.
+    On an opted-in Session, ``question_states`` says what became of each of
+    the Step's questions the client may read: one held for it, always, and a
+    check rule's question only with the permission-answer grant. So a granted
+    client reads the owner's Approve or Reject of a check rule's question,
+    and every client reads whether a question it passed on was answered, and
+    by whom. No answer text is ever included.
     """
 
     step_id: str = Field(description="The Step: its client_request_id.")
@@ -451,6 +513,19 @@ class SessionStepStatus(BaseModel):
         description="The Step's questions on an opted-in Session; absent when empty.",
         exclude_if=lambda value: not value,
     )
+    question_states: list[SessionQuestionState] = Field(
+        default_factory=list,
+        description="What became of each question of the Step on an opted-in "
+        "Session, in the order asked; absent when empty. Read the items from "
+        "`questions` and the fate from here.",
+        exclude_if=lambda value: not value,
+    )
+    question_states_partial: bool = Field(
+        default=False,
+        description="True when part of `question_states` could not be read; "
+        "treat what is missing as undecided and read again. Absent when false.",
+        exclude_if=lambda value: not value,
+    )
 
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
 
@@ -475,7 +550,12 @@ class SessionStepEvent(BaseModel):
 
 class SessionStepEnded(SessionStepEvent):
     """A ``step_state`` event of a Step that ended: its Step read at that
-    point of the log, without its question."""
+    point of the log, without its question.
+
+    On an opted-in Session it carries ``question_states`` as a Step read at
+    that point lists them, so a granted client also reads the owner's
+    decision on a check rule's question here.
+    """
 
     text: str
     agent_id: str | None = None
@@ -490,6 +570,19 @@ class SessionStepEnded(SessionStepEvent):
     error: SessionStepError | None = Field(
         default=None,
         description="Why the Step's call to its agent did not succeed; null otherwise.",
+    )
+    question_states: list[SessionQuestionState] = Field(
+        default_factory=list,
+        description="What became of each question of the Step on an opted-in "
+        "Session, as the Step read lists them at this point of the log; absent "
+        "when empty.",
+        exclude_if=lambda value: not value,
+    )
+    question_states_partial: bool = Field(
+        default=False,
+        description="True when part of `question_states` could not be read; "
+        "read the Step. Absent when false.",
+        exclude_if=lambda value: not value,
     )
 
     _utc_ended_times = field_validator("sent_at", "replied_at")(_utc)

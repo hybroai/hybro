@@ -101,6 +101,124 @@ class AskedQuestion:
             self.answers[request_id] = answer
 
 
+# A question's status within one round moves only up this order; statuses of
+# the same rank never replace each other, so the first terminal record counts.
+_TRACK_RANK = {
+    "held": 0,
+    "passing_on": 1,
+    "passed_on": 2,
+    "with_owner": 2,
+    "answered": 3,
+    "canceled": 3,
+    "expired": 3,
+    "replied": 3,
+}
+_RESPONSE_STATUS = {
+    "responded": "answered",
+    "canceled": "canceled",
+    "error": "canceled",
+    "expired": "expired",
+}
+_CLIENT_ACTION_STATUS = {
+    "held": "held",
+    "passed_on": "passing_on",
+    "replied": "replied",
+}
+# A rule's ask is answered with one of these fixed choices.
+_DECISIONS = {"Approve": "approve", "Reject": "reject"}
+
+
+def question_kind(prompt_type: str | None) -> str:
+    """A ``hitl_request``'s kind: permission, sign_in or information."""
+    if prompt_type == "approval":
+        return "permission"
+    if prompt_type == "authentication":
+        return "sign_in"
+    return "information"
+
+
+@dataclass(slots=True)
+class QuestionTrack:
+    """One question's latest round, as the Step's log recorded it.
+
+    ``status`` is None until a record gives it one (a question published to
+    the owner reads ``with_owner`` from its ``run_waiting_input``). ``seq``
+    and ``at`` are the log record that last changed the status.
+    """
+
+    question_id: str
+    round: int = 0
+    asked_by: str = "agent"
+    kinds: set[str] = field(default_factory=set)
+    # A client_question record exists: the question is of a kind held for
+    # the Session's client.
+    client_held: bool = False
+    status: str | None = None
+    decision: str | None = None
+    answered_by: str | None = None
+    seq: int | None = None
+    at: datetime | None = None
+    # From the latest client_question record: the Run that holds the
+    # question and the interaction's revision.
+    run_id: str | None = None
+    revision: int | None = None
+
+    def move(self, status: str, record: dict[str, Any]) -> bool:
+        """Take ``status`` if it is ahead of the current one."""
+        if self.status is not None and (
+            _TRACK_RANK[status] <= _TRACK_RANK[self.status]
+        ):
+            return False
+        self.status = status
+        self.seq = int(record.get("room_seq") or 0) or None
+        self.at = _event_time(record.get("ts"))
+        return True
+
+    def note_client(
+        self, payload: dict[str, Any], record: dict[str, Any], round_: int
+    ) -> None:
+        if round_ < self.round:
+            # A late record of an earlier round.
+            return
+        if round_ > self.round:
+            self.round = round_
+            self.status = None
+            self.decision = None
+            self.answered_by = None
+            self.seq = None
+            self.at = None
+        self.client_held = True
+        run_id = _text(payload.get("run_id"))
+        self.run_id = run_id or self.run_id
+        revision = payload.get("interaction_revision")
+        if isinstance(revision, int) and not isinstance(revision, bool):
+            self.revision = revision
+        self.move(_CLIENT_ACTION_STATUS[payload["action"]], record)
+
+    def note_request(self, payload: dict[str, Any]) -> None:
+        if payload.get("source") == "system":
+            self.asked_by = "system"
+        self.kinds.add(question_kind(_text(payload.get("prompt_type"))))
+
+    def note_waiting(self, record: dict[str, Any]) -> None:
+        if self.status is None:
+            self.move("with_owner", record)
+        elif self.status == "passing_on":
+            self.move("passed_on", record)
+
+    def note_response(self, payload: dict[str, Any], record: dict[str, Any]) -> None:
+        status = _RESPONSE_STATUS.get(_text(payload.get("status")) or "")
+        if status is None or not self.move(status, record):
+            return
+        if status != "answered":
+            return
+        answered_by = payload.get("answered_by")
+        if answered_by in {"owner", "client"}:
+            self.answered_by = answered_by
+        if self.asked_by == "system" and self.kinds == {"permission"}:
+            self.decision = _DECISIONS.get(_text(payload.get("answer_text")) or "")
+
+
 @dataclass(slots=True)
 class CorrelatedOutcome:
     """What the event log says about one request's run."""
@@ -133,6 +251,9 @@ class CorrelatedOutcome:
     # or "replied"), and that round
     client_questions: dict[str, str] = field(default_factory=dict)
     client_question_rounds: dict[str, int] = field(default_factory=dict)
+    # interaction id -> the status of its latest round, in the order first
+    # seen: every question of the request, held for the client or not.
+    question_tracks: dict[str, QuestionTrack] = field(default_factory=dict)
     _canceled_hitl_runs: set[str] = field(default_factory=set)
 
     @property
@@ -180,6 +301,7 @@ class CorrelatedOutcome:
         if event_type == _WAITING_INPUT:
             self.paused = True
             self.held_question = None
+            self._note_waiting(inner, record)
         elif event_type == _RESUMED:
             self.paused = False
         if event_type == _SETTLED:
@@ -230,6 +352,7 @@ class CorrelatedOutcome:
             # A late record of an earlier round leaves the latest one.
             self.client_questions[interaction_id] = action
             self.client_question_rounds[interaction_id] = round_
+        self._track(interaction_id).note_client(payload, record, round_)
         pair = (interaction_id, round_)
         if action == "held":
             self.held_question = pair
@@ -278,10 +401,31 @@ class CorrelatedOutcome:
                 question_id, AskedQuestion(question_id=question_id)
             )
             question.note_request(payload, at)
+            self._track(question_id).note_request(payload)
             return
         question = self.questions.get(question_id)
         if question is not None:
             question.note_response(payload, at)
+        track = self.question_tracks.get(question_id)
+        if track is not None:
+            track.note_response(payload, record)
+
+    def _note_waiting(self, inner: object, record: dict[str, Any]) -> None:
+        """A ``run_waiting_input`` naming one of the request's questions."""
+        waiting_on = inner.get("interaction_id") if isinstance(inner, dict) else None
+        track = (
+            self.question_tracks.get(waiting_on)
+            if isinstance(waiting_on, str)
+            else None
+        )
+        if track is not None:
+            track.note_waiting(record)
+
+    def _track(self, question_id: str) -> QuestionTrack:
+        track = self.question_tracks.get(question_id)
+        if track is None:
+            track = self.question_tracks[question_id] = QuestionTrack(question_id)
+        return track
 
     def _note_details(
         self, event_type: str, inner: dict[str, Any], at: datetime | None
@@ -458,4 +602,10 @@ class SessionWaiter:
                 return
 
 
-__all__ = ["AskedQuestion", "CorrelatedOutcome", "SessionWaiter"]
+__all__ = [
+    "AskedQuestion",
+    "CorrelatedOutcome",
+    "QuestionTrack",
+    "SessionWaiter",
+    "question_kind",
+]

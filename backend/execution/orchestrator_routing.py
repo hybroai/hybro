@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from approval import (
@@ -54,6 +54,7 @@ from common.dto.hitl import (
     HITLQuestionSpec,
     HITLSingleChoiceAnswer,
     HITLTextAnswer,
+    PassOnStage,
     held_for_client,
 )
 from common.observability import events as E
@@ -98,11 +99,13 @@ from execution.orchestrator.models import (
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
 from execution.orchestrator.run_state import (
+    SURFACE_AGENT_QUESTIONS_TOOL_NAME,
     client_question_action_observation,
     client_question_call_entries,
     client_question_call_entry,
     pass_on_in_round,
     pass_on_receipt,
+    pass_on_rounds,
 )
 from execution.orchestrator.session import (
     DefaultRunFactory,
@@ -962,6 +965,12 @@ def _sanitized_question(
 def _pass_on_recorded(run: Any, interaction_id: str, revision: int) -> bool:
     """A pass on of this question with its receipt (rule 2 of R16, R18)."""
     return pass_on_receipt(run, interaction_id, revision) == "recorded"
+
+
+def _stage(
+    interaction_id: str, round_: int, stage: Literal["passing_on", "canceled"]
+) -> PassOnStage:
+    return PassOnStage(interaction_id=interaction_id, round=round_, stage=stage)
 
 
 def _publication_refused(run: Any, interaction_id: str) -> bool:
@@ -2262,6 +2271,93 @@ class DualRuntimeRouter:
             question_id=binding.interaction_id,
             wake=partial(self._wake_after_hitl_resume, skip_when_parked=False),
         )
+
+    async def get_pass_on_stages(
+        self,
+        conversation_id: str,
+        run_id: str,
+        questions: list[tuple[str, int]],
+    ) -> list[PassOnStage]:
+        """Where each question's recorded pass on stands in its Run.
+
+        ``questions`` are (interaction id, revision) pairs. The Run is loaded
+        by id whatever its status. A question with no pass on recorded, or
+        one that reached publication (the room log then has its records),
+        gets no stage. A failed read, a missing Run or another room's Run
+        raises: the room log named this Run.
+        """
+        if self._runtime is None or not questions:
+            return []
+        run = await self._runtime.run_store.load(run_id)
+        if run is None or run.conversation_id != conversation_id:
+            raise LookupError("run not found for the conversation")
+        stages: list[PassOnStage] = []
+        for interaction_id, revision in questions:
+            stage = await self._pass_on_stage(run, interaction_id, revision)
+            if stage is not None:
+                stages.append(stage)
+        return stages
+
+    async def _pass_on_stage(
+        self, run: Any, interaction_id: str, revision: int
+    ) -> PassOnStage | None:
+        """The stage of the newest pass on of one question; first match wins."""
+        assert self._runtime is not None
+        recorded = [
+            (round_, entry)
+            for entry in client_question_call_entries(run)
+            for round_ in pass_on_rounds(entry, interaction_id, revision)
+        ]
+        if not recorded:
+            return None
+        round_, entry = max(recorded, key=lambda item: item[0])
+        surfaces = [
+            item
+            for batch in run.tool_batches
+            for item in batch.entries
+            if item.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+            and item.interaction_id == interaction_id
+        ]
+        reached: bool | None = None
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            reached = await self._reached_publication(surfaces, interaction_id)
+            if not reached:
+                # Never published: a canceling Run refuses the pass on, and
+                # the cancel writes no response for an unpublished question.
+                return _stage(interaction_id, round_, "canceled")
+        newest = surfaces[-1] if surfaces else None
+        if (
+            newest is not None
+            and newest.state == "terminal"
+            and newest.buffered_terminal_result is not None
+            and newest.buffered_terminal_result.error_code
+            == "surface_publication_failed"
+        ):
+            return _stage(interaction_id, round_, "canceled")
+        # A ToolResult ends the call entry but keeps its interaction id and
+        # round, so rule 1 alone also holds for a call that is over.
+        if (
+            entry.state in {"input_required", "auth_required"}
+            and pass_on_in_round(entry, interaction_id, revision)
+        ) or any(item.state != "terminal" for item in surfaces):
+            # The kernel writes ``passed_on`` and publishes.
+            return _stage(interaction_id, round_, "passing_on")
+        if reached is None:
+            reached = await self._reached_publication(surfaces, interaction_id)
+        if reached:
+            return None
+        # The call moved on before the kernel took the pass on: it is never
+        # published, although its receipt still reads recorded.
+        return _stage(interaction_id, round_, "canceled")
+
+    async def _reached_publication(
+        self, surfaces: list[Any], interaction_id: str
+    ) -> bool:
+        """The HITL store's published flag, or a surface entry made public."""
+        assert self._runtime is not None
+        if any(item.opaque_public_call_id is not None for item in surfaces):
+            return True
+        return bool(await self._runtime.hitl_port.is_published(interaction_id))
 
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]

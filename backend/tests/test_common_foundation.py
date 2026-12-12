@@ -630,6 +630,7 @@ def test_protocol_methods_match_design_doc():
             "get_pending_hitl",
             "get_client_questions",
             "get_run_questions",
+            "get_pass_on_stages",
             "forward_agent_question",
             "reply_client_question",
             "cancel_hitl_interaction",

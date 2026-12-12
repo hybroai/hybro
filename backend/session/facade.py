@@ -2772,6 +2772,7 @@ class SessionFacade:
             and await self._questions.shown_to(client)
         ):
             question = await self._question(record, [step], names)
+        states = await self._client_questions.states(record, outcome, client=client)
         status = SessionStepStatus(
             step_id=step.step_id,
             text=_message_text(user),
@@ -2791,6 +2792,8 @@ class SessionFacade:
             error=error,
             question=question,
             questions=questions,
+            question_states=states.states,
+            question_states_partial=states.partial,
         )
         return status, outcome
 

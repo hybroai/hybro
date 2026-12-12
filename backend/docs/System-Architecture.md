@@ -4699,7 +4699,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets the Step's active time limit (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files` and `error`, below), `question` for a client with the owner's grant, and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below; never `question` on an opted-in Session); never `conversation_id`, internal message ids, or owner decisions |
-| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and the Step's own `question` for a client with the owner's grant |
+| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, the Step's own `question` for a client with the owner's grant, and on an opted-in Session `questions` and `question_states` with `question_states_partial` (below) |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
@@ -4905,7 +4905,9 @@ server holds no frames for it.
   record after a newer hold or after the Step ended gives nothing. `run_settled`, or a terminal `processing_status` of a
   Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
   adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`,
-  `reply_files`, `error`): the
+  `reply_files`, `error`, and on an opted-in Session `question_states` and
+  `question_states_partial`; other `step_state` and `question` events do
+  not carry them): the
   Step read of `GET /sessions/{session_id}/steps/{step_id}`, its scan bounded
   at the record that ended it (`SessionWaiter.scan(until=)`), with the record
   re-read so a close's cancels read `closed`. `session_closed`
@@ -5042,6 +5044,54 @@ interaction of a Run with held kinds until it is published (409), and the
 Inbox lists it only then. A client drops a held or passed-on question by
 canceling its Step; the Question then reads `dropped`. A closed Session or a
 Run that ended another way reads `unanswered`.
+
+Question states (`QuestionTrack` in `session/waiter.py`,
+`ClientQuestions.states` in `session/client_questions.py`,
+`HITLManager.get_pass_on_stages`). On an opted-in Session a Step read, the
+cancel route's body and an ended `step_state` event (its read bounded at the
+record that ended the Step) list `question_states`:
+each of the Step's questions with `question_id`, `round`, `asked_by`,
+`status`, `decision`, `answered_by`, `seq` and `at`. They come from the same
+log scan as the Step's `state`, with nothing new written. A `client_question`
+record gives `held`, `passing_on` (`passed_on` record) or `replied`; a higher
+round starts the question over and an earlier round's record is ignored. A
+`hitl_request` gives the kinds (`approval` permission, `authentication`
+sign-in, else information) and `asked_by`. The question's
+`run_waiting_input` turns `passing_on` into `passed_on`, or a question with
+no status yet into `with_owner`; it follows every item's `hitl_request`. The
+first `hitl_response` of a round ends it: `responded` is `answered` (with
+`answered_by`, and `decision` for a check rule's ask answered with
+`Approve` or `Reject`), `canceled` and `error` are `canceled`, `expired` is
+`expired`. Within a round a status only moves forward, so replays and late
+records change nothing. `hitl_request` and `hitl_response` carry no round
+and count for the round the question is at in the log.
+
+A held or passing-on question also reads its Run, by id whatever its status
+(the scan's run, else the `client_question` record's): the Run's recorded
+pass-on ids for the question's revision (`pass_on_rounds`) give
+`passing_on` before the kernel writes `passed_on`, while the call entry
+still waits on the question in that round (`input_required` or
+`auth_required`; an ended call keeps the question's id) or a surface entry
+for it is not terminal;
+and `canceled` when that pass on will never be published: the Run is
+`canceling` or ended and the question never reached publication (neither the
+HITL store's published flag nor a surface entry with a public call id), the
+newest surface entry for it was refused, or the call entry moved on first. A
+question that reached publication gets nothing from the Run. The stage
+counts only at the question's own round and only forward; a status read
+from the Run has `seq` and `at` null. A failed Run read, a missing Run or
+another room's Run, or a question with no run id or revision, sets
+`question_states_partial` and logs `session_questions_read_failed`; the
+read itself does not fail.
+
+A held question is always listed; any other (a check rule's ask, or an Agent
+question published without a hold) only when every item is a permission
+question and the client holds the grant (`client_may_read`, which the
+`questions` list uses too). The grant is read only when such a question
+exists; a failed grant read lists the held ones and sets
+`question_states_partial`. A granted client so reads the owner's Approve or
+Reject of a check rule's ask, and every client reads what became of a
+question it passed on; no answer text is ever included.
 
 Replies (`SessionFacade.reply`, `HITLManager.reply_client_question`,
 `execution/orchestrator_routing.py`, `a2a_runtime/hitl.py`, `ReplyKick` in

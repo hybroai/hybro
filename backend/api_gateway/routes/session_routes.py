@@ -364,7 +364,17 @@ async def check_session_step(
     canceled reads `failed` with reason `canceled:client_canceled`. For a
     client the owner allowed to answer permission questions, a waiting Step
     also carries its `question`. `reply_files` are the files the agent
-    returned; `error` says why the call to the agent did not succeed."""
+    returned; `error` says why the call to the agent did not succeed.
+
+    On a Session opened with `agent_questions: "client"`, `question_states`
+    says what became of each of the Step's questions the client may read, in
+    every state of the Step: `held`, `passing_on`, `passed_on`, `with_owner`,
+    `replied`, `answered` (with `answered_by`), `canceled` or `expired`, and
+    the question's `round`. A question held for the client is always listed;
+    a check rule's question only for a client allowed to answer permission
+    questions, which also reads the owner's `decision` (`approve` or
+    `reject`). No answer text is included. `question_states_partial: true`
+    means part of the list could not be read; read the Step again."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
@@ -390,8 +400,9 @@ async def cancel_session_step(
     A working or waiting Step is canceled and reads `failed` with reason
     `canceled:client_canceled`. A Step that has ended, or whose question the
     owner already answered with a rejection, is returned as it reads; cancel
-    is idempotent. While the agent call's cancel is still going, the Step may
-    read `working` for a moment. The other Steps of the session keep running.
+    is idempotent. The Step carries its `question_states` as `GET` reads
+    them. While the agent call's cancel is still going, the Step may read
+    `working` for a moment. The other Steps of the session keep running.
     A 503 `results_unavailable` can follow a cancel that was applied; a retry
     is safe, since a repeated cancel of a Step is accepted.
     """
@@ -610,6 +621,15 @@ async def pass_on_session_question(
     `question_not_held` or `question_not_pending`; while the Step's Run is
     still processing the pass on it answers `question_busy`, and the client
     retries shortly.
+
+    The Step's `question_states` show the pass on as `passing_on` from the
+    moment it is recorded until the question is published (`passed_on`). If
+    a read still shows `passing_on` more than 120 seconds later, send the
+    pass on again, with backoff: a repeat never delivers it twice, and past
+    that time it makes Hybro carry the recorded pass on through. A repeat
+    answers 200, a 503 (`pass_on_pending`, `clients_unavailable`,
+    `questions_unavailable`), a 409 `question_not_pending` that the next
+    Step read explains (`canceled`), or 429 (retry after `Retry-After`).
     """
     try:
         return await sessions.pass_on(session_id, question_id)
@@ -910,7 +930,8 @@ async def follow_session_events(
 
     - `step_state` (`SessionStepEvent`): a Step is `working` or
       `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
-      the agent, the reply and the times, as `GET` of the Step reads.
+      the agent, the reply and the times, as `GET` of the Step reads, and on
+      an opted-in Session its `question_states` at that point of the log.
     - `question` (`SessionClientQuestion`), without an id: an opted-in
       Session's client is shown a question, before its `step_state`.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
@@ -919,7 +940,10 @@ async def follow_session_events(
       `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.
 
     Only what the other Client API routes show is sent: never the owner's
-    questions, answers or the agents' interim output. A comment line keeps
+    questions, answers or the agents' interim output. The one decision of the
+    owner an ended state carries is the `decision` (`approve` or `reject`) of
+    a check rule's question, in `question_states`, for a client allowed to
+    answer permission questions, as `GET` of the Step shows it. A comment line keeps
     the connection open every 15 s. At most four streams of one session are
     open; a fifth ends the oldest with `replaced`.
 

@@ -13,7 +13,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from common.dto import HITLRequest
-from common.dto.hitl import ClientQuestion, held_for_client
+from common.dto.hitl import ClientQuestion, PassOnStage, held_for_client
 from common.errors import AppError
 from common.observability import events as E
 from common.observability import log_id
@@ -24,9 +24,11 @@ from models.session import (
     SessionClientChoice,
     SessionClientItem,
     SessionClientQuestion,
+    SessionQuestionState,
 )
 from session.models import SessionRecord, SessionStepRecord
 from session.protocols import AnswerGrants
+from session.waiter import CorrelatedOutcome, QuestionTrack
 
 logger = get_logger(__name__)
 
@@ -49,6 +51,34 @@ def _error() -> AppError:
 class ClientQuestionRead:
     questions: list[SessionClientQuestion]
     grant_unknown: bool = False
+
+
+@dataclass(frozen=True)
+class QuestionStates:
+    """A Step's question states, and whether part of them could not be read."""
+
+    states: list[SessionQuestionState]
+    partial: bool = False
+
+
+def client_may_read(kinds: Collection[str], *, held: bool, granted: bool) -> bool:
+    """Whether a Session's client may read a question of its own Step.
+
+    One held for it, always. Any other (a check rule's question, or an
+    Agent's question published to the owner without a hold) only when every
+    item is a permission question and the client has the grant. Both the
+    ``questions`` list and ``question_states`` follow this rule.
+    """
+    if held:
+        return True
+    return set(kinds) == {"permission"} and granted
+
+
+def _needs_grant(track: QuestionTrack) -> bool:
+    """Whether the grant decides if the client may read this question."""
+    return client_may_read(
+        track.kinds, held=track.client_held, granted=True
+    ) and not client_may_read(track.kinds, held=track.client_held, granted=False)
 
 
 class ClientQuestions:
@@ -115,6 +145,78 @@ class ClientQuestions:
         questions.sort(key=lambda item: order.get(item.step_id, 0))
         return ClientQuestionRead(questions, grant_unknown=grant_unknown)
 
+    async def states(
+        self, record: SessionRecord, outcome: CorrelatedOutcome, *, client
+    ) -> QuestionStates:
+        """What became of each question of one Step, from its log scan.
+
+        A held or passing-on question also reads the pass on its Run
+        recorded, which can be ahead of the log. The grant is read only when
+        a question needs it. A failed read lists what it could and sets
+        ``partial``; it never fails the Step read.
+        """
+        if record.agent_questions != "client" or not record.conversation_id:
+            return QuestionStates([])
+        tracks = [track for track in outcome.question_tracks.values() if track.status]
+        granted = grant_unknown = False
+        if any(_needs_grant(track) for track in tracks):
+            granted, grant_unknown = await self._granted(client, record)
+        visible = [
+            track
+            for track in tracks
+            if client_may_read(track.kinds, held=track.client_held, granted=granted)
+        ]
+        stages, stages_partial = await self._pass_on_stages(record, outcome, visible)
+        return QuestionStates(
+            [
+                _question_state(track, stages.get(track.question_id))
+                for track in visible
+            ],
+            partial=grant_unknown or stages_partial,
+        )
+
+    async def _pass_on_stages(
+        self,
+        record: SessionRecord,
+        outcome: CorrelatedOutcome,
+        tracks: list[QuestionTrack],
+    ) -> tuple[dict[str, PassOnStage], bool]:
+        """The Run's pass-on stage of each held or passing-on question."""
+        assert record.conversation_id is not None
+        partial = False
+        by_run: dict[str, list[QuestionTrack]] = {}
+        for track in tracks:
+            if track.status not in {"held", "passing_on"}:
+                continue
+            run_id = outcome.run_id or track.run_id
+            if run_id is None or track.revision is None:
+                partial = True
+                continue
+            by_run.setdefault(run_id, []).append(track)
+        if partial:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                session_id=log_id(record.session_id),
+            )
+        stages: dict[str, PassOnStage] = {}
+        for run_id, group in by_run.items():
+            try:
+                read = await self._approvals.get_pass_on_stages(
+                    record.conversation_id,
+                    run_id,
+                    [(track.question_id, track.revision or 0) for track in group],
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTIONS_READ_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+                partial = True
+                continue
+            stages.update({stage.interaction_id: stage for stage in read})
+        return stages, partial
+
     async def _granted(self, client, record: SessionRecord) -> tuple[bool, bool]:
         try:
             granted = await self._grants.may_answer_permission_questions(client)
@@ -153,7 +255,7 @@ class ClientQuestions:
         *,
         step_agents: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> list[SessionClientQuestion]:
-        if not granted:
+        if not client_may_read({"permission"}, held=False, granted=granted):
             return []
         assert record.conversation_id is not None
         message_steps = {step.user_message_id: step for step in steps}
@@ -203,6 +305,34 @@ class ClientQuestions:
         return questions
 
 
+def _question_state(
+    track: QuestionTrack, stage: PassOnStage | None
+) -> SessionQuestionState:
+    """A track as the client reads it, merged forward with its Run's stage.
+
+    Only a stage of the track's own round counts, and only forward: a held
+    question the Run passed on reads ``passing_on``; a held or passing-on
+    question whose pass on will never be published reads ``canceled``. A
+    status read from the Run has no log record: ``seq`` and ``at`` are null.
+    """
+    status, seq, at = track.status, track.seq, track.at
+    if stage is not None and stage.round == track.round:
+        if stage.stage == "canceled" and status in {"held", "passing_on"}:
+            status, seq, at = "canceled", None, None
+        elif stage.stage == "passing_on" and status == "held":
+            status, seq, at = "passing_on", None, None
+    return SessionQuestionState(
+        question_id=track.question_id,
+        round=track.round,
+        asked_by="system" if track.asked_by == "system" else "agent",
+        status=status,  # type: ignore[arg-type]
+        decision=track.decision,  # type: ignore[arg-type]
+        answered_by=track.answered_by,  # type: ignore[arg-type]
+        seq=seq,
+        at=at,
+    )
+
+
 def _choices(row) -> list[SessionClientChoice]:
     if row.choice_options is not None:
         return [
@@ -235,7 +365,7 @@ def _agent_question(
         status = "held"
     elif held_kind and row.published:
         status = "passed_on"
-    elif row.published and kind == "permission" and granted:
+    elif row.published and client_may_read({kind}, held=False, granted=granted):
         status = "with_owner"
     else:
         return None
@@ -294,4 +424,9 @@ def _item_choices(item) -> list[SessionClientChoice]:
     return [SessionClientChoice(value=value) for value in item.choices or ()]
 
 
-__all__ = ["ClientQuestions", "QUESTIONS_UNAVAILABLE"]
+__all__ = [
+    "QUESTIONS_UNAVAILABLE",
+    "ClientQuestions",
+    "QuestionStates",
+    "client_may_read",
+]
