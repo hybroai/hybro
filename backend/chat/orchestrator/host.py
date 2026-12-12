@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal
 
-from chat.orchestrator import steps
+from chat.orchestrator import questions, steps
 from chat.orchestrator.catalog import ChatToolCatalog
 from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
@@ -243,6 +243,9 @@ class ChatTurnHost:
         self.resumed_batch = False
         # Set while ``_terminate`` runs: its writes go on over a cancel.
         self._terminating = False
+        # Set when a card's Step ended in a way that ends the turn (B5 plan
+        # 4.9): ``canceled`` or ``expired``.
+        self.question_end: questions.StepOutcome | None = None
 
     # -- the turn ------------------------------------------------------------------
 
@@ -1322,6 +1325,9 @@ class ChatTurnHost:
         """``run_settled`` and the terminal status, then the turn's terminal
         status and reason from the stored state, in one write."""
 
+        await questions.close_all(
+            self, expired=settled.terminal_reason == questions.EXPIRED_REASON
+        )
         await self.deps.frames.settle(self.turn, settled)
         settlement = self.turn.settlement or TurnSettlement()
         turn = await self._write(

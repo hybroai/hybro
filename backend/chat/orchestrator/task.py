@@ -73,6 +73,24 @@ def _close(awaitable: Awaitable[Any]) -> None:
         awaitable.close()
 
 
+class CardState:
+    """A card's in-memory answer state (B5 plan 4.8): the answers in flight,
+    an event set when none is, and the closing flag. One backend process
+    runs the turn, so memory is enough."""
+
+    __slots__ = ("closing", "inflight", "pin", "pin_unknown", "zero")
+
+    def __init__(self) -> None:
+        self.inflight = 0
+        self.zero = asyncio.Event()
+        self.zero.set()
+        self.closing = False
+        # The mapped answer of an attempt whose delivery is unclear, and
+        # whether an earlier attempt's fate is unknown (a recovered card).
+        self.pin: object | None = None
+        self.pin_unknown = False
+
+
 class TurnTask:
     def __init__(
         self,
@@ -93,6 +111,7 @@ class TurnTask:
         self._cancel_handled = False
         self._cancel_cause: CancelCause | None = None
         self.cancel_signal = TurnCancelSignal()
+        self._cards: dict[str, CardState] = {}
 
     @property
     def turn(self) -> ChatTurn:
@@ -126,6 +145,24 @@ class TurnTask:
     @property
     def cancel_handled(self) -> bool:
         return self._cancel_handled
+
+    def card(self, interaction_id: str) -> CardState:
+        """The card's answer state, made on first use."""
+
+        state = self._cards.get(interaction_id)
+        if state is None:
+            state = self._cards[interaction_id] = CardState()
+        return state
+
+    async def close_card(self, interaction_id: str) -> None:
+        """Set the card's closing flag and wait until no answer is in
+        flight. The wait is not through ``wait``, so a cancel meanwhile
+        stays in the mailbox (plan 4.8, "Closing flag")."""
+
+        state = self.card(interaction_id)
+        state.closing = True
+        if state.inflight:
+            await state.zero.wait()
 
     def begin_cancel(self) -> None:
         """Mark the cancel handled: later waits run to their end."""
@@ -339,6 +376,7 @@ class LiveTurns:
 __all__ = [
     "CANCEL_REASON",
     "CancelCause",
+    "CardState",
     "LiveTurns",
     "TurnCancelSignal",
     "TurnCanceled",

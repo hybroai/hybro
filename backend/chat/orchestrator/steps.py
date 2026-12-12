@@ -55,7 +55,9 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator.run_state import (
     _AGENT_CALL_DENIED_TEXT,
+    _AGENT_CALL_REFUSED_TEXT,
     AGENT_CALL_DENIED,
+    AGENT_CALL_REFUSED,
     KernelConflict,
     KernelRunResult,
     _canonical_turn_closure,
@@ -592,6 +594,8 @@ async def _run_calls(  # noqa: C901
             # stream failure ends the turn: neither may close a completed
             # call as open.
             await _write_ended(host, assistant, batch_index, open_calls)
+            if host.question_end is not None:
+                return await _question_end(host)
             failed = notes.failed
             if failed is not None and failed.reason == "session_closed":
                 ended = await session_gone()
@@ -659,6 +663,26 @@ async def _run_calls(  # noqa: C901
             await host.task.wait(_wake(notes.changed, timeout, host.sleep))
     finally:
         await host.stop_reader(reader)
+
+
+async def _question_end(host: ChatTurnHost) -> KernelRunResult:
+    """End the turn a card's Step ended (4.9): the owner canceled a shown
+    question (canceled), or it expired (failed)."""
+
+    # host.py imports this module.
+    from chat.orchestrator.task import CANCEL_REASON
+
+    run = await host._load(host.turn.turn_id)
+    if host.question_end == "expired":
+        return await host._terminate(
+            run, status="failed", reason=questions.EXPIRED_REASON
+        )
+    return await host._terminate(
+        run,
+        status="canceled",
+        reason=CANCEL_REASON,
+        cancellation_cause="user_requested",
+    )
 
 
 def _closed_batch(calls: list[TurnCall]) -> bool:
@@ -922,7 +946,7 @@ def _mark_questioned(
         for call in _batch_calls(host, assistant)
         if call.result is None
         and _entry_of(host, batch_index, call)[2].state in questions.QUESTION_STATES
-    }
+    } | {card.step_id for card in questions.open_cards(host) if card.step_id}
 
 
 async def _read_marked(
@@ -968,13 +992,23 @@ async def _reconcile(
 ) -> str | None:
     """Apply one read of a call's Step (B5 plan 4.3.3, the entry table)."""
 
-    if status.state in ENDED_STATES:
+    now = host.client_clock()
+    if status.state in ENDED_STATES and not (
+        # A partial read never decides a rejected Step (4.6).
+        status.question_states_partial and status.state == "rejected"
+    ):
         reads.forget(call.step_id)
         await _end_call(host, call, status, batch_index)
         return None
+    undecided = status.state in ENDED_STATES or not await _reconcile_cards(
+        host, call, status
+    )
     run, entry_index, entry = _entry_of(host, batch_index, call)
-    change = questions.entry_change(entry, status)
-    now = host.client_clock()
+    change = (
+        questions.EntryChange("undecided")
+        if undecided
+        else questions.entry_change(entry, status, questions.carded(host, call.step_id))
+    )
     if change.action == "undecided":
         # The empty read counts only reads that all show it.
         reads.empty.pop(call.step_id, None)
@@ -988,7 +1022,16 @@ async def _reconcile(
             await _unsupported(host, call, batch_index)
         return None
     reads.forget(call.step_id)
-    if change.action == "take":
+    if change.action == "card":
+        assert change.question is not None
+        await questions.queue_card(
+            host,
+            step_id=call.step_id,
+            call_id=call.call_id,
+            message_id=call.assistant_message_id,
+            question=change.question,
+        )
+    elif change.action == "take":
         assert change.question is not None
         await _write_entry(
             host,
@@ -1019,7 +1062,34 @@ async def _reconcile(
                 f"{entry.client_question_round or 0}"
             ),
         )
+    await questions.show_next(host)
     return None
+
+
+async def _reconcile_cards(
+    host: ChatTurnHost, call: TurnCall, status: SessionStepStatus
+) -> bool:
+    """The card table of plan 4.3.3, run before the entry table. Returns
+    ``False`` when a card's read is undecided (I6)."""
+
+    decided = True
+    for card in questions.open_cards(host, call.step_id):
+        action = questions.card_change(card, status)
+        if action is None:
+            decided = False
+            continue
+        current = questions.card_state(card, status.question_states)
+        shown = None if current == "later" else current
+        if (
+            action == "canceled"
+            and card.kind == "rule_ask"
+            and shown is not None
+            and shown.status == "canceled"
+        ):
+            # An Inbox cancel (Reject, Q12) or another side's: the end decides.
+            continue
+        await questions.close_card(host, card, action, shown, cause="read")
+    return decided
 
 
 async def _write_entry(
@@ -1258,8 +1328,40 @@ async def _end_file_failure(
 async def _end_call(
     host: ChatTurnHost, call: TurnCall, step: StepView, batch_index: int
 ) -> None:
+    """Write an ended call: first its Step's open cards close by the end
+    rule (4.3.3), then the result, read by the question states (4.6)."""
+
     assert call.model_call_id is not None
-    result = step_tool_result(call.model_call_id, call.tool_name, step)
+    states = list(getattr(step, "question_states", None) or [])
+    shown = questions.carded(host, call.step_id)
+    for card in questions.open_cards(host, call.step_id):
+        action, current = questions.end_change(card, states)
+        await questions.close_card(
+            host,
+            card,
+            action,
+            current,
+            cause="end",
+            inbox_reject=(
+                step.state == "rejected"
+                and card.kind == "rule_ask"
+                and current is not None
+                and current.status == "canceled"
+            ),
+        )
+    outcome = questions.ended_outcome(step.state, states, shown)
+    if outcome == "refused":
+        result = _tool_error(
+            ToolCall(
+                call_id=call.model_call_id, tool_name=call.tool_name, arguments={}
+            ),
+            AGENT_CALL_REFUSED,
+            _AGENT_CALL_REFUSED_TEXT,
+        )
+    else:
+        result = step_tool_result(call.model_call_id, call.tool_name, step)
+        if outcome is not None and host.question_end is None:
+            host.question_end = outcome
     await _end_result(
         host,
         call,
@@ -1274,6 +1376,7 @@ async def _end_call(
         if result.artifact_refs
         else [],
     )
+    await questions.show_next(host)
 
 
 async def _end_result(

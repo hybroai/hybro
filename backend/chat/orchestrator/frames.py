@@ -46,7 +46,10 @@ from execution.orchestrator.public_projection import (
     canonical_settlement_payload,
 )
 from execution.orchestrator.public_summaries import PublicSummaryRegistry
-from execution.orchestrator.public_text import SecretValuesSource
+from execution.orchestrator.public_text import (
+    SecretValuesSource,
+    sanitize_public_text,
+)
 
 logger = get_logger(__name__)
 
@@ -123,6 +126,7 @@ class FrameWriter:
         self._processing_status = processing_status
         self._get_room = get_room
         self._now = now
+        self._secret_values = secret_values
         self._registry = PublicSummaryRegistry(secret_values=secret_values)
         self._translator = PublicProjectionTranslator(
             summary_registry=self._registry, secret_values=secret_values
@@ -135,6 +139,12 @@ class FrameWriter:
         # Turn id -> the terminal status written with its run_settled; kept
         # for the life of the process.
         self._settled: dict[str, str] = {}
+
+    def public_text(self, text: str) -> str:
+        """``text`` with the turn's secrets and credentials redacted, as a
+        card's prompt is shown."""
+
+        return sanitize_public_text(text, secret_values=self._secret_values)
 
     # -- frames ----------------------------------------------------------------------
 

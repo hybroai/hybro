@@ -98,6 +98,7 @@ def ended(
     reason: str | None = None,
     error: SessionStepError | None = None,
     reply_files: list[SessionFile] | None = None,
+    question_states: list[Any] | None = None,
 ) -> SessionStepEnded:
     return SessionStepEnded(
         session_id=SESSION,
@@ -110,6 +111,7 @@ def ended(
         sent_at=NOW,
         error=error,
         reply_files=reply_files or [],
+        question_states=question_states or [],
     )
 
 
@@ -123,6 +125,7 @@ def status_of(event: SessionStepEvent) -> SessionStepStatus:
         sent_at=getattr(event, "sent_at", NOW),
         error=getattr(event, "error", None),
         reply_files=getattr(event, "reply_files", []),
+        question_states=getattr(event, "question_states", []),
     )
 
 
