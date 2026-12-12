@@ -526,10 +526,11 @@ parts so far:
   `cancel_requested` (a stored cancel's cause, which a checkout older than
   the field cannot read); each call records the model's call id, its assistant
   message and when the core's receipt arrived. For files (B6), a turn holds
-  `files` (the files it offers at its start: its own attachments, then the
-  earlier files, each with its kind, chat or Session file id, MIME type,
-  size, the Session of a returned file and the user message that first
-  offered it) and `person_text` (the person's raw message, cut to 10,000
+  `files` (the files it offers at its start, oldest first: the earlier
+  files, then its own attachments, so a later turn's newest-first
+  selection evicts the oldest past 20; each with its kind, chat or
+  Session file id, MIME type, size, the Session of a returned file and the
+  user message that first offered it) and `person_text` (the person's raw message, cut to 10,000
   characters); each call holds `file_refs` (the refs the model named),
   `reply_files` (the Step's returned files, kept only when the result the
   model sees names them: the completed and error rows) and
@@ -659,6 +660,9 @@ parts so far:
   returned files, labelled with their producer; a file returned in another
   Session than the link's open one is skipped before the cap, and
   attachments of earlier Sessions are still offered (they are copied again).
+  Since a turn stores its files oldest first, past 20 the oldest are
+  evicted; today's router, whose manifest lists a Run's attachments first,
+  can evict the newest turn's uploads instead.
 - `files`: a call's files at send. Each attachment is checked against the
   chat room (`ChatFileReader.get_for_room_file`, a ready file of the room)
   and the stored sizes together against 25 MiB (`files_too_large`) before

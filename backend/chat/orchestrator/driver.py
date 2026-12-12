@@ -252,9 +252,12 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
     the attachments' text, written with the turn ``running``, its files and
     the person's text. No HTTP call happens here.
 
-    The files (B6 3.2): the message's attachments, then the earlier files,
-    in the resource manifest's order. The room's Session as last known
-    decides which earlier returned files are offered.
+    The files (B6 3.2): the earlier files, oldest first, then the
+    message's attachments, so the turn's files read newest last, as its
+    returned files follow them: a later turn's selection walks them newest
+    first and evicts the oldest past 20. The manifest (what the model sees)
+    keeps today's order, the attachments first. The room's Session as last
+    known decides which earlier returned files are offered.
     """
 
     deps = host.deps
@@ -339,7 +342,7 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         {
             "loop_state": state,
             "status": "running",
-            "files": [*own, *inherited],
+            "files": [*inherited, *own],
             "person_text": extract_raw_message_text(message.content)[
                 :PERSON_TEXT_LIMIT
             ],

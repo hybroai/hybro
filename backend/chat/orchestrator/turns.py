@@ -180,8 +180,10 @@ class ChatTurn(_Record):
     # runner before its body. Its one writer is the store's
     # ``request_cancel``; ``replace`` never writes it.
     cancel_requested: CancelCause | None = None
-    # The files the turn offers at its start: its attachments, then the
-    # earlier files. Written once, with the loop state.
+    # The files the turn offers at its start, oldest first: the earlier
+    # files, then its attachments (newest last), so a later turn's
+    # newest-first selection evicts the oldest. Written once, with the loop
+    # state.
     files: list[TurnFile] = Field(default_factory=list)
     # The person's stored message text, cut to a Step's limit, written at
     # turn start so a resumed turn builds the same Step text.

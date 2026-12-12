@@ -894,12 +894,135 @@ async def test_the_manifest_files_and_person_text_are_written_with_the_state():
     # No context ref (Q1).
     assert all(ref.kind != "context" for ref in manifest.refs)
     assert manifest.refs[0].content_digest == "d" * 64
+    # Stored oldest first (the inherited file, then this turn's), while the
+    # manifest lists this turn's first.
     assert [(f.file_id, f.name, f.size_bytes) for f in stored.files] == [
+        (FILE_C, "c.txt", 3),
         (FILE_A, "a.txt", 7),
         (FILE_B, "b.png", 9),
-        (FILE_C, "c.txt", 3),
     ]
     assert stored.person_text == "x" * 10_000
+
+
+def _upload_id(turn: int, position: int) -> str:
+    return f"{turn:02x}{position:02x}" + "0" * 28
+
+
+async def _turn_with_uploads(index: int, earlier: list[Any]):
+    """Turn ``index`` of the room through ``_initial_state``: ten uploads,
+    the room's earlier turns stored before it; the stored turn as the next
+    turn's history reads it."""
+
+    from datetime import timedelta
+
+    from tests._chat_orchestrator_helpers import make_turn
+
+    message_id = f"user-{index}"
+    content = _content(
+        f"turn {index}",
+        *(
+            _stored_attachment(_upload_id(index, n), "text/plain", f"{index}-{n}.txt")
+            for n in range(10)
+        ),
+    )
+    turn = make_turn(
+        turn_id=f"turn_{index:032x}",
+        room_id=ROOM,
+        user_message_id=message_id,
+        client_request_id=f"request-{index}",
+        status="accepted",
+        created_at=NOW + timedelta(seconds=10 * (index + 1)),
+        updated_at=NOW + timedelta(seconds=10 * (index + 1)),
+    )
+    wired = await wire([final_events("hi")], content=content, turn=turn)
+    messages = wired.deps.get_user_message.__self__  # type: ignore[attr-defined]
+    (message,) = messages.messages.values()
+    messages.messages = {
+        message_id: message.model_copy(update={"message_id": message_id})
+    }
+    for done in earlier:
+        await wired.store.insert(done)
+    await wired.run()
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    return stored.model_copy(
+        update={
+            "memory_user_text": f"question {index}",
+            "memory_answer_text": f"answer {index}",
+        }
+    )
+
+
+async def test_past_twenty_files_the_newest_turns_uploads_are_kept():
+    # Four turns of ten uploads each: the fourth is offered the 20 newest
+    # earlier files, turns 2 and 3's, and turn 1's are the ones evicted.
+    turns: list[Any] = []
+    for index in range(4):
+        turns.append(await _turn_with_uploads(index, turns))
+    fourth = turns[-1]
+
+    manifest = fourth.loop_state.resource_manifest
+    own = [_upload_id(3, n) for n in range(10)]
+    earlier = [_upload_id(turn, n) for turn in (1, 2) for n in range(10)]
+    # The model sees this turn's uploads first, then the earlier files
+    # oldest first.
+    assert [ref.ref_id for ref in manifest.refs] == [*own, *earlier]
+    # Stored oldest first, this turn's last.
+    assert [file.ref_id for file in fourth.files] == [*earlier, *own]
+
+
+async def test_a_file_attached_again_is_stored_once_as_this_turns_newest():
+    from chat.orchestrator.turns import ChatTurn
+
+    content = _content(
+        "again",
+        _stored_attachment(FILE_A, "text/plain", "a.txt"),
+        _stored_attachment(FILE_C, "text/plain", "c.txt", size=3),
+    )
+    wired = await wire([final_events("hi")], content=content)
+    # An earlier turn offered FILE_C and FILE_B; this message attaches C again.
+    earlier = ChatTurn.model_validate(
+        {
+            **(await wired.stored()).model_dump(),
+            "turn_id": "turn_" + "e" * 32,
+            "client_request_id": "request-0",
+            "user_message_id": "user-0",
+            "status": "completed",
+            "memory_user_text": "earlier question",
+            "memory_answer_text": "earlier answer",
+            "session_id": SESSION,
+            "created_at": NOW,
+            "updated_at": NOW,
+            "files": [
+                {
+                    "ref_id": file_id,
+                    "kind": "attachment",
+                    "file_id": file_id,
+                    "name": f"{file_id[0]}.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 3,
+                    "source_message_id": "user-0",
+                }
+                for file_id in (FILE_C, FILE_B)
+            ],
+        }
+    )
+    await wired.store.insert(earlier)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert [(f.ref_id, f.source_message_id) for f in stored.files] == [
+        (FILE_B, "user-0"),
+        (FILE_A, "user-1"),
+        (FILE_C, "user-1"),
+    ]
+    refs = stored.loop_state.resource_manifest.refs
+    assert [(ref.ref_id, ref.source_message_id) for ref in refs] == [
+        (FILE_A, "user-1"),
+        (FILE_C, "user-1"),
+        (FILE_B, "user-0"),
+    ]
 
 
 async def test_a_blank_message_of_files_gives_the_fixed_first_line():
