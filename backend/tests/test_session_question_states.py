@@ -9,15 +9,20 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from common.dto.hitl import ClientQuestion, PassOnStage
 from models.session import SessionStepStatus
-from session.client_questions import _agent_question, client_may_read
+from session.client_questions import (
+    ClientQuestions,
+    _agent_question,
+    client_may_read,
+)
 from session.models import SessionStepRecord
-from session.waiter import QuestionTrack
+from session.waiter import CorrelatedOutcome, QuestionTrack
 from tests.test_session_client_questions import Grants
 from tests.test_session_facade import CI, OWNER, make_harness
 
@@ -305,6 +310,53 @@ async def test_a_question_published_without_a_hold_is_listed_only_as_permission(
     await log.waiting()
 
     assert (await _read(h)).question_states == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kinds",
+    [{"information"}, {"permission", "information"}, {"sign_in"}],
+    ids=["information", "mixed", "sign-in"],
+)
+async def test_a_question_the_grant_cannot_show_reads_no_grant(kinds):
+    """Only a question that is not held and asks only permission needs the
+    grant; any other is left out whatever the grant says, so a grant outage
+    does not mark the states partial."""
+    grants = FailingGrants()
+    grants.fail = True
+
+    async def no_stages(conversation_id, run_id, questions):
+        return []
+
+    outcome = CorrelatedOutcome()
+    outcome.question_tracks = {
+        "held": QuestionTrack(
+            "held",
+            kinds={"information"},
+            client_held=True,
+            status="held",
+            run_id="run-1",
+            revision=1,
+        ),
+        "inter-1": QuestionTrack("inter-1", kinds=kinds, status="with_owner"),
+    }
+    questions = ClientQuestions(
+        approvals=SimpleNamespace(get_pass_on_stages=no_stages), grants=grants
+    )
+
+    read = await questions.states(
+        SimpleNamespace(
+            session_id="sess-1", conversation_id="conv-1", agent_questions="client"
+        ),
+        outcome,
+        client=CI,
+    )
+
+    assert [(state.question_id, state.status) for state in read.states] == [
+        ("held", "held")
+    ]
+    assert read.partial is False
+    assert grants.reads == 0
 
 
 @pytest.mark.asyncio

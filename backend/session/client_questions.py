@@ -74,6 +74,13 @@ def client_may_read(kinds: Collection[str], *, held: bool, granted: bool) -> boo
     return set(kinds) == {"permission"} and granted
 
 
+def _needs_grant(track: QuestionTrack) -> bool:
+    """Whether the grant decides if the client may read this question."""
+    return client_may_read(
+        track.kinds, held=track.client_held, granted=True
+    ) and not client_may_read(track.kinds, held=track.client_held, granted=False)
+
+
 class ClientQuestions:
     def __init__(self, *, approvals: HITLManager, grants: AnswerGrants) -> None:
         self._approvals = approvals
@@ -152,7 +159,7 @@ class ClientQuestions:
             return QuestionStates([])
         tracks = [track for track in outcome.question_tracks.values() if track.status]
         granted = grant_unknown = False
-        if any(not track.client_held for track in tracks):
+        if any(_needs_grant(track) for track in tracks):
             granted, grant_unknown = await self._granted(client, record)
         visible = [
             track
