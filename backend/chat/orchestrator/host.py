@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal
 
-from chat.orchestrator import steps
+from chat.orchestrator import choices, questions, steps
 from chat.orchestrator.catalog import ChatToolCatalog
 from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
@@ -31,6 +31,7 @@ from chat.orchestrator.frames import FrameWriter, RoomDeleting
 from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from chat.orchestrator.stream import (
@@ -178,6 +179,8 @@ class TurnDeps:
 
     store: MongoChatTurnStore
     links: MongoRoomSessionLinkStore
+    # The ``request_user_input`` cards' decisions (plan 4.6).
+    decisions: MongoQuestionDecisionStore
     frames: FrameWriter
     client: ClientApi
     profiles: Callable[[str], OrchestratorProfile]
@@ -190,6 +193,8 @@ class TurnDeps:
     context_compiler: Any
     secret_values: Callable[[], tuple[str, ...]]
     clock: SystemClock | None = None
+    # ``approval_deadline_hours``: a ``request_user_input`` card's expiry.
+    ask_deadline_hours: float | None = None
     client_clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     id_factory: Any = None
@@ -209,7 +214,9 @@ class TurnDeps:
 
 
 class ChatTurnHost:
-    supervisor_hitl = None
+    # Set: the shared loop offers both question tools (B5 4.5); the batch
+    # routes them itself.
+    supervisor_hitl = choices.SUPERVISOR_HITL
     context_compactor = None
 
     def __init__(self, task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
@@ -240,6 +247,13 @@ class ChatTurnHost:
         self.resumed_batch = False
         # Set while ``_terminate`` runs: its writes go on over a cancel.
         self._terminating = False
+        # Set when a card's Step ended in a way that ends the turn (B5 plan
+        # 4.9): ``canceled`` or ``expired``.
+        self.question_end: questions.StepOutcome | None = None
+        # The pass-ons in flight (B5 4.5.1), and whether the decisions store
+        # may hold a ``request_user_input`` decision not yet applied (4.11).
+        self.pass_ons = choices.PassOns()
+        self.decisions_due = True
 
     # -- the turn ------------------------------------------------------------------
 
@@ -305,6 +319,13 @@ class ChatTurnHost:
 
     def call(self, call_id: str) -> TurnCall:
         return next(call for call in self.turn.calls if call.call_id == call_id)
+
+    def call_of(self, model_call_id: str) -> TurnCall:
+        """The stored call of a model tool call."""
+
+        return next(
+            call for call in self.turn.calls if call.model_call_id == model_call_id
+        )
 
     def calls_with(self, call_id: str, **changes: object) -> list[TurnCall]:
         return [
@@ -766,13 +787,19 @@ class ChatTurnHost:
         """Close every open part of the turn before it ends.
 
         As ``kernel.py``'s, reading the room log through the frame writer
-        where the kernel reads its canonical events. Left out: interaction
-        closeouts and parked results (PR 5), which a turn without questions
-        never holds.
+        where the kernel reads its canonical events. A call parked on a
+        question held for the model closes ``interaction_abandoned``, as the
+        kernel's closeout of an abandoned interaction; its Step is canceled
+        with the turn's other open Steps (B5 plan 4.10 step 3).
         """
 
         lifecycle = self.lifecycle
         active_turn_id = run.active_internal_turn_id
+        if termination is None and choices.has_parked(run):
+            # A model retry (B5 4.10, "A close that does not end the turn"):
+            # each held Step is canceled by id and its entries close
+            # ``interaction_abandoned``, so no Step stays held in the core.
+            run = await choices.drop_parked(self, run)
         records = await self.deps.frames.turn_rows(self.turn)
         plan = _terminal_closure_plan(
             run,
@@ -780,8 +807,6 @@ class ChatTurnHost:
             canonical_reader_available=True,
             public_secret_values=self.public_secret_values,
         )
-        if plan.interactions:
-            raise KernelConflict("a chat turn holds no parked interaction")
         if termination is not None and run.pending_termination is None:
             run = await self._checkpoint(
                 run,
@@ -839,19 +864,32 @@ class ChatTurnHost:
                 if entry.state == "terminal":
                     continue
                 public_child = entry.opaque_public_call_id is not None
+                is_parked = (
+                    entry.state in {"input_required", "auth_required"}
+                    and entry.suspended_call_record_id is not None
+                    and entry.interaction_id is not None
+                )
                 result = ToolResult(
                     call_id=entry.call_id,
                     tool_name=entry.tool_name,
-                    status="canceled" if disposition == "aborted" else "failed",
+                    status=(
+                        "canceled"
+                        if is_parked or disposition == "aborted"
+                        else "failed"
+                    ),
                     content=[],
                     artifact_refs=[],
                     error_code=(
-                        "run_canceled"
-                        if disposition == "aborted"
+                        "interaction_abandoned"
+                        if is_parked
                         else (
-                            "run_failed"
-                            if public_child
-                            else "skipped_due_to_run_terminal"
+                            "run_canceled"
+                            if disposition == "aborted"
+                            else (
+                                "run_failed"
+                                if public_child
+                                else "skipped_due_to_run_terminal"
+                            )
                         )
                     ),
                     error_message=None,
@@ -1307,6 +1345,10 @@ class ChatTurnHost:
         """``run_settled`` and the terminal status, then the turn's terminal
         status and reason from the stored state, in one write."""
 
+        await choices.settle_asks(self)
+        await questions.close_all(
+            self, expired=settled.terminal_reason == questions.EXPIRED_REASON
+        )
         await self.deps.frames.settle(self.turn, settled)
         settlement = self.turn.settlement or TurnSettlement()
         turn = await self._write(
@@ -1347,11 +1389,16 @@ class ChatTurnHost:
             if entry.opaque_public_call_id is not None
         }
         deadline = self.client_clock() + CANCEL_DEADLINE_SECONDS
+        # A join shares its parent's Step: one cancel per Step.
+        canceled: set[str] = set()
         for call in turn.calls:
-            if call.call_id not in started or call.result is not None:
+            if call.call_id not in started or call.step_id in canceled:
                 continue
-            if call.step_state in ENDED_STATES:
+            if not call.cancel_pending and (
+                call.result is not None or call.step_state in ENDED_STATES
+            ):
                 continue
+            canceled.add(call.step_id)
             try:
                 await self.client.cancel_step(
                     turn.session_id, call.step_id, waits=self.task, deadline=deadline
@@ -1395,6 +1442,9 @@ class ChatTurnHost:
             raise KernelConflict("canonical finalization has no active Turn")
         if run.active_assistant_message_id != assistant.message_id:
             raise KernelConflict("canonical finalization has no active message")
+        if choices.has_parked(run):
+            # The model dropped the held questions (B5 4.5.3).
+            run = await choices.drop_parked(self, run)
         if any(
             entry.state != "terminal"
             for batch in run.tool_batches

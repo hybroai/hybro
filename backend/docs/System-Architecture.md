@@ -405,8 +405,11 @@ message: the request is stored on the turn as `cancel_requested` first,
 and a failed write raises; then the live task is told, a holder without a
 task is left to its runner or `accept`, which read the request, and an
 open turn not held here is recovered once; it answers a `CancellationAck`
-read from the stored turn after up to 10 s) and
-`active_turns` (the rooms' open turns as `RunInfo`); the rooms routes do
+read from the stored turn after up to 10 s),
+`active_turns` (the rooms' open turns as `RunInfo`: `awaiting_input` while
+a shown card is all the turn waits on, the card's own Step aside), and the
+card port `pending_questions`, `answer_question` and `cancel_question`
+(see `questions` and `choices` below); the rooms routes do
 not call them yet (B1 PR 7 moves room sends and cancels to them). The composition root builds it at
 every start (`facade.build_chat_orchestrator`, as
 `app.state.chat_orchestrator`), after the canonical runtime and the
@@ -436,9 +439,17 @@ state says (`recovery._recover`): a turn whose room is gone gets the
 frameless end (`failed` `interrupted`, no frame); an unstarted one ends
 from the room log's terminal status or as a failed start; a `canceling`
 one gets the cancel finish; a `finalizing` one is completed and settled; a
-`settling` one finishes its settlement; a `waiting` turn not run by this
+`settling` one finishes its settlement. Before any of these, a card whose
+show or close was checkpointed but whose frames are missing from the room
+log gets them (`questions.repair_frames`: the missing `hitl_request` rows
+and `run_waiting_input`, or the missing `hitl_response` rows and, for an
+answer, `run_resumed`). A `waiting` turn not run by this
 process resumes its batch (`ChatTurnHost.resume_batch`: the stored calls'
-Steps are read, unsent ones sent, and the loop goes on); a decided
+Steps are read, unsent ones sent, and the loop goes on; a
+`request_user_input` card's stored decision is applied and its expiry
+timer runs again, a card's Step is read and the card reconciled with it, and
+a `passing_on` card whose Step still reads the question `held` has its
+pass-on sent again); a decided
 termination is finished as decided; any other open turn, or one marked
 `left_open_at`, settles `failed` `interrupted`, or `canceled` when a cancel
 was requested (a `waiting` one has its open Steps read first). A failed
@@ -478,7 +489,9 @@ parts so far:
   a missing room and a Session's room; replays a stored message (a
   different body with the same id is 409); refuses a pending question, a
   Run that has not ended and a room with no active epoch (a failed read is
-  503) before it inserts anything. The insert of the `accepted` turn is the
+  503) before it inserts anything. A lost insert to an open turn that shows
+  a card refuses with the pending question's text (`Room is waiting for
+  your input ...`) instead of the busy one. The insert of the `accepted` turn is the
   room's claim: the partial unique index allows one open turn per room and
   one turn per `client_request_id`, and a lost insert replays, waiting up
   to 2 s when it met its own request's claim with no message yet. It then
@@ -514,7 +527,12 @@ parts so far:
   `session_closed` and `stream_end`, and skips comments, `question` and the
   `retry:` block. A refusal raises its error (429 `StreamLimited` with its
   `Retry-After`), a failed or silent connection `StreamDropped`; the caller
-  reconnects.
+  reconnects. For a held question it passes the question on
+  (`POST /sessions/{id}/questions/{question_id}/pass-on`), replies to it
+  (`.../reply`, with a `reply_id`) and answers it (`.../answer`, the body as
+  the card mapped it): one attempt each, every outcome returned to the
+  caller. `read_step` and the ended Step note carry the core's
+  `question_states`.
 - `turns`: the stored `ChatTurn` (`chat_turns`, one open turn per room by a
   partial unique index) and `RoomSessionLink` (`chat_room_sessions`, one per
   room), and the deterministic Step and tool call ids; `repository.mongo`
@@ -525,20 +543,29 @@ parts so far:
   settlement got, `left_open_at` (its own task left it open) and
   `cancel_requested` (a stored cancel's cause, which a checkout older than
   the field cannot read); each call records the model's call id, its assistant
-  message and when the core's receipt arrived. For files (B6), a turn holds
-  `files` (the files it offers at its start, oldest first: the earlier
-  files, then its own attachments, so a later turn's newest-first
-  selection evicts the oldest past 20; each with its kind, chat or
-  Session file id, MIME type, size, the Session of a returned file and the
-  user message that first offered it) and `person_text` (the person's raw message, cut to 10,000
-  characters); each call holds `file_refs` (the refs the model named),
-  `reply_files` (the Step's returned files, kept only when the result the
-  model sees names them: the completed and error rows) and
-  `files_recopied`. The link holds `files`, the file map: chat file id to its copy in the link's
-  current Session, emptied when the next Session opens. `set_file` writes
-  one entry with a version bump, only on the open link of that Session, so
-  every read-then-replace writer of the link loses its check instead of
-  writing back a stale map. Every datetime in a turn,
+  message and when the core's receipt arrived, and a join (a reply to a
+  held question) its parent call (`join_of`) and `reply_id`. For files
+  (B6), a turn holds `files` (the files it offers at its start, oldest
+  first: the earlier files, then its own attachments, so a later turn's
+  newest-first selection evicts the oldest past 20; each with its kind,
+  chat or Session file id, MIME type, size, the Session of a returned file
+  and the user message that first offered it) and `person_text` (the
+  person's raw message, cut to 10,000 characters); each call holds
+  `file_refs` (the refs the model named), `reply_files` (the Step's
+  returned files, kept only when the result the model sees names them: the
+  completed and error rows) and `files_recopied`. The link holds `files`,
+  the file map: chat file id to its copy in the link's current Session,
+  emptied when the next Session opens. `set_file` writes one entry with a
+  version bump, only on the open link of that Session, so every
+  read-then-replace writer of the link loses its check instead of writing
+  back a stale map. `questions` holds the turn's cards (`TurnQuestion`:
+  source `step`, `rule` or `user_input`, kind, Step, round, requests,
+  status `passing_on`, `queued`, `shown`, `answered`, `canceled`,
+  `expired` or `dropped`, the version the room's answer and cancel check,
+  and the applied answer text). A `request_user_input` card's decision is
+  stored apart (`QuestionDecision`, `chat_question_decisions`, unique per
+  card: the first insert of an answer, cancel or expiry wins), so the port
+  and the expiry never write the turn. Every datetime in a turn,
   nested ones included, is made UTC and cut to milliseconds before it is
   validated, so a written copy equals what a read returns. The turn store
   adds `request_cancel` and `cancel_requested` (the stored cancel request),
@@ -624,7 +651,47 @@ parts so far:
   model turn. The core gives a Step `closed` only
   when its Session's close ended it, and sends the Step states before the
   `session_closed` item: a batch whose calls all ended with one `closed`
-  goes to the close handler, as that item does.
+  goes to the close handler, as that item does. A Step whose read shows a
+  question `held` for this client parks its entry (`input_required`, or
+  `auth_required` for a sign-in) with the question; a Step past the
+  question is read again. The batch waits on every open Step of the turn,
+  in any batch.
+- `questions` and `choices`: what the turn does with a held question. When
+  nothing else works and no card is visible, the held questions are
+  presented to the model (`ToolInteractionMessage`, `model_decision`
+  `interaction_received`) and it decides in the same internal turn: it
+  passes them on with `surface_agent_questions` (the core's pass-on is sent
+  from the wait with backoff, 1 s doubling to 30 s, again after 120 s while
+  the read still shows `passing_on`; a refusal or 600 s of the question
+  still `held` fails the surface with `surface_publication_failed`); it
+  replies by calling the same agent again (a join: a reply through the
+  core, refused as `auto_reply_limit_reached` at the core's limit or the
+  fifth join in a row, `join_target_not_interactive` when the question
+  moved on, and `invalid_tool_call` when it names files, since a reply
+  carries text only); it answers without the question (the held Step is canceled and
+  its entry closed `interaction_abandoned`); or it asks the person with
+  `request_user_input` (refused while a question is presented). As in the
+  kernel, a refused `request_user_input` or a reply naming files skips the
+  calls the model placed after it (`skipped_due_to_prior_rejection`); a
+  refused surface skips none. A model retry closes a presented question as
+  a final answer does. Cards come
+  from the Step read's question states: a passed-on question, a rule's ask
+  (Approve or Reject; an Inbox cancel is a Reject) and a
+  `request_user_input` call each make one card, queued and shown one at a
+  time (`hitl_request` per request, then `run_waiting_input`). A later
+  round of the same question is another card: its request ids and control
+  frame ids carry the round, so its frames are not taken for the earlier
+  card's, and its in-memory answer state (answers in flight, closing
+  flag, pinned attempt) is its own. The card's answer goes to the core
+  (`answer_question`, mapped from the card's text; a `request_user_input`
+  card stores its decision and the turn applies it). The port writes an
+  accepted answer's frames; if that write fails, the turn writes the
+  missing ones when it applies the answer. The read decides the close: `hitl_response` and `run_resumed`
+  for an answer, `hitl_response` alone for a cancel or an expiry, which end
+  the turn `canceled` or `failed` with the core's expiry reason. A card
+  cancel cancels the turn. Every open card is closed before
+  `run_settled`. A `request_user_input` card expires after
+  `approval_deadline_hours` when that is set.
 - `stream.StreamReader`: reads the Session's event stream for one batch,
   from the link's `stream_cursor`, and hands each `step_state` to the task.
   It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a
@@ -723,9 +790,12 @@ The scenario rig (`backend/tests/chat_scenarios/`) drives one turn end to
 end: the app in a subprocess against a replica-set MongoDB, fake agents, and
 a scripted model given through `create_app(llm_turn_gateway=...)`. Its
 test-only route, `POST /test/chat/rooms/{room_id}/messages`, takes the rooms
-send route's body and calls `app.state.chat_orchestrator.accept`; only the
-rig's `serve.py` mounts it, and B1 PR 7 removes it when the rooms route
-moves to the orchestrator.
+send route's body and calls `app.state.chat_orchestrator.accept`; its card
+routes (`GET /test/chat/rooms/{room_id}/questions`, `POST
+.../questions/answer`, `POST .../questions/{interaction_id}/cancel` and the
+expiry trigger `.../expire-ask`) call the card port. Only the rig's
+`serve.py` mounts them, and B1 PR 7 removes them when the rooms routes move
+to the orchestrator.
 
 The package imports only `chat`, `common`, `conversation`, `dal`,
 `llm_gateway`, `models` and `room_files`, plus that debt, and only the
@@ -1947,6 +2017,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `rules` | `policy.repository.mongo.MongoRuleRepository` |
 | `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 7) |
 | `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 7) |
+| `chat_question_decisions` | `chat.orchestrator.repository.mongo.MongoQuestionDecisionStore` (unique `interaction_id`; no production writer until B1 PR 7) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,

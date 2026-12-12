@@ -1290,5 +1290,323 @@ async def test_a_send_refused_file_not_found_raises_file_not_found():
     assert isinstance(raised.value, ClientApiError)
     assert not isinstance(raised.value, StepRefused)
     assert (raised.value.status, raised.value.code) == (404, "file_not_found")
+
+
+# -- B5: questions -------------------------------------------------------------------
+
+from chat.orchestrator.client import CallOutcome  # noqa: E402
+
+STATES = [
+    {
+        "question_id": "inter-1",
+        "round": 0,
+        "asked_by": "system",
+        "status": "answered",
+        "decision": "reject",
+        "answered_by": "owner",
+        "seq": 7,
+        "at": "2030-01-01T00:00:04Z",
+    },
+    {
+        "question_id": "inter-2",
+        "round": 1,
+        "asked_by": "agent",
+        "status": "passing_on",
+        "seq": None,
+        "at": None,
+    },
+]
+PASSED_ON = {
+    "session_id": "session-1",
+    "step_id": "turn_00:0",
+    "question_id": "inter-2",
+    "client_request_id": "turn_00:0",
+    "status": "passed_on",
+}
+ANSWERED = {
+    "session_id": "session-1",
+    "question_id": "inter-2",
+    "items_answered": 1,
+    "status": "accepted",
+}
+REPLIED = {
+    "session_id": "session-1",
+    "step_id": "turn_00:0",
+    "question_id": "inter-2",
+    "reply_id": "inv_00_0:reply",
+    "client_request_id": "turn_00:0",
+    "status": "replied",
+}
+
+
+async def test_read_step_carries_the_question_states_and_the_partial_flag():
+    clock = ManualClock()
+    server = Server(
+        ok(
+            {
+                **STEP,
+                "state": "rejected",
+                "question_states": STATES,
+                "question_states_partial": True,
+            }
+        )
+    )
+    api = make_api(server, clock)
+
+    step = await api.read_step(
+        "session-1", "turn_00:0", waits=InstantWaits(clock), deadline=clock.now + 9
+    )
+
+    first, second = step.question_states
+    assert (first.question_id, first.status, first.decision, first.answered_by) == (
+        "inter-1",
+        "answered",
+        "reject",
+        "owner",
+    )
+    assert (second.round, second.status, second.seq) == (1, "passing_on", None)
+    assert step.question_states_partial is True
+    await api.aclose()
+
+
+async def test_an_ended_step_state_carries_the_question_states_and_a_question_is_skipped():
+    from chat.orchestrator.client import StepStateItem
+
+    question = {
+        "question_id": "inter-2",
+        "step_id": "turn_00:0",
+        "client_request_id": "turn_00:0",
+        "asked_by": "agent",
+        "kind": "information",
+        "status": "held",
+        "items": [],
+        "actions": ["pass_on", "reply"],
+        "round": 0,
+    }
+    body = sse(
+        frame("question", question, 4),
+        frame("step_state", {**ENDED, "question_states": STATES}, 5),
+    )
+    clock = ManualClock()
+    api = make_api(Server(httpx.Response(200, content=body)), clock)
+
+    items = [item for item in await _collect(api) if isinstance(item, StepStateItem)]
+
+    (item,) = items
+    assert item.event_id == 5
+    assert [state.question_id for state in item.event.question_states] == [
+        "inter-1",
+        "inter-2",
+    ]
+    assert item.event.question_states_partial is False
+    await api.aclose()
+
+
+async def test_pass_on_posts_once_and_returns_its_receipt():
+    clock = ManualClock()
+    server = Server(ok(PASSED_ON))
+    api = make_api(server, clock)
+
+    outcome = await api.pass_on(
+        "session-1", "inter-2", waits=InstantWaits(clock), deadline=clock.now + 9
+    )
+
+    assert outcome == CallOutcome(200, receipt=outcome.receipt)
+    assert outcome.ok and outcome.receipt.status == "passed_on"
+    (request,) = server.requests
+    assert request.method == "POST"
+    assert request.url.raw_path == (
+        b"/api/v1/sessions/session-1/questions/inter-2/pass-on"
+    )
+    assert request.content == b""
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    ("response", "status", "code", "retry_after"),
+    [
+        (httpx.ConnectError("refused"), None, None, None),
+        (coded(502, "pass_on_failed"), 502, "pass_on_failed", None),
+        (coded(503, "pass_on_pending"), 503, "pass_on_pending", None),
+        (coded(503, "clients_unavailable"), 503, "clients_unavailable", None),
+        (coded(503, "questions_unavailable"), 503, "questions_unavailable", None),
+        (coded(409, "question_busy"), 409, "question_busy", None),
+        (coded(409, "question_not_held"), 409, "question_not_held", None),
+        (coded(404, "question_not_found"), 404, "question_not_found", None),
+        (httpx.Response(500, text="boom"), 500, None, None),
+        (coded(403, "forbidden"), 403, "forbidden", None),
+        (httpx.Response(413), 413, None, None),
+        (coded(422, "invalid_request"), 422, "invalid_request", None),
+        (
+            httpx.Response(429, headers={"Retry-After": "7"}, json={}),
+            429,
+            None,
+            7.0,
+        ),
+    ],
+)
+async def test_pass_on_and_answer_return_every_outcome_after_one_attempt(
+    response, status, code, retry_after
+):
+    clock = ManualClock()
+    for method, extra in (("pass_on", {}), ("answer", {"body": {"answer": "approve"}})):
+        server = Server(response)
+        api = make_api(server, clock)
+        waits = InstantWaits(clock)
+
+        outcome = await getattr(api, method)(
+            "session-1", "inter-1", waits=waits, deadline=clock.now + 9, **extra
+        )
+
+        assert outcome == CallOutcome(status, code=code, retry_after=retry_after)
+        assert not outcome.ok
+        assert len(server.requests) == 1
+        assert waits.slept == []
+        await api.aclose()
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (coded(409, "session_closed"), SessionGone),
+        (coded(404, "session_not_found"), SessionGone),
+        (coded(401, "unauthorized"), ClientApiUnauthorized),
+    ],
+)
+async def test_pass_on_and_answer_raise_the_session_gone_and_unauthorized_paths(
+    response, error
+):
+    clock = ManualClock()
+    for method, extra in (("pass_on", {}), ("answer", {"body": {"answer": "approve"}})):
+        api = make_api(Server(response), clock)
+        with pytest.raises(error):
+            await getattr(api, method)(
+                "session-1",
+                "inter-1",
+                waits=InstantWaits(clock),
+                deadline=clock.now + 9,
+                **extra,
+            )
+        await api.aclose()
+
+
+async def test_answer_posts_the_body_as_given_and_returns_its_receipt():
+    clock = ManualClock()
+    server = Server(ok(ANSWERED))
+    api = make_api(server, clock)
+    body = {"items": [{"item_id": "q1", "value": "Rome"}], "by_person": True}
+
+    outcome = await api.answer(
+        "session-1",
+        "inter-2",
+        body=body,
+        waits=InstantWaits(clock),
+        deadline=clock.now + 9,
+    )
+
+    assert outcome.ok and outcome.receipt.items_answered == 1
+    (request,) = server.requests
+    assert (
+        request.url.raw_path == b"/api/v1/sessions/session-1/questions/inter-2/answer"
+    )
+    assert json.loads(request.content) == body
+    await api.aclose()
+
+
+async def test_a_pass_on_receipt_that_does_not_validate_is_a_bad_event():
+    clock = ManualClock()
+    api = make_api(Server(ok({"nothing": True})), clock)
+    with pytest.raises(ClientApiBadEvent):
+        await api.pass_on(
+            "session-1", "inter-1", waits=InstantWaits(clock), deadline=clock.now + 9
+        )
+    await api.aclose()
+
+
+async def test_a_pass_on_past_its_deadline_sends_nothing():
+    clock = ManualClock()
+    server = Server(ok(PASSED_ON))
+    api = make_api(server, clock)
+    with pytest.raises(ClientApiUnavailable):
+        await api.pass_on(
+            "session-1", "inter-1", waits=InstantWaits(clock), deadline=clock.now
+        )
+    assert server.requests == []
+    await api.aclose()
+
+
+async def test_reply_retries_question_busy_5xx_and_429_with_the_same_body():
+    clock = ManualClock()
+    server = Server(
+        coded(409, "question_busy"),
+        coded(503, "reply_unavailable"),
+        httpx.Response(429, headers={"Retry-After": "2"}, json={}),
+        ok(REPLIED, status=202),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    receipt = await api.reply(
+        "session-1",
+        "inter-2",
+        reply_id="inv_00_0:reply",
+        text="Rome, please",
+        waits=waits,
+        deadline=clock.now + 100,
+    )
+
+    assert receipt.reply_id == "inv_00_0:reply"
+    assert waits.slept == [0.5, 1.0, 2.0]
+    assert {r.url.raw_path for r in server.requests} == {
+        b"/api/v1/sessions/session-1/questions/inter-2/reply"
+    }
+    assert len({r.content for r in server.requests}) == 1
+    assert json.loads(server.requests[0].content) == {
+        "reply_id": "inv_00_0:reply",
+        "text": "Rome, please",
+    }
+    await api.aclose()
+
+
+async def test_reply_question_busy_past_the_deadline_is_unavailable_with_its_status():
+    clock = ManualClock()
+    api = make_api(Server(coded(409, "question_busy")), clock)
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await api.reply(
+            "session-1",
+            "inter-2",
+            reply_id="r",
+            text="t",
+            waits=InstantWaits(clock),
+            deadline=clock.now + 3,
+        )
+    assert raised.value.status == 409
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "reply_limit_reached",
+        "question_not_held",
+        "question_not_pending",
+        "questions_not_held",
+        "request_conflict",
+    ],
+)
+async def test_reply_refusals_raise_at_once_with_their_code(code):
+    clock = ManualClock()
+    server = Server(coded(409, code))
+    api = make_api(server, clock)
+    with pytest.raises(ClientApiError) as raised:
+        await api.reply(
+            "session-1",
+            "inter-2",
+            reply_id="r",
+            text="t",
+            waits=InstantWaits(clock),
+            deadline=clock.now + 30,
+        )
+    assert (raised.value.status, raised.value.code) == (409, code)
     assert len(server.requests) == 1
     await api.aclose()

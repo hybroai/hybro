@@ -126,7 +126,11 @@ async def test_one_call_stores_its_step_and_shows_the_reply(rig):
     assert "the reply" in response.text
 
     first, second = done.requests
-    assert [tool["name"] for tool in first["tools"]] == [call["tool_name"]]
+    # The agent's tool, and the host's request_user_input (B5 plan 4.11).
+    assert [tool["name"] for tool in first["tools"]] == [
+        call["tool_name"],
+        "request_user_input",
+    ]
     (result,) = tool_results(second)
     assert result["content"].endswith("\nthe reply")
     assert result["is_error"] is False
@@ -446,7 +450,11 @@ async def test_the_four_scopes_give_the_model_their_agents(rig):
         assert done.turn["status"] == "completed"
         request = done.requests[0]
         by_tool = {t["tool_name"]: t["agent_id"] for t in done.turn["tool_targets"]}
-        offered = {by_tool[tool["name"]] for tool in request["tools"]}
+        offered = {
+            by_tool[tool["name"]]
+            for tool in request["tools"]
+            if tool["name"] != "request_user_input"
+        }
         called = {
             agent_id
             for agent_id, stub in stubs.items()
@@ -492,10 +500,11 @@ async def test_a_scope_with_no_listed_agent_runs_the_model_with_no_tools(rig):
     request_id, _ack = await _send(rig, room_id, f"gone {tag}")
     done = await finished(rig, room_id, request_id, tag)
 
-    # Plan 7.1: a non-empty scope whose agents give no tool still runs.
+    # Plan 7.1: a non-empty scope whose agents give no tool still runs,
+    # with only the host's request_user_input (B5 plan 4.11).
     assert done.turn["status"] == "completed"
     (request,) = done.requests
-    assert request["tools"] == []
+    assert [tool["name"] for tool in request["tools"]] == ["request_user_input"]
     assert done.turn["tool_targets"] == []
 
 

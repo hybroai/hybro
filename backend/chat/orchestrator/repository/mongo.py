@@ -13,6 +13,7 @@ from chat.orchestrator.turns import (
     OPEN_TURN_STATUSES,
     CancelCause,
     ChatTurn,
+    QuestionDecision,
     RoomSessionLink,
     TurnMemory,
     TurnRequestTaken,
@@ -23,6 +24,7 @@ from common.protocols import MongoDAL
 
 CHAT_TURNS_COLLECTION = "chat_turns"
 CHAT_ROOM_SESSIONS_COLLECTION = "chat_room_sessions"
+CHAT_QUESTION_DECISIONS_COLLECTION = "chat_question_decisions"
 
 _PROJECTION = {"_id": 0}
 # The open statuses a cancel request may be stored on.
@@ -84,6 +86,18 @@ CHAT_TURN_INDEXES = (
     _Index("chat_turn_status_driver", (("status", 1), ("driver_id", 1))),
     # The recovery pass pages the open turns by turn id.
     _Index("chat_turn_status_turn", (("status", 1), ("turn_id", 1))),
+    # The port finds a card's turn by its interaction id, in the room or in
+    # any room (to tell another room's card from an unknown one).
+    _Index(
+        "chat_turn_question",
+        (("questions.interaction_id", 1), ("room_id", 1)),
+    ),
+)
+
+CHAT_QUESTION_DECISION_INDEXES = (
+    # The first decision of a card wins.
+    _Index("chat_question_decision_unique", (("interaction_id", 1),), unique=True),
+    _Index("chat_question_decision_room", (("room_id", 1),)),
 )
 
 CHAT_ROOM_SESSION_INDEXES = (
@@ -263,6 +277,28 @@ class MongoChatTurnStore:
 
         return await self._turns.delete_many({"room_id": room_id})
 
+    async def with_question(self, room_id: str, interaction_id: str) -> list[ChatTurn]:
+        """The room's turns that hold a card with ``interaction_id``, at most
+        a few: the id is the core's question id or a turn's own."""
+
+        documents = await self._turns.find(
+            {"room_id": room_id, "questions.interaction_id": interaction_id},
+            projection=_PROJECTION,
+            limit=10,
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
+    async def with_question_anywhere(self, interaction_id: str) -> list[ChatTurn]:
+        """Any turn that holds a card with ``interaction_id``, to tell another
+        room's card from an unknown one. At most a few."""
+
+        documents = await self._turns.find(
+            {"questions.interaction_id": interaction_id},
+            projection=_PROJECTION,
+            limit=10,
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
     async def end_frameless_raw(self, turn_id: str, now: datetime) -> bool:
         """End an open turn ``failed`` ``interrupted`` without reading it.
 
@@ -386,9 +422,44 @@ class MongoRoomSessionLinkStore:
         return await self._links.delete_one({"room_id": room_id})
 
 
+class MongoQuestionDecisionStore:
+    """The decisions of ``request_user_input`` cards (plan 4.2, 4.11)."""
+
+    def __init__(self, mongo: MongoDAL) -> None:
+        self._decisions = mongo.collection(CHAT_QUESTION_DECISIONS_COLLECTION)
+
+    async def ensure_indexes(self) -> None:
+        await _create(self._decisions, CHAT_QUESTION_DECISION_INDEXES)
+
+    async def insert(self, decision: QuestionDecision) -> QuestionDecision:
+        """Insert ``decision``; the stored decision wins when one exists."""
+
+        try:
+            await self._decisions.insert_one(decision.model_dump())
+        except DuplicateKeyError:
+            stored = await self.get(decision.interaction_id)
+            if stored is None:
+                raise
+            return stored
+        return decision
+
+    async def get(self, interaction_id: str) -> QuestionDecision | None:
+        document = await self._decisions.find_one(
+            {"interaction_id": interaction_id}, projection=_PROJECTION
+        )
+        return None if document is None else QuestionDecision.model_validate(document)
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete every decision of a room being deleted."""
+
+        return await self._decisions.delete_many({"room_id": room_id})
+
+
 __all__ = [
+    "CHAT_QUESTION_DECISIONS_COLLECTION",
     "CHAT_ROOM_SESSIONS_COLLECTION",
     "CHAT_TURNS_COLLECTION",
     "MongoChatTurnStore",
+    "MongoQuestionDecisionStore",
     "MongoRoomSessionLinkStore",
 ]

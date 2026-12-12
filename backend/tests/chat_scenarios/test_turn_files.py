@@ -66,7 +66,10 @@ async def _turn(
 
 
 def _schema(request: dict[str, Any]) -> dict[str, Any]:
-    (tool,) = request["tools"]
+    # The agent's tool; ``request_user_input`` is offered beside it.
+    (tool,) = [
+        tool for tool in request["tools"] if tool["name"] != "request_user_input"
+    ]
     return tool["input_schema"]["properties"]
 
 

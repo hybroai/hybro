@@ -262,7 +262,8 @@ async def _after_lost_claim(
     send: _Send, holder: ChatTurn, deps: AcceptDeps
 ) -> ExecutionAck:
     """Step 3, a lost unique index: the replay, waited for when the holder is
-    this request's own claim whose message is not stored yet."""
+    this request's own claim whose message is not stored yet; else
+    ROOM_WAITING when the holder shows a card, ROOM_BUSY otherwise."""
 
     replay = await _replay(send, deps)
     if replay is not None:
@@ -276,6 +277,9 @@ async def _after_lost_claim(
             replay = await _replay(send, deps)
             if replay is not None:
                 return replay
+    if any(card.status == "shown" for card in holder.questions):
+        # The open turn waits on a card the person sees (B5 plan 4.13).
+        return _refusal(send.request, 409, ROOM_WAITING)
     return _refusal(send.request, 409, ROOM_BUSY)
 
 

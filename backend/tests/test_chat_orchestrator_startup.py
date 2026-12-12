@@ -240,6 +240,7 @@ def test_the_chat_stores_create_their_indexes_with_the_other_owners():
 
     assert "await MongoChatTurnStore(mongo).ensure_indexes()" in source
     assert "await MongoRoomSessionLinkStore(mongo).ensure_indexes()" in source
+    assert "await MongoQuestionDecisionStore(mongo).ensure_indexes()" in source
 
 
 # -- bindings and seams --------------------------------------------------------------

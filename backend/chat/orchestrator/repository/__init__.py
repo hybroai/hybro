@@ -2,7 +2,12 @@
 
 from chat.orchestrator.repository.mongo import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 
-__all__ = ["MongoChatTurnStore", "MongoRoomSessionLinkStore"]
+__all__ = [
+    "MongoChatTurnStore",
+    "MongoQuestionDecisionStore",
+    "MongoRoomSessionLinkStore",
+]
