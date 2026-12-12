@@ -668,7 +668,9 @@ parts so far:
   core, refused as `auto_reply_limit_reached` at the core's limit or the
   fifth join in a row, `join_target_not_interactive` when the question
   moved on, and `invalid_tool_call` when it names files, since a reply
-  carries text only); it answers without the question (the held Step is canceled and
+  carries text only; once the reply is sent, the questions it answered
+  wait with it, so only the join takes the agent's next question, and the
+  Step's end ends the join and its parent in one write); it answers without the question (the held Step is canceled and
   its entry closed `interaction_abandoned`); or it asks the person with
   `request_user_input` (refused while a question is presented). As in the
   kernel, a refused `request_user_input` or a reply naming files skips the

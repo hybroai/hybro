@@ -143,15 +143,19 @@ def working(host: ChatTurnHost, *, due: set[str] | None = None) -> bool:
     """Whether anything works (4.4, condition 1): a non-terminal entry that
     is not a held question, a surface entry or a ``request_user_input``
     entry; a pending surface; a call queued for its send; a Step due for a
-    read."""
+    read. A replied call's entry is not counted: the newer call of its
+    Step stands for it."""
 
     run = host.turn.loop_state
     assert run is not None
     if due:
         return True
+    replaced = _replaced(host)
     for batch in run.tool_batches:
         for entry in batch.entries:
             if entry.state == "terminal" or _held(entry):
+                continue
+            if entry.state == "waiting_external" and entry.call_id in replaced:
                 continue
             if _is_surface(entry) and entry.state in questions.PARKED_STATES:
                 continue
@@ -159,6 +163,23 @@ def working(host: ChatTurnHost, *, due: set[str] | None = None) -> bool:
                 continue
             return True
     return False
+
+
+def _replaced(host: ChatTurnHost) -> frozenset[str]:
+    """The model call ids of the open calls a newer open call of the same
+    Step stands for: a join's parent, an earlier join."""
+
+    newest: dict[str, str | None] = {}
+    for call in host.turn.calls:
+        if call.result is None:
+            newest[call.step_id] = call.call_id
+    return frozenset(
+        call.model_call_id
+        for call in host.turn.calls
+        if call.result is None
+        and call.model_call_id is not None
+        and newest[call.step_id] != call.call_id
+    )
 
 
 def visible_input(host: ChatTurnHost) -> bool:
@@ -1022,15 +1043,30 @@ async def _replied(host: ChatTurnHost, call: TurnCall, qid: str, round_: int) ->
 async def _replied_external(
     host: ChatTurnHost, call: TurnCall, open_calls: set[str]
 ) -> None:
+    """The reply went out: the join waits on the agent, and the questions
+    it replied to move on with it, in the same checkpoint. The Step's
+    earlier held entries (the parent's, an earlier join's) are no longer
+    presented or held: the join stands for the Step, and only its entry
+    takes the agent's next question."""
+
     run = await host._load(host.turn.turn_id)
-    batch_index, entry_index, _entry = _locate(run, call.model_call_id or "")
-    await _write_entry(
-        host,
+    batches = list(run.tool_batches)
+    for batch_index, batch in enumerate(batches):
+        entries = list(batch.entries)
+        for entry_index, entry in enumerate(entries):
+            if entry.call_id == call.model_call_id:
+                entries[entry_index] = entry.model_copy(
+                    update={"state": "waiting_external"}
+                )
+            elif entry.suspended_call_record_id == call.step_id and _held(entry):
+                entries[entry_index] = entry.model_copy(
+                    update={"state": "waiting_external"}
+                )
+        batches[batch_index] = batch.model_copy(update={"entries": entries})
+    await host._commit(
         run,
-        batch_index,
-        entry_index,
-        {"state": "waiting_external"},
-        command=f"chat-replied:{call.call_id}",
+        updates={"tool_batches": batches},
+        command_id=f"chat-replied:{call.call_id}",
         turn_changes={
             "calls": host.calls_with(call.call_id, receipt_at=host.clock.now())
         },

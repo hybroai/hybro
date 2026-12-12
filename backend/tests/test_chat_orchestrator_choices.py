@@ -1144,3 +1144,40 @@ async def test_a_joined_steps_end_found_by_a_read_ends_its_parent_call_too():
     # ended Step is never canceled.
     assert core.cancels == []
     assert len(wired.runtime.requests) == 3
+
+
+async def test_a_follow_up_after_a_reply_is_the_only_question_to_pass_on():
+    wired, core, runner = await _started(
+        more=[
+            tool_events(task_call("j1", task="Paris")),
+            tool_events(surface_call()),
+            final_events("done"),
+        ]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _replied(wired, core, step_id)
+    # The reply moved the parent's question on: it is no target any more.
+    assert entry_of(wired, "c1").state not in ("input_required", "auth_required")
+
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            states=[state(status="replied"), state(round=1)],
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    core.waiting(step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    (surface_tool,) = [
+        tool
+        for tool in wired.runtime.requests[2].tools
+        if tool.name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+    ]
+    # One presented question: the tool takes no arguments.
+    assert "required" not in surface_tool.input_schema
+    await until(lambda: core.pass_ons == ["q-1"])
+    assert entry_of(wired, "s1").state == "input_required"
+    assert wired.turn.questions[-1].round == 1
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
