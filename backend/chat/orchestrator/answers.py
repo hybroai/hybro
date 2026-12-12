@@ -376,6 +376,9 @@ async def answer_question(
     state.zero.clear()
     frames: asyncio.Task[None] | None = None
     outcome = "failed"
+    # The text the answer's frames show, which the task stores as the
+    # card's answer: a recovered card's earlier attempt has none.
+    text: dict[str, str] | None = None
     try:
         try:
             delivered = await asyncio.wait_for(
@@ -406,7 +409,7 @@ async def answer_question(
                     interaction_id=interaction_id,
                     round=card.round,
                     outcome=outcome,
-                    texts=mapped.texts if outcome == "accepted" else None,
+                    texts=text if outcome == "accepted" else None,
                     frames_failed=frames is not None and _frames_failed(turn, frames),
                 )
             )

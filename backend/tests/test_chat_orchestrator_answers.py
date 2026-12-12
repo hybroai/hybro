@@ -826,3 +826,56 @@ async def test_a_cancel_failing_after_the_turn_took_it_reports_canceled():
     assert wired.task.card(RULE, 0).canceling is True
     await runner
     assert (await wired.stored()).status == "canceled"
+
+
+async def test_a_recovered_cards_answer_stores_the_text_its_frames_show():
+    from chat.orchestrator.client import CallOutcome
+
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    question = asked(
+        step_id,
+        "q-1",
+        items=[
+            SessionClientItem(item_id="color", text="Which color?", answer_kind="text")
+        ],
+    ).model_copy(update={"status": "passed_on"})
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state("q-1", "passed_on")],
+            questions_=[question],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    request_id = deterministic_request_id("q-1", 0)
+    # A recovered card: an answer may have reached the core before the restart.
+    wired.task.card("q-1", 0).pin_unknown = True
+    core.answer_outcomes = [CallOutcome(status=409, code="question_not_pending")]
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state("q-1", "answered", answered_by="client")],
+        )
+    ]
+
+    result = await answers.answer_question(
+        deps(wired),
+        ROOM,
+        "q-1",
+        [{"request_id": request_id, "user_input": "blue"}],
+        None,
+    )
+
+    assert result["status"] == "accepted"
+    await until(lambda: card(wired, "q-1").status == "answered")
+    # The earlier attempt's text is unknown: the frames show none, and the
+    # stored answer, which repairs them, says the same.
+    (response,) = await _frames(wired, "hitl_response")
+    assert response["payload_public"].get("answer_text") is None
+    assert card(wired, "q-1").answer is None
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
