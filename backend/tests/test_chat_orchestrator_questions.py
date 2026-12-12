@@ -598,3 +598,38 @@ async def test_a_failed_unsupported_cancel_is_tried_again_at_the_turns_end():
     assert stored.calls[0].result["error_code"] == steps.AGENT_QUESTION_UNSUPPORTED
     # Once when found, once more when the turn ended.
     assert [step for step, _ in core.cancels] == [step_id, step_id]
+
+
+# -- an ended Step's outcome (4.6, 4.9) ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("step_state", "status", "carded", "outcome"),
+    [
+        # A question the turn had a card for, shown or queued: the
+        # owner's cancel in the Inbox cancels the turn (4.9: "Any of these
+        # while queued: dropped, no frame; a cancel or expiry still ends the
+        # turn").
+        ("rejected", "canceled", True, "canceled"),
+        ("rejected", "answered", True, "canceled"),
+        ("failed", "expired", True, "expired"),
+        # One the turn never carded is the Step's own result.
+        ("rejected", "canceled", False, None),
+        ("failed", "expired", False, None),
+    ],
+)
+def test_an_ended_steps_question_decides_the_turn(step_state, status, carded, outcome):
+    from chat.orchestrator import questions
+
+    states = [state(status=status)]
+    ids = frozenset({"q-1"}) if carded else frozenset()
+
+    assert questions.ended_outcome(step_state, states, ids) == outcome
+
+
+def test_a_rules_ask_refused_in_the_inbox_is_refused_whatever_its_card():
+    from chat.orchestrator import questions
+
+    states = [state(status="canceled", asked_by="system")]
+
+    assert questions.ended_outcome("rejected", states, frozenset()) == "refused"

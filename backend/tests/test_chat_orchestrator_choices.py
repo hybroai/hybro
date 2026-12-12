@@ -221,9 +221,12 @@ async def test_a_call_of_the_same_agent_replies_to_its_held_question():
     assert join.join_of == wired.turn.calls[0].call_id
     assert join.step_id == step_id
     assert join.send_body is None
+    assert wired.turn.loop_state.consecutive_model_joins == 1
 
     core.end(step_id, reply="Paris it is")
     await runner
+    # The agent's terminal result breaks the auto-reply chain.
+    assert (await wired.stored()).loop_state.consecutive_model_joins == 0
     stored = await wired.stored()
     assert stored.status == "completed"
     assert all(call.result is not None for call in stored.calls)
@@ -268,7 +271,10 @@ async def test_a_join_naming_a_file_is_an_invalid_call_and_sends_no_reply():
     wired = await wire(
         [
             tool_events(task_call("c1")),
-            tool_events(task_call("j1", task="Paris", attachment_refs=[FILE_A])),
+            tool_events(
+                task_call("j1", task="Paris", attachment_refs=[FILE_A]),
+                task_call("c2", task="other"),
+            ),
             final_events("done"),
         ],
         core=core,
@@ -286,6 +292,12 @@ async def test_a_join_naming_a_file_is_an_invalid_call_and_sends_no_reply():
     assert join.error_code == "invalid_tool_call"
     assert join.content[0].text == choices.JOIN_FILES_TEXT
     assert core.replies == []
+    # A declaration failure: no budget spent, and the batch's later call
+    # is skipped, as after a schema failure.
+    assert entry_of(wired, "j1").budget_reserved is False
+    sibling = entry_of(wired, "c2").buffered_terminal_result
+    assert sibling.error_code == "skipped_due_to_prior_rejection"
+    assert len(core.sends) == 1
     await runner
 
 
@@ -358,6 +370,40 @@ async def test_request_user_input_is_refused_while_a_question_is_presented():
     assert ask.buffered_terminal_result.error_code == "invalid_tool_call"
     assert wired.turn.questions == []
     await runner
+
+
+async def test_a_refused_request_user_input_skips_the_batchs_later_calls():
+    core = FakeCore()
+    wired = await wire(
+        [
+            tool_events(ask_call(choices=["...", "Rome"]), task_call("c2")),
+            final_events("done"),
+        ],
+        core=core,
+    )
+    await wired.run()
+
+    assert entry_of(wired, "u1").buffered_terminal_result.error_code == (
+        "invalid_tool_call"
+    )
+    assert entry_of(wired, "c2").buffered_terminal_result.error_code == (
+        "skipped_due_to_prior_rejection"
+    )
+    assert core.sends == []
+
+
+async def test_a_refused_surface_skips_no_later_call():
+    core = FakeCore()
+    wired = await wire(
+        [tool_events(surface_call("s0"), task_call("c1")), final_events("done")],
+        core=core,
+    )
+    await wired.run()
+
+    assert entry_of(wired, "s0").buffered_terminal_result.error_code == (
+        "surface_target_not_presented"
+    )
+    assert len(core.sends) == 1
 
 
 async def test_a_request_user_input_card_expires():
@@ -456,6 +502,13 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
     parked = entry_of(wired, "c1")
     assert parked.client_question_round == 1
     assert parked.presented is True
+    # The surface closes before the park: a restart between the two takes
+    # the question again, and closes nothing twice.
+    commands = list(wired.turn.loop_state.processed_command_ids)
+    call_id = wired.turn.calls[0].call_id
+    assert commands.index("chat-surface-follow-up:s1") < commands.index(
+        f"chat-question:{call_id}:q-1:1"
+    )
     await runner
 
 
@@ -614,6 +667,27 @@ async def test_an_answer_stored_before_the_turn_settles_closes_its_card_answered
         row["payload_public"]["type"] for row in await _frames(wired, "run_resumed")
     ]
     assert kinds == ["run_resumed"]
+
+
+async def test_a_passed_on_steps_end_closes_its_surface_before_the_call():
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+
+    core.end(step_id, reply="sent")
+    await runner
+
+    # The surface ends first: a restart between the two finds the call open
+    # and ends both, instead of leaving the surface open for good.
+    commands = list((await wired.stored()).loop_state.processed_command_ids)
+    call_id = wired.turn.calls[0].call_id
+    assert commands.index("chat-surface-ended:s1") < commands.index(
+        f"chat-ended:{call_id}"
+    )
+    assert entry_of(wired, "s1").state == "terminal"
 
 
 async def test_a_pass_on_the_core_cancels_unpublished_fails_the_surface():

@@ -26,13 +26,17 @@ def _one_call(index: int, tools: list[str]) -> Step:
 
 
 def _call_each(index: int, tools: list[str]) -> Step:
-    """One call to each tool in one batch, then the answer."""
+    """One call to each agent tool in one batch, then the answer."""
 
-    if index == 0 and tools:
+    agents = [
+        position
+        for position, name in enumerate(tools)
+        if name not in ("request_user_input", "surface_agent_questions")
+    ]
+    if index == 0 and agents:
         return Step(
             calls=tuple(
-                Call(position, {"task": f"task {position}"})
-                for position in range(len(tools))
+                Call(position, {"task": f"task {position}"}) for position in agents
             )
         )
     return Step(deltas=("Batch done.",))

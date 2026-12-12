@@ -22,7 +22,6 @@ from jsonschema import Draft202012Validator
 
 from chat.orchestrator import questions
 from chat.orchestrator.client import CallOutcome, ClientApiError, ClientApiRefused
-from chat.orchestrator.files import call_file_refs
 from chat.orchestrator.stream import FAILING_LIMIT_SECONDS
 from chat.orchestrator.turns import QuestionDecision, TurnCall, TurnQuestion
 from common.observability import events as E
@@ -813,19 +812,9 @@ async def join(
     lifecycle: KernelLifecycle | None,
 ) -> Routed:
     """Store a join: a reply to the Step's held question, sent from the turn
-    wait. A join that names files is an invalid call; the fifth join in a
-    row is refused (``auto_reply_limit_reached``)."""
+    wait. The fifth join in a row is refused (``auto_reply_limit_reached``);
+    a join that names files is refused before it (``steps._execute``)."""
 
-    if call_file_refs(call.arguments):
-        await host._set_entry(
-            run,
-            batch_index,
-            entry_index,
-            state="terminal",
-            result=_tool_error(call, "invalid_tool_call", JOIN_FILES_TEXT),
-            command=f"invalid-tool:{call.call_id}",
-        )
-        return "rejected"
     if run.consecutive_model_joins >= MAX_CONSECUTIVE_MODEL_JOINS:
         run = await host._set_entry(
             run,

@@ -58,6 +58,7 @@ from execution.orchestrator.run_state import (
     _AGENT_CALL_REFUSED_TEXT,
     AGENT_CALL_DENIED,
     AGENT_CALL_REFUSED,
+    SURFACE_AGENT_QUESTIONS_TOOL_NAME,
     KernelConflict,
     KernelRunResult,
     _canonical_turn_closure,
@@ -329,7 +330,10 @@ async def _execute(  # noqa: C901
             code = entry.buffered_terminal_result.error_code
             if code == "invalid_tool_call":
                 recoverable_declaration_failed = True
-                rejected = True
+                # A refused surface skips no sibling (K:1977-1982).
+                rejected = rejected or (
+                    entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
+                )
             elif code == "skipped_due_to_prior_rejection":
                 rejected = True
             continue
@@ -356,6 +360,11 @@ async def _execute(  # noqa: C901
             )
             if routed == "rejected":
                 recoverable_declaration_failed = True
+                # A refused ``request_user_input`` skips the batch's later
+                # calls; a refused surface does not (K:2128-2131).
+                rejected = rejected or (
+                    call.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
+                )
             continue
         try:
             resolved = host.tool_catalog.resolve(run, call.tool_name)
@@ -391,6 +400,19 @@ async def _execute(  # noqa: C901
                     "invalid_tool_call",
                     _tool_schema_validation_message(errors[0]),
                 ),
+                command=f"invalid-tool:{call.call_id}",
+            )
+            rejected = True
+            recoverable_declaration_failed = True
+            continue
+        if call_file_refs(call.arguments) and choices.join_target(run, call):
+            # A reply to an agent's question carries text only (B5 4.5.2).
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(call, "invalid_tool_call", choices.JOIN_FILES_TEXT),
                 command=f"invalid-tool:{call.call_id}",
             )
             rejected = True
@@ -1148,6 +1170,10 @@ async def _reconcile(
         )
     elif change.action == "take":
         assert change.question is not None
+        # A published question's Step asked again: its surface ends, before
+        # the park, so a restart between the two takes the question again.
+        await choices.close_followed_up(host, call.step_id)
+        run = await host._load(host.turn.turn_id)
         await _write_entry(
             host,
             run,
@@ -1159,8 +1185,6 @@ async def _reconcile(
                 f"{change.question.round}"
             ),
         )
-        # A published question's Step asked again: its surface ends.
-        await choices.close_followed_up(host, call.step_id)
         logger.emit(
             E.CHAT_STEP_QUESTION_HELD,
             turn_id=log_id(host.turn.turn_id),
@@ -1508,6 +1532,10 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
         result = step_tool_result(call.model_call_id, call.tool_name, step)
         if outcome is not None and host.question_end is None:
             host.question_end = outcome
+    # The Step's end is its surface entries' end too (three-way consumption).
+    # Before the call's own result: a restart between the two finds the
+    # call open, reads the Step and ends both.
+    await choices.end_surfaces(host, call.step_id, result)
     await _end_result(
         host,
         call,
@@ -1521,8 +1549,6 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
         if result.artifact_refs
         else [],
     )
-    # The Step's end is its surface entries' end too (three-way consumption).
-    await choices.end_surfaces(host, call.step_id, result)
     await questions.show_next(host)
 
 
@@ -1564,6 +1590,16 @@ async def _end_result(
             )
         },
     )
+    if (
+        host.turn.loop_state is not None
+        and host.turn.loop_state.consecutive_model_joins
+    ):
+        # An agent's terminal result breaks the auto-reply chain (K:814-817).
+        await host._checkpoint(
+            host.turn.loop_state,
+            updates={"consecutive_model_joins": 0},
+            command_id=f"join-reset-result:{call.call_id}",
+        )
 
 
 async def _end_batch(

@@ -269,6 +269,27 @@ async def test_two_rule_asks_show_one_card_and_queue_the_other():
     runner.cancel()
 
 
+async def test_a_cancel_shows_no_queued_card_while_it_ends_the_steps():
+    wired, core, runner = await _started(task_call("c1"), task_call("c2"))
+    await until(lambda: len(core.sends) == 2)
+    first, second = (send["client_request_id"] for send in core.sends)
+    await _shown(core, wired, first, "rule-a")
+    core.statuses[second] = [asking(second, "rule-b")]
+    core.waiting(second, "waiting_on_owner")
+    await until(lambda: any(q.interaction_id == "rule-b" for q in wired.turn.questions))
+
+    # The first Step's end is applied in the same wait as the cancel: the
+    # cancel writes it (closing rule-a) before the turn's cards close.
+    core.end(first)
+    wired.task.cancel()
+    await runner
+
+    assert (await wired.stored()).status == "canceled"
+    assert card(wired, "rule-b").status == "dropped"
+    assert card(wired, "rule-b").shown_at is None
+    assert len(await _frames(wired, "hitl_request")) == 1
+
+
 async def test_a_queued_card_answered_elsewhere_is_dropped_with_no_frame():
     wired, core, runner = await _started(task_call("c1"), task_call("c2"))
     await until(lambda: len(core.sends) == 2)

@@ -395,8 +395,9 @@ def ended_outcome(
 
     ``refused``: a rule's ask rejected or canceled in the Inbox, D25's
     ``AGENT_CALL_REFUSED``; the turn goes on. ``canceled``: the owner
-    canceled, or refused, a question the turn showed; the turn is canceled.
-    ``expired``: a question the turn showed expired; the turn fails.
+    canceled, or refused, a question the turn had a card for, shown or
+    queued (4.9: a cancel or expiry still ends the turn); the turn is
+    canceled. ``expired``: such a question expired; the turn fails.
     """
 
     if step_state == "rejected":
@@ -590,6 +591,9 @@ async def show_next(host: ChatTurnHost) -> None:
     """Show the queue's head when no card is shown (4.7): checkpoint it,
     then its ``hitl_request`` rows, then ``run_waiting_input``."""
 
+    if host.task.cancel_signal.cancelled or host.question_end is not None:
+        # The turn is ending: its queued cards are dropped, not shown.
+        return
     cards = host.turn.questions
     if any(card.status in ("shown", "passing_on") for card in cards):
         return
