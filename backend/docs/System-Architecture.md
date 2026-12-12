@@ -667,7 +667,8 @@ parts so far:
   replies by calling the same agent again (a join: a reply through the
   core, refused as `auto_reply_limit_reached` at the core's limit or the
   fifth join in a row, `join_target_not_interactive` when the question
-  moved on); it answers without the question (the held Step is canceled and
+  moved on, and `invalid_tool_call` when it names files, since a reply
+  carries text only); it answers without the question (the held Step is canceled and
   its entry closed `interaction_abandoned`); or it asks the person with
   `request_user_input` (refused while a question is presented). A model
   retry closes a presented question as a final answer does. Cards come

@@ -22,6 +22,7 @@ from jsonschema import Draft202012Validator
 
 from chat.orchestrator import questions
 from chat.orchestrator.client import CallOutcome, ClientApiError, ClientApiRefused
+from chat.orchestrator.files import call_file_refs
 from chat.orchestrator.stream import FAILING_LIMIT_SECONDS
 from chat.orchestrator.turns import QuestionDecision, TurnCall, TurnQuestion
 from common.observability import events as E
@@ -97,6 +98,9 @@ _AUTO_REPLY_LIMIT_TEXT = (
 _JOIN_NOT_INTERACTIVE_TEXT = "The Agent's question is no longer waiting for a reply."
 _REPLY_FAILED_TEXT = "The reply could not be delivered to the Agent."
 _REPLY_INVALID_TEXT = "The reply could not be sent."
+# The reply route takes text only (``SessionQuestionReply``): a join's files
+# are refused, never dropped.
+JOIN_FILES_TEXT = "A reply to an agent's question carries text only."
 # The ``request_user_input`` card's expiry reason (``approval`` HITL's).
 WORKING_STATES = frozenset({"pending", "accepted", "executing", "waiting_external"})
 
@@ -809,8 +813,19 @@ async def join(
     lifecycle: KernelLifecycle | None,
 ) -> Routed:
     """Store a join: a reply to the Step's held question, sent from the turn
-    wait. The fifth join in a row is refused (``auto_reply_limit_reached``)."""
+    wait. A join that names files is an invalid call; the fifth join in a
+    row is refused (``auto_reply_limit_reached``)."""
 
+    if call_file_refs(call.arguments):
+        await host._set_entry(
+            run,
+            batch_index,
+            entry_index,
+            state="terminal",
+            result=_tool_error(call, "invalid_tool_call", JOIN_FILES_TEXT),
+            command=f"invalid-tool:{call.call_id}",
+        )
+        return "rejected"
     if run.consecutive_model_joins >= MAX_CONSECUTIVE_MODEL_JOINS:
         run = await host._set_entry(
             run,
@@ -1487,6 +1502,7 @@ def has_parked(run: OrchestratorRunState) -> bool:
 
 __all__ = [
     "FOLLOW_UP_TEXT",
+    "JOIN_FILES_TEXT",
     "QUESTION_TOOLS",
     "SUPERVISOR_HITL",
     "PassOns",

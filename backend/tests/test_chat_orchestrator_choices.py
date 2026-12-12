@@ -257,6 +257,38 @@ async def test_a_refused_reply_ends_the_join_and_keeps_the_question_held():
     )
 
 
+async def test_a_join_naming_a_file_is_an_invalid_call_and_sends_no_reply():
+    from tests._chat_turn_harness import ChatFiles, agent
+    from tests.test_chat_orchestrator_files import FILE_A
+
+    core = FakeCore([agent("agent-a", input_modes=("text", "file"))])
+    core.auto_end = None
+    files = ChatFiles()
+    attachment = files.add(FILE_A, b"alpha")
+    wired = await wire(
+        [
+            tool_events(task_call("c1")),
+            tool_events(task_call("j1", task="Paris", attachment_refs=[FILE_A])),
+            final_events("done"),
+        ],
+        core=core,
+        content={"message_text": "hello", "attachments": [attachment]},
+        chat_files=files,
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) >= 1)
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    join = entry_of(wired, "j1").buffered_terminal_result
+    assert join.error_code == "invalid_tool_call"
+    assert join.content[0].text == choices.JOIN_FILES_TEXT
+    assert core.replies == []
+    await runner
+
+
 async def test_the_fifth_join_in_a_row_is_refused(monkeypatch):
     # The limit at 0 stands for four joins already made in a row.
     monkeypatch.setattr(choices, "MAX_CONSECUTIVE_MODEL_JOINS", 0)
