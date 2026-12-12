@@ -1,9 +1,14 @@
+import type { ReactNode } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ listSessions: vi.fn(async () => ({ sessions: [], has_more: false })) }))
+const api = vi.hoisted(() => ({
+  listSessions: vi.fn(async (): Promise<import('@/lib/api/session').SessionListResponse> => ({ sessions: [], has_more: false })),
+}))
 vi.mock('@/lib/api/session', () => ({ listSessions: api.listSessions }))
 
-import { SESSIONS_POLL_MS, sessionsQueryKey, sessionsQueryOptions, waitingOnOwnerCount } from '@/hooks/useSessions'
+import { SESSIONS_POLL_MS, sessionsQueryKey, sessionsQueryOptions, useSessions, waitingOnOwnerCount } from '@/hooks/useSessions'
 import type { SessionSummary } from '@/lib/api/session'
 
 const summary = (id: string, state: SessionSummary['state']): SessionSummary => ({
@@ -45,6 +50,30 @@ describe('useSessions', () => {
     expect(options.queryKey).toEqual(['sessions', 'user-1', { clients: ['client_a', 'client_b', 'no_token'] }])
     await options.queryFn({ signal })
     expect(api.listSessions).toHaveBeenLastCalledWith(undefined, signal, { clientIds: ['client_a', 'client_b', 'no_token'] })
+  })
+
+  it('keeps the rows on a filter change but never across users', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const rows = { sessions: [summary('a', 'working')], has_more: false }
+    api.listSessions.mockResolvedValueOnce(rows)
+    const pending = new Promise<never>(() => {})
+    const { result, rerender } = renderHook(
+      (props: Parameters<typeof useSessions>[0]) => useSessions(props),
+      { wrapper, initialProps: { userId: 'user-1', enabled: true } as Parameters<typeof useSessions>[0] },
+    )
+    await waitFor(() => expect(result.current.data).toEqual(rows))
+
+    api.listSessions.mockReturnValueOnce(pending)
+    rerender({ userId: 'user-1', enabled: true, clientIds: ['client_a'] })
+    expect(result.current.isPlaceholderData).toBe(true)
+    expect(result.current.data).toEqual(rows)
+
+    rerender({ userId: '', enabled: false })
+    expect(result.current.data).toBeUndefined()
+    client.clear()
   })
 
   it('counts sessions waiting on the owner', () => {

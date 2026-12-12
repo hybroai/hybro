@@ -1108,8 +1108,8 @@ segment.
   then keeps doing. The query key never changes: what to ask for lives in refs
   the read reads, a canceled read writes nothing, and `gcTime: 0` drops the
   Steps when the ticket is left, so it reopens on the newest. A failed read
-  with Steps loaded keeps them and shows "Couldn't refresh. Retrying." beside
-  the title; a failed earlier read also shows a toast and keeps the button; a
+  with Steps loaded keeps them and shows "Couldn't refresh. Retrying." under
+  the title, out of flow so it never moves the Steps; a failed earlier read also shows a toast and keeps the button; a
   `step_not_found` on the oldest loaded Step makes the next read the newest
   50. Earlier Steps load above the reader without moving the page: the ticket
   measures the Step that was first and scrolls by how far it moved, with the

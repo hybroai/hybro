@@ -705,10 +705,11 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       {/* The ticket keeps the reader's place itself when earlier Steps load. */}
       <div className="grid items-start gap-6 [overflow-anchor:none] lg:grid-cols-[minmax(0,1fr)_18rem]">
         <section aria-labelledby="session-title" className="flex min-w-0 max-w-3xl flex-col gap-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          {/* The status line sits out of flow in the gap under the title, so it never moves the Steps. */}
+          <div className="relative">
             <h1 id="session-title" className="text-2xl font-semibold tracking-tight">{sessionName(data)}</h1>
             {steps.isError && steps.data ? (
-              <p role="status" className="text-xs text-muted-foreground">Couldn&apos;t refresh. Retrying.</p>
+              <p role="status" className="absolute right-0 top-full mt-1 text-xs text-muted-foreground">Couldn&apos;t refresh. Retrying.</p>
             ) : null}
           </div>
           {steps.isLoading ? (

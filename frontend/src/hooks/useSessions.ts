@@ -1,6 +1,6 @@
 'use client'
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { listSessions, type SessionListResponse, type SessionSummary } from '@/lib/api/session'
 
 // Sessions are opened by clients outside the app, so the list polls even when
@@ -40,8 +40,10 @@ export function useSessions({ userId, enabled, clientIds }: {
   return useQuery<SessionListResponse>({
     ...sessionsQueryOptions(userId, clientIds),
     enabled,
-    // A filter change keeps the previous rows on screen while it loads.
-    placeholderData: keepPreviousData,
+    // A filter change keeps the previous rows on screen while it loads; the
+    // rows of another user, or of a signed-out reader, are never kept.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === userId ? previous : undefined,
   })
 }
 
