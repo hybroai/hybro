@@ -1257,7 +1257,8 @@ async def test_a_passed_on_question_read_with_no_items_shows_no_empty_card():
     await asyncio.gather(runner, return_exceptions=True)
 
 
-async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs():
+async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs(monkeypatch):
+    from chat.orchestrator.host import ChatTurnHost
     from tests._chat_turn_harness import agent
     from tests.test_chat_orchestrator_recovery import restart
 
@@ -1321,11 +1322,21 @@ async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs():
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
 
+    resumed: list[str] = []
+    execute = ChatTurnHost._execute_tool_batch
+
+    async def spy(self, run, assistant, signal, **kwargs):
+        if self.resumed_batch:
+            resumed.append(assistant.message_id)
+        return await execute(self, run, assistant, signal, **kwargs)
+
+    monkeypatch.setattr(ChatTurnHost, "_execute_tool_batch", spy)
     restart(wired)
     recovering = await _recovering(wired)
     core.end(third, reply="done there")
     # The resumed batch is x1's: its end asks the model again.
     await until(lambda: len(wired.runtime.requests) == 4)
+    assert resumed == [wired.turn.loop_state.tool_batches[2].assistant_message_id]
     recovering.cancel()
     await asyncio.gather(recovering, return_exceptions=True)
 
