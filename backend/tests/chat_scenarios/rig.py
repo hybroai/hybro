@@ -37,7 +37,11 @@ from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
 from tests.chat_scenarios.proxy import FaultProxy
 from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
-from tests.fakes.a2a_v1_agent import A2A10AgentStub, completed_task_payload
+from tests.fakes.a2a_v1_agent import (
+    A2A10AgentStub,
+    completed_task_payload,
+    input_required_task_payload,
+)
 
 BACKEND = Path(__file__).resolve().parents[2]
 API_PREFIX = "/api/v1"
@@ -121,6 +125,13 @@ class ScenarioAgent(A2A10AgentStub):
     ``shared`` counts them across agents. ``files`` (``(name, mime, bytes)``)
     adds one file artifact each to a completed task; ``received_files(i)``
     gives request ``i``'s file parts.
+
+    ``asks`` makes the agent ask: each request, and each follow-up (a
+    message naming its task: an answer or a reply), takes the next ask and
+    leaves the task ``input-required`` with it; with none left the task
+    completes with ``reply``. An ask is ``{"question": text}`` (a free-text
+    question) and optional ``"metadata"`` (the status message's metadata,
+    for Hybro's interaction spec). Follow-ups' texts are in ``follow_ups``.
     """
 
     def __init__(
@@ -134,9 +145,14 @@ class ScenarioAgent(A2A10AgentStub):
         acknowledge: bool = False,
         shared: Concurrency | None = None,
         files: list[tuple[str, str, bytes]] | None = None,
+        asks: list[dict[str, Any]] | None = None,
         **stub_options: Any,
     ) -> None:
         super().__init__(**stub_options)
+        self.asks = list(asks or [])
+        self.follow_ups: list[str] = []
+        # Each task's latest state, for ``GetTask``.
+        self._tasks: dict[str, dict[str, Any]] = {}
         self.reply = reply
         self.echo = echo
         self.delay = delay
@@ -157,6 +173,28 @@ class ScenarioAgent(A2A10AgentStub):
         body = await request.json()
         method = body.get("method")
         request_id = body.get("id")
+        task_of = _task_id(body)
+        if method in {"SendStreamingMessage", "SendMessage"} and task_of is not None:
+            # A follow-up to a task that asked: an answer or a reply.
+            self.requests.append(body)
+            self.follow_ups.append(_message_text(body))
+            context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
+            task = self._next(task_of, context_id)
+            payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
+            if method == "SendMessage":
+                return _json(payload)
+            from starlette.responses import StreamingResponse
+
+            return StreamingResponse(
+                _one_frame(payload), media_type="text/event-stream"
+            )
+        if method == "GetTask" and not self.acknowledge:
+            task_id = str((body.get("params") or {}).get("id") or "")
+            if task_id in self._tasks:
+                self.requests.append(body)
+                return _json(
+                    {"jsonrpc": "2.0", "id": request_id, "result": self._tasks[task_id]}
+                )
         if method == "SendStreamingMessage":
             self.requests.append(body)
             text = _message_text(body)
@@ -249,6 +287,8 @@ class ScenarioAgent(A2A10AgentStub):
                 await self.gate.wait()
             if self.fail is not None:
                 task = _failed(task_id, context_id, self.fail)
+            elif self.asks:
+                task = self._next(task_id, context_id)
             else:
                 reply = text if self.echo else self.reply
                 task = self._completed(task_id, context_id, reply)
@@ -258,6 +298,34 @@ class ScenarioAgent(A2A10AgentStub):
                 shared.now -= 1
         payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
         yield f"data: {json.dumps(payload)}\n\n"
+
+    def _next(self, task_id: str, context_id: str) -> dict[str, Any]:
+        """The task after one more exchange: the next ask, else completed."""
+
+        if self.asks:
+            ask = self.asks.pop(0)
+            task = input_required_task_payload(
+                task_id=task_id,
+                context_id=context_id,
+                question=ask["question"],
+                metadata=ask.get("metadata"),
+            )
+            # Each round's status message is its own message.
+            task["status"]["message"]["messageId"] = f"ask-{secrets.token_hex(6)}"
+        else:
+            task = self._completed(task_id, context_id, self.reply)
+        self._tasks[task_id] = task
+        return task
+
+
+async def _one_frame(payload: dict[str, Any]):
+    yield f"data: {json.dumps(payload)}\n\n"
+
+
+def _task_id(body: dict[str, Any]) -> str | None:
+    message = (body.get("params") or {}).get("message") or {}
+    value = message.get("taskId")
+    return value if isinstance(value, str) and value else None
 
 
 def _context_id(body: dict[str, Any]) -> str | None:

@@ -168,3 +168,72 @@ async def active_turns(
         await _get_verified_room(room, user, store)
     turns = await request.app.state.chat_orchestrator.active_turns(room_id)
     return [turn.model_dump(mode="json") for turn in turns]
+
+
+@router.get("/test/chat/sessions/{session_id}/steps/{step_id}")
+async def read_step_as_orchestrator(
+    session_id: str,
+    step_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """The Step as the bundled orchestrator's client reads it."""
+
+    from chat.orchestrator.client import ClientApiError, DirectWaits
+
+    client = request.app.state.chat_orchestrator._turn_deps.client
+    try:
+        status = await client.read_step(
+            session_id, step_id, waits=DirectWaits(), deadline=_deadline(30.0)
+        )
+    except ClientApiError as exc:
+        raise HTTPException(status_code=exc.status or 502, detail=exc.code) from None
+    return status.model_dump(mode="json")
+
+
+@router.post("/test/chat/questions/{interaction_id}/expire")
+async def expire_question(
+    interaction_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """The expiry trigger for a Step question: its interaction's
+    ``expires_at`` moves into the past (set if none), then the HITL
+    reconciler's pass runs, as its periodic job would."""
+
+    from datetime import timedelta
+
+    from common.utils.time import utcnow
+
+    interactions = request.app.state.mongo_dal.collection("hitl_interactions")
+    changed = await interactions.update_one(
+        {"interaction_id": interaction_id},
+        {"$set": {"expires_at": utcnow() - timedelta(seconds=1)}},
+    )
+    if not changed:
+        raise HTTPException(status_code=404, detail="no interaction")
+    return {"counts": await _reconcile()}
+
+
+@router.post("/test/chat/hitl/reconcile")
+async def reconcile_hitl(
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """One pass of the HITL reconciler, as its periodic job runs it."""
+
+    return {"counts": await _reconcile()}
+
+
+async def _reconcile() -> dict[str, int]:
+    from jobs.stale_task_checker import stale_task_checker
+
+    deps = stale_task_checker._hitl_deps
+    if deps is None:
+        raise HTTPException(status_code=503, detail="no reconciler")
+    return await deps.reconcile_lifecycle()
+
+
+def _deadline(seconds: float) -> float:
+    import time
+
+    return time.monotonic() + seconds
