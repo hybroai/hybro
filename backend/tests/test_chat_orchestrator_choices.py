@@ -1113,3 +1113,34 @@ async def test_a_recovered_ask_card_close_writes_no_answer_text():
     assert response["status"] == "responded"
     assert response.get("answer_text") is None
     assert (await wired.stored()).status == "completed"
+
+
+async def _replied(wired: Wired, core: FakeCore, step_id: str) -> None:
+    await _decided(core, wired, step_id)
+    await until(lambda: len(core.replies) == 1)
+    await until(lambda: entry_of(wired, "j1").state == "waiting_external")
+
+
+async def test_a_joined_steps_end_found_by_a_read_ends_its_parent_call_too():
+    from tests._chat_turn_harness import ended
+
+    wired, core, runner = await _started(
+        more=[tool_events(task_call("j1", task="Paris")), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _replied(wired, core, step_id)
+
+    # The Step ends and the stream misses it: a read by id finds the end.
+    core.steps[step_id] = ended(step_id, reply="Paris it is")
+    core.waiting(step_id, "working")
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert all(call.result is not None for call in stored.calls)
+    parent = entry_of(wired, "c1").buffered_terminal_result
+    assert parent.content[0].text == "Paris it is"
+    # The parent's question was not presented again and abandoned: the
+    # ended Step is never canceled.
+    assert core.cancels == []
+    assert len(wired.runtime.requests) == 3

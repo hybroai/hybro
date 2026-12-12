@@ -51,6 +51,7 @@ from execution.orchestrator.models import (
     OrchestratorRunState,
     TextPart,
     ToolCall,
+    ToolCallBatch,
     ToolResult,
 )
 from execution.orchestrator.run_state import (
@@ -1577,10 +1578,12 @@ async def _end_result(
     surfaces: bool = False,
 ) -> None:
     """Checkpoint an ended call in one write: its Step's state, result and
-    returned files, the batch entry's terminal result, with ``surfaces``
-    the Step's open surface entries' end, and the join count's reset (an
-    agent's terminal result breaks the auto-reply chain, K:814-817). Its
-    end frame is written when the batch ends."""
+    returned files, the batch entry's terminal result, the same for every
+    other open call of its Step (a join and its parent share one: the
+    Step's end ends them all, K:2685-2712), with ``surfaces`` the Step's
+    open surface entries' end, and the join count's reset (an agent's
+    terminal result breaks the auto-reply chain, K:814-817). Its end frame
+    is written when the batch ends."""
 
     assert call.model_call_id is not None
     validate_tool_result_correlation(
@@ -1596,6 +1599,25 @@ async def _end_result(
         update={"state": "terminal", "buffered_terminal_result": result}
     )
     batches[batch_index] = batches[batch_index].model_copy(update={"entries": entries})
+    ended = {
+        "step_state": state,
+        "reply_files": reply_files or [],
+        "cancel_pending": cancel_pending,
+    }
+    calls = list(host.turn.calls)
+    for index, other in enumerate(calls):
+        if other.result is not None or other.step_id != call.step_id:
+            continue
+        own = result
+        if other.call_id != call.call_id:
+            assert other.model_call_id is not None
+            own = result.model_copy(
+                update={"call_id": other.model_call_id, "tool_name": other.tool_name}
+            )
+            batches = _ended_entry(run, batches, other, own)
+        calls[index] = other.model_copy(
+            update={**ended, "result": own.model_dump(mode="json")}
+        )
     if surfaces:
         batches = choices.surface_ends(
             batches, call.step_id, choices.end_result(result)
@@ -1607,16 +1629,32 @@ async def _end_result(
         run,
         updates=updates,
         command_id=f"chat-ended:{call.call_id}",
-        turn_changes={
-            "calls": host.calls_with(
-                call.call_id,
-                step_state=state,
-                result=result.model_dump(mode="json"),
-                reply_files=reply_files or [],
-                cancel_pending=cancel_pending,
-            )
-        },
+        turn_changes={"calls": calls},
     )
+
+
+def _ended_entry(
+    run: OrchestratorRunState,
+    batches: list[ToolCallBatch],
+    call: TurnCall,
+    result: ToolResult,
+) -> list[ToolCallBatch]:
+    """``batches`` with ``call``'s entry ended with ``result``, unless it
+    ended already."""
+
+    current = run.model_copy(update={"tool_batches": batches})
+    batch_index = _batch_of(current, call)
+    assert call.model_call_id is not None
+    entry_index = _entry_index(current, batch_index, call.model_call_id)
+    entries = list(batches[batch_index].entries)
+    if entries[entry_index].state == "terminal":
+        return batches
+    entries[entry_index] = entries[entry_index].model_copy(
+        update={"state": "terminal", "buffered_terminal_result": result}
+    )
+    out = list(batches)
+    out[batch_index] = batches[batch_index].model_copy(update={"entries": entries})
+    return out
 
 
 async def _end_batch(
