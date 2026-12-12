@@ -769,9 +769,10 @@ class ChatTurnHost:
         """Close every open part of the turn before it ends.
 
         As ``kernel.py``'s, reading the room log through the frame writer
-        where the kernel reads its canonical events. Left out: interaction
-        closeouts and parked results (PR 5), which a turn without questions
-        never holds.
+        where the kernel reads its canonical events. A call parked on a
+        question held for the model closes ``interaction_abandoned``, as the
+        kernel's closeout of an abandoned interaction; its Step is canceled
+        with the turn's other open Steps (B5 plan 4.10 step 3).
         """
 
         lifecycle = self.lifecycle
@@ -783,8 +784,6 @@ class ChatTurnHost:
             canonical_reader_available=True,
             public_secret_values=self.public_secret_values,
         )
-        if plan.interactions:
-            raise KernelConflict("a chat turn holds no parked interaction")
         if termination is not None and run.pending_termination is None:
             run = await self._checkpoint(
                 run,
@@ -842,19 +841,32 @@ class ChatTurnHost:
                 if entry.state == "terminal":
                     continue
                 public_child = entry.opaque_public_call_id is not None
+                is_parked = (
+                    entry.state in {"input_required", "auth_required"}
+                    and entry.suspended_call_record_id is not None
+                    and entry.interaction_id is not None
+                )
                 result = ToolResult(
                     call_id=entry.call_id,
                     tool_name=entry.tool_name,
-                    status="canceled" if disposition == "aborted" else "failed",
+                    status=(
+                        "canceled"
+                        if is_parked or disposition == "aborted"
+                        else "failed"
+                    ),
                     content=[],
                     artifact_refs=[],
                     error_code=(
-                        "run_canceled"
-                        if disposition == "aborted"
+                        "interaction_abandoned"
+                        if is_parked
                         else (
-                            "run_failed"
-                            if public_child
-                            else "skipped_due_to_run_terminal"
+                            "run_canceled"
+                            if disposition == "aborted"
+                            else (
+                                "run_failed"
+                                if public_child
+                                else "skipped_due_to_run_terminal"
+                            )
                         )
                     ),
                     error_message=None,
@@ -1351,9 +1363,11 @@ class ChatTurnHost:
         }
         deadline = self.client_clock() + CANCEL_DEADLINE_SECONDS
         for call in turn.calls:
-            if call.call_id not in started or call.result is not None:
+            if call.call_id not in started:
                 continue
-            if call.step_state in ENDED_STATES:
+            if not call.cancel_pending and (
+                call.result is not None or call.step_state in ENDED_STATES
+            ):
                 continue
             try:
                 await self.client.cancel_step(

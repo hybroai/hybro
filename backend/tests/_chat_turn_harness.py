@@ -153,6 +153,9 @@ class FakeCore:
         self.closed_sessions: set[str] = set()
         self.deleted_sessions: list[str] = []
         self.delete_done = True
+        # What a read of a Step that has not ended answers, in order; the
+        # last one repeats. A Step with none reads as its stored event.
+        self.statuses: dict[str, list[SessionStepStatus]] = {}
         self._ids = itertools.count(1)
         # File adds (B6 3.5): each answers a new copy id.
         self.adds: list[dict[str, Any]] = []
@@ -269,7 +272,25 @@ class FakeCore:
         if step is None:
             # The core answers an unknown Step 404 (``step_not_found``).
             raise ClientApiRefused(404, "step_not_found")
+        queued = self.statuses.get(step_id)
+        if queued and step.state not in ENDED_STATES:
+            return queued.pop(0) if len(queued) > 1 else queued[0]
         return status_of(step)
+
+    def waiting(self, step_id: str, state: str = "waiting_on_client") -> None:
+        """Push a ``step_state`` note of a Step that waits (or works)."""
+
+        self.push(
+            StepStateItem(
+                event=SessionStepEvent(
+                    session_id=SESSION,
+                    step_id=step_id,
+                    client_request_id=step_id,
+                    state=state,  # type: ignore[arg-type]
+                ),
+                event_id=next(self._ids),
+            )
+        )
 
     async def cancel_step(self, session_id, step_id, *, waits, deadline):
         self.cancels.append((step_id, deadline))

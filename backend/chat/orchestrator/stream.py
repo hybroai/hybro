@@ -47,6 +47,9 @@ _CLOSED_ENDS = frozenset({"closed", "deleted", "session_closed"})
 
 # The ended states of a Step (``models/session.py``, ``session/projection.py``).
 ENDED_STATES = frozenset({"completed", "failed", "denied", "rejected", "closed"})
+# The states of a Step that waits on someone: a note of one marks the Step
+# due for a read (B5 plan 4.3.2).
+_WAITING = frozenset({"waiting_on_client", "waiting_on_owner"})
 
 _FIRST_BACKOFF = 0.5
 _MAX_BACKOFF = 8.0
@@ -85,6 +88,11 @@ class TurnNotes:
         self.generation = 0
         self.watch: set[str] = set()
         self.steps: dict[str, SessionStepEvent] = {}
+        # The Steps due for a read (B5 plan 4.3.2), and the Steps whose call
+        # is in a question state, read on a ``working`` note too. The task
+        # sets ``questioned``; a note only marks a Step due (I4).
+        self.due: set[str] = set()
+        self.questioned: set[str] = set()
         self.cursor: int | None = None
         self.failed: StreamFailed | None = None
         self.changed = asyncio.Event()
@@ -113,12 +121,22 @@ class TurnNotes:
                 # A Step that ended never goes back to working.
                 return
             self.steps[step_id] = message.event
+            state = message.event.state
+            if state in _WAITING or (state == "working" and step_id in self.questioned):
+                self.due.add(step_id)
             self.changed.set()
         elif isinstance(message, StreamFailed):
             if message.generation != self.generation or self.failed is not None:
                 return
             self.failed = message
             self.changed.set()
+
+    def take_due(self) -> set[str]:
+        """The Steps due for a read, each mark cleared: a mark set while the
+        reads run survives to the next wake."""
+
+        due, self.due = self.due, set()
+        return due
 
     def ended(self, step_id: str) -> SessionStepEvent | None:
         event = self.steps.get(step_id)
