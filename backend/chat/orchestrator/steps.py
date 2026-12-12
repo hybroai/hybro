@@ -1409,8 +1409,9 @@ async def _send(
             await _end_call(host, host.call(call.call_id), status)
             return False
         if undecided_end(status):
-            # Read again by the marked reads (4.6).
+            # Read again by the marked reads (4.6), in this wait.
             host.notes.due.add(call.step_id)
+            host.notes.changed.set()
     return True
 
 

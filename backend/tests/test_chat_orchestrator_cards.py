@@ -681,6 +681,8 @@ async def test_a_partial_rejected_end_from_the_receipts_read_is_read_again():
     await _until_done(wired, runner)
 
     assert len(core.reads) >= 2
+    # Read again with the undecided backoff, not at the 60-s read.
+    assert wired.manual.now < 60
     stored = await wired.stored()
     assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
 
