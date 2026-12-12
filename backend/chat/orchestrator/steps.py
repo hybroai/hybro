@@ -299,7 +299,10 @@ async def _execute(  # noqa: C901
         run = await host._ensure_tool_batch(run, assistant)
         batch_index = _batch_index(run, assistant)
         assert batch_index is not None
-    rejected = False
+    # The model position of the first rejected declaration: the calls the
+    # model placed after it are skipped (K:1958-2002, 2128-2131).
+    rejected_at: int | None = None
+    position_of = {c.call_id: index for index, c in enumerate(assistant.tool_calls)}
     recoverable_declaration_failed = False
     accepted: list[ToolCall] = []
     # Calls stored before a restart (plan 2.4): already checked, reserved
@@ -311,6 +314,7 @@ async def _execute(  # noqa: C901
         *(c for c in assistant.tool_calls if c.tool_name not in choices.QUESTION_TOOLS),
     ]
     for call in ordered:
+        position = position_of[call.call_id]
         run = await host._load(run.run_id)
         entry_index = _entry_index(run, batch_index, call.call_id)
         entry = run.tool_batches[batch_index].entries[entry_index]
@@ -331,13 +335,16 @@ async def _execute(  # noqa: C901
             if code == "invalid_tool_call":
                 recoverable_declaration_failed = True
                 # A refused surface skips no sibling (K:1977-1982).
-                rejected = rejected or (
-                    entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
-                )
+                if entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME:
+                    rejected_at = _first(rejected_at, position)
             elif code == "skipped_due_to_prior_rejection":
-                rejected = True
+                rejected_at = _first(rejected_at, position)
             continue
-        if rejected and entry.state == "pending":
+        if (
+            rejected_at is not None
+            and position > rejected_at
+            and entry.state == "pending"
+        ):
             run = await host._set_entry(
                 run,
                 batch_index,
@@ -362,9 +369,8 @@ async def _execute(  # noqa: C901
                 recoverable_declaration_failed = True
                 # A refused ``request_user_input`` skips the batch's later
                 # calls; a refused surface does not (K:2128-2131).
-                rejected = rejected or (
-                    call.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
-                )
+                if call.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME:
+                    rejected_at = _first(rejected_at, position)
             continue
         try:
             resolved = host.tool_catalog.resolve(run, call.tool_name)
@@ -381,7 +387,7 @@ async def _execute(  # noqa: C901
                 ),
                 command=f"invalid-tool:{call.call_id}",
             )
-            rejected = True
+            rejected_at = _first(rejected_at, position)
             recoverable_declaration_failed = True
             continue
         errors = list(
@@ -402,7 +408,7 @@ async def _execute(  # noqa: C901
                 ),
                 command=f"invalid-tool:{call.call_id}",
             )
-            rejected = True
+            rejected_at = _first(rejected_at, position)
             recoverable_declaration_failed = True
             continue
         if call_file_refs(call.arguments) and choices.join_target(run, call):
@@ -415,7 +421,7 @@ async def _execute(  # noqa: C901
                 result=_tool_error(call, "invalid_tool_call", choices.JOIN_FILES_TEXT),
                 command=f"invalid-tool:{call.call_id}",
             )
-            rejected = True
+            rejected_at = _first(rejected_at, position)
             recoverable_declaration_failed = True
             continue
         if len(call_file_refs(call.arguments)) > MAX_CALL_FILES:
@@ -430,7 +436,7 @@ async def _execute(  # noqa: C901
                 ),
                 command=f"invalid-tool:{call.call_id}",
             )
-            rejected = True
+            rejected_at = _first(rejected_at, position)
             recoverable_declaration_failed = True
             continue
         try:
@@ -1170,17 +1176,22 @@ async def _reconcile(
         )
     elif change.action == "take":
         assert change.question is not None
-        # A published question's Step asked again: its surface ends, before
-        # the park, so a restart between the two takes the question again.
-        await choices.close_followed_up(host, call.step_id)
-        run = await host._load(host.turn.turn_id)
-        await _write_entry(
-            host,
+        # A published question's Step asked again: its surface ends in the
+        # park's checkpoint, as the kernel's one update does (K:754-800).
+        batches = choices.surface_ends(
+            run.tool_batches, call.step_id, choices.follow_up_result
+        )
+        entries = list(batches[batch_index].entries)
+        entries[entry_index] = entries[entry_index].model_copy(
+            update=questions.parked_update(call.step_id, change.question)
+        )
+        batches[batch_index] = batches[batch_index].model_copy(
+            update={"entries": entries}
+        )
+        await host._commit(
             run,
-            batch_index,
-            entry_index,
-            questions.parked_update(call.step_id, change.question),
-            command=(
+            updates={"tool_batches": batches},
+            command_id=(
                 f"chat-question:{call.call_id}:{change.question.question_id}:"
                 f"{change.question.round}"
             ),
@@ -1267,6 +1278,10 @@ async def _pass_on_read(
         # Never published (the core refused it, or the call moved on): the
         # surface entry fails at once (K:1581-1597).
         await choices.surface_failed(host, card)
+
+
+def _first(at: int | None, position: int) -> int:
+    return position if at is None else min(at, position)
 
 
 async def _write_entry(
@@ -1532,10 +1547,6 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
         result = step_tool_result(call.model_call_id, call.tool_name, step)
         if outcome is not None and host.question_end is None:
             host.question_end = outcome
-    # The Step's end is its surface entries' end too (three-way consumption).
-    # Before the call's own result: a restart between the two finds the
-    # call open, reads the Step and ends both.
-    await choices.end_surfaces(host, call.step_id, result)
     await _end_result(
         host,
         call,
@@ -1548,6 +1559,9 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
         ]
         if result.artifact_refs
         else [],
+        # The Step's end is its surface entries' end too (three-way
+        # consumption), in the same checkpoint.
+        surfaces=True,
     )
     await questions.show_next(host)
 
@@ -1560,10 +1574,13 @@ async def _end_result(
     *,
     reply_files: list[dict[str, Any]] | None = None,
     cancel_pending: bool = False,
+    surfaces: bool = False,
 ) -> None:
-    """Checkpoint an ended call: its Step's state, result and returned
-    files, and the batch entry's terminal result. Its end frame is written
-    when the batch ends."""
+    """Checkpoint an ended call in one write: its Step's state, result and
+    returned files, the batch entry's terminal result, with ``surfaces``
+    the Step's open surface entries' end, and the join count's reset (an
+    agent's terminal result breaks the auto-reply chain, K:814-817). Its
+    end frame is written when the batch ends."""
 
     assert call.model_call_id is not None
     validate_tool_result_correlation(
@@ -1573,13 +1590,23 @@ async def _end_result(
     run = await host._load(host.turn.turn_id)
     batch_index = _batch_of(run, call)
     entry_index = _entry_index(run, batch_index, call.model_call_id)
-    await host._set_entry(
+    batches = list(run.tool_batches)
+    entries = list(batches[batch_index].entries)
+    entries[entry_index] = entries[entry_index].model_copy(
+        update={"state": "terminal", "buffered_terminal_result": result}
+    )
+    batches[batch_index] = batches[batch_index].model_copy(update={"entries": entries})
+    if surfaces:
+        batches = choices.surface_ends(
+            batches, call.step_id, choices.end_result(result)
+        )
+    updates: dict[str, object] = {"tool_batches": batches}
+    if run.consecutive_model_joins:
+        updates["consecutive_model_joins"] = 0
+    await host._commit(
         run,
-        batch_index,
-        entry_index,
-        state="terminal",
-        result=result,
-        command=f"chat-ended:{call.call_id}",
+        updates=updates,
+        command_id=f"chat-ended:{call.call_id}",
         turn_changes={
             "calls": host.calls_with(
                 call.call_id,
@@ -1590,16 +1617,6 @@ async def _end_result(
             )
         },
     )
-    if (
-        host.turn.loop_state is not None
-        and host.turn.loop_state.consecutive_model_joins
-    ):
-        # An agent's terminal result breaks the auto-reply chain (K:814-817).
-        await host._checkpoint(
-            host.turn.loop_state,
-            updates={"consecutive_model_joins": 0},
-            command_id=f"join-reset-result:{call.call_id}",
-        )
 
 
 async def _end_batch(

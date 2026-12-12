@@ -392,6 +392,27 @@ async def test_a_refused_request_user_input_skips_the_batchs_later_calls():
     assert core.sends == []
 
 
+async def test_a_refused_request_user_input_skips_no_call_placed_before_it():
+    core = FakeCore()
+    wired = await wire(
+        [
+            tool_events(task_call("c1"), ask_call(choices=["...", "Rome"])),
+            final_events("done"),
+        ],
+        core=core,
+    )
+    await wired.run()
+
+    # The kernel skips only the calls the model placed after the refusal.
+    assert entry_of(wired, "u1").buffered_terminal_result.error_code == (
+        "invalid_tool_call"
+    )
+    assert len(core.sends) == 1
+    assert entry_of(wired, "c1").buffered_terminal_result.error_code != (
+        "skipped_due_to_prior_rejection"
+    )
+
+
 async def test_a_refused_surface_skips_no_later_call():
     core = FakeCore()
     wired = await wire(
@@ -502,13 +523,6 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
     parked = entry_of(wired, "c1")
     assert parked.client_question_round == 1
     assert parked.presented is True
-    # The surface closes before the park: a restart between the two takes
-    # the question again, and closes nothing twice.
-    commands = list(wired.turn.loop_state.processed_command_ids)
-    call_id = wired.turn.calls[0].call_id
-    assert commands.index("chat-surface-follow-up:s1") < commands.index(
-        f"chat-question:{call_id}:q-1:1"
-    )
     await runner
 
 
@@ -627,6 +641,67 @@ async def test_a_later_rounds_card_is_answerable_after_a_read_closed_the_first()
     await asyncio.gather(runner, return_exceptions=True)
 
 
+async def test_a_crash_at_a_follow_ups_park_takes_it_on_recovery():
+    from tests.test_chat_orchestrator_recovery import Killed, restart
+
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_frame(wired, "run_waiting_input", "q-1")
+    request_id = wired.turn.questions[0].requests[0].request_id
+    answer = [{"request_id": request_id, "user_input": "Paris"}]
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    await until(lambda: wired.turn.questions[0].status == "answered")
+    later = [
+        read(
+            step_id,
+            states=[state(status="answered"), state(round=1)],
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    undo = _kill_at(wired, "chat-question:")
+    core.statuses[step_id] = later
+    core.waiting(step_id)
+    with pytest.raises(Killed):
+        await asyncio.wait_for(runner, 5)
+    undo()
+    restart(wired)
+    # One write holds the surface's close and the park: neither was made.
+    assert entry_of(wired, "s1").state != "terminal"
+
+    asked_before = len(wired.runtime.requests)
+    recovering = await _recovering(wired)
+    # The model is asked to decide on the new round.
+    await until(lambda: len(wired.runtime.requests) > asked_before)
+
+    surface = entry_of(wired, "s1")
+    assert surface.buffered_terminal_result.content[0].text == choices.FOLLOW_UP_TEXT
+    parked = entry_of(wired, "c1")
+    assert parked.client_question_round == 1
+    assert parked.presented is True
+    presented = [
+        item
+        for item in wired.turn.loop_state.transcript  # type: ignore[union-attr]
+        if isinstance(item, ToolInteractionMessage)
+    ]
+    # Round 0's presentation, then round 1's after the recovery.
+    assert len(presented) == 2
+    recovering.cancel()
+    await asyncio.gather(recovering, return_exceptions=True)
+
+
 def test_the_reply_codes_map_to_the_kernels_join_failures():
     cases = {
         (409, "reply_limit_reached"): "auto_reply_limit_reached",
@@ -669,25 +744,54 @@ async def test_an_answer_stored_before_the_turn_settles_closes_its_card_answered
     assert kinds == ["run_resumed"]
 
 
-async def test_a_passed_on_steps_end_closes_its_surface_before_the_call():
+def _kill_at(wired: Wired, prefix: str):
+    """Make the turn's next write whose last command starts with ``prefix``
+    the process's death; returns the undo."""
+
+    from tests.test_chat_orchestrator_recovery import Killed
+
+    replace = wired.store.replace
+
+    async def guarded(turn, expected):
+        commands = turn.loop_state.processed_command_ids if turn.loop_state else []
+        if commands and commands[-1].startswith(prefix):
+            raise Killed
+        return await replace(turn, expected)
+
+    wired.store.replace = guarded  # type: ignore[method-assign]
+    return lambda: setattr(wired.store, "replace", replace)
+
+
+async def test_a_crash_at_a_passed_on_steps_end_ends_the_surface_and_call_on_recovery():
+    from tests.test_chat_orchestrator_recovery import Killed, restart
+
     wired, core, runner = await _started(
         more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
     await _decided(core, wired, step_id)
     await until(lambda: core.pass_ons == ["q-1"])
+    undo = _kill_at(wired, "chat-ended:")
 
     core.end(step_id, reply="sent")
-    await runner
+    with pytest.raises(Killed):
+        await asyncio.wait_for(runner, 5)
+    undo()
+    restart(wired)
+    stored = await wired.stored()
+    # One write holds the call's end and its surface's: neither was made.
+    assert stored.calls[0].result is None
+    assert entry_of(wired, "s1").state != "terminal"
 
-    # The surface ends first: a restart between the two finds the call open
-    # and ends both, instead of leaving the surface open for good.
-    commands = list((await wired.stored()).loop_state.processed_command_ids)
-    call_id = wired.turn.calls[0].call_id
-    assert commands.index("chat-surface-ended:s1") < commands.index(
-        f"chat-ended:{call_id}"
-    )
-    assert entry_of(wired, "s1").state == "terminal"
+    await asyncio.wait_for(await _recovering(wired), 5)
+
+    done = await wired.stored()
+    assert done.status == "completed"
+    assert done.calls[0].result is not None
+    surface = entry_of(wired, "s1").buffered_terminal_result
+    assert surface.content[0].text == "sent"
+    # The Step's end was read, not canceled as an abandoned question.
+    assert core.cancels == []
 
 
 async def test_a_pass_on_the_core_cancels_unpublished_fails_the_surface():

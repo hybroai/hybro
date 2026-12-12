@@ -14,6 +14,7 @@ The imports from ``execution.orchestrator`` are B1 debt, listed in
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -740,55 +741,58 @@ async def surface_failed(host: ChatTurnHost, card: TurnQuestion) -> None:
                 )
 
 
-async def close_followed_up(host: ChatTurnHost, step_id: str) -> None:
-    """A published question's Step asked again: its surface entry closes
-    with the kernel's follow-up text (K:754-800)."""
+def surface_ends(
+    batches: list[ToolCallBatch],
+    step_id: str,
+    result_of: Callable[[ToolBatchEntry], ToolResult],
+) -> list[ToolCallBatch]:
+    """The batches with the Step's open surface entries ended, each with
+    ``result_of(entry)``: for the caller to write in the same checkpoint
+    as the Step's own change, so a restart sees both or neither."""
+
+    out = list(batches)
+    for batch_index, batch in enumerate(out):
+        entries = list(batch.entries)
+        changed = False
+        for entry_index, entry in enumerate(entries):
+            if entry.surface_for_call_record_id != step_id or entry.state == "terminal":
+                continue
+            entries[entry_index] = entry.model_copy(
+                update={
+                    "state": "terminal",
+                    "buffered_terminal_result": result_of(entry),
+                }
+            )
+            changed = True
+        if changed:
+            out[batch_index] = batch.model_copy(update={"entries": entries})
+    return out
+
+
+def follow_up_result(entry: ToolBatchEntry) -> ToolResult:
+    """A published question's Step asked again: its surface entry's result,
+    the kernel's follow-up text (K:754-800)."""
 
     from execution.orchestrator.models import TextPart
 
-    run = await host._load(host.turn.turn_id)
-    for batch_index, batch in enumerate(run.tool_batches):
-        for entry_index, entry in enumerate(batch.entries):
-            if (
-                entry.surface_for_call_record_id == step_id
-                and entry.state != "terminal"
-            ):
-                run = await host._set_entry(
-                    run,
-                    batch_index,
-                    entry_index,
-                    state="terminal",
-                    result=ToolResult(
-                        call_id=entry.call_id,
-                        tool_name=entry.tool_name,
-                        status="completed",
-                        content=[TextPart(text=FOLLOW_UP_TEXT)],
-                        artifact_refs=[],
-                    ),
-                    public_id=entry.opaque_public_call_id,
-                    command=f"chat-surface-follow-up:{entry.call_id}",
-                )
+    return ToolResult(
+        call_id=entry.call_id,
+        tool_name=entry.tool_name,
+        status="completed",
+        content=[TextPart(text=FOLLOW_UP_TEXT)],
+        artifact_refs=[],
+    )
 
 
-async def end_surfaces(host: ChatTurnHost, step_id: str, result: ToolResult) -> None:
-    """Close the Step's open surface entries with its end result."""
+def end_result(result: ToolResult) -> Callable[[ToolBatchEntry], ToolResult]:
+    """The Step's end result, as each of its surface entries' result."""
 
-    run = await host._load(host.turn.turn_id)
-    for batch_index, batch in enumerate(run.tool_batches):
-        for entry_index, entry in enumerate(batch.entries):
-            if entry.surface_for_call_record_id != step_id or entry.state == "terminal":
-                continue
-            run = await host._set_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=result.model_copy(
-                    update={"call_id": entry.call_id, "tool_name": entry.tool_name}
-                ),
-                public_id=entry.opaque_public_call_id,
-                command=f"chat-surface-ended:{entry.call_id}",
-            )
+    def result_of(entry: ToolBatchEntry) -> ToolResult:
+        return result.model_copy(
+            update={"call_id": entry.call_id, "tool_name": entry.tool_name}
+        )
+
+    return result_of
 
 
 # -- reply (4.5.2) -------------------------------------------------------------------
@@ -1498,10 +1502,11 @@ __all__ = [
     "apply_decisions",
     "ask_user",
     "settle_asks",
-    "close_followed_up",
     "decide",
     "drop_parked",
-    "end_surfaces",
+    "end_result",
+    "follow_up_result",
+    "surface_ends",
     "expire_asks",
     "has_parked",
     "join",
