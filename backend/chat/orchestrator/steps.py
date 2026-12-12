@@ -38,7 +38,11 @@ from chat.orchestrator.files import (
     step_text,
 )
 from chat.orchestrator.memory import artifact_ref
-from chat.orchestrator.stream import ENDED_STATES, FAILING_LIMIT_SECONDS
+from chat.orchestrator.stream import (
+    ENDED_STATES,
+    FAILING_LIMIT_SECONDS,
+    undecided_end,
+)
 from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
 from chat.orchestrator.turns import TurnCall, TurnQuestion
 from common.observability import events as E
@@ -940,10 +944,10 @@ async def _read_due(
             waits=host.task,
             deadline=host.client_clock() + WAITING_CALL_SECONDS,
         )
-        if status.state in ENDED_STATES:
+        if status.state in ENDED_STATES and not undecided_end(status):
             await _end_call(host, call, status)
             return 0.0
-        if status.state in questions.WAITING_STATES:
+        if status.state in questions.WAITING_STATES or undecided_end(status):
             # Reconciled by the marked reads, at once.
             host.notes.due.add(call.step_id)
             return 0.0
@@ -967,9 +971,11 @@ async def _read_open(host: ChatTurnHost, call: TurnCall, reads: _Reads) -> bool:
         waits=host.task,
         deadline=host.client_clock() + WAITING_CALL_SECONDS,
     )
-    if status.state not in ENDED_STATES:
-        if status.state in questions.WAITING_STATES or call.step_id in (
-            host.notes.questioned
+    if status.state not in ENDED_STATES or undecided_end(status):
+        if (
+            status.state in questions.WAITING_STATES
+            or undecided_end(status)
+            or call.step_id in host.notes.questioned
         ):
             # Reconciled by the marked reads of the loop's next pass.
             host.notes.due.add(call.step_id)
@@ -1137,10 +1143,7 @@ async def _reconcile(
     """Apply one read of a call's Step (B5 plan 4.3.3, the entry table)."""
 
     now = host.client_clock()
-    if status.state in ENDED_STATES and not (
-        # A partial read never decides a rejected Step (4.6).
-        status.question_states_partial and status.state == "rejected"
-    ):
+    if status.state in ENDED_STATES and not undecided_end(status):
         reads.forget(call.step_id)
         await _end_call(host, call, status)
         return None
@@ -1398,9 +1401,12 @@ async def _send(
             waits=host.task,
             deadline=host.client_clock() + WAITING_CALL_SECONDS,
         )
-        if status.state in ENDED_STATES:
+        if status.state in ENDED_STATES and not undecided_end(status):
             await _end_call(host, host.call(call.call_id), status)
             return False
+        if undecided_end(status):
+            # Read again by the marked reads (4.6).
+            host.notes.due.add(call.step_id)
     return True
 
 
@@ -1830,7 +1836,9 @@ async def apply_open_steps(host: ChatTurnHost) -> None:
                 stage="read_open_step",
             )
             continue
-        if status.state in ENDED_STATES:
+        if status.state in ENDED_STATES and not undecided_end(status):
+            # A partial end decides nothing; the cancel that follows ends
+            # the call.
             await _end_call(host, host.call(call.call_id), status)
 
 

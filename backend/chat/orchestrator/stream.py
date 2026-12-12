@@ -50,6 +50,20 @@ ENDED_STATES = frozenset({"completed", "failed", "denied", "rejected", "closed"}
 # The states of a Step that waits on someone: a note of one marks the Step
 # due for a read (B5 plan 4.3.2).
 _WAITING = frozenset({"waiting_on_client", "waiting_on_owner"})
+# The ends whose question states decide the call's result and the turn's: a
+# rejected Step's rule's ask (D25), a failed Step's expired question (4.9).
+_DECIDED_BY_QUESTIONS = frozenset({"rejected", "failed"})
+
+
+def undecided_end(step: object) -> bool:
+    """Whether an ended Step's event or read decides nothing yet: its
+    question states are partial and decide its result (4.6, I6). The Step
+    is read again, as an undecided read is."""
+
+    return getattr(step, "state", None) in _DECIDED_BY_QUESTIONS and bool(
+        getattr(step, "question_states_partial", False)
+    )
+
 
 _FIRST_BACKOFF = 0.5
 _MAX_BACKOFF = 8.0
@@ -124,25 +138,7 @@ class TurnNotes:
 
     def apply(self, message: object) -> None:
         if isinstance(message, StepNote):
-            if message.generation != self.generation:
-                # An older reader's note, left in the mailbox after it stopped.
-                return
-            if message.event_id is not None and (
-                self.cursor is None or message.event_id > self.cursor
-            ):
-                self.cursor = message.event_id
-            step_id = message.event.step_id
-            if step_id not in self.watch:
-                return
-            current = self.steps.get(step_id)
-            if current is not None and current.state in ENDED_STATES:
-                # A Step that ended never goes back to working.
-                return
-            self.steps[step_id] = message.event
-            state = message.event.state
-            if state in _WAITING or (state == "working" and step_id in self.questioned):
-                self.due.add(step_id)
-            self.changed.set()
+            self._apply_step(message)
         elif isinstance(message, AnswerNote):
             self.answers.append(message)
             self.changed.set()
@@ -151,6 +147,32 @@ class TurnNotes:
                 return
             self.failed = message
             self.changed.set()
+
+    def _apply_step(self, message: StepNote) -> None:
+        if message.generation != self.generation:
+            # An older reader's note, left in the mailbox after it stopped.
+            return
+        if message.event_id is not None and (
+            self.cursor is None or message.event_id > self.cursor
+        ):
+            self.cursor = message.event_id
+        step_id = message.event.step_id
+        if step_id not in self.watch:
+            return
+        current = self.steps.get(step_id)
+        if current is not None and current.state in ENDED_STATES:
+            # A Step that ended never goes back to working.
+            return
+        if undecided_end(message.event):
+            # Not an end yet: the read by id decides it.
+            self.due.add(step_id)
+            self.changed.set()
+            return
+        self.steps[step_id] = message.event
+        state = message.event.state
+        if state in _WAITING or (state == "working" and step_id in self.questioned):
+            self.due.add(step_id)
+        self.changed.set()
 
     def take_due(self) -> set[str]:
         """The Steps due for a read, each mark cleared: a mark set while the
@@ -346,5 +368,6 @@ __all__ = [
     "StreamFailed",
     "StreamReader",
     "TurnNotes",
+    "undecided_end",
     "stop_reader",
 ]

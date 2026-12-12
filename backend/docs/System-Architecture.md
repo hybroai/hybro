@@ -654,8 +654,10 @@ parts so far:
   goes to the close handler, as that item does. A Step whose read shows a
   question `held` for this client parks its entry (`input_required`, or
   `auth_required` for a sign-in) with the question; a Step past the
-  question is read again. The batch waits on every open Step of the turn,
-  in any batch.
+  question is read again. A rejected or failed end whose question states
+  are partial, on the stream or in a read, decides nothing: the Step is
+  read again with the undecided backoff. The batch waits on every open
+  Step of the turn, in any batch.
 - `questions` and `choices`: what the turn does with a held question. When
   nothing else works and no card is visible, the held questions are
   presented to the model (`ToolInteractionMessage`, `model_decision`

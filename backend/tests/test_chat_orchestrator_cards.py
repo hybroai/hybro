@@ -522,3 +522,61 @@ def test_a_cards_prompt_and_shown_choices_are_redacted():
     assert secret not in request.prompt
     assert all(secret not in choice for choice in request.choices)
     assert request.choice_values == [f"key {secret}", "none"]
+
+
+def _push_partial_end(core: FakeCore, step_id: str, state_: str, **fields: Any):
+    """The stream's end of a Step whose question states could not all be
+    read; a read by id then shows them all."""
+
+    from tests._chat_turn_harness import StepStateItem, ended
+
+    event = ended(step_id, state_, **fields).model_copy(
+        update={"question_states": [], "question_states_partial": True}
+    )
+    core.push(StepStateItem(event=event, event_id=next(core._ids)))  # noqa: SLF001
+
+
+async def test_a_partial_rejected_end_on_the_stream_is_read_again():
+    from tests._chat_turn_harness import ended, status_of
+
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    rejected = [rule_state("answered", decision="reject")]
+    core.statuses[step_id] = [
+        status_of(ended(step_id, "rejected", question_states=rejected))
+    ]
+
+    _push_partial_end(core, step_id, "rejected")
+    await runner
+
+    assert step_id in core.reads
+    stored = await wired.stored()
+    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
+
+
+async def test_a_partial_failed_end_on_the_stream_is_read_again():
+    from tests._chat_turn_harness import ended, status_of
+
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    expired = [rule_state("expired", seq=9)]
+    core.statuses[step_id] = [
+        status_of(
+            ended(
+                step_id,
+                "failed",
+                reason="Human input deadline expired",
+                question_states=expired,
+            )
+        )
+    ]
+
+    _push_partial_end(core, step_id, "failed", reason="Human input deadline expired")
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == questions.EXPIRED_REASON
+    (response,) = await _frames(wired, "hitl_response")
+    assert response["payload_public"]["status"] == "expired"
