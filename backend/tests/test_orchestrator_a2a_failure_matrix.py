@@ -304,6 +304,7 @@ async def test_ordinary_dispatch_receipt_binds_callback_ownership_end_to_end():
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=Outcomes(),
+        observations=ingress,
     )
     assert await processor.process(item.observation_id) == "accepted"
     assert (await ledger.load("run-1", "call-1")).state == "completed"
@@ -439,6 +440,7 @@ async def test_invalid_hitl_metadata_fails_call_instead_of_stranding():
         sink=Sink(),
         checkpoint_reader=Checkpoints(),
         outcome_reader=Outcomes(),
+        observations=ingress,
     )
     await processor.process(item.observation_id)
     persisted = await ledger.load("run-1", "call-1")
@@ -685,6 +687,7 @@ async def test_opposing_terminal_observation_is_audited_without_redelivery():
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=Outcomes(),
+        observations=ingress,
     )
     completed = NormalizedA2AObservation(
         observation_id="terminal-winner",
@@ -733,6 +736,7 @@ async def test_poison_inbox_row_backs_off_without_starving_later_record():
         sink=Sink(),
         checkpoint_reader=Checkpoints(),
         outcome_reader=Outcomes(),
+        observations=ingress,
     )
     poison = NormalizedA2AObservation(
         observation_id="poison",

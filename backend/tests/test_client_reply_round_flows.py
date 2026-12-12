@@ -321,3 +321,65 @@ async def test_an_answer_stopped_before_its_marker_is_sent_once_on_a_replied_cal
     assert len(answers) == 1
     assert answers[0].reply_id is None
     assert (await flow.call()).state == "completed"
+
+
+# -- #332 path B: a re-ask of a question the call superseded ---------------------
+
+
+async def _call_fails_for_the_repeated_question(flow: Flow, *, sent: int) -> None:
+    """The end state of test 9: the call and the Run failed, nothing sent."""
+    requests = len(flow.of_kind("hitl_request"))
+    call = await flow.call()
+    assert call.state == "failed"
+    assert call.error_code == "agent_question_repeated"
+    await _settle(flow)
+    run = await flow.run()
+    assert run.status == "failed"
+    entry = await flow.entry()
+    assert entry.state == "terminal"
+    assert entry.buffered_terminal_result.error_code == "agent_question_repeated"
+    await flow.cycle()
+    assert len(flow.agent.messages) == sent
+    assert len(flow.of_kind("hitl_request")) == requests
+    assert [row.interaction_id for row in await _listed(flow)] == []
+
+
+@pytest.mark.asyncio
+async def test_a_re_ask_of_a_replied_question_superseded_by_its_reply_fails():
+    """Reply only: X held and replied; Y in the reply's response; Y replied; X."""
+    flow = await Flow.start()
+    await _y_held_at_round_one(flow)
+    flow.agent.continuations.append(_asks(question_spec(X), "re-ask-x"))
+
+    assert await flow.reply("r-y", interaction_id=Y) == "replied"
+
+    await _call_fails_for_the_repeated_question(flow, sent=len(flow.agent.messages))
+    # The re-ask's response acknowledged the reply to Y.
+    call = await flow.call()
+    assert [reply.acknowledged_at is not None for reply in call.client_replies] == [
+        True,
+        True,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_re_ask_of_an_answered_question_superseded_by_its_answer_fails():
+    """Owner then reply: X passed on and answered; Y in the answer's response."""
+    flow = await Flow.start()
+    assert await flow.pass_on() == "passed_on"
+    await flow.drive()
+    flow.agent.continuations.append(
+        question_receipt(question_spec(Y, prompt="Which date?"), observation_id="ask-y")
+    )
+    await flow.router.route_hitl_answer(
+        interaction_id=X,
+        answers=[{"request_id": "q1", "user_input": "Rome"}],
+        responder_id="user-1",
+        conversation_id="room-1",
+    )
+    await _held(flow, Y, 0)
+    flow.agent.continuations.append(_asks(question_spec(X), "re-ask-x"))
+
+    assert await flow.reply("r-y", interaction_id=Y) == "replied"
+
+    await _call_fails_for_the_repeated_question(flow, sent=len(flow.agent.messages))

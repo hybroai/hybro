@@ -32,7 +32,9 @@ from .hitl import A2AContinuationCoordinator
 from .ingress import A2AObservationProcessor
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
+    fail_repeated_question,
     park_call_for_interaction,
+    repeats_superseded_question,
     unproven_re_ask,
 )
 from .ledger import (
@@ -356,6 +358,10 @@ class A2ACallRecoveryService:
                     )
                     is not None
                 )
+            if await repeats_superseded_question(record, observation, self.hitl):
+                # The Agent asks again a question this call moved past: parked,
+                # it would hang (#332). Fail the call instead.
+                return await self._fail_repeated_question(record, observation, now=now)
             if observation.call_record_id is None:
                 observation = observation.model_copy(
                     update={"call_record_id": record.call_record_id}
@@ -608,6 +614,64 @@ class A2ACallRecoveryService:
         return exact or (
             winner is not None and winner.state in TERMINAL_AGENT_CALL_STATES
         )
+
+    async def _fail_repeated_question(
+        self,
+        record: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        *,
+        now: datetime,
+    ) -> bool:
+        """Fail the claimed call for a repeated superseded question."""
+        fenced_calls: list[AgentCallLedgerRecord] = []
+
+        async def fence(
+            current: AgentCallLedgerRecord,
+        ) -> AgentCallLedgerRecord | None:
+            renewed = await self._renew(current, now=datetime.now(UTC))
+            if renewed is None:
+                return None
+            fenced_calls.append(renewed)
+            if not await self.room_epochs.verify_active(
+                renewed.conversation_id, renewed.room_epoch
+            ):
+                # The next pass expires the call for its room.
+                return None
+            return renewed
+
+        async def cas(
+            candidate: AgentCallLedgerRecord, expected: int
+        ) -> AgentCallLedgerRecord:
+            winner, _exact = await self._cas_or_load_winner(
+                candidate, expected_state_version=expected
+            )
+            if winner is None:
+                raise RecoverableCheckpointError("call recovery CAS winner unavailable")
+            return winner
+
+        try:
+            outcome, persisted = await fail_repeated_question(
+                record,
+                observation,
+                observations=self.observations,
+                fence=fence,
+                cas=cas,
+            )
+        except RecoverableCheckpointError:
+            persisted, outcome = None, "refused"
+        if outcome == "fence_failed":
+            return False
+        if outcome == "refused" or persisted is None:
+            held = fenced_calls[-1] if fenced_calls else record
+            return (
+                await self._release(
+                    held,
+                    now=now,
+                    delay=held.runtime_policy.retry_backoff_initial_seconds,
+                )
+                is not None
+            )
+        return persisted.state in TERMINAL_AGENT_CALL_STATES
 
     async def _cas_or_load_winner(
         self,

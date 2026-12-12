@@ -3810,6 +3810,20 @@ question rows, and rows for a terminal call, keep their path. A call recorded
 before `parked_at` existed has none and keeps the old behavior until its next
 park.
 
+Two question rows differ. A question row of an interaction the call itself
+abandoned as `superseded_by_new_interaction`, with the same fingerprint (read
+through `HITLApplicationPort.abandonment`), is not applied: such an
+interaction can never be activated again, so a park on it would hang. When
+the row is not yet applied and the call is not parked on that interaction (a
+late stream row of the first ask, or a re-ask recorded before this rule), the
+ingress completes it as evidence and decides nothing; a real re-ask is caught
+by the next inspection of the call. When the call is already parked on it (a
+Run stuck before this rule), the ingress records a terminal failure row of its
+own, `question-repeated-<observation_id>` with `agent_question_repeated`, fails
+the call from it under the row's inbox claim, and completes the original row;
+the failure row reaches the Run through the executor-outcome branch. A
+transient read error releases the row as pending.
+
 The durable adapter boundary translates only retryable provider persistence
 failures into `RecoverableAdapterError`; checkpoint, authorization, epoch,
 resource, transport, and ambiguous-effect adapters use narrow typed subclasses.

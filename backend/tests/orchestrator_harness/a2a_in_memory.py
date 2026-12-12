@@ -31,7 +31,11 @@ from execution.orchestrator.a2a_runtime.models import (
     RoomEpoch,
     VerifiedAuthReferenceBinding,
 )
-from execution.orchestrator.a2a_runtime.ports import HITLAbandonOutcome, StoreOutcome
+from execution.orchestrator.a2a_runtime.ports import (
+    HITLAbandonment,
+    HITLAbandonOutcome,
+    StoreOutcome,
+)
 from execution.orchestrator.models import ToolInvocation
 
 
@@ -953,6 +957,17 @@ class InMemoryHITLApplicationPort:
 
     async def is_published(self, interaction_id: str) -> bool:
         return interaction_id in self._published_interactions
+
+    async def abandonment(self, interaction_id: str) -> HITLAbandonment | None:
+        stored = self._interactions.get(interaction_id)
+        abandoned = self._abandoned_interactions.get(interaction_id)
+        if stored is None or abandoned is None:
+            return None
+        return HITLAbandonment(
+            call_record_id=stored[1].call_record_id,
+            fingerprint=stored[2],
+            reason=abandoned[1],
+        )
 
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str:
         stored = self._interactions.get(interaction_id)

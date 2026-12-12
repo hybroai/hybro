@@ -3288,6 +3288,7 @@ async def test_real_continuation_ingress_preserves_follow_up_for_kernel_surface(
         sink=KernelSink(),
         checkpoint_reader=Checkpoints(),
         outcome_reader=outcomes,
+        observations=ingress,
     )
     assert await processor.process("obs-real-second-round") == "accepted"
     assert len(delivered) == 1

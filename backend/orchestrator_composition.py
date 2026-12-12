@@ -814,6 +814,7 @@ def create_orchestrator_runtime(  # noqa: C901
         sink=observation_sink,
         checkpoint_reader=checkpoint_reader,
         outcome_reader=checkpoint_reader,
+        observations=observation_ingress,
     )
     inbox_recovery = A2AInboxRecoveryService(
         processor=observation_processor,

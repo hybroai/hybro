@@ -296,3 +296,75 @@ async def test_list_by_run_ids_caps_each_run_not_the_whole_page():
         run_id = row.route.orchestration_run_id
         counts[run_id] = counts.get(run_id, 0) + 1
     assert counts == {"run-a": 100, "run-b": 100}
+
+
+# -- #332: the abandonment read and the store's translated load ---------------
+
+
+@pytest.mark.parametrize("port_kind", ["durable", "in_memory"])
+async def test_abandonment_reads_an_abandoned_row_and_nothing_else(port_kind):
+    from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
+
+    port = (
+        DurableHITLApplicationPort(hitl_store=InMemoryHITLApplicationStore())
+        if port_kind == "durable"
+        else InMemoryHITLApplicationPort()
+    )
+    created_only = ledger_record(state="working")
+    # Created for a call that is not parked on it: never activated.
+    await port.create_or_replay(
+        call=created_only,
+        interaction=_interaction("never-activated"),
+        interaction_fingerprint="fingerprint-n",
+    )
+    call = _waiting_call()
+    await port.create_or_replay(
+        call=call, interaction=_interaction(), interaction_fingerprint="fingerprint-1"
+    )
+    assert await port.abandonment("interaction-1") is None
+    assert (
+        await port.abandon(
+            "interaction-1",
+            call_record_id=call.call_record_id,
+            reason="superseded_by_new_interaction",
+        )
+        == "accepted"
+    )
+
+    abandoned = await port.abandonment("interaction-1")
+
+    assert abandoned is not None
+    assert abandoned.call_record_id == call.call_record_id
+    assert abandoned.fingerprint == "fingerprint-1"
+    assert abandoned.reason == "superseded_by_new_interaction"
+    assert await port.abandonment("never-activated") is None
+    assert await port.abandonment("missing") is None
+
+
+async def test_the_mongo_store_s_load_translates_only_a_transient_error():
+    from pymongo.errors import AutoReconnect, OperationFailure
+
+    from execution.orchestrator.a2a_runtime.errors import RecoverableAdapterError
+    from execution.repository.orchestrator.hitl import MongoHITLApplicationStore
+    from tests._in_memory_mongo import InMemoryCollection
+
+    class Failing(InMemoryCollection):
+        error: Exception | None = None
+
+        async def find_one(self, *args, **kwargs):
+            if self.error is not None:
+                raise self.error
+            return await super().find_one(*args, **kwargs)
+
+    collection = Failing("hitl")
+    store = MongoHITLApplicationStore(collection)
+    collection.error = AutoReconnect("primary stepped down")
+    with pytest.raises(RecoverableAdapterError):
+        await store.load_interaction("interaction-1")
+    non_transient = OperationFailure("unauthorized")
+    collection.error = non_transient
+    with pytest.raises(OperationFailure) as raised:
+        await store.load_interaction("interaction-1")
+    assert raised.value is non_transient
+    collection.error = None
+    assert await store.load_interaction("interaction-1") is None

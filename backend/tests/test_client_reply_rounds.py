@@ -124,10 +124,12 @@ async def test_a_late_row_of_x_never_reaches_the_kernel_while_parked_on_y(cursor
     assert call.pending_interaction_id == "interaction-2"
     assert (await flow.run()).status == "waiting_external"
     assert len(flow.records) == records
-    # The phase took the row and the ledger refused it; it waits to retry.
+    # X was superseded by Y's park: the row is evidence only, completed on
+    # its first pass with no retry, and no failure row is written (#332, Q10).
     row = await flow.ingress.inbox.load("late-x")
     assert row.attempt_count == 1
-    assert row.state == "pending"
+    assert row.state == "completed"
+    assert await flow.ingress.inbox.load("question-repeated-late-x") is None
 
 
 @pytest.mark.asyncio

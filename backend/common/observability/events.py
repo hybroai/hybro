@@ -1009,6 +1009,14 @@ HITL_ANSWER_RECONCILE_DEFERRED = define(
 HITL_CONTINUATION_RECOVERY_DEFERRED = define(
     "hitl_continuation_recovery_deferred", WARNING, required={"call_record_id"}
 )
+# A model Run's join could not read whether its response asks again a
+# question the call moved past (#332); the join returns a suspension. Only
+# the exception's class name is logged.
+A2A_MODEL_REPLY_JOIN_DEFERRED = define(
+    "a2a_model_reply_join_deferred",
+    WARNING,
+    required={"call_record_id", "error_type"},
+)
 # The observations phase took a refused continuation's failure row between
 # the call's failure CAS and its outcome mark; it delivers the row.
 HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(

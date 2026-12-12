@@ -241,6 +241,7 @@ async def setup(
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=outcomes,
+        observations=ingress,
     )
     if isinstance(inbox, ProcessFirstInbox):
         inbox.processor = processor
