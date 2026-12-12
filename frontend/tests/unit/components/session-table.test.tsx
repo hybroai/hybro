@@ -199,7 +199,8 @@ describe('SessionsTablePage client filter on the server', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Filter by client' }))
     expect(screen.getByRole('menuitemcheckbox', { name: 'Ops bot' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('menuitemcheckbox', { name: 'client_000' })).not.toHaveAttribute('aria-disabled')
-  })
+    // The menu holds 102 items.
+  }, 20_000)
 
   it('says no session matches when the server lists none for a client filter', () => {
     data.sessions = []

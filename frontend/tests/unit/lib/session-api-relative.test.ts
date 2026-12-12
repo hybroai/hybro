@@ -12,7 +12,7 @@ vi.mock('@/lib/api-client', () => ({
   apiPost: vi.fn(),
 }))
 
-import { listSessions } from '@/lib/api/session'
+import { getSessionSteps, listSessions } from '@/lib/api/session'
 
 describe('session api on a relative base', () => {
   it('appends the list query to the relative path', async () => {
@@ -20,5 +20,18 @@ describe('session api on a relative base', () => {
     await listSessions()
 
     expect(calls.urls).toEqual(['/api/v1/sessions?client_id=client_a&client_id=no_token', '/api/v1/sessions'])
+  })
+
+  it('appends the steps query to the relative path', async () => {
+    calls.urls = []
+    await getSessionSteps('a/b', undefined, undefined, { limit: 50 })
+    await getSessionSteps('a/b', undefined, undefined, { since: 'cr-1' })
+    await getSessionSteps('a/b')
+
+    expect(calls.urls).toEqual([
+      '/api/v1/sessions/a%2Fb/steps?limit=50',
+      '/api/v1/sessions/a%2Fb/steps?since=cr-1',
+      '/api/v1/sessions/a%2Fb/steps',
+    ])
   })
 })

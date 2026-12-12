@@ -1098,8 +1098,25 @@ segment.
   plus those waiting on you." and, without a client filter, "Filter by client
   to narrow the list." The record is
   the session's Steps from the backend (`getSessionSteps`,
-  `GET /sessions/{id}/steps`; the browser does not read the room event log)
-  and reads as plain sentences with
+  `GET /sessions/{id}/steps`; the browser does not read the room event log).
+  The ticket opens on the newest 50 Steps (`limit=50`); after a read with
+  Steps, each poll asks from the oldest loaded Step (`since`), so new Steps
+  join the end and the loaded ones never slide out. "Show earlier steps",
+  shown while `total_steps` exceeds the loaded Steps, asks for the newest
+  loaded count plus 50 (falling back to a second read from the oldest loaded
+  Step when the answer misses it), and past 200 reads every Step, which it
+  then keeps doing. The query key never changes: what to ask for lives in refs
+  the read reads, a canceled read writes nothing, and `gcTime: 0` drops the
+  Steps when the ticket is left, so it reopens on the newest. A failed read
+  with Steps loaded keeps them and shows "Couldn't refresh. Retrying." beside
+  the title; a failed earlier read also shows a toast and keeps the button; a
+  `step_not_found` on the oldest loaded Step makes the next read the newest
+  50. Earlier Steps load above the reader without moving the page: the ticket
+  measures the Step that was first and scrolls by how far it moved, with the
+  browser's own scroll anchoring off. A question waiting on the owner from a
+  Step older than the loaded ones still shows its card below the record; its
+  Step's sentences appear once the earlier Steps are loaded. The Details
+  "Requests" count is `total_steps`. The record reads as plain sentences with
   an avatar per actor (a registered agent's own `getAgentAvatarUri` avatar,
   by the Step's `agent_id`; a generic agent avatar for the
   external client or a Step without an agent; "You" for the owner): the client asked an agent (the prompt, and the

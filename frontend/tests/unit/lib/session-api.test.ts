@@ -59,12 +59,26 @@ describe('session api', () => {
     const seen: string[] = []
     server.use(http.get(`${base}/:id/steps`, ({ params, request }) => {
       seen.push(new URL(request.url).pathname)
-      return HttpResponse.json({ session_id: params.id, steps: [] })
+      return HttpResponse.json({ session_id: params.id, steps: [], total_steps: 0 })
     }))
 
     const result = await getSessionSteps('a/b')
 
-    expect(result).toEqual({ session_id: 'a/b', steps: [] })
+    expect(result).toEqual({ session_id: 'a/b', steps: [], total_steps: 0 })
     expect(seen[0]).toContain('/sessions/a%2Fb/steps')
+  })
+
+  it('reads the newest steps or the steps from one', async () => {
+    const seen: string[] = []
+    server.use(http.get(`${base}/:id/steps`, ({ params, request }) => {
+      seen.push(new URL(request.url).search)
+      return HttpResponse.json({ session_id: params.id, steps: [], total_steps: 7 })
+    }))
+
+    await getSessionSteps('s', undefined, undefined, { limit: 50 })
+    const since = await getSessionSteps('s', undefined, undefined, { since: 'cr/1 & "x"' })
+
+    expect(since.total_steps).toBe(7)
+    expect(seen).toEqual(['?limit=50', '?since=cr%2F1+%26+%22x%22'])
   })
 })

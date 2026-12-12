@@ -171,12 +171,20 @@ export function getSessionRecord(
   return apiGet<SessionRecord>(sessionUrl(sessionId, '/record'), getToken, signal)
 }
 
+/** The newest `limit` Steps, or the Step `since` and every later one; never both. */
+export type SessionStepsQuery = { limit: number; since?: never } | { since: string; limit?: never }
+
+/** The session's Steps, oldest first; without a query, every Step. */
 export function getSessionSteps(
   sessionId: string,
   getToken?: () => Promise<string | null>,
   signal?: AbortSignal,
+  options?: SessionStepsQuery,
 ): Promise<SessionSteps> {
-  return apiGet<SessionSteps>(sessionUrl(sessionId, '/steps'), getToken, signal)
+  const params = new URLSearchParams()
+  if (options?.limit !== undefined) params.set('limit', String(options.limit))
+  if (options?.since !== undefined) params.set('since', options.since)
+  return apiGet<SessionSteps>(withQuery(sessionUrl(sessionId, '/steps'), params), getToken, signal)
 }
 
 /** Close the session as its owner; the client's own close route needs its token. */
