@@ -120,6 +120,7 @@ class AccessStub:
         self.deleted: list[str] = []
         self.added: list[tuple[str, bytes, str, str | None]] = []
         self.followed: list[tuple[str, int, object]] = []
+        self.listed: list[list[str] | None] = []
         self.frames: list[ClientFrame] = [
             ClientFrame("stream_end", {"reason": "closed"})
         ]
@@ -282,7 +283,10 @@ class AccessStub:
             items_answered=(len(request.items) if request.items is not None else None),
         )
 
-    async def list_sessions(self) -> SessionListResponse:
+    async def list_sessions(
+        self, *, client_ids: list[str] | None = None
+    ) -> SessionListResponse:
+        self.listed.append(client_ids)
         return SessionListResponse(
             sessions=[
                 SessionSummary(
@@ -1008,6 +1012,75 @@ async def test_the_owner_list_stays_a_get_on_the_same_path():
 
     assert listed.status_code == 200
     assert listed.json()["sessions"][0]["session_id"] == "sess-1"
+
+
+async def test_the_owner_list_takes_repeated_client_ids():
+    app, access = make_app()
+    async with client_for(app) as client:
+        filtered = await client.get(
+            OPEN,
+            params=[("client_id", "client_" + "a" * 24), ("client_id", "no_token")],
+        )
+        unfiltered = await client.get(OPEN)
+        allowed = await client.get(OPEN, params={"client_id": "a.b:c-d_" + "x" * 120})
+
+    assert filtered.status_code == unfiltered.status_code == 200
+    assert allowed.status_code == 200
+    assert access.listed == [
+        ["client_" + "a" * 24, "no_token"],
+        None,
+        ["a.b:c-d_" + "x" * 120],
+    ]
+    assert set(filtered.json()) == {"sessions", "has_more"}
+    assert filtered.json()["has_more"] is False
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        [("client_id", f"client_{n}") for n in range(101)],
+        [("client_id", "")],
+        [("client_id", "client/../x")],
+        [("client_id", "x" * 129)],
+        [("client_id", "no_token"), ("client_id", "a b")],
+    ],
+    ids=["101 values", "empty", "slash", "129 characters", "space"],
+)
+async def test_a_bad_client_id_is_a_coded_422_without_the_input(params):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.get(OPEN, params=params)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == ["client_id"]
+    assert "client/" not in response.text and "a b" not in response.text
+    assert "client_100" not in response.text
+    assert access.listed == []
+
+
+def test_the_owner_list_documents_the_client_filter():
+    app, _access = make_app()
+
+    openapi = app.openapi()
+    route = openapi["paths"]["/api/v1/sessions"]["get"]
+    [parameter] = route["parameters"]
+    schema = parameter["schema"]["anyOf"][0]
+
+    assert parameter["name"] == "client_id"
+    assert parameter["in"] == "query"
+    assert parameter["required"] is False
+    assert schema["type"] == "array"
+    assert schema["maxItems"] == 100
+    assert schema["items"]["pattern"] == "^[A-Za-z0-9._:-]{1,128}$"
+    assert route["responses"]["422"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SessionInvalidRequest"
+    }
+    assert "no_token" in route["description"]
+    assert "has_more" in route["description"]
+    listing = openapi["components"]["schemas"]["SessionListResponse"]
+    assert listing["properties"]["has_more"]["default"] is False
 
 
 # -- Request limits -----------------------------------------------------------

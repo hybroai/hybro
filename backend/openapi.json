@@ -1286,7 +1286,7 @@
           "session"
         ],
         "summary": "List Sessions",
-        "description": "List the owner's sessions, most recently active first.",
+        "description": "List the owner's 100 most recently active sessions, plus the open ones\nwaiting on the owner that fall outside them.\n\n`client_id`, repeatable, 1 to 100 values: only the sessions of these\nclients. `no_token` also lists the sessions from before clients. An\nunknown id lists none. `has_more` is true when more sessions match than\nthe 100 listed. A bad `client_id` is 422 `invalid_request`.",
         "operationId": "list_sessions_api_v1_sessions_get",
         "responses": {
           "200": {
@@ -1307,8 +1307,41 @@
           },
           "403": {
             "description": "Only the owner"
+          },
+          "422": {
+            "description": "`client_id` is empty, not a client id, or given more than 100 times",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInvalidRequest"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                  },
+                  "maxItems": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Client Id"
+            }
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -8652,10 +8685,16 @@
             },
             "type": "array",
             "title": "Sessions"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "default": false
           }
         },
         "type": "object",
-        "title": "SessionListResponse"
+        "title": "SessionListResponse",
+        "description": "The owner's session list; ``has_more`` is true when more sessions match\nthan the 100 most recently active listed."
       },
       "SessionMessageRequest": {
         "properties": {

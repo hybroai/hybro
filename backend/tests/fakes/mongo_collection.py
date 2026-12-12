@@ -34,7 +34,10 @@ def _present(value: Any) -> bool:
 
 _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$ne": lambda value, operand: value is _MISSING or value != operand,
-    "$in": lambda value, operand: value is not _MISSING and value in operand,
+    # As in MongoDB, ``None`` in the list also matches a missing field.
+    "$in": lambda value, operand: (
+        None in operand if value is _MISSING else value in operand
+    ),
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
     "$lt": lambda value, operand: _present(value) and value < operand,

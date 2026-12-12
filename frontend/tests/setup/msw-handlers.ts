@@ -32,6 +32,7 @@ export const handlers = [
       closed_at: null,
       ...sessionTimes,
     }],
+    has_more: false,
   })),
 
   http.get(`${sessions}/:id/record`, ({ params }) => HttpResponse.json({

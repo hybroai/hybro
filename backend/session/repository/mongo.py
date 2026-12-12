@@ -9,6 +9,7 @@ from typing import Any
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from client.protocols import NO_TOKEN_CLIENT_ID
 from common.observability import events as E
 from common.protocols import MongoDAL
 from common.utils.logger import get_logger
@@ -40,6 +41,11 @@ SESSION_INDEXES: tuple[dict[str, Any], ...] = (
     {
         "keys": [("owner_user_id", 1), ("status", 1), ("last_activity_at", -1)],
         "name": "session_owner_status_activity",
+    },
+    {
+        # The owner's list by client, most recently active first.
+        "keys": [("owner_user_id", 1), ("client_id", 1), ("last_activity_at", -1)],
+        "name": "session_owner_client_activity",
     },
     {
         # The close sweep reads the closes still pending, oldest first.
@@ -95,6 +101,20 @@ _OBSOLETE_INDEXES = ("session_creation_request", "session_source_creation_reques
 
 def _create_options(index: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in index.items() if key != "keys"}
+
+
+def _client_clause(client_ids: list[str] | None) -> dict[str, Any]:
+    """The sessions of these clients; none given, every session.
+
+    A session from before clients has a null or missing ``client_id`` and
+    counts as "No token"; ``None`` in ``$in`` matches both.
+    """
+    if client_ids is None:
+        return {}
+    values: list[str | None] = list(client_ids)
+    if NO_TOKEN_CLIENT_ID in client_ids:
+        values.append(None)
+    return {"client_id": {"$in": values}}
 
 
 class MongoSessionRepository:
@@ -329,10 +349,20 @@ class MongoSessionRepository:
         return [SessionRecord.model_validate(doc) for doc in docs]
 
     async def list_for_owner(
-        self, owner_user_id: str, limit: int = 100
+        self,
+        owner_user_id: str,
+        limit: int = 100,
+        *,
+        client_ids: list[str] | None = None,
     ) -> list[SessionRecord]:
+        """The owner's most recently active sessions; with ``client_ids``, only
+        those of these clients."""
         docs = await self._sessions.find(
-            {"owner_user_id": owner_user_id, "deleting_at": None},
+            {
+                "owner_user_id": owner_user_id,
+                "deleting_at": None,
+                **_client_clause(client_ids),
+            },
             projection=_PROJECTION,
             sort=[("last_activity_at", -1)],
             limit=limit,
@@ -384,13 +414,17 @@ class MongoSessionRepository:
         await self._sessions.delete_many({"session_id": session_id})
         await self._steps.delete_many({"session_id": session_id})
 
-    async def list_open_conversations(self, owner_user_id: str) -> dict[str, str]:
-        """Every open session's conversation id, mapped to its session id."""
+    async def list_open_conversations(
+        self, owner_user_id: str, *, client_ids: list[str] | None = None
+    ) -> dict[str, str]:
+        """Every open session's conversation id, mapped to its session id;
+        with ``client_ids``, only those of these clients."""
         docs = await self._sessions.find(
             {
                 "owner_user_id": owner_user_id,
                 "status": "open",
                 "conversation_id": {"$type": "string"},
+                **_client_clause(client_ids),
             },
             projection={"_id": 0, "session_id": 1, "conversation_id": 1},
         )

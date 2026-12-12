@@ -94,7 +94,7 @@ async def test_ensure_indexes_creates_partial_unique_creation_index():
     keys, options = calls["session_close_pending"]
     assert keys == [("close_pending_at", 1)]
     assert options["partialFilterExpression"] == {"close_pending_at": {"$type": "date"}}
-    assert len(SESSION_INDEXES) == 5
+    assert len(SESSION_INDEXES) == 6
     collection.drop_index.assert_not_awaited()
 
 
@@ -845,3 +845,128 @@ async def test_reserve_stores_the_agent_questions_value():
 
     inserted = collection.insert_one.await_args.args[0]
     assert inserted["agent_questions"] == "client"
+
+
+# -- The owner's list by client ----------------------------------------------------
+
+
+def test_the_fake_in_with_none_matches_a_missing_field_as_mongo_does():
+    from tests.fakes.mongo_collection import matches
+
+    assert matches({}, {"client_id": {"$in": ["no_token", None]}})
+    assert matches({"client_id": None}, {"client_id": {"$in": [None]}})
+    assert not matches({}, {"client_id": {"$in": ["no_token"]}})
+    assert not matches({"client_id": "client_a"}, {"client_id": {"$in": [None]}})
+
+
+async def _listed_repository() -> MongoSessionRepository:
+    """Sessions of two clients, one of no client, and one stored before
+    clients with no ``client_id`` key; newest last."""
+    mongo = FakeMongo()
+    repository = MongoSessionRepository(mongo)
+    await repository.ensure_indexes()
+    for index, client_id in enumerate(
+        ["client_a", "client_b", "client_a", "no_token", None]
+    ):
+        await repository.reserve(
+            _record(
+                session_id=f"sess-{index}",
+                client_id=client_id,
+                creation_request_id=f"cr-{index}",
+                conversation_id=f"conv-{index}",
+                last_activity_at=NOW + timedelta(minutes=index),
+            )
+        )
+    mongo.collection("sessions").rows.append(
+        {
+            **_record(
+                session_id="sess-old",
+                creation_request_id=None,
+                conversation_id="conv-old",
+                last_activity_at=NOW + timedelta(minutes=10),
+            ).model_dump(exclude={"client_id"}),
+            "_id": 999,
+        }
+    )
+    return repository
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_filters_by_client_newest_first():
+    repository = await _listed_repository()
+
+    listed = await repository.list_for_owner("owner-1", client_ids=["client_a"])
+
+    assert [record.session_id for record in listed] == ["sess-2", "sess-0"]
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_of_no_token_lists_the_sessions_without_a_client():
+    repository = await _listed_repository()
+
+    listed = await repository.list_for_owner(
+        "owner-1", 2, client_ids=["no_token", "client_b"]
+    )
+    everything = await repository.list_for_owner(
+        "owner-1", client_ids=["no_token", "client_b"]
+    )
+
+    # A stored null and a missing key both count as "No token"; the limit holds.
+    assert [record.session_id for record in listed] == ["sess-old", "sess-4"]
+    assert [record.session_id for record in everything] == [
+        "sess-old",
+        "sess-4",
+        "sess-3",
+        "sess-1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_of_an_unknown_client_lists_none():
+    repository = await _listed_repository()
+
+    assert await repository.list_for_owner("owner-1", client_ids=["client_x"]) == []
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_query_names_the_clients_and_none_for_no_token():
+    repository, collection = _repository()
+
+    await repository.list_for_owner("owner-1", 101, client_ids=["no_token", "c_1"])
+
+    assert collection.find.await_args.args[0] == {
+        "owner_user_id": "owner-1",
+        "deleting_at": None,
+        "client_id": {"$in": ["no_token", "c_1", None]},
+    }
+    assert collection.find.await_args.kwargs["sort"] == [("last_activity_at", -1)]
+    assert collection.find.await_args.kwargs["limit"] == 101
+
+
+@pytest.mark.asyncio
+async def test_list_open_conversations_filters_by_client():
+    repository = await _listed_repository()
+
+    assert await repository.list_open_conversations(
+        "owner-1", client_ids=["client_a"]
+    ) == {"conv-0": "sess-0", "conv-2": "sess-2"}
+    assert await repository.list_open_conversations(
+        "owner-1", client_ids=["no_token"]
+    ) == {"conv-3": "sess-3", "conv-4": "sess-4", "conv-old": "sess-old"}
+    assert len(await repository.list_open_conversations("owner-1")) == 6
+
+
+@pytest.mark.asyncio
+async def test_ensure_indexes_creates_the_owner_client_activity_index():
+    mongo = FakeMongo()
+
+    await MongoSessionRepository(mongo).ensure_indexes()
+
+    index = mongo.collection("sessions").indexes["session_owner_client_activity"]
+    assert index["key"] == [
+        ("owner_user_id", 1),
+        ("client_id", 1),
+        ("last_activity_at", -1),
+    ]
+    assert "unique" not in index
+    assert "partialFilterExpression" not in index

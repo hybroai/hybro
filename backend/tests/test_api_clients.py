@@ -170,7 +170,7 @@ class RecordingFacade:
         self.calls.append(("close_for_owner", owner, None))
         return SessionClosed(session_id=session_id, status="closed")
 
-    async def list_for_owner(self, *, owner):
+    async def list_for_owner(self, *, owner, client_ids=None):
         self.calls.append(("list", owner, None))
         return SessionListResponse()
 

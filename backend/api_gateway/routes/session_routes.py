@@ -37,6 +37,7 @@ from common.observability import log_id
 from common.utils.logger import get_logger
 from models.session import (
     MAX_SESSION_FILE_BYTES,
+    ClientIdFilter,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
@@ -272,15 +273,70 @@ async def open_session(
         raise _http_error(exc, client_request_id=request.client_request_id) from exc
 
 
-@router.get(
-    "/sessions",
-    responses={**_OWNER_AUTH, 403: {"description": "Only the owner"}},
-)
+_OWNER_READ_FIELD_HINTS = {
+    "client_id": "client_id, 1 to 100 client ids of 1 to 128 letters, digits, "
+    "'.', '_', ':' or '-'",
+}
+
+
+def _owner_read_fields(exc: RequestValidationError) -> list[str]:
+    """The query or path parameters at fault."""
+    return sorted(
+        {
+            str(loc[1])
+            for error in exc.errors()
+            if len(loc := error.get("loc", ())) > 1 and loc[0] in {"query", "path"}
+        }
+    )
+
+
+class _OwnerReadRoute(APIRoute):
+    """An owner read whose 422 names the parameter at fault, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(
+                    _owner_read_fields(exc), _OWNER_READ_FIELD_HINTS
+                )
+
+        return handle
+
+
 async def list_sessions(
     sessions: OwnerSessionAccessDependency,
+    client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
 ) -> SessionListResponse:
-    """List the owner's sessions, most recently active first."""
-    return await sessions.list_sessions()
+    """List the owner's 100 most recently active sessions, plus the open ones
+    waiting on the owner that fall outside them.
+
+    `client_id`, repeatable, 1 to 100 values: only the sessions of these
+    clients. `no_token` also lists the sessions from before clients. An
+    unknown id lists none. `has_more` is true when more sessions match than
+    the 100 listed. A bad `client_id` is 422 `invalid_request`.
+    """
+    return await sessions.list_sessions(client_ids=client_id)
+
+
+router.add_api_route(
+    "/sessions",
+    list_sessions,
+    methods=["GET"],
+    responses={
+        **_OWNER_AUTH,
+        403: {"description": "Only the owner"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`client_id` is empty, not a client id, or given "
+            "more than 100 times",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
 
 
 @router.get(

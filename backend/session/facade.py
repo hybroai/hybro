@@ -1810,8 +1810,18 @@ class SessionFacade:
         await self._store.delete(record.session_id)
         return True
 
-    async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse:
-        open_rooms = await self._store.list_open_conversations(owner.user_id)
+    async def list_for_owner(
+        self, *, owner: SessionOwner, client_ids: list[str] | None = None
+    ) -> SessionListResponse:
+        """The owner's 100 most recently active sessions, plus the open ones
+        waiting on the owner that fall outside them; with ``client_ids``, only
+        those of these clients. ``has_more`` says more sessions match than the
+        100."""
+        if client_ids is not None:
+            client_ids = list(dict.fromkeys(client_ids))
+        open_rooms = await self._store.list_open_conversations(
+            owner.user_id, client_ids=client_ids
+        )
         # Read before the Runs: a task that ends between the reads has
         # created its Run by then.
         pending = self._engine.pending_orchestration_message_ids()
@@ -1820,11 +1830,12 @@ class SessionFacade:
             if open_rooms
             else {}
         )
-        records = await self._with_waiting(
-            await self._store.list_for_owner(owner.user_id, _LIST_LIMIT),
-            open_rooms,
-            runs,
+        page = await self._store.list_for_owner(
+            owner.user_id, _LIST_LIMIT + 1, client_ids=client_ids
         )
+        # Cut before the waiting sessions are added: they come first.
+        has_more = len(page) > _LIST_LIMIT
+        records = await self._with_waiting(page[:_LIST_LIMIT], open_rooms, runs)
         clients = await self._client_names(records)
         statuses = await asyncio.gather(
             *(
@@ -1850,7 +1861,8 @@ class SessionFacade:
                     closed_at=record.closed_at,
                 )
                 for record, status in zip(records, statuses, strict=True)
-            ]
+            ],
+            has_more=has_more,
         )
 
     async def record_for_owner(

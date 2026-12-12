@@ -43,6 +43,8 @@ export interface SessionSummary {
 
 export interface SessionListResponse {
   sessions: SessionSummary[]
+  /** True when more sessions match than the 100 most recently active listed. */
+  has_more: boolean
 }
 
 export interface SessionRecord {
