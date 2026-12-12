@@ -10,6 +10,11 @@ a restarted app reads the record back, so the index survives a restart.
 
 A script is a function of the step index and the request's tools that
 returns a ``Step``; scripts live in ``tests/chat_scenarios/scripts.py``.
+
+A call's arguments may hold ``ATTACHMENTS`` or ``ARTIFACTS`` (every ref of
+that field's enum in the request's schema of the called tool), or
+``ATTACHMENTS[i]`` and ``ARTIFACTS[i]`` (the ``i``-th of that enum), alone
+or in a list, so a script names refs it cannot know in advance.
 """
 
 from __future__ import annotations
@@ -27,6 +32,21 @@ from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.turn_types import GatewayTurnEvent, GatewayTurnRequest, GatewayUsage
 
 MARKER = re.compile(r"\[scenario:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)\]")
+
+
+@dataclass(frozen=True)
+class Refs:
+    """The called tool's enum of ``field``, or its ``index``-th ref."""
+
+    field: str
+    index: int | None = None
+
+    def __getitem__(self, index: int) -> Refs:
+        return Refs(self.field, index)
+
+
+ATTACHMENTS = Refs("attachment_refs")
+ARTIFACTS = Refs("artifact_refs")
 
 
 @dataclass(frozen=True)
@@ -116,6 +136,7 @@ class ScriptedGateway:
         for position, call in enumerate(step.calls):
             call_id = f"call_{request.turn_id[-12:]}_{position}"
             tool_name = tools[call.tool] if isinstance(call.tool, int) else call.tool
+            arguments = _resolved(call.arguments, request, tool_name)
             yield GatewayTurnEvent(
                 kind="tool_call_start",
                 tool_index=position,
@@ -126,7 +147,7 @@ class ScriptedGateway:
                 kind="tool_call_arguments_delta",
                 tool_index=position,
                 call_id=call_id,
-                delta=json.dumps(call.arguments),
+                delta=json.dumps(arguments),
             )
             yield GatewayTurnEvent(
                 kind="tool_call_end", tool_index=position, call_id=call_id
@@ -166,6 +187,38 @@ class ScriptedGateway:
             record.write(json.dumps(line) + "\n")
 
 
+def _enum(request: GatewayTurnRequest, tool_name: str, name: str) -> list[str]:
+    tool = next((tool for tool in request.tools if tool.name == tool_name), None)
+    properties = (tool.input_schema.get("properties") or {}) if tool else {}
+    field_schema = properties.get(name) if isinstance(properties, dict) else None
+    if not isinstance(field_schema, dict):
+        return []
+    return list((field_schema.get("items") or {}).get("enum") or [])
+
+
+def _resolved(
+    arguments: dict[str, Any], request: GatewayTurnRequest, tool_name: str
+) -> dict[str, Any]:
+    """The arguments with each ``Refs`` replaced by the request's refs."""
+
+    def refs(value: Refs) -> list[str]:
+        found = _enum(request, tool_name, value.field)
+        return found if value.index is None else [found[value.index]]
+
+    resolved: dict[str, Any] = {}
+    for key, value in arguments.items():
+        if isinstance(value, Refs):
+            resolved[key] = refs(value)
+        elif isinstance(value, list):
+            items: list[Any] = []
+            for item in value:
+                items.extend(refs(item) if isinstance(item, Refs) else [item])
+            resolved[key] = items
+        else:
+            resolved[key] = value
+    return resolved
+
+
 def hold_key(marker: str) -> str:
     """The hold's key: the marker's second part."""
 
@@ -192,4 +245,12 @@ def _marker(request: GatewayTurnRequest) -> tuple[str, str]:
     raise RuntimeError("the request has no scenario marker")
 
 
-__all__ = ["Call", "ScriptedGateway", "Step", "hold_key"]
+__all__ = [
+    "ARTIFACTS",
+    "ATTACHMENTS",
+    "Call",
+    "Refs",
+    "ScriptedGateway",
+    "Step",
+    "hold_key",
+]
