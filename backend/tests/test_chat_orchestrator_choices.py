@@ -1345,3 +1345,31 @@ async def test_a_cancel_while_a_reply_is_out_abandons_the_replied_question():
     parent = entry_of(wired, "c1").buffered_terminal_result
     assert parent.status == "canceled"
     assert parent.error_code == "interaction_abandoned"
+
+
+async def test_a_passed_on_question_whose_items_never_come_ends_the_turn():
+    from tests._chat_orchestrator_helpers import advance_until_done
+
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id, items=[])],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+
+    # Undecided reads, on their backoff, until the failing limit.
+    await asyncio.wait_for(advance_until_done(wired.manual, runner, sleepers=1), 10)
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "client_api_unavailable"
+    assert wired.manual.now >= 600
