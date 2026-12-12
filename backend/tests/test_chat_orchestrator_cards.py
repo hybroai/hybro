@@ -580,3 +580,26 @@ async def test_a_partial_failed_end_on_the_stream_is_read_again():
     assert stored.reason == questions.EXPIRED_REASON
     (response,) = await _frames(wired, "hitl_response")
     assert response["payload_public"]["status"] == "expired"
+
+
+async def test_a_card_whose_answer_frames_are_logged_closes_answered_at_the_end():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    shown = card(wired)
+    # The port wrote the answer's frames, and its note was lost.
+    await questions.write_close(
+        wired.deps.frames,
+        wired.turn,
+        shown,
+        "responded",
+        {shown.requests[0].request_id: "Approve"},
+        resumed=True,
+    )
+
+    wired.task.cancel()
+    await runner
+
+    assert card(wired).status == "answered"
+    assert len(await _frames(wired, "hitl_response")) == 1
+    assert len(await _frames(wired, "run_resumed")) == 1

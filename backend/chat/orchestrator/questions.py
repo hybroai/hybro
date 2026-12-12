@@ -948,8 +948,8 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
     """Close every open card before ``run_settled`` (4.10).
 
     A shown card: its closing flag is set and the answer in flight, if any,
-    awaited; then, if the port wrote every response but not
-    ``run_resumed``, that is written; else a canceled (or expired) response
+    awaited; then, if the port wrote every response, it closes answered,
+    with ``run_resumed`` written if missing; else a canceled (or expired) response
     for each request whose ``hitl_request`` exists and has none. A queued
     or ``passing_on`` card is dropped.
     """
@@ -973,7 +973,7 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
             await host.deps.frames.turn_rows(host.turn), current
         )
         wanted = {request.request_id for request in current.requests}
-        if wanted and responded >= wanted and not resumed:
+        if wanted and responded >= wanted:
             closed = await _store(
                 host,
                 current.model_copy(
@@ -985,13 +985,14 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
                 ),
                 current,
             )
-            await host.deps.frames.control(
-                host.turn,
-                "run_resumed",
-                closed.interaction_id,
-                [request.request_id for request in closed.requests],
-                round_=closed.round,
-            )
+            if not resumed:
+                await host.deps.frames.control(
+                    host.turn,
+                    "run_resumed",
+                    closed.interaction_id,
+                    [request.request_id for request in closed.requests],
+                    round_=closed.round,
+                )
             continue
         status = "expired" if expired else "canceled"
         closed = await _store(
