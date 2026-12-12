@@ -40,6 +40,21 @@ describe('session api', () => {
     expect(sessionClientLabel({ client_label: ' CI bot ', client })).toBeNull()
   })
 
+  it('lists the sessions of the given clients, one parameter each', async () => {
+    const seen: string[] = []
+    server.use(http.get(base, ({ request }) => {
+      seen.push(new URL(request.url).search)
+      return HttpResponse.json({ sessions: [], has_more: true })
+    }))
+
+    const result = await listSessions(undefined, undefined, { clientIds: ['client_a', 'no token&x'] })
+    await listSessions(undefined, undefined, { clientIds: [] })
+    await listSessions()
+
+    expect(result.has_more).toBe(true)
+    expect(seen).toEqual(['?client_id=client_a&client_id=no+token%26x', '', ''])
+  })
+
   it('reads the session steps from the owner route', async () => {
     const seen: string[] = []
     server.use(http.get(`${base}/:id/steps`, ({ params, request }) => {

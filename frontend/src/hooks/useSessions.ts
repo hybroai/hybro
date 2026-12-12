@@ -1,6 +1,6 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { listSessions, type SessionListResponse, type SessionSummary } from '@/lib/api/session'
 
 // Sessions are opened by clients outside the app, so the list polls even when
@@ -8,20 +8,41 @@ import { listSessions, type SessionListResponse, type SessionSummary } from '@/l
 // without a remount.
 export const SESSIONS_POLL_MS = 15_000
 
-export const sessionsQueryKey = (userId: string) => ['sessions', userId] as const
+// Without client ids the key is the one the sidebar badge, the Overview and
+// the unfiltered table share, so they make one request.
+export function sessionsQueryKey(userId: string, clientIds: readonly string[] = []) {
+  return clientIds.length
+    ? ['sessions', userId, { clients: [...clientIds].sort() }] as const
+    : ['sessions', userId] as const
+}
 
-export function sessionsQueryOptions(userId: string) {
+export function sessionsQueryOptions(userId: string, clientIds: readonly string[] = []) {
+  const clients = [...clientIds].sort()
   return {
-    queryKey: sessionsQueryKey(userId),
-    queryFn: ({ signal }: { signal: AbortSignal }) => listSessions(undefined, signal),
+    queryKey: sessionsQueryKey(userId, clients),
+    queryFn: ({ signal }: { signal: AbortSignal }) => listSessions(
+      undefined,
+      signal,
+      clients.length ? { clientIds: clients } : undefined,
+    ),
     staleTime: 10_000,
     refetchInterval: SESSIONS_POLL_MS,
     refetchOnWindowFocus: true,
   }
 }
 
-export function useSessions({ userId, enabled }: { userId: string; enabled: boolean }) {
-  return useQuery<SessionListResponse>({ ...sessionsQueryOptions(userId), enabled })
+export function useSessions({ userId, enabled, clientIds }: {
+  userId: string
+  enabled: boolean
+  /** Only these clients' sessions, asked of the server. */
+  clientIds?: readonly string[]
+}) {
+  return useQuery<SessionListResponse>({
+    ...sessionsQueryOptions(userId, clientIds),
+    enabled,
+    // A filter change keeps the previous rows on screen while it loads.
+    placeholderData: keepPreviousData,
+  })
 }
 
 export function waitingOnOwnerCount(sessions: readonly SessionSummary[] | undefined): number {

@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+const api = vi.hoisted(() => ({ listSessions: vi.fn(async () => ({ sessions: [], has_more: false })) }))
+vi.mock('@/lib/api/session', () => ({ listSessions: api.listSessions }))
+
 import { SESSIONS_POLL_MS, sessionsQueryKey, sessionsQueryOptions, waitingOnOwnerCount } from '@/hooks/useSessions'
 import type { SessionSummary } from '@/lib/api/session'
 
@@ -24,6 +28,23 @@ describe('useSessions', () => {
     // Sessions are created outside the app, so polling never stops.
     expect(SESSIONS_POLL_MS).toBe(15_000)
     expect(options.refetchInterval).toBe(15_000)
+  })
+
+  it('sends no client filter without ids, so every list reader shares one request', async () => {
+    const signal = new AbortController().signal
+    const options = sessionsQueryOptions('user-1', [])
+    expect(options.queryKey).toEqual(['sessions', 'user-1'])
+    await options.queryFn({ signal })
+    expect(api.listSessions).toHaveBeenLastCalledWith(undefined, signal, undefined)
+  })
+
+  it('keys and sends a client filter by its sorted ids', async () => {
+    const signal = new AbortController().signal
+    const options = sessionsQueryOptions('user-1', ['no_token', 'client_b', 'client_a'])
+    expect(sessionsQueryKey('user-1', ['client_b', 'client_a'])).toEqual(['sessions', 'user-1', { clients: ['client_a', 'client_b'] }])
+    expect(options.queryKey).toEqual(['sessions', 'user-1', { clients: ['client_a', 'client_b', 'no_token'] }])
+    await options.queryFn({ signal })
+    expect(api.listSessions).toHaveBeenLastCalledWith(undefined, signal, { clientIds: ['client_a', 'client_b', 'no_token'] })
   })
 
   it('counts sessions waiting on the owner', () => {

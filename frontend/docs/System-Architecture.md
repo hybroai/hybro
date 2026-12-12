@@ -870,7 +870,8 @@ Selectors under `src/lib/selectors/` adapt store state into UI-specific slices:
 - Sends a fresh `X-Request-ID` on every call.
 - Logs `api_request_client_error` (warn, 4xx), `api_request_failed` (error),
   `api_request_timed_out` (error), and `api_request_aborted` (debug), each
-  with `request_id`, `method`, and `url`, plus `status` when there is one.
+  with `request_id`, `method`, and `url` without its query string (a query
+  can carry a client's ids), plus `status` when there is one.
 
 ### Logging and request ids
 
@@ -1080,7 +1081,22 @@ segment.
   it in quotes as text the client gave, marked not verified (`ClientLabel`,
   `sessionClientLabel`), in the list and as a "Client label" detail row. Sort
   and the client filter use the client (`client` in the URL, by
-  `client_id`); search also matches the client label. The record is
+  `client_id`); search also matches the client label. The list is the
+  backend's page (`useSessions`, `GET /sessions`): the 100 most recently
+  active sessions plus those waiting on the owner. A client filter is asked
+  of the backend (`client_id`, one per chosen client), so a client whose
+  sessions are not among the 100 still lists them; the unfiltered list keeps
+  the query key the sidebar badge and the Overview share, and a filtered list
+  is keyed by its sorted ids and keeps the previous rows on screen while it
+  loads (showing loading rows, not an empty result, when none of them is the
+  chosen clients'). The URL keeps only client ids the backend accepts, at most
+  100, and once 100 are checked the other clients cannot be. The client menu
+  lists the owner's clients (`useClients`, the managed orchestrator client
+  included), "No token", and any client a row or the URL names. With a client
+  filter and no rows the list says no session matches. When the backend says
+  `has_more`, the footer adds "Showing the 100 most recently active sessions,
+  plus those waiting on you." and, without a client filter, "Filter by client
+  to narrow the list." The record is
   the session's Steps from the backend (`getSessionSteps`,
   `GET /sessions/{id}/steps`; the browser does not read the room event log)
   and reads as plain sentences with

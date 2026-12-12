@@ -147,11 +147,20 @@ export interface SessionClosed {
 const sessionUrl = (sessionId: string, suffix = '') =>
   getApiUrl(`sessions/${encodeURIComponent(sessionId)}${suffix}`)
 
+function withQuery(url: string, params: URLSearchParams): string {
+  const query = params.toString()
+  return query ? `${url}?${query}` : url
+}
+
+/** The owner's list; with `clientIds`, only those clients' sessions. */
 export function listSessions(
   getToken?: () => Promise<string | null>,
   signal?: AbortSignal,
+  options?: { clientIds?: readonly string[] },
 ): Promise<SessionListResponse> {
-  return apiGet<SessionListResponse>(getApiUrl('sessions'), getToken, signal)
+  const params = new URLSearchParams()
+  for (const id of options?.clientIds ?? []) params.append('client_id', id)
+  return apiGet<SessionListResponse>(withQuery(getApiUrl('sessions'), params), getToken, signal)
 }
 
 export function getSessionRecord(

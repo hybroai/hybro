@@ -7,7 +7,13 @@ const nav = vi.hoisted(() => ({
   replace: vi.fn(),
   push: vi.fn(),
 }))
-const data = vi.hoisted(() => ({ sessions: [] as Record<string, unknown>[] }))
+const data = vi.hoisted(() => ({
+  sessions: [] as Record<string, unknown>[],
+  hasMore: false,
+  placeholder: false,
+  clients: [] as Record<string, unknown>[],
+  calls: [] as { userId: string; enabled: boolean; clientIds?: readonly string[] }[],
+}))
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(nav.query),
@@ -19,7 +25,20 @@ vi.mock('next/link', () => ({
 }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' }, isLoaded: true, isSignedIn: true }) }))
 vi.mock('@/hooks/useSessions', () => ({
-  useSessions: () => ({ data: { sessions: data.sessions }, isLoading: false, isError: false, isSuccess: true, refetch: vi.fn() }),
+  useSessions: (options: { userId: string; enabled: boolean; clientIds?: readonly string[] }) => {
+    data.calls.push(options)
+    return {
+      data: { sessions: data.sessions, has_more: data.hasMore },
+      isLoading: false,
+      isError: false,
+      isSuccess: true,
+      isPlaceholderData: data.placeholder,
+      refetch: vi.fn(),
+    }
+  },
+}))
+vi.mock('@/hooks/useClients', () => ({
+  useClients: () => ({ data: { clients: data.clients }, isLoading: false, isError: false }),
 }))
 
 import { SessionsTablePage } from '@/components/sessions/session-table'
@@ -30,8 +49,17 @@ const summary = (id: string, title: string | null, label: string | null, state: 
   paused_agent_id: null, conversation_id: `conv-${id}`, opened_at: updated, last_activity_at: updated, closed_at: null,
 })
 
+const clientView = (id: string, name: string) => ({
+  client_id: id, name, has_token: true, answer_grant: false, token_last4: '1234', created_at: '2026-10-01T00:00:00Z',
+  last_used_at: null, last_used_via: null, revoked_at: null, managed: false,
+})
+
 beforeEach(() => {
   nav.query = ''
+  data.hasMore = false
+  data.placeholder = false
+  data.clients = []
+  data.calls = []
   nav.replace.mockReset()
   nav.push.mockReset()
   data.sessions = [
@@ -137,6 +165,80 @@ describe('SessionsTablePage', () => {
     data.sessions = []
     render(<SessionsTablePage />)
     expect(screen.getByText(/No sessions yet/)).toBeInTheDocument()
+  })
+})
+
+describe('SessionsTablePage client filter on the server', () => {
+  it('asks the server for the clients in the URL, and for every session without', () => {
+    nav.query = 'client=client_ci&client=no_token'
+    render(<SessionsTablePage />)
+    expect(data.calls.at(-1)?.clientIds).toEqual(['client_ci', 'no_token'])
+    cleanup()
+
+    nav.query = ''
+    render(<SessionsTablePage />)
+    expect(data.calls.at(-1)?.clientIds).toEqual([])
+  })
+
+  it('offers the owner\'s clients that no loaded session has, and No token', async () => {
+    data.clients = [clientView('client_ci', 'CI bot'), clientView('hybro_orchestrator', 'Hybro Orchestrator Agent'), clientView('client_ops', 'Ops bot')]
+    nav.query = 'client=client_gone'
+    render(<SessionsTablePage />)
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by client' }))
+    expect(screen.getAllByRole('menuitemcheckbox').map(item => item.textContent)).toEqual([
+      'CI bot', 'client_gone', 'Hybro Orchestrator Agent', 'No token', 'Ops bot',
+    ])
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Ops bot' }))
+    expect(nav.replace).toHaveBeenCalledWith('/sessions?client=client_gone&client=client_ops', { scroll: false })
+  })
+
+  it('disables the unchecked clients once 100 are checked', async () => {
+    data.clients = [clientView('client_ops', 'Ops bot')]
+    nav.query = Array.from({ length: 100 }, (_, index) => `client=client_${String(index).padStart(3, '0')}`).join('&')
+    render(<SessionsTablePage />)
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by client' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Ops bot' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitemcheckbox', { name: 'client_000' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('says no session matches when the server lists none for a client filter', () => {
+    data.sessions = []
+    nav.query = 'client=client_ops'
+    render(<SessionsTablePage />)
+    expect(screen.getByText('No sessions match these filters.')).toBeInTheDocument()
+    expect(screen.queryByText(/No sessions yet/)).not.toBeInTheDocument()
+  })
+
+  it('still explains how sessions start when only a search is typed', () => {
+    data.sessions = []
+    nav.query = 'q=kyoto'
+    render(<SessionsTablePage />)
+    expect(screen.getByText(/No sessions yet/)).toBeInTheDocument()
+  })
+
+  it('says the list holds the 100 most recently active sessions when there are more', () => {
+    data.hasMore = true
+    render(<SessionsTablePage />)
+    expect(screen.getByText(/Showing the 100 most recently active sessions, plus those waiting on you\./)).toBeInTheDocument()
+    expect(screen.getByText(/Filter by client to narrow the list\./)).toBeInTheDocument()
+    cleanup()
+
+    nav.query = 'client=client_ci'
+    render(<SessionsTablePage />)
+    expect(screen.getByText(/Showing the 100 most recently active sessions/)).toBeInTheDocument()
+    expect(screen.queryByText(/Filter by client to narrow the list/)).not.toBeInTheDocument()
+    expect(screen.getByText(/3 of 3 sessions/)).toBeInTheDocument()
+  })
+
+  it('shows loading rows, not an empty result, while a client filter loads', () => {
+    data.placeholder = true
+    data.hasMore = true
+    nav.query = 'client=client_ops'
+    render(<SessionsTablePage />)
+    expect(screen.queryByText('No sessions match these filters.')).not.toBeInTheDocument()
+    expect(rows()).toHaveLength(5)
+    expect(screen.queryByText(/of 3 sessions/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Showing the 100/)).not.toBeInTheDocument()
   })
 })
 

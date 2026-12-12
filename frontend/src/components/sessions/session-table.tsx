@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useClients } from '@/hooks/useClients'
 import { useSessions } from '@/hooks/useSessions'
 import { useSessionListUrlState } from '@/hooks/useSessionListUrlState'
 import type { SessionState, SessionSummary } from '@/lib/api/session'
@@ -27,6 +28,7 @@ import { formatSessionTime, sessionClientLabel, sessionClientName } from '@/lib/
 import { ClientLabel } from './client-label'
 import {
   DEFAULT_SESSION_LIST_STATE,
+  MAX_CLIENT_FILTER,
   SESSION_LIST_QUERY_STORAGE_KEY,
   SESSION_STATES,
   TIME_RANGES,
@@ -142,19 +144,35 @@ function SessionRow({ session }: { session: SessionSummary }) {
   )
 }
 
+const NO_TOKEN_CLIENT = { id: 'no_token', name: 'No token' }
+
 export function SessionsTablePage() {
   const { user, isLoaded, isSignedIn } = useUser()
-  const query = useSessions({ userId: user?.id ?? '', enabled: Boolean(isLoaded && isSignedIn && user?.id) })
+  const signedIn = Boolean(isLoaded && isSignedIn && user?.id)
   const [state, update, urlQuery] = useSessionListUrlState()
+  // The server lists the chosen clients' sessions; the browser filter on
+  // `client` below still hides the previous rows while a change loads.
+  const query = useSessions({ userId: user?.id ?? '', enabled: signedIn, clientIds: state.client })
+  const ownerClients = useClients(signedIn).data?.clients
   const all = query.data?.sessions
   const sessions = useMemo(() => applySessionListState(all ?? [], state), [all, state])
-  // Each client once, by id; two clients may share a name.
+  // Each client once, by id; two clients may share a name. The owner's
+  // clients and "No token", then any client a row or the URL names; an id no
+  // list knows shows as itself.
   const clients = useMemo(() => {
     const byId = new Map<string, string>()
-    for (const session of all ?? []) byId.set(session.client.client_id, session.client.name)
+    for (const client of ownerClients ?? []) byId.set(client.client_id, client.name)
+    byId.set(NO_TOKEN_CLIENT.id, byId.get(NO_TOKEN_CLIENT.id) ?? NO_TOKEN_CLIENT.name)
+    for (const session of all ?? []) {
+      if (!byId.has(session.client.client_id)) byId.set(session.client.client_id, session.client.name)
+    }
+    for (const id of state.client) if (!byId.has(id)) byId.set(id, id)
     return [...byId].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'en'))
-  }, [all])
+  }, [ownerClients, all, state.client])
+  const clientsFull = state.client.length >= MAX_CLIENT_FILTER
   const filtering = hasActiveFilters(state)
+  // The rows are still the previous filter's and none is the chosen clients'.
+  const loadingFilter = query.isPlaceholderData && sessions.length === 0
 
   // The ticket page's back link returns to this exact view.
   useEffect(() => {
@@ -235,16 +253,17 @@ export function SessionsTablePage() {
                 update={update}
                 className="hidden w-[22%] md:table-cell"
                 filtered={state.client.length > 0}
-                filter={clients.length ? clients.map(client => (
+                filter={clients.map(client => (
                   <DropdownMenuCheckboxItem
                     key={client.id}
                     checked={state.client.includes(client.id)}
+                    disabled={clientsFull && !state.client.includes(client.id)}
                     onSelect={event => event.preventDefault()}
                     onCheckedChange={() => update({ client: toggle(state.client, client.id) })}
                   >
                     <span className="truncate">{client.name}</span>
                   </DropdownMenuCheckboxItem>
-                )) : <p className="px-2 py-1.5 text-sm text-muted-foreground">No clients yet</p>}
+                ))}
               />
               <ColumnHeader
                 label="Created"
@@ -276,11 +295,11 @@ export function SessionsTablePage() {
                   </Button>
                 </div>
               </td></tr>
-            ) : query.isLoading ? (
+            ) : query.isLoading || loadingFilter ? (
               Array.from({ length: 5 }, (_, index) => (
                 <tr key={index} className="border-t"><td colSpan={5} className="px-4 py-3"><Skeleton className="h-5" /></td></tr>
               ))
-            ) : !all?.length ? (
+            ) : !all?.length && !state.client.length ? (
               <tr><td colSpan={5} className="px-4 py-8 text-muted-foreground">
                 No sessions yet. A client opens one with the MCP <code className="font-mono text-xs">send_message</code> tool
                 or <code className="font-mono text-xs">POST /sessions/messages</code>.
@@ -298,9 +317,15 @@ export function SessionsTablePage() {
           </tbody>
         </table>
       </div>
-      {all?.length ? (
+      {all?.length && !loadingFilter ? (
         <p className="text-xs text-muted-foreground">
           {filtering ? `${sessions.length} of ${all.length} sessions` : `${all.length} ${all.length === 1 ? 'session' : 'sessions'}`}
+          {query.data?.has_more ? (
+            <>
+              {'. Showing the 100 most recently active sessions, plus those waiting on you.'}
+              {state.client.length ? null : ' Filter by client to narrow the list.'}
+            </>
+          ) : null}
         </p>
       ) : null}
     </div>

@@ -51,6 +51,20 @@ describe('session list URL state', () => {
     expect(parsed).toEqual({ ...state, status: [...state.status] })
   })
 
+  it('keeps only client ids the server accepts, at most 100', () => {
+    const params = new URLSearchParams()
+    for (const value of ['client_a', '', 'a/b', 'has space', 'x'.repeat(129), 'x'.repeat(128), 'no_token']) {
+      params.append('client', value)
+    }
+    expect(parseSessionListState(params).client).toEqual(['client_a', 'x'.repeat(128), 'no_token'])
+
+    const many = new URLSearchParams()
+    for (let index = 0; index < 120; index += 1) many.append('client', `client_${index}`)
+    const parsed = parseSessionListState(many).client
+    expect(parsed).toHaveLength(100)
+    expect(parsed[99]).toBe('client_99')
+  })
+
   it('omits defaults and ignores unknown values', () => {
     expect(serializeSessionListState(DEFAULT_SESSION_LIST_STATE)).toBe('')
     expect(parseSessionListState(new URLSearchParams('status=bogus,closed&created=forever&sort=x&dir=up')))

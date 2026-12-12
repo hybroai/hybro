@@ -91,6 +91,9 @@ export async function apiClient<T = unknown>(
     fetchOptions.body = JSON.stringify(body)
   }
 
+  // Log fields never hold the query string: it can carry a client's ids.
+  const logUrl = url.split('?')[0]
+
   try {
     const response = await fetch(url, fetchOptions)
     clearTimeout(timeoutId)
@@ -120,9 +123,9 @@ export async function apiClient<T = unknown>(
     // Preserve AbortError so callers can treat it as cancellation.
     if (error instanceof Error && error.name === 'AbortError') {
       if (timedOut) {
-        log.error('api_request_timed_out', { request_id: requestId, method, url, timeout_ms: timeout })
+        log.error('api_request_timed_out', { request_id: requestId, method, url: logUrl, timeout_ms: timeout })
       } else {
-        log.debug('api_request_aborted', { request_id: requestId, method, url })
+        log.debug('api_request_aborted', { request_id: requestId, method, url: logUrl })
       }
       // Re-throw the original AbortError (do not wrap) so upstream can detect it.
       throw error
@@ -132,12 +135,12 @@ export async function apiClient<T = unknown>(
     // and error for server errors (5xx) or unexpected failures. The error
     // message embeds the response body, so only the status and name are logged.
     if (error instanceof ApiError && error.isClientError) {
-      log.warn('api_request_client_error', { request_id: requestId, method, url, status: error.status })
+      log.warn('api_request_client_error', { request_id: requestId, method, url: logUrl, status: error.status })
     } else {
       log.error('api_request_failed', {
         request_id: requestId,
         method,
-        url,
+        url: logUrl,
         // Only the name: a SyntaxError from response.json() quotes the body.
         ...(error instanceof ApiError
           ? { status: error.status }
