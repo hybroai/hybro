@@ -712,7 +712,6 @@ async def _run_calls(  # noqa: C901
                     if await _read_open(host, host.call(call_id), reads):
                         open_calls.discard(call_id)
                 await choices.send_replies(host, open_calls)
-                await _route_deferred(host, assistant, batch_index, lifecycle)
                 # A ``request_user_input`` card queues with no read (4.11).
                 await questions.show_next(host)
                 await choices.send_pass_ons(host, pass_ons)
@@ -764,29 +763,6 @@ async def _run_calls(  # noqa: C901
             await host.task.wait(_wake(notes.changed, timeout, host.sleep))
     finally:
         await host.stop_reader(reader)
-
-
-async def _route_deferred(
-    host: ChatTurnHost,
-    assistant: AssistantMessage,
-    batch_index: int,
-    lifecycle: KernelLifecycle | None,
-) -> None:
-    """A pass-on deferred behind a rule's ask goes out once no rule's ask
-    is open (K:1554-1557)."""
-
-    run = host.turn.loop_state
-    assert run is not None
-    for entry_index, entry in enumerate(run.tool_batches[batch_index].entries):
-        if entry.state != "pending" or entry.tool_name not in choices.QUESTION_TOOLS:
-            continue
-        call = next(
-            item for item in assistant.tool_calls if item.call_id == entry.call_id
-        )
-        current = await host._load(host.turn.turn_id)
-        await choices.route(
-            host, current, batch_index, entry_index, call, assistant, lifecycle
-        )
 
 
 async def apply_answers(host: ChatTurnHost) -> None:

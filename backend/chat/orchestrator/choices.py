@@ -142,9 +142,9 @@ def _held(entry: ToolBatchEntry) -> bool:
 def working(host: ChatTurnHost, *, due: set[str] | None = None) -> bool:
     """Whether anything works (4.4, condition 1): a non-terminal entry that
     is not a held question, a surface entry or a ``request_user_input``
-    entry; a pending surface; a call queued for its send; a Step due for a
-    read. A replied call's entry is not counted: the newer call of its
-    Step stands for it."""
+    entry; a call queued for its send; a Step due for a read. A replied
+    call's entry is not counted: the newer call of its Step stands for
+    it."""
 
     run = host.turn.loop_state
     assert run is not None
@@ -475,7 +475,7 @@ async def _write_entry(
 
 # -- routing (4.5) -------------------------------------------------------------------
 
-Routed = Literal["done", "rejected", "deferred"]
+Routed = Literal["done", "rejected"]
 
 
 async def route(
@@ -519,10 +519,6 @@ async def _refuse(
 
 
 # -- pass on (4.5.1) -----------------------------------------------------------------
-
-
-def _rule_ask_open(host: ChatTurnHost) -> bool:
-    return any(card.open and card.kind == "rule_ask" for card in host.turn.questions)
 
 
 async def surface(  # noqa: C901 - the kernel's checks, in its order
@@ -591,9 +587,6 @@ async def surface(  # noqa: C901 - the kernel's checks, in its order
             "surface_target_not_presented",
             "The Agent interaction to forward has no durable target.",
         )
-    if _rule_ask_open(host):
-        # One owner question at a time: the pass-on waits for the rule's ask.
-        return "deferred"
     parent = _current_call(host, step_id)
     public_id = _opaque_public_call_id(run.run_id, call.call_id)
     card = TurnQuestion(
