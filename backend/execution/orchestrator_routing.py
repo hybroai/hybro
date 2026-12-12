@@ -2334,9 +2334,12 @@ class DualRuntimeRouter:
             == "surface_publication_failed"
         ):
             return _stage(interaction_id, round_, "canceled")
-        if pass_on_in_round(entry, interaction_id, revision) or any(
-            item.state != "terminal" for item in surfaces
-        ):
+        # A ToolResult ends the call entry but keeps its interaction id and
+        # round, so rule 1 alone also holds for a call that is over.
+        if (
+            entry.state in {"input_required", "auth_required"}
+            and pass_on_in_round(entry, interaction_id, revision)
+        ) or any(item.state != "terminal" for item in surfaces):
             # The kernel writes ``passed_on`` and publishes.
             return _stage(interaction_id, round_, "passing_on")
         if reached is None:

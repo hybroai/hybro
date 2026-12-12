@@ -5069,8 +5069,10 @@ and count for the round the question is at in the log.
 A held or passing-on question also reads its Run, by id whatever its status
 (the scan's run, else the `client_question` record's): the Run's recorded
 pass-on ids for the question's revision (`pass_on_rounds`) give
-`passing_on` before the kernel writes `passed_on`, while the call entry is
-on the question in that round or a surface entry for it is not terminal;
+`passing_on` before the kernel writes `passed_on`, while the call entry
+still waits on the question in that round (`input_required` or
+`auth_required`; an ended call keeps the question's id) or a surface entry
+for it is not terminal;
 and `canceled` when that pass on will never be published: the Run is
 `canceling` or ended and the question never reached publication (neither the
 HITL store's published flag nor a surface entry with a public call id), the

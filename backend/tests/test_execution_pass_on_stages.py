@@ -228,6 +228,31 @@ async def test_a_pending_surface_entry_is_passing_on():
 
 
 @pytest.mark.asyncio
+async def test_an_entry_waiting_on_a_sign_in_is_passing_on():
+    assert await _stages(_run(state="auth_required")) == [_stage("passing_on")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["running", "finalizing", "waiting_external"])
+async def test_a_call_that_ended_before_publication_is_canceled(status):
+    """A ToolResult ends the call entry but leaves its interaction id and
+    round: the kernel never publishes the pass on."""
+    run = _run(status=status, state="terminal")
+
+    assert await _stages(run) == [_stage("canceled")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "canceled"])
+async def test_an_ended_call_whose_question_reached_publication_has_no_stage(
+    status,
+):
+    run = _run(status=status, state="terminal")
+
+    assert await _stages(run, Q) == []
+
+
+@pytest.mark.asyncio
 async def test_each_question_gets_its_own_stage():
     run = _run()
 
