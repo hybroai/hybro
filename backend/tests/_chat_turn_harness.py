@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from chat.orchestrator.client import (
+    CallOutcome,
     ClientApiRefused,
     FileNotFound,
     SessionGone,
@@ -33,6 +34,7 @@ from chat.orchestrator.frames import FrameWriter
 from chat.orchestrator.host import ChatTurnHost, TurnDeps
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from chat.orchestrator.stream import ENDED_STATES, TurnNotes
@@ -46,6 +48,7 @@ from execution.orchestrator.tools import deterministic_tool_name
 from models.agent_network import AgentDiscoveryResponse, DiscoveredAgent
 from models.session import (
     SessionFile,
+    SessionQuestionReplied,
     SessionStepEnded,
     SessionStepError,
     SessionStepEvent,
@@ -97,6 +100,7 @@ def ended(
     reason: str | None = None,
     error: SessionStepError | None = None,
     reply_files: list[SessionFile] | None = None,
+    question_states: list[Any] | None = None,
 ) -> SessionStepEnded:
     return SessionStepEnded(
         session_id=SESSION,
@@ -109,6 +113,7 @@ def ended(
         sent_at=NOW,
         error=error,
         reply_files=reply_files or [],
+        question_states=question_states or [],
     )
 
 
@@ -122,6 +127,7 @@ def status_of(event: SessionStepEvent) -> SessionStepStatus:
         sent_at=getattr(event, "sent_at", NOW),
         error=getattr(event, "error", None),
         reply_files=getattr(event, "reply_files", []),
+        question_states=getattr(event, "question_states", []),
     )
 
 
@@ -152,6 +158,21 @@ class FakeCore:
         self.closed_sessions: set[str] = set()
         self.deleted_sessions: list[str] = []
         self.delete_done = True
+        # What a read of a Step that has not ended answers, in order; the
+        # last one repeats. A Step with none reads as its stored event.
+        self.statuses: dict[str, list[SessionStepStatus]] = {}
+        # The answers sent, and what each answers, in order (the last
+        # repeats); an outcome may be an Event the answer waits on first.
+        self.answers: list[tuple[str, dict[str, Any]]] = []
+        self.answer_outcomes: list[Any] = []
+        # The pass-ons and replies sent, and what each answers (the last
+        # pass-on outcome repeats; a reply error is used once).
+        self.pass_ons: list[str] = []
+        self.pass_on_outcomes: list[CallOutcome] = []
+        self.replies: list[tuple[str, str, str]] = []
+        self.reply_errors: list[Exception | None] = []
+        # question id -> its Step, for the reply's receipt.
+        self.question_steps: dict[str, str] = {}
         self._ids = itertools.count(1)
         # File adds (B6 3.5): each answers a new copy id.
         self.adds: list[dict[str, Any]] = []
@@ -268,7 +289,60 @@ class FakeCore:
         if step is None:
             # The core answers an unknown Step 404 (``step_not_found``).
             raise ClientApiRefused(404, "step_not_found")
+        queued = self.statuses.get(step_id)
+        if queued and step.state not in ENDED_STATES:
+            return queued.pop(0) if len(queued) > 1 else queued[0]
         return status_of(step)
+
+    async def answer(self, session_id, question_id, *, body, waits, deadline):
+        self.answers.append((question_id, dict(body)))
+        queued = self.answer_outcomes
+        outcome = (
+            (queued.pop(0) if len(queued) > 1 else queued[0])
+            if queued
+            else CallOutcome(status=200)
+        )
+        if isinstance(outcome, asyncio.Event):
+            await outcome.wait()
+            return CallOutcome(status=200)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def pass_on(self, session_id, question_id, *, waits, deadline):
+        self.pass_ons.append(question_id)
+        queued = self.pass_on_outcomes
+        if not queued:
+            return CallOutcome(status=202)
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    async def reply(self, session_id, question_id, *, reply_id, text, waits, deadline):
+        self.replies.append((question_id, reply_id, text))
+        error = self.reply_errors.pop(0) if self.reply_errors else None
+        if error is not None:
+            raise error
+        return SessionQuestionReplied(
+            session_id=session_id,
+            step_id=self.question_steps.get(question_id, ""),
+            question_id=question_id,
+            reply_id=reply_id,
+            client_request_id=self.question_steps.get(question_id, ""),
+        )
+
+    def waiting(self, step_id: str, state: str = "waiting_on_client") -> None:
+        """Push a ``step_state`` note of a Step that waits (or works)."""
+
+        self.push(
+            StepStateItem(
+                event=SessionStepEvent(
+                    session_id=SESSION,
+                    step_id=step_id,
+                    client_request_id=step_id,
+                    state=state,  # type: ignore[arg-type]
+                ),
+                event_id=next(self._ids),
+            )
+        )
 
     async def cancel_step(self, session_id, step_id, *, waits, deadline):
         self.cancels.append((step_id, deadline))
@@ -550,8 +624,10 @@ async def wire(
     mongo = FakeMongo()
     store = MongoChatTurnStore(mongo)
     links = MongoRoomSessionLinkStore(mongo)
+    decisions = MongoQuestionDecisionStore(mongo)
     await store.ensure_indexes()
     await links.ensure_indexes()
+    await decisions.ensure_indexes()
     record = await store.insert(
         turn
         or make_turn(
@@ -595,6 +671,7 @@ async def wire(
     deps = TurnDeps(
         store=store,
         links=links,
+        decisions=decisions,
         frames=writer,
         client=core,  # type: ignore[arg-type]
         profiles=profiles or profiles_for(),

@@ -65,6 +65,16 @@ def matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
             if not all(matches(doc, branch) for branch in condition):
                 return False
             continue
+        head, dot, rest = key.partition(".")
+        if dot and isinstance(doc.get(head), list):
+            # An array of documents matches when one element does, as
+            # MongoDB reads a dotted path through an array.
+            if not any(
+                isinstance(item, dict) and matches(item, {rest: condition})
+                for item in doc[head]
+            ):
+                return False
+            continue
         if not _matches_condition(_value(doc, key), condition):
             return False
     return True

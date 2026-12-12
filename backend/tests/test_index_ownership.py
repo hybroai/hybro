@@ -48,6 +48,7 @@ def _owners():
     from approval.repository import HITLLifecycleStore, HITLRequestStore
     from chat.orchestrator.repository import (
         MongoChatTurnStore,
+        MongoQuestionDecisionStore,
         MongoRoomSessionLinkStore,
     )
     from client.repository import MongoClientRepository
@@ -80,6 +81,7 @@ def _owners():
         MongoRuleRepository,
         MongoChatTurnStore,
         MongoRoomSessionLinkStore,
+        MongoQuestionDecisionStore,
     )
 
 
@@ -118,6 +120,6 @@ def test_container_only_calls_the_owners():
     source = inspect.getsource(container.ensure_runtime_indexes)
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 14
+    assert source.count("ensure_indexes()") == 15
     assert "ensure_orchestrator_indexes(" in source
     assert "ensure_room_file_indexes(" in source

@@ -294,7 +294,8 @@ async def test_a_mention_that_discovery_does_not_list_runs_with_no_tools():
     await wired.run()
 
     (request,) = wired.runtime.requests
-    assert list(request.tools) == []
+    # Only the question tool the loop always offers (B5 4.5).
+    assert [tool.name for tool in request.tools] == ["request_user_input"]
     assert (await wired.stored()).status == "completed"
 
 
@@ -335,7 +336,10 @@ async def test_a_mention_send_keeps_only_the_mentioned_agent():
     assert stored.loop_state.candidate_scope.source == "mention"
     assert stored.loop_state.candidate_scope.agent_ids == ["agent-b"]
     (request,) = wired.runtime.requests
-    assert [tool.name for tool in request.tools] == [tool_name("agent-b")]
+    assert [tool.name for tool in request.tools] == [
+        tool_name("agent-b"),
+        "request_user_input",
+    ]
 
 
 async def test_a_saved_group_send_lists_its_group():

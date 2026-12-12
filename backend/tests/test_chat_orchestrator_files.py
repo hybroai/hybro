@@ -197,7 +197,12 @@ def _commands(wired: Wired) -> list[str]:
 
 
 def _tool_schema(wired: Wired, request_index: int) -> dict[str, Any]:
-    (tool,) = wired.runtime.requests[request_index].tools
+    # The agent's tool; ``request_user_input`` is offered beside it.
+    (tool,) = [
+        tool
+        for tool in wired.runtime.requests[request_index].tools
+        if tool.name != "request_user_input"
+    ]
     return tool.input_schema
 
 

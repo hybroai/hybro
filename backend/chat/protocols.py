@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from common.dto import CancellationAck, ExecutionAck, ExecutionRequest, RunInfo
 from common.dto.execution import OwnerCancelCause
@@ -60,13 +60,25 @@ class ChatRooms(Protocol):
     ) -> RoomCenterRoomMessageResponse: ...
 
 
+class ChatQuestionRefused(Exception):  # noqa: N818
+    """The orchestrator refused a card answer or cancel: the HTTP ``status``
+    and a fixed ``detail`` (text, or today's ``delivery_uncertain`` body)."""
+
+    def __init__(self, status: int, detail: str | dict[str, str]) -> None:
+        super().__init__(status)
+        self.status = status
+        self.detail = detail
+
+
 @runtime_checkable
 class ChatOrchestratorPort(Protocol):
     """Room chat's entry into the bundled orchestrator.
 
     The rooms routes reach it on ``app.state``; the composition root sets it
     from PR 3. Methods are added by the PR that first needs them; PR 7 calls
-    ``cancel`` and ``active_turns``.
+    ``cancel`` and ``active_turns``, and wires the rooms' HITL routes to
+    ``pending_questions``, ``answer_question`` and ``cancel_question``
+    (until then only the scenario rig's test routes reach them).
     """
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
@@ -89,5 +101,32 @@ class ChatOrchestratorPort(Protocol):
         """The open turns of the rooms, mapped as the canonical Runs are."""
         ...
 
+    async def pending_questions(self, room_id: str) -> list[dict[str, Any]]:
+        """The room's shown cards, one entry per request, in the pending
+        HITL list's fields."""
+        ...
 
-__all__ = ["ChatOrchestratorPort", "ChatRooms"]
+    async def answer_question(
+        self,
+        room_id: str,
+        interaction_id: str,
+        answers: list[dict[str, Any]],
+        client_request_id: str | None,
+    ) -> dict[str, Any]:
+        """Answer a shown card; raises ``ChatQuestionRefused``."""
+        ...
+
+    async def cancel_question(
+        self,
+        room_id: str,
+        interaction_id: str,
+        expected_interaction_version: int,
+        client_request_id: str | None,
+        *,
+        requested_by_user_id: str,
+    ) -> dict[str, Any]:
+        """Cancel a shown card and its turn; raises ``ChatQuestionRefused``."""
+        ...
+
+
+__all__ = ["ChatOrchestratorPort", "ChatQuestionRefused", "ChatRooms"]

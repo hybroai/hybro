@@ -20,6 +20,7 @@ from chat.orchestrator.accept import (
 )
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import LiveTurns
+from chat.orchestrator.turns import TurnQuestion
 from common.dto import ExecutionRequest, MessageRecord, RoomInfo
 from common.dto.execution import MentionAgentScope
 from execution.events import START_FAILED_DETAILS
@@ -521,6 +522,36 @@ async def test_the_room_busy_body_when_another_turn_is_open():
         "Room is already processing another message.",
     )
     assert len(wired.conversation.persisted) == 1
+
+
+@pytest.mark.parametrize("status", ["shown", "queued"])
+async def test_an_open_turn_with_a_shown_card_refuses_room_waiting(status):
+    wired = await _wired()
+    await accept(_request(), wired.deps)
+    stored = await wired.store.get_by_request(ROOM, "request-1")
+    assert stored is not None
+    card = TurnQuestion(
+        interaction_id="q",
+        source="step",
+        kind="information",
+        status=status,  # type: ignore[arg-type]
+        created_at=stored.created_at,
+    )
+    changed = stored.model_copy(
+        update={"questions": [card], "state_version": stored.state_version + 1}
+    )
+    assert await wired.store.replace(changed, stored.state_version)
+
+    ack = await accept(_request("second", client_request_id="request-2"), wired.deps)
+
+    # A shown card refuses with the question's text (4.13); a queued one
+    # is not visible yet, so the room is only busy.
+    expected = (
+        "Room is waiting for your input before it can process another message."
+        if status == "shown"
+        else "Room is already processing another message."
+    )
+    assert (ack.status_code, ack.error) == (409, expected)
 
 
 async def test_a_lost_index_runs_the_replay():

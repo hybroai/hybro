@@ -105,8 +105,97 @@ class TurnSettlement(_Record):
     settled_written: bool = False
 
 
+QuestionSource = Literal["step", "user_input"]
+QuestionKind = Literal["information", "permission", "sign_in", "rule_ask", "user_input"]
+QuestionStatus = Literal[
+    "passing_on", "queued", "shown", "answered", "canceled", "expired", "dropped"
+]
+# The open statuses of a card; the others are its end.
+OPEN_QUESTION_STATUSES = ("passing_on", "queued", "shown")
+QuestionCause = Literal["card", "read", "end", "cancel", "expiry", "drop"]
+
+
+class QuestionRequest(_Record):
+    """One request of a card: one item of the question, as the room shows it."""
+
+    request_id: str
+    # The question's item; ``None`` for a rule's ask and ``request_user_input``.
+    item_id: str | None = None
+    prompt: str
+    prompt_type: str
+    # The choices the card shows, cut to the frame's bounds, and their full
+    # values, which the card's answer is matched against.
+    choices: list[str] = Field(default_factory=list)
+    choice_values: list[str] = Field(default_factory=list)
+    answer_kind: str | None = None
+    allow_other: bool = False
+    required: bool = True
+
+
+class TurnQuestion(_Record):
+    """One card the turn has or had (plan 4.2).
+
+    Written only by the turn's task. Two may share an ``interaction_id`` and
+    round; at most one of them is open.
+    """
+
+    interaction_id: str
+    source: QuestionSource
+    kind: QuestionKind
+    step_id: str | None = None
+    call_id: str | None = None
+    round: int = Field(default=0, ge=0)
+    # The assistant message of the batch that opened the card.
+    message_id: str | None = None
+    status: QuestionStatus
+    cause: QuestionCause | None = None
+    # The question status of the read or frame that decided the close.
+    decided_by: str | None = None
+    # 1 when shown; one more on each status change after.
+    interaction_version: int = Field(default=0, ge=0)
+    requests: list[QuestionRequest] = Field(default_factory=list)
+    created_at: datetime
+    shown_at: datetime | None = None
+    # Only for ``request_user_input``.
+    expires_at: datetime | None = None
+    # The checkpointed answer text per request id, once applied.
+    answer: dict[str, str] | None = None
+
+    _utc_times = field_validator("created_at", "shown_at", "expires_at")(
+        lambda value: None if value is None else _utc_milliseconds(value)
+    )
+
+    @property
+    def open(self) -> bool:
+        return self.status in OPEN_QUESTION_STATUSES
+
+
+DecisionKind = Literal["answer", "cancel", "expiry"]
+
+
+class QuestionDecision(_Record):
+    """The decision of a ``request_user_input`` card
+    (``chat_question_decisions``); the first insert wins."""
+
+    interaction_id: str
+    room_id: str
+    turn_id: str
+    kind: DecisionKind
+    answers: dict[str, str] | None = None
+    digest: str | None = None
+    created_at: datetime
+
+    _utc_times = field_validator("created_at")(_utc_milliseconds)
+
+
 class TurnCall(_Record):
-    """One agent call of a turn: its Step and what was sent."""
+    """One agent call of a turn: its Step and what was sent.
+
+    A join (a reply to the parked question of an earlier call) has
+    ``join_of``, the parked call's id, the parked call's ``step_id``, no
+    ``send_body``, and its ``reply_id``; its reply text is its ``task``
+    argument.
+    """
 
     call_id: str
     tool_name: str
@@ -130,6 +219,11 @@ class TurnCall(_Record):
     reply_files: list[dict[str, Any]] = Field(default_factory=list)
     # The one re-copy after a send's ``file_not_found`` was used.
     files_recopied: bool = False
+    join_of: str | None = None
+    reply_id: str | None = None
+    # The call's entry closed while its Step's cancel failed: the turn's end
+    # cancels the Step again.
+    cancel_pending: bool = False
 
     _utc_times = field_validator("receipt_at")(
         lambda value: None if value is None else _utc_milliseconds(value)
@@ -166,6 +260,7 @@ class ChatTurn(_Record):
     status: TurnStatus
     reason: str | None = None
     calls: list[TurnCall] = Field(default_factory=list)
+    questions: list[TurnQuestion] = Field(default_factory=list)
     memory_user_text: str | None = None
     memory_answer_text: str | None = None
     driver_id: str | None = None
@@ -310,6 +405,15 @@ __all__ = [
     "CHAT_FILE_ID",
     "OPEN_TURN_STATUSES",
     "PERSON_TEXT_LIMIT",
+    "OPEN_QUESTION_STATUSES",
+    "DecisionKind",
+    "QuestionCause",
+    "QuestionDecision",
+    "QuestionKind",
+    "QuestionRequest",
+    "QuestionSource",
+    "QuestionStatus",
+    "TurnQuestion",
     "CancelCause",
     "ChatTurn",
     "LinkState",

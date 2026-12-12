@@ -34,6 +34,7 @@ from chat.orchestrator.facade import build_chat_orchestrator
 from chat.orchestrator.readers import DispatchingAgentCallReader
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from client import ClientService, MongoClientRepository
@@ -2261,6 +2262,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
                 chat_files=file_storage,
                 attachment_text=_attachment_text,
+                ask_deadline_hours=runtime.settings.approval_deadline_hours,
             )
             logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
             # The detail route and the quote check read a turn's calls through
@@ -2674,6 +2676,7 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     await MongoClientRepository(mongo).ensure_indexes()
     await MongoChatTurnStore(mongo).ensure_indexes()
     await MongoRoomSessionLinkStore(mongo).ensure_indexes()
+    await MongoQuestionDecisionStore(mongo).ensure_indexes()
     await MongoRuleRepository(mongo).ensure_indexes()
     return {
         "agent_search_index_ready": agent_search_index_ready,

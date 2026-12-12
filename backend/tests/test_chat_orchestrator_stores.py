@@ -156,6 +156,7 @@ async def test_ensure_indexes_declares_the_turn_indexes():
         (("room_id", 1), ("created_at", 1)): {},
         (("status", 1), ("driver_id", 1)): {},
         (("status", 1), ("turn_id", 1)): {},
+        (("questions.interaction_id", 1), ("room_id", 1)): {},
     }
 
 
@@ -971,3 +972,140 @@ def _memory_projection():
 
 
 _MEMORY_PROJECTION_FOR_TEST = _memory_projection()
+# -- B5: cards and decisions -----------------------------------------------------------
+
+from chat.orchestrator.repository import MongoQuestionDecisionStore  # noqa: E402
+from chat.orchestrator.turns import (  # noqa: E402
+    QuestionDecision,
+    QuestionRequest,
+    TurnQuestion,
+)
+
+
+def card(**overrides) -> TurnQuestion:
+    values = {
+        "interaction_id": "inter-1",
+        "source": "step",
+        "kind": "rule_ask",
+        "step_id": "turn_x:0",
+        "call_id": "inv_x_0",
+        "status": "shown",
+        "interaction_version": 1,
+        "requests": [
+            QuestionRequest(
+                request_id="request-1",
+                prompt="Allow the call?",
+                prompt_type="approval",
+                choices=["Approve", "Reject"],
+                choice_values=["Approve", "Reject"],
+            )
+        ],
+        "created_at": NOW,
+        "shown_at": NOW,
+    }
+    values.update(overrides)
+    return TurnQuestion.model_validate(values)
+
+
+def test_a_turn_holds_its_cards_and_a_call_its_join_fields():
+    record = turn(
+        questions=[card()],
+        calls=[
+            TurnCall(
+                call_id="inv_x_1",
+                tool_name="agent_a",
+                step_id="turn_x:0",
+                join_of="inv_x_0",
+                reply_id="inv_x_1:reply",
+                cancel_pending=True,
+            )
+        ],
+    )
+    (question,) = record.questions
+    assert question.open and question.requests[0].choice_values == ["Approve", "Reject"]
+    (call,) = record.calls
+    assert (call.join_of, call.reply_id, call.cancel_pending, call.send_body) == (
+        "inv_x_0",
+        "inv_x_1:reply",
+        True,
+        None,
+    )
+    assert turn().questions == []
+    assert TurnCall(call_id="c", tool_name="t", step_id="s").join_of is None
+    with pytest.raises(ValueError):
+        card(status="pending")
+    assert card(status="answered").open is False
+
+
+async def test_a_turn_with_cards_round_trips_through_the_store():
+    store = await _store()
+    stored = await store.insert(
+        turn(questions=[card(), card(interaction_id="inter-2", status="queued")])
+    )
+    assert await store.get(stored.turn_id) == stored
+
+
+async def test_with_question_finds_the_rooms_turns_holding_the_card():
+    store = await _store()
+    held = await store.insert(turn(status="completed", questions=[card()]))
+    await store.insert(
+        turn(
+            room_id="room-2",
+            questions=[card()],
+        )
+    )
+    await store.insert(turn(client_request_id="request-2"))
+
+    found = await store.with_question("room-1", "inter-1")
+    assert [t.turn_id for t in found] == [held.turn_id]
+    assert await store.with_question("room-1", "inter-9") == []
+    anywhere = await store.with_question_anywhere("inter-1")
+    assert {t.room_id for t in anywhere} == {"room-1", "room-2"}
+
+
+def decision(**overrides) -> QuestionDecision:
+    values = {
+        "interaction_id": "inter-1",
+        "room_id": "room-1",
+        "turn_id": "turn_x",
+        "kind": "answer",
+        "answers": {"request-1": "Rome"},
+        "digest": "d1",
+        "created_at": NOW,
+    }
+    values.update(overrides)
+    return QuestionDecision.model_validate(values)
+
+
+async def test_decision_indexes_and_the_first_insert_wins():
+    mongo = FakeMongo()
+    decisions = MongoQuestionDecisionStore(mongo)
+    await decisions.ensure_indexes()
+    indexes = {
+        name: (spec["key"], spec.get("unique", False))
+        for name, spec in mongo.collection("chat_question_decisions").indexes.items()
+        if name != "_id_"
+    }
+    assert indexes == {
+        "chat_question_decision_unique": ([("interaction_id", 1)], True),
+        "chat_question_decision_room": ([("room_id", 1)], False),
+    }
+
+    first = await decisions.insert(decision())
+    second = await decisions.insert(decision(kind="cancel", answers=None))
+    assert first == second == decision()
+    assert await decisions.get("inter-1") == decision()
+    assert await decisions.get("inter-2") is None
+
+
+async def test_decisions_delete_room_removes_only_that_rooms():
+    mongo = FakeMongo()
+    decisions = MongoQuestionDecisionStore(mongo)
+    await decisions.ensure_indexes()
+    await decisions.insert(decision())
+    await decisions.insert(decision(interaction_id="inter-2"))
+    kept = await decisions.insert(decision(interaction_id="inter-3", room_id="room-2"))
+
+    assert await decisions.delete_room("room-1") == 2
+    assert await decisions.get("inter-3") == kept
+    assert await decisions.get("inter-1") is None

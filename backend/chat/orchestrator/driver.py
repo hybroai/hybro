@@ -20,6 +20,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any, Literal
 
+from chat.orchestrator import choices
 from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
 from chat.orchestrator.client import (
     ClientApiBadEvent,
@@ -671,7 +672,10 @@ async def _catalog(host: ChatTurnHost) -> bool:
 
 async def _loop(host: ChatTurnHost) -> Any:
     """As the kernel's ``_run_normal`` for a fast or ultimate Run, without
-    recovery (PR 4) or presented interactions (PR 5)."""
+    recovery (PR 4). Before each model step, held questions not yet
+    presented are presented when nothing works and no input is visible
+    (K:390-403, B5 plan 4.4): a follow-up that ended the batch is never
+    left unseen by the model."""
 
     loop = model_loop_for(host)  # type: ignore[arg-type]
     turn_id = host.turn.turn_id
@@ -681,6 +685,8 @@ async def _loop(host: ChatTurnHost) -> Any:
         state = await host._load(turn_id)
         if state.status == "canceling":
             return host.cancellation_pending(state)
+        if choices.should_present(host):
+            state = await choices.decide(host, host.lifecycle)
         result = await loop.step(
             state, signal=host.task.cancel_signal, lifecycle=host.lifecycle
         )

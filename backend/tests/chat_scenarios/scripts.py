@@ -26,13 +26,17 @@ def _one_call(index: int, tools: list[str]) -> Step:
 
 
 def _call_each(index: int, tools: list[str]) -> Step:
-    """One call to each tool in one batch, then the answer."""
+    """One call to each agent tool in one batch, then the answer."""
 
-    if index == 0 and tools:
+    agents = [
+        position
+        for position, name in enumerate(tools)
+        if name not in ("request_user_input", "surface_agent_questions")
+    ]
+    if index == 0 and agents:
         return Step(
             calls=tuple(
-                Call(position, {"task": f"task {position}"})
-                for position in range(len(tools))
+                Call(position, {"task": f"task {position}"}) for position in agents
             )
         )
     return Step(deltas=("Batch done.",))
@@ -78,6 +82,14 @@ def _five_calls(index: int, tools: list[str]) -> Step:
     if index == 0 and tools:
         return Step(calls=tuple(Call(0, {"task": f"task {n}"}) for n in range(5)))
     return Step(deltas=("Five done.",))
+
+
+def _two_calls(index: int, tools: list[str]) -> Step:
+    """Two calls to the first tool in one batch, then the answer."""
+
+    if index == 0 and tools:
+        return Step(calls=tuple(Call(0, {"task": f"task {n}"}) for n in range(2)))
+    return Step(deltas=("Two done.",))
 
 
 def _held_text(index: int, tools: list[str]) -> Step:
@@ -149,6 +161,65 @@ _FILES = {
         (_task("first", attachment_refs=ATTACHMENTS),), (_task("second"),)
     ),
 }
+SURFACE = "surface_agent_questions"
+ASK = "request_user_input"
+
+
+def _surface(index: int, tools: list[str]) -> Step:
+    """A call; then its question passed on to the person; then the answer.
+    A follow-up question after the card's answer is dropped by the answer."""
+
+    if index == 0 and tools:
+        return Step(calls=(Call(0, {"task": "first task"}),))
+    if index == 1 and SURFACE in tools:
+        return Step(calls=(Call(SURFACE, {}),))
+    return Step(deltas=("Answered.",))
+
+
+def _reply(index: int, tools: list[str]) -> Step:
+    """A call; then a reply to its question each turn (five); then text."""
+
+    if index == 0 and tools:
+        return Step(calls=(Call(0, {"task": "first task"}),))
+    if index <= 5 and tools:
+        return Step(calls=(Call(0, {"task": f"reply {index}"}),))
+    return Step(deltas=("Replied.",))
+
+
+def _ask_user(index: int, tools: list[str]) -> Step:
+    """``request_user_input`` with two choices, then the answer."""
+
+    if index == 0 and ASK in tools:
+        return Step(
+            calls=(
+                Call(ASK, {"question": "Which city?", "choices": ["Paris", "Rome"]}),
+            )
+        )
+    return Step(deltas=("Thanks.",))
+
+
+def _ask_and_call(index: int, tools: list[str]) -> Step:
+    """``request_user_input`` and an agent call in one batch, then text."""
+
+    if index == 0 and ASK in tools:
+        return Step(
+            calls=(
+                Call(ASK, {"question": "Which city?"}),
+                Call(0, {"task": "first task"}),
+            )
+        )
+    return Step(deltas=("Both done.",))
+
+
+def _ask_while_presented(index: int, tools: list[str]) -> Step:
+    """A call; then ``request_user_input`` while its question is presented;
+    then text."""
+
+    if index == 0 and tools:
+        return Step(calls=(Call(0, {"task": "first task"}),))
+    if index == 1 and ASK in tools:
+        return Step(calls=(Call(ASK, {"question": "Which city?"}),))
+    return Step(deltas=("Gave up.",))
 
 
 SCRIPTS: dict[str, Script] = {
@@ -159,10 +230,16 @@ SCRIPTS: dict[str, Script] = {
     "unknown_tool": _unknown_tool,
     "budget": _budget,
     "five_calls": _five_calls,
+    "two_calls": _two_calls,
     "held_text": _held_text,
     "held_call": _held_call,
     "retry": _retry,
     "retry_always": _retry_always,
     "no_provider": _no_provider,
     **_FILES,
+    "surface": _surface,
+    "reply": _reply,
+    "ask_user": _ask_user,
+    "ask_and_call": _ask_and_call,
+    "ask_while_presented": _ask_while_presented,
 }

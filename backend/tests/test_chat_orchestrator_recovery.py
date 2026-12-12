@@ -1114,7 +1114,10 @@ async def test_a_waiting_turn_resumes_reads_its_open_step_once_and_answers():
     assert kinds.count("turn_end") == 2
     assert await wired.folded() == "completed"
     # The catalog was restored: the next model turn lists the tool.
-    assert [tool.name for tool in wired.runtime.requests[-1].tools] == [call.tool_name]
+    assert [tool.name for tool in wired.runtime.requests[-1].tools] == [
+        call.tool_name,
+        "request_user_input",
+    ]
 
 
 async def test_a_queued_call_is_sent_after_the_resume_and_not_stored_again():

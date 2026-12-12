@@ -409,6 +409,27 @@ CHAT_FINAL_STORE_FAILED = define(
 CHAT_STEP_CANCEL_FAILED = define(
     "chat_step_cancel_failed", WARNING, required={"turn_id", "step_id", "error_class"}
 )
+# A call's Step holds a question for the orchestrator's client: the call's
+# entry parked on it (B5 plan 4.3.3).
+CHAT_STEP_QUESTION_HELD = define(
+    "chat_step_question_held", INFO, required={"turn_id", "step_id", "question_id"}
+)
+# A Step waits on someone with no question the orchestrator can read: it was
+# canceled and its call failed with ``agent_question_unsupported`` (Q8).
+CHAT_STEP_QUESTION_UNSUPPORTED = define(
+    "chat_step_question_unsupported", WARNING, required={"turn_id", "step_id"}
+)
+# The person's answer on a chat card was accepted, refused by the core, or
+# the card canceled (B5 plan 4.8).
+CHAT_QUESTION_ANSWERED = define(
+    "chat_question_answered", INFO, required={"turn_id", "interaction_id"}
+)
+CHAT_QUESTION_ANSWER_REFUSED = define(
+    "chat_question_answer_refused", WARNING, required={"turn_id", "interaction_id"}
+)
+CHAT_QUESTION_CANCELED = define(
+    "chat_question_canceled", INFO, required={"turn_id", "interaction_id"}
+)
 # A Step with no stream event 60 s after its receipt was read by id.
 CHAT_STEP_READ_BY_ID = define(
     "chat_step_read_by_id", INFO, required={"turn_id", "step_id"}

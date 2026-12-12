@@ -13,7 +13,7 @@ from chat.orchestrator.deletion import ChatRoomStateOwner
 from chat.orchestrator.driver import settle_answer
 from chat.orchestrator.frames import RoomDeleting
 from chat.orchestrator.recovery import RecoveryDeps
-from chat.orchestrator.turns import RoomSessionLink
+from chat.orchestrator.turns import QuestionDecision, RoomSessionLink
 from room_files.service import RoomStateOwner
 from tests._chat_orchestrator_helpers import NOW, events, until
 from tests._chat_turn_harness import (
@@ -87,6 +87,28 @@ async def test_a_waiting_turn_is_stopped_and_its_sessions_and_rows_deleted(caplo
     (record,) = events(caplog, "chat_room_state_deleted")
     assert record.done is True
     assert ROOM not in wired.deps.deleting
+
+
+async def test_a_deletion_removes_the_rooms_question_decisions():
+    wired, core, orchestrator, runner = await _waiting()
+    decisions = wired.deps.decisions
+    for interaction_id, room_id in (("i-1", ROOM), ("i-2", "room-other")):
+        await decisions.insert(
+            QuestionDecision(
+                interaction_id=interaction_id,
+                room_id=room_id,
+                turn_id=wired.turn.turn_id,
+                kind="answer",
+                answers={"city": "Paris"},
+                digest="d",
+                created_at=NOW,
+            )
+        )
+
+    assert await orchestrator.delete_room_state(ROOM) is True
+
+    assert await decisions.get("i-1") is None
+    assert await decisions.get("i-2") is not None
 
 
 async def test_a_deletion_during_a_mid_batch_user_cancel_skips_the_finish():
