@@ -193,7 +193,12 @@ def card_requests(
     """One request per item, as the room shows it (4.7)."""
 
     return [
-        _request(question.question_id, index, item, kind, public_text)
+        _request(
+            request_id(question.question_id, question.round, index),
+            item,
+            kind,
+            public_text,
+        )
         for index, item in enumerate(question.items)
     ]
 
@@ -206,7 +211,8 @@ def awaiting_input(turn: ChatTurn) -> bool:
     shown = next((card for card in turn.questions if card.status == "shown"), None)
     if shown is None or turn.loop_state is None:
         return False
-    steps = {call.call_id: call.step_id for call in turn.calls}
+    # Entries carry the model's call id; a join shares its parent's Step.
+    steps = {call.model_call_id: call.step_id for call in turn.calls}
     for batch in turn.loop_state.tool_batches:
         for entry in batch.entries:
             if entry.state in ("terminal", "waiting_external", *PARKED_STATES):
@@ -263,9 +269,17 @@ def published_requests(
     )
 
 
+def request_id(interaction_id: str, round_: int, index: int) -> str:
+    """A card request's id. A later round of the same question is another
+    card: its ids, and so its frames' idempotency keys, carry the round."""
+
+    if round_ == 0:
+        return deterministic_request_id(interaction_id, index)
+    return deterministic_request_id(f"{interaction_id}:round:{round_}", index)
+
+
 def _request(
-    interaction_id: str,
-    index: int,
+    request_id_: str,
     item: SessionClientItem,
     kind: QuestionKind,
     public_text: Callable[[str], str],
@@ -296,7 +310,7 @@ def _request(
             prompt_type = "text"
             choices = []
     return QuestionRequest(
-        request_id=deterministic_request_id(interaction_id, index),
+        request_id=request_id_,
         item_id=item.item_id,
         prompt=prompt[:PROMPT_LIMIT],
         prompt_type=prompt_type,
@@ -629,6 +643,7 @@ async def _show_frames(
         "run_waiting_input",
         shown.interaction_id,
         [request.request_id for request in shown.requests],
+        round_=shown.round,
     )
 
 
@@ -647,11 +662,13 @@ async def repair_frames(host: ChatTurnHost) -> None:
         return
     rows = await host.deps.frames.turn_rows(host.turn)
     for card in cards:
-        requested, responded, resumed = _logged(rows, card.interaction_id)
+        requested, responded, resumed = _logged(rows, card)
+        if card.status == "shown" and card.source != "user_input":
+            # An answer may have reached the core before the restart: its
+            # attempt is unclear, so a 409 is decided by a read (4.8).
+            host.task.card(card.interaction_id).pin_unknown = True
         if card.status == "shown":
-            await _show_frames(
-                host, card, requested, waited=_waited(rows, card.interaction_id)
-            )
+            await _show_frames(host, card, requested, waited=_waited(rows, card))
             continue
         if card.status not in ("answered", "canceled", "expired"):
             continue
@@ -663,7 +680,9 @@ async def repair_frames(host: ChatTurnHost) -> None:
                 host.turn,
                 card,
                 "responded" if answered else card.status,
-                card.answer if answered else None,
+                # A ``request_user_input`` card's answer is its decision's
+                # full value, never shown: its live close writes no text.
+                card.answer if answered and card.source != "user_input" else None,
                 resumed=False,
                 requested=missing,
             )
@@ -673,19 +692,22 @@ async def repair_frames(host: ChatTurnHost) -> None:
                 "run_resumed",
                 card.interaction_id,
                 [request.request_id for request in card.requests],
+                round_=card.round,
             )
 
 
-def _waited(rows: list[dict[str, Any]], interaction_id: str) -> bool:
+def _waited(rows: list[dict[str, Any]], card: TurnQuestion) -> bool:
     """Whether the card's ``run_waiting_input`` row exists."""
 
+    wanted = {request.request_id for request in card.requests}
     for row in rows:
         payload = row.get("payload_public") or {}
         inner = payload.get("payload") or {}
         if (
             row.get("kind") == "run_event"
             and payload.get("type") == "run_waiting_input"
-            and inner.get("interaction_id") == interaction_id
+            and inner.get("interaction_id") == card.interaction_id
+            and wanted & set(inner.get("request_ids") or [])
         ):
             return True
     return False
@@ -889,6 +911,7 @@ async def write_close(
             "run_resumed",
             card.interaction_id,
             [request.request_id for request in card.requests],
+            round_=card.round,
         )
 
 
@@ -912,13 +935,13 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
             await close_card(host, card, "drop", None, cause="end")
             continue
         await host.task.close_card(interaction_id)
-        current = next(
-            item
-            for item in host.turn.questions
-            if item.open and item.interaction_id == interaction_id
-        )
+        # The note of an answer that finished in the wait closes it answered.
+        await settle_answers(host)
+        current = _open(host, interaction_id)
+        if current is None:
+            continue
         requested, responded, resumed = _logged(
-            await host.deps.frames.turn_rows(host.turn), card.interaction_id
+            await host.deps.frames.turn_rows(host.turn), current
         )
         wanted = {request.request_id for request in current.requests}
         if wanted and responded >= wanted and not resumed:
@@ -938,6 +961,7 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
                 "run_resumed",
                 closed.interaction_id,
                 [request.request_id for request in closed.requests],
+                round_=closed.round,
             )
             continue
         status = "expired" if expired else "canceled"
@@ -963,11 +987,13 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
 
 
 def _logged(
-    rows: list[dict[str, Any]], interaction_id: str
+    rows: list[dict[str, Any]], card: TurnQuestion
 ) -> tuple[set[str], set[str], bool]:
     """The card's request ids with a ``hitl_request`` row and with a
-    ``hitl_response`` row, and whether ``run_resumed`` exists."""
+    ``hitl_response`` row, and whether its ``run_resumed`` exists. Only the
+    card's own request ids count: an earlier round's card has others."""
 
+    wanted = {request.request_id for request in card.requests}
     requested: set[str] = set()
     responded: set[str] = set()
     resumed = False
@@ -977,11 +1003,15 @@ def _logged(
             inner = payload.get("payload") or {}
             if (
                 payload.get("type") == "run_resumed"
-                and inner.get("interaction_id") == interaction_id
+                and inner.get("interaction_id") == card.interaction_id
+                and wanted & set(inner.get("resolved_request_ids") or [])
             ):
                 resumed = True
             continue
-        if payload.get("interaction_id") != interaction_id:
+        if (
+            payload.get("interaction_id") != card.interaction_id
+            or str(payload.get("request_id")) not in wanted
+        ):
             continue
         if row.get("kind") == "hitl_request":
             requested.add(str(payload.get("request_id")))

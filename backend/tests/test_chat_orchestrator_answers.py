@@ -4,6 +4,7 @@ the text mapping, the core call and its outcomes, and the task's side."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 
 import pytest
@@ -11,7 +12,11 @@ import pytest
 from approval.validation import deterministic_request_id
 from chat.orchestrator import answers
 from chat.orchestrator.answers import AnswerDeps, map_answer
-from chat.orchestrator.client import CallOutcome
+from chat.orchestrator.client import (
+    CallOutcome,
+    ClientApiUnauthorized,
+    ClientApiUnavailable,
+)
 from chat.orchestrator.turns import QuestionRequest, TurnQuestion
 from chat.protocols import ChatQuestionRefused
 from models.session import SessionClientChoice, SessionClientItem
@@ -680,3 +685,76 @@ async def test_a_card_cancel_cancels_the_turn_before_run_settled():
     )
     assert late.status == 409
     assert core.answers == []
+
+
+# -- failures around the answer (review round 1) -------------------------------------
+
+
+async def test_a_failed_answer_frame_write_still_lets_the_card_close():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    hitl_response = wired.writer.hitl_response
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("a room frame was not stored")
+
+    wired.writer.hitl_response = broken  # type: ignore[method-assign]
+    result = await answers.answer_question(deps(wired), ROOM, RULE, approve(), REQUEST)
+    wired.writer.hitl_response = hitl_response  # type: ignore[method-assign]
+
+    # The core took the answer: it is accepted, and the turn records it.
+    assert result["status"] == "accepted"
+    assert wired.task.card(RULE).inflight == 0
+    assert wired.task.card(RULE).zero.is_set()
+    await until(lambda: card(wired).status == "answered")
+    runner.cancel()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ClientApiUnavailable("down"), ClientApiUnauthorized(401, "unauthorized")],
+)
+async def test_an_answer_the_client_raises_on_is_503_and_releases_the_pin(error):
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    core.answer_outcomes = [error]
+
+    result = await refused(
+        answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+    )
+
+    assert (result.status, result.detail) == (
+        503,
+        "The question cannot be answered right now; try again.",
+    )
+    assert wired.task.card(RULE).pin is None
+    assert wired.task.card(RULE).inflight == 0
+    runner.cancel()
+
+
+async def test_a_failed_card_cancel_leaves_the_card_answerable():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    failing = dataclasses.replace(deps(wired), cancel=_failing_cancel)
+
+    result = await refused(
+        answers.cancel_question(
+            failing, ROOM, RULE, 1, None, requested_by_user_id="owner"
+        )
+    )
+
+    assert (result.status, result.detail) == (
+        503,
+        "The question cannot be answered right now; try again.",
+    )
+    assert wired.task.card(RULE).closing is False
+    accepted = await answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+    assert accepted["status"] == "accepted"
+    runner.cancel()
+
+
+async def _failing_cancel(turn, user_id):
+    raise RuntimeError("the cancel request was not stored")

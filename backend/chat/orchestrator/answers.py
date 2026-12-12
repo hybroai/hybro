@@ -386,25 +386,30 @@ async def answer_question(
             raise QuestionRefused(409, NOT_PENDING)
         outcome = "accepted"
         frames = asyncio.ensure_future(_answer_frames(deps, task, card, text))
-        await asyncio.shield(frames)
+        # Waited without taking its exception: the core took the answer
+        # either way, and the ``finally`` reports a failed write.
+        await asyncio.wait({frames})
     except QuestionRefused as refused:
         outcome = "refused" if refused.status == 409 else "uncertain"
         raise
     finally:
-        if frames is not None:
-            # A cancelled caller never lets the count reach zero while the
-            # answer's frames are still being written.
-            await asyncio.shield(frames)
-        task.enqueue(
-            AnswerNote(
-                interaction_id=interaction_id,
-                outcome=outcome,
-                texts=mapped.texts if outcome == "accepted" else None,
+        try:
+            if frames is not None:
+                # A cancelled caller never lets the count reach zero while
+                # the answer's frames are still being written.
+                await asyncio.wait({frames})
+                _frames_failed(turn, frames)
+        finally:
+            task.enqueue(
+                AnswerNote(
+                    interaction_id=interaction_id,
+                    outcome=outcome,
+                    texts=mapped.texts if outcome == "accepted" else None,
+                )
             )
-        )
-        state.inflight -= 1
-        if not state.inflight:
-            state.zero.set()
+            state.inflight -= 1
+            if not state.inflight:
+                state.zero.set()
     logger.emit(
         E.CHAT_QUESTION_ANSWERED,
         turn_id=log_id(turn.turn_id),
@@ -490,13 +495,28 @@ async def _deliver(
     state.pin = mapped.key
     state.pin_texts = mapped.texts
     while True:
-        result = await deps.client.answer(
-            session_id,
-            card.interaction_id,
-            body=mapped.body,
-            waits=DirectWaits(),
-            deadline=deps.client_clock() + ANSWER_BOUND_SECONDS,
-        )
+        try:
+            result = await deps.client.answer(
+                session_id,
+                card.interaction_id,
+                body=mapped.body,
+                waits=DirectWaits(),
+                deadline=deps.client_clock() + ANSWER_BOUND_SECONDS,
+            )
+        except ClientApiError as error:
+            # The client raises before a send (its probe, its deadline) or
+            # for a refusal with no answer applied (a bad token, a closed
+            # Session): no attempt of this call is left unclear.
+            logger.emit(
+                E.CHAT_QUESTION_ANSWER_REFUSED,
+                turn_id=log_id(task.turn.turn_id),
+                interaction_id=log_id(card.interaction_id),
+                error_class=type(error).__name__,
+            )
+            if unclear:
+                raise QuestionRefused(503, DELIVERY_UNCERTAIN) from None
+            state.pin = state.pin_texts = None
+            raise QuestionRefused(503, TRY_AGAIN) from None
         if result.ok:
             return True, mapped.texts
         key = (result.status, result.code)
@@ -594,6 +614,20 @@ async def _read_decides(
     raise QuestionRefused(409, NOT_PENDING)
 
 
+def _frames_failed(turn: ChatTurn, frames: asyncio.Task[None]) -> None:
+    """Log an answer's frame write that raised. The answer stands; a missing
+    frame is written again by the turn's recovery (4.12)."""
+
+    if frames.cancelled() or frames.exception() is None:
+        return
+    logger.emit(
+        E.CHAT_TURN_FAILED,
+        turn_id=log_id(turn.turn_id),
+        error_class=type(frames.exception()).__name__,
+        stage="answer_frames",
+    )
+
+
 async def _answer_frames(
     deps: AnswerDeps,
     task: TurnTask,
@@ -636,7 +670,18 @@ async def cancel_question(
         raise QuestionRefused(409, NOT_CANCELABLE)
     # Set before the cancel: no answer reaches the core after it.
     state.closing = True
-    await deps.cancel(turn, requested_by_user_id)
+    try:
+        await deps.cancel(turn, requested_by_user_id)
+    except Exception as exc:
+        # The cancel was not asked of the turn: the card stays answerable.
+        state.closing = False
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="card_cancel",
+        )
+        raise QuestionRefused(503, TRY_AGAIN) from None
     logger.emit(
         E.CHAT_QUESTION_CANCELED,
         turn_id=log_id(turn.turn_id),

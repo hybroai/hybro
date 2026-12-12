@@ -427,6 +427,68 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
     await runner
 
 
+async def test_a_later_rounds_card_gets_its_own_frames():
+    wired, core, runner = await _started(
+        more=[
+            tool_events(surface_call()),
+            tool_events(surface_call("s2")),
+            final_events("done"),
+        ]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_frame(wired, "run_waiting_input", "q-1")
+    first = wired.turn.questions[0]
+    answer = [{"request_id": first.requests[0].request_id, "user_input": "Paris"}]
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    # The agent asks again at the next round; the model passes it on again.
+    later = [state(status="answered"), state(round=1)]
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            states=later,
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    core.waiting(step_id)
+    await until(lambda: core.pass_ons == ["q-1", "q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="answered"), state(round=1, status="passed_on")],
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await until(
+        lambda: any(q.status == "shown" and q.round == 1 for q in wired.turn.questions)
+    )
+    second = next(q for q in wired.turn.questions if q.round == 1)
+    assert second.requests[0].request_id != first.requests[0].request_id
+
+    rows = await wired.rows()
+    requests = [row for row in rows if row["kind"] == "hitl_request"]
+    assert [row["payload_public"]["request_id"] for row in requests] == [
+        first.requests[0].request_id,
+        second.requests[0].request_id,
+    ]
+    waits = await _frames(wired, "run_waiting_input")
+    assert len(waits) == 2
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
 def test_the_reply_codes_map_to_the_kernels_join_failures():
     cases = {
         (409, "reply_limit_reached"): "auto_reply_limit_reached",
@@ -531,6 +593,21 @@ async def test_a_shown_card_with_nothing_else_working_reads_awaiting_input():
         wired, "run_waiting_input", wired.turn.questions[0].interaction_id
     )
 
+    assert await _active_state(wired) == RunState.AWAITING_INPUT
+
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_a_shown_rules_ask_with_its_step_waiting_reads_awaiting_input():
+    from tests.test_chat_orchestrator_cards import _shown
+
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+
+    # The rule's ask keeps its call's entry working; only its own Step waits.
+    assert entry_of(wired, "c1").state != "input_required"
     assert await _active_state(wired) == RunState.AWAITING_INPUT
 
     runner.cancel()
@@ -737,3 +814,39 @@ async def test_a_restart_rearms_the_ask_cards_expiry():
     assert stored.status == "failed"
     assert stored.reason == "Human input deadline expired"
     assert stored.questions[0].status == "expired"
+
+
+async def test_a_recovered_ask_card_close_writes_no_answer_text():
+    from tests.test_chat_orchestrator_recovery import Killed, restart
+
+    wired = await wire([tool_events(ask_call()), final_events("done")])
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    card = wired.turn.questions[0]
+    await _until_frame(wired, "run_waiting_input", card.interaction_id)
+    hitl_response = wired.writer.hitl_response
+
+    async def killed(*args, **kwargs):
+        raise Killed
+
+    wired.writer.hitl_response = killed  # type: ignore[method-assign]
+    answer = [{"request_id": card.requests[0].request_id, "user_input": "Rome"}]
+    assert (await choices_answer(wired, card.interaction_id, answer))["status"] == (
+        "accepted"
+    )
+    with pytest.raises(Killed):
+        await asyncio.wait_for(runner, 5)
+    wired.writer.hitl_response = hitl_response  # type: ignore[method-assign]
+    restart(wired)
+    assert (await wired.stored()).questions[0].status == "answered"
+
+    await asyncio.wait_for(await _recovering(wired), 5)
+
+    (response,) = [
+        row["payload_public"]
+        for row in await wired.rows()
+        if row["kind"] == "hitl_response"
+    ]
+    assert response["status"] == "responded"
+    assert response.get("answer_text") is None
+    assert (await wired.stored()).status == "completed"

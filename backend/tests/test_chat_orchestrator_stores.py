@@ -156,7 +156,7 @@ async def test_ensure_indexes_declares_the_turn_indexes():
         (("room_id", 1), ("created_at", 1)): {},
         (("status", 1), ("driver_id", 1)): {},
         (("status", 1), ("turn_id", 1)): {},
-        (("room_id", 1), ("questions.interaction_id", 1)): {},
+        (("questions.interaction_id", 1), ("room_id", 1)): {},
     }
 
 

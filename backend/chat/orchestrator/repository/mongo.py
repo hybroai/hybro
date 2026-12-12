@@ -86,10 +86,11 @@ CHAT_TURN_INDEXES = (
     _Index("chat_turn_status_driver", (("status", 1), ("driver_id", 1))),
     # The recovery pass pages the open turns by turn id.
     _Index("chat_turn_status_turn", (("status", 1), ("turn_id", 1))),
-    # The port finds a card's turn by its interaction id.
+    # The port finds a card's turn by its interaction id, in the room or in
+    # any room (to tell another room's card from an unknown one).
     _Index(
-        "chat_turn_question_interaction",
-        (("room_id", 1), ("questions.interaction_id", 1)),
+        "chat_turn_question",
+        (("questions.interaction_id", 1), ("room_id", 1)),
     ),
 )
 

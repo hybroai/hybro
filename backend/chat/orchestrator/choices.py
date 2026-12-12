@@ -954,18 +954,21 @@ async def send_replies(host: ChatTurnHost, open_calls: set[str]) -> None:
             raise
         except ClientApiError as error:
             code, text = _join_code(error)
+            fields: dict[str, Any] = {}
+            if isinstance(error, ClientApiRefused) and error.code is not None:
+                fields["code"] = log_id(error.code)
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(host.turn.turn_id),
+                error_class=type(error).__name__,
+                stage="reply",
+                **fields,
+            )
             if code == "model_reply_dispatch_failed" and await _replied(
                 host, call, qid, round_
             ):
                 await _replied_external(host, call, open_calls)
                 continue
-            if code == "invalid_tool_call":
-                logger.emit(
-                    E.CHAT_TURN_FAILED,
-                    turn_id=log_id(host.turn.turn_id),
-                    error_class=type(error).__name__,
-                    stage="reply",
-                )
             await _end_join(host, call, code, text)
             continue
         await _replied_external(host, call, open_calls)
@@ -992,7 +995,15 @@ async def _replied(host: ChatTurnHost, call: TurnCall, qid: str, round_: int) ->
             waits=host.task,
             deadline=host.client_clock() + 30.0,
         )
-    except ClientApiError:
+    except ClientApiError as error:
+        # Unknown: the join ends failed, and the Step's next read shows
+        # whether the reply landed.
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(error).__name__,
+            stage="reply_read",
+        )
         return False
     return any(
         state.question_id == qid and state.round == round_ and state.status == "replied"
@@ -1163,8 +1174,13 @@ async def apply_decisions(host: ChatTurnHost) -> bool:
         return False
     host.decisions_due = False
     applied = False
-    for card in [item for item in host.turn.questions if item.open]:
+    for card in list(host.turn.questions):
         if card.source != "user_input":
+            continue
+        if not card.open:
+            # Stored closed before its entry ended (a restart between the
+            # two): finish what the close began.
+            applied = await _finish_closed(host, card) or applied
             continue
         decision = await host.deps.decisions.get(card.interaction_id)
         if decision is None:
@@ -1172,6 +1188,24 @@ async def apply_decisions(host: ChatTurnHost) -> bool:
         applied = True
         await _apply_decision(host, card, decision)
     return applied
+
+
+async def _finish_closed(host: ChatTurnHost, card: TurnQuestion) -> bool:
+    """A closed ``request_user_input`` card whose entry is still open: an
+    answer becomes its result; a cancel or an expiry ends the turn."""
+
+    if card.call_id is None or card.status == "dropped":
+        return False
+    run = host.turn.loop_state
+    assert run is not None
+    _batch, _index, entry = _locate(run, card.call_id)
+    if entry.state == "terminal":
+        return False
+    if card.status == "answered":
+        await _end_ask(host, card, next(iter((card.answer or {}).values()), ""))
+    elif host.question_end is None:
+        host.question_end = "expired" if card.status == "expired" else "canceled"
+    return True
 
 
 async def _apply_decision(
@@ -1363,9 +1397,15 @@ async def _cancel_held(
     except SessionGone:
         # The Session's close ended its Steps.
         return None, False
-    except ClientApiRefused as exc:
-        return None, exc.status != 404
-    except ClientApiError:
+    except ClientApiError as exc:
+        logger.emit(
+            E.CHAT_STEP_CANCEL_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            step_id=log_id(step_id),
+            error_class=type(exc).__name__,
+        )
+        if isinstance(exc, ClientApiRefused):
+            return None, exc.status != 404
         return None, True
     if status.state in ENDED_STATES and not _canceled(status):
         return status, False

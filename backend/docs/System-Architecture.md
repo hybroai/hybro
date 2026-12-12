@@ -674,7 +674,10 @@ parts so far:
   from the Step read's question states: a passed-on question, a rule's ask
   (Approve or Reject; an Inbox cancel is a Reject) and a
   `request_user_input` call each make one card, queued and shown one at a
-  time (`hitl_request` per request, then `run_waiting_input`). The card's
+  time (`hitl_request` per request, then `run_waiting_input`). A later
+  round of the same question is another card: its request ids and control
+  frame ids carry the round, so its frames are not taken for the earlier
+  card's. The card's
   answer goes to the core (`answer_question`, mapped from the card's text;
   a `request_user_input` card stores its decision and the turn applies
   it), and the read decides its close: `hitl_response` and `run_resumed`

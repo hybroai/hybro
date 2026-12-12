@@ -305,6 +305,8 @@ class FakeCore:
         if isinstance(outcome, asyncio.Event):
             await outcome.wait()
             return CallOutcome(status=200)
+        if isinstance(outcome, Exception):
+            raise outcome
         return outcome
 
     async def pass_on(self, session_id, question_id, *, waits, deadline):
