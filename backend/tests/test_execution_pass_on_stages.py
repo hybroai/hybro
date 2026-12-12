@@ -237,12 +237,15 @@ async def test_each_question_gets_its_own_stage():
 
 
 @pytest.mark.asyncio
-async def test_a_run_of_another_room_or_a_missing_run_has_no_stages():
-    run = _run(conversation_id="room-2")
-    assert await _stages(run) == []
+async def test_a_run_of_another_room_or_a_missing_run_raises():
+    # The log named this Run for the question, so not finding it is a failed
+    # read: the caller marks the read partial instead of trusting the log.
+    with pytest.raises(LookupError):
+        await _stages(_run(conversation_id="room-2"))
 
     router, store = _router(None)
-    assert await router.get_pass_on_stages("room-1", "run-x", [(Q, REVISION)]) == []
+    with pytest.raises(LookupError):
+        await router.get_pass_on_stages("room-1", "run-x", [(Q, REVISION)])
     assert store.loads == ["run-x"]
 
 

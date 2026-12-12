@@ -462,15 +462,17 @@ async def test_the_run_id_comes_from_the_held_record_before_any_run_event():
 
 
 @pytest.mark.asyncio
-async def test_no_run_id_reads_partial():
+async def test_no_run_id_reads_partial_and_logged(caplog):
     h, log = await _harness()
     await log.client("held", run_id=None)
 
-    read = await _read(h)
+    with caplog.at_level(logging.WARNING):
+        read = await _read(h)
 
     assert _states(read) == [("inter-1", "held", 0, None, None)]
     assert read.question_states_partial is True
     assert h.approvals.pass_on_stage_calls == []
+    assert "session_questions_read_failed" in caplog.text
 
 
 @pytest.mark.asyncio

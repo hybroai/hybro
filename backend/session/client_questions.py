@@ -186,6 +186,11 @@ class ClientQuestions:
                 partial = True
                 continue
             by_run.setdefault(run_id, []).append(track)
+        if partial:
+            logger.emit(
+                E.SESSION_QUESTIONS_READ_FAILED,
+                session_id=log_id(record.session_id),
+            )
         stages: dict[str, PassOnStage] = {}
         for run_id, group in by_run.items():
             try:

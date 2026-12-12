@@ -5077,9 +5077,10 @@ HITL store's published flag nor a surface entry with a public call id), the
 newest surface entry for it was refused, or the call entry moved on first. A
 question that reached publication gets nothing from the Run. The stage
 counts only at the question's own round and only forward; a status read
-from the Run has `seq` and `at` null. A failed Run read, or a question with
-no run id, sets `question_states_partial` and logs
-`session_questions_read_failed`; the read itself does not fail.
+from the Run has `seq` and `at` null. A failed Run read, a missing Run or
+another room's Run, or a question with no run id or revision, sets
+`question_states_partial` and logs `session_questions_read_failed`; the
+read itself does not fail.
 
 A held question is always listed; any other (a check rule's ask, or an Agent
 question published without a hold) only when every item is a permission

@@ -2283,13 +2283,14 @@ class DualRuntimeRouter:
         ``questions`` are (interaction id, revision) pairs. The Run is loaded
         by id whatever its status. A question with no pass on recorded, or
         one that reached publication (the room log then has its records),
-        gets no stage. A failed read raises.
+        gets no stage. A failed read, a missing Run or another room's Run
+        raises: the room log named this Run.
         """
         if self._runtime is None or not questions:
             return []
         run = await self._runtime.run_store.load(run_id)
         if run is None or run.conversation_id != conversation_id:
-            return []
+            raise LookupError("run not found for the conversation")
         stages: list[PassOnStage] = []
         for interaction_id, revision in questions:
             stage = await self._pass_on_stage(run, interaction_id, revision)
