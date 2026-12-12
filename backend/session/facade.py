@@ -1872,15 +1872,46 @@ class SessionFacade:
         return await self._owner_record(record, await self._client_names([record]))
 
     async def steps_for_owner(
-        self, session_id: str, *, owner: SessionOwner
+        self,
+        session_id: str,
+        *,
+        owner: SessionOwner,
+        limit: int | None = None,
+        since: str | None = None,
     ) -> SessionSteps:
-        """Every Step of the session, oldest first, from one read of its log."""
+        """The session's Steps, oldest first, from one read of its log.
+
+        Every Step; with ``limit``, the newest ``limit``; with ``since``, that
+        Step and every later one (``step_not_found`` when the session has no
+        such Step). The route never passes both. ``total_steps`` counts every
+        Step, read after the page.
+        """
         record = await self._owned(session_id, owner)
+        anchored: list[SessionStepRecord] | None = None
+        if since is not None:
+            anchored = await self._store.steps_since(record.session_id, since)
+            if anchored is None:
+                raise _error("step_not_found", "Step not found")
         if not record.conversation_id:
             return SessionSteps(session_id=record.session_id)
-        recorded = await self._store.steps(record.session_id)
+        if anchored is not None:
+            recorded = anchored
+        elif limit is not None:
+            recorded = await self._store.newest_steps(record.session_id, limit)
+        else:
+            recorded = await self._store.steps(record.session_id)
+        total = await self._store.count_steps(record.session_id)
+        if not recorded:
+            return SessionSteps(session_id=record.session_id, total_steps=total)
+        # The full read reads the whole log, as it always did; a page reads
+        # from its oldest Step's position, where that Step's records begin.
+        after = (
+            0
+            if since is None and limit is None
+            else min(step.event_seq for step in recorded)
+        )
         outcomes = await self._waiter.outcomes(
-            record.conversation_id, [step.step_id for step in recorded], after=0
+            record.conversation_id, [step.step_id for step in recorded], after=after
         )
         agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
@@ -1929,7 +1960,9 @@ class SessionFacade:
                     ),
                 )
             )
-        return SessionSteps(session_id=record.session_id, steps=steps)
+        return SessionSteps(
+            session_id=record.session_id, steps=steps, total_steps=total
+        )
 
     # -- Internals -------------------------------------------------------------
 

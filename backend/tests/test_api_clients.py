@@ -177,7 +177,7 @@ class RecordingFacade:
     async def record_for_owner(self, session_id, *, owner):
         raise AssertionError("not used")
 
-    async def steps_for_owner(self, session_id, *, owner):
+    async def steps_for_owner(self, session_id, *, owner, limit=None, since=None):
         raise AssertionError("not used")
 
 

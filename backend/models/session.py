@@ -870,10 +870,15 @@ class SessionStep(BaseModel):
 
 
 class SessionSteps(BaseModel):
-    """The owner's view of a session's Steps, oldest first."""
+    """The owner's view of a session's Steps, oldest first.
+
+    ``total_steps`` counts every Step of the session; the Steps a response
+    leaves out are older than the ones it holds.
+    """
 
     session_id: str
     steps: list[SessionStep] = Field(default_factory=list)
+    total_steps: int = 0
 
 
 class SessionErrorDetail(BaseModel):

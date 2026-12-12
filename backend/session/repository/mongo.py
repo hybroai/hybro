@@ -230,6 +230,42 @@ class MongoSessionRepository:
         """Every step of the session, oldest first, read in bounded pages."""
         return await self._read_steps({"session_id": session_id})
 
+    async def newest_steps(
+        self, session_id: str, limit: int
+    ) -> list[SessionStepRecord]:
+        """The session's newest ``limit`` steps, oldest first: one read of the
+        step order index backwards."""
+        docs = await self._steps.find(
+            {"session_id": session_id},
+            sort=[(key, -1) for key, _direction in _STEP_ORDER],
+            limit=limit,
+        )
+        return [SessionStepRecord.model_validate(doc) for doc in reversed(docs)]
+
+    async def steps_since(
+        self, session_id: str, step_id: str
+    ) -> list[SessionStepRecord] | None:
+        """The step ``step_id`` and every later one, oldest first, read in
+        bounded pages; None when the session has no such step."""
+        anchor = await self._steps.find_one(
+            {"session_id": session_id, "step_id": step_id},
+            projection={"_id": 1, "sent_at": 1},
+        )
+        if anchor is None:
+            return None
+        return await self._read_steps(
+            {
+                "session_id": session_id,
+                "$or": [
+                    {"sent_at": {"$gt": anchor["sent_at"]}},
+                    {"sent_at": anchor["sent_at"], "_id": {"$gte": anchor["_id"]}},
+                ],
+            }
+        )
+
+    async def count_steps(self, session_id: str) -> int:
+        return await self._steps.count({"session_id": session_id})
+
     async def active_steps(
         self,
         session_id: str,

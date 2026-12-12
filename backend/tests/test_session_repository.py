@@ -970,3 +970,93 @@ async def test_ensure_indexes_creates_the_owner_client_activity_index():
     ]
     assert "unique" not in index
     assert "partialFilterExpression" not in index
+
+
+# -- The owner's step view: the newest, from a step, the count -----------------
+
+
+async def _steps_repository(count: int, offsets: list[int] | None = None):
+    repository, mongo = await _fake_repository()
+    for index in range(count):
+        offset = offsets[index] if offsets is not None else index
+        await repository.record_step(
+            _step(step_id=f"cr-{index}", sent_at=NOW + timedelta(seconds=offset))
+        )
+    # Another session's steps never count.
+    await mongo.collection("session_steps").insert_one(
+        _step(session_id="sess-other", step_id="cr-0").model_dump()
+    )
+    return repository, mongo
+
+
+@pytest.mark.asyncio
+async def test_newest_steps_read_the_newest_oldest_first():
+    # cr-1 to cr-3 share one send time: _id keeps their insert order.
+    repository, mongo = await _steps_repository(5, [0, 1, 1, 1, 2])
+
+    newest = await repository.newest_steps("sess-1", 3)
+    everything = await repository.newest_steps("sess-1", 50)
+
+    assert [step.step_id for step in newest] == ["cr-2", "cr-3", "cr-4"]
+    assert [step.step_id for step in everything] == [f"cr-{n}" for n in range(5)]
+    assert newest[0] == await repository.step("sess-1", "cr-2")
+
+
+@pytest.mark.asyncio
+async def test_newest_steps_read_one_indexed_page_backwards():
+    repository, collection = _repository()
+    steps = _mock_collection()
+    repository._steps = steps  # type: ignore[attr-defined]
+    steps.find.return_value = [
+        {**_step(step_id="cr-2").model_dump(), "_id": 2},
+        {**_step(step_id="cr-1").model_dump(), "_id": 1},
+    ]
+
+    newest = await repository.newest_steps("sess-1", 2)
+
+    assert [step.step_id for step in newest] == ["cr-1", "cr-2"]
+    assert steps.find.await_args.args[0] == {"session_id": "sess-1"}
+    assert steps.find.await_args.kwargs["sort"] == [("sent_at", -1), ("_id", -1)]
+    assert steps.find.await_args.kwargs["limit"] == 2
+
+
+@pytest.mark.asyncio
+async def test_steps_since_read_the_anchor_and_every_later_step_in_pages(
+    monkeypatch,
+):
+    monkeypatch.setattr("session.repository.mongo._STEP_PAGE", 2)
+    # cr-1 to cr-3 share one send time; the anchor is in the middle of them.
+    repository, mongo = await _steps_repository(7, [0, 1, 1, 1, 2, 3, 4])
+    collection = mongo.collection("session_steps")
+    real_find = collection.find
+    limits: list[int | None] = []
+
+    async def find(query, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return await real_find(query, **kwargs)
+
+    collection.find = find  # type: ignore[method-assign]
+
+    since = await repository.steps_since("sess-1", "cr-2")
+
+    assert since is not None
+    assert [step.step_id for step in since] == ["cr-2", "cr-3", "cr-4", "cr-5", "cr-6"]
+    # One anchor read, then bounded pages to the end.
+    assert limits == [1, 2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_steps_since_an_unknown_step_is_none():
+    repository, _mongo = await _steps_repository(2)
+
+    assert await repository.steps_since("sess-1", "cr-missing") is None
+    # A step of another session is no anchor here.
+    assert await repository.steps_since("sess-2", "cr-0") is None
+
+
+@pytest.mark.asyncio
+async def test_count_steps_counts_the_sessions_steps():
+    repository, _mongo = await _steps_repository(3)
+
+    assert await repository.count_steps("sess-1") == 3
+    assert await repository.count_steps("sess-none") == 0

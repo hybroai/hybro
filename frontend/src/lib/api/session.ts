@@ -127,6 +127,8 @@ export interface SessionStep {
 export interface SessionSteps {
   session_id: string
   steps: SessionStep[]
+  /** Every Step of the session; the ones left out are older than `steps`. */
+  total_steps: number
 }
 
 export interface SessionQuestionPassedOn {

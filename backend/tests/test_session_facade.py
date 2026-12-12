@@ -150,6 +150,23 @@ class FakeSessionStore:
     async def steps(self, session_id: str) -> list[SessionStepRecord]:
         return list(self.steps_by_session.get(session_id, []))
 
+    async def newest_steps(
+        self, session_id: str, limit: int
+    ) -> list[SessionStepRecord]:
+        return list(self.steps_by_session.get(session_id, []))[-limit:]
+
+    async def steps_since(
+        self, session_id: str, step_id: str
+    ) -> list[SessionStepRecord] | None:
+        steps = self.steps_by_session.get(session_id, [])
+        for index, step in enumerate(steps):
+            if step.step_id == step_id:
+                return list(steps[index:])
+        return None
+
+    async def count_steps(self, session_id: str) -> int:
+        return len(self.steps_by_session.get(session_id, []))
+
     async def latest_step(self, session_id: str) -> SessionStepRecord | None:
         steps = self.steps_by_session.get(session_id, [])
         return steps[-1] if steps else None

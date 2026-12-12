@@ -779,3 +779,124 @@ async def test_a_cancel_applied_before_a_failed_result_read_can_be_retried():
 
     assert status.state == "failed"
     assert (status.reply_files, status.error) == ([], None)
+
+
+# -- The owner's step view: the newest, or from a step ---------------------------
+
+
+async def _five_steps(h: Harness) -> None:
+    for index in range(5):
+        await _step(
+            h,
+            f"cr-{index}",
+            [started(f"msg-{index + 1}"), settled("completed")],
+            at=float(index),
+        )
+
+
+def _spy_outcomes(h: Harness) -> list[tuple[list[str], int]]:
+    calls: list[tuple[list[str], int]] = []
+    real = h.facade._waiter.outcomes
+
+    async def outcomes(conversation_id, correlation_ids, *, after):
+        calls.append((list(correlation_ids), after))
+        return await real(conversation_id, correlation_ids, after=after)
+
+    h.facade._waiter.outcomes = outcomes  # type: ignore[method-assign]
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_the_newest_steps_read_as_the_full_read_from_the_oldest_selected():
+    h = make_harness()
+    await _five_steps(h)
+    full = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+    calls = _spy_outcomes(h)
+
+    newest = await h.facade.steps_for_owner("sess-1", owner=OWNER, limit=2)
+
+    assert [step.step_id for step in newest.steps] == ["cr-3", "cr-4"]
+    assert newest.total_steps == full.total_steps == 5
+    assert newest.steps == full.steps[3:]
+    third = await h.store.step("sess-1", "cr-3")
+    assert third is not None and third.event_seq > 0
+    assert calls == [(["cr-3", "cr-4"], third.event_seq)]
+
+
+@pytest.mark.asyncio
+async def test_the_full_read_still_reads_from_the_start_of_the_log():
+    h = make_harness()
+    await _five_steps(h)
+    calls = _spy_outcomes(h)
+
+    full = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    assert [step.step_id for step in full.steps] == [f"cr-{n}" for n in range(5)]
+    assert full.total_steps == 5
+    assert [after for _ids, after in calls] == [0]
+
+
+@pytest.mark.asyncio
+async def test_the_steps_since_one_read_it_and_every_later_step():
+    h = make_harness()
+    await _five_steps(h)
+    full = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+    calls = _spy_outcomes(h)
+
+    since = await h.facade.steps_for_owner("sess-1", owner=OWNER, since="cr-2")
+
+    assert [step.step_id for step in since.steps] == ["cr-2", "cr-3", "cr-4"]
+    assert since.steps == full.steps[2:]
+    assert since.total_steps == 5
+    anchor = await h.store.step("sess-1", "cr-2")
+    assert anchor is not None
+    assert calls == [(["cr-2", "cr-3", "cr-4"], anchor.event_seq)]
+
+
+@pytest.mark.asyncio
+async def test_a_since_that_is_no_step_of_the_session_is_step_not_found():
+    h = make_harness()
+    await _five_steps(h)
+    other = (await h.store.step("sess-1", "cr-0")).model_copy(  # type: ignore[union-attr]
+        update={"session_id": "sess-2", "step_id": "other-step"}
+    )
+    h.store.steps_by_session["sess-2"] = [other]
+
+    for since in ("other-step", "cr-missing"):
+        with pytest.raises(AppError) as raised:
+            await h.facade.steps_for_owner("sess-1", owner=OWNER, since=since)
+        assert raised.value.code == "step_not_found"
+
+
+@pytest.mark.asyncio
+async def test_another_owners_session_is_not_found_with_any_anchor():
+    from session.protocols import SessionOwner
+
+    h = make_harness()
+    await _five_steps(h)
+    other = SessionOwner(user_id="someone-else", name="x")
+
+    for values in ({"since": "cr-2"}, {"since": "cr-missing"}, {"limit": 2}):
+        with pytest.raises(AppError) as raised:
+            await h.facade.steps_for_owner("sess-1", owner=other, **values)
+        assert raised.value.code == "session_not_found"
+
+
+@pytest.mark.asyncio
+async def test_an_open_session_with_no_step_reads_an_empty_page_without_a_scan():
+    from models.session import SessionOpenRequest
+    from tests.test_session_facade import CI
+
+    h = make_harness()
+    await h.facade.open(
+        SessionOpenRequest(client_request_id="open-1"), owner=OWNER, client=CI
+    )
+    assert h.store.records["sess-1"].conversation_id is not None
+    calls = _spy_outcomes(h)
+
+    newest = await h.facade.steps_for_owner("sess-1", owner=OWNER, limit=50)
+    full = await h.facade.steps_for_owner("sess-1", owner=OWNER)
+
+    assert (newest.steps, newest.total_steps) == ([], 0)
+    assert (full.steps, full.total_steps) == ([], 0)
+    assert [ids for ids, _after in calls if ids] == []
