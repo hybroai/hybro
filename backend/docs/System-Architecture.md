@@ -531,8 +531,9 @@ parts so far:
   size, the Session of a returned file and the user message that first
   offered it) and `person_text` (the person's raw message, cut to 10,000
   characters); each call holds `file_refs` (the refs the model named),
-  `reply_files` (the Step's returned files) and `files_recopied`. The link
-  holds `files`, the file map: chat file id to its copy in the link's
+  `reply_files` (the Step's returned files, kept only when the result the
+  model sees names them: the completed and error rows) and
+  `files_recopied`. The link holds `files`, the file map: chat file id to its copy in the link's
   current Session, emptied when the next Session opens. `set_file` writes
   one entry with a version bump, only on the open link of that Session, so
   every read-then-replace writer of the link loses its check instead of

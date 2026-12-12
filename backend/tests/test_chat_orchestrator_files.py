@@ -786,3 +786,25 @@ async def test_a_fixed_row_keeps_no_returned_file_for_later_turns():
     (call,) = (await wired.stored()).calls
     assert _code(call) == "step_canceled"
     assert call.reply_files == []
+
+
+async def test_an_error_row_keeps_its_returned_files_and_their_refs():
+    # The error row names the files to the model, so they are kept too.
+    core = _returned_core(OUT_CSV)
+    original = core.end
+
+    def failed(step_id, state="completed", **fields):
+        error = SessionStepError(code="agent_failed", message="broke")
+        original(step_id, "failed", reason="agent_failed", error=error, **fields)
+
+    core.end = failed  # type: ignore[method-assign]
+    wired = await wire(_two(task_call("c1")), core=core)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    (call,) = stored.calls
+    assert _code(call) == "agent_failed"
+    assert call.reply_files == [OUT_CSV.model_dump(mode="json")]
+    assert stored.loop_state is not None
+    assert stored.loop_state.artifact_refs == [artifact_ref("ret-9")]
