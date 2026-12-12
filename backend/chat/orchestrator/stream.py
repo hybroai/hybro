@@ -76,11 +76,15 @@ class AnswerNote:
     """The port's outcome for a card answer (B5 plan 4.8): ``accepted``
     with its texts, ``refused`` (a 409), ``uncertain`` (a 503) or ``failed``;
     ``decided`` for a ``request_user_input`` card's stored decision (4.11).
-    Enqueued on every exit, before the in-flight count drops."""
+    Enqueued on every exit, before the in-flight count drops.
+    ``frames_failed``: the port's frames for an accepted answer did not all
+    get written, so the task writes the missing ones."""
 
     interaction_id: str
+    round: int
     outcome: str
     texts: dict[str, str] | None = None
+    frames_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

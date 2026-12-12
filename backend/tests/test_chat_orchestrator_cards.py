@@ -425,7 +425,7 @@ async def test_a_closing_card_waits_for_an_answer_in_flight():
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
     await _shown(core, wired, step_id)
-    state_ = wired.task.card(RULE)
+    state_ = wired.task.card(RULE, 0)
     state_.inflight += 1
     state_.zero.clear()
 

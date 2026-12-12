@@ -14,6 +14,7 @@ from chat.orchestrator import answers
 from chat.orchestrator.answers import AnswerDeps, map_answer
 from chat.orchestrator.client import (
     CallOutcome,
+    ClientApiBadEvent,
     ClientApiUnauthorized,
     ClientApiUnavailable,
 )
@@ -26,6 +27,7 @@ from tests.test_chat_orchestrator_cards import (
     RULE,
     _frames,
     _shown,
+    _until_frame,
     card,
     rule_state,
 )
@@ -243,7 +245,7 @@ async def test_an_answer_on_a_rules_ask_card_is_sent_and_written_by_the_port():
     await until(lambda: card(wired).status == "answered")
     assert card(wired).cause == "card"
     assert card(wired).answer == {REQUEST_ID: "Approve"}
-    assert wired.task.card(RULE).inflight == 0
+    assert wired.task.card(RULE, 0).inflight == 0
 
     # The read that shows the answer closes nothing again.
     core.statuses[step_id] = [
@@ -310,7 +312,7 @@ async def test_a_card_closing_or_busy_or_canceling_is_no_longer_pending(blocked)
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
     await _shown(core, wired, step_id)
-    state_ = wired.task.card(RULE)
+    state_ = wired.task.card(RULE, 0)
     if blocked == "closing":
         state_.closing = True
     elif blocked == "inflight":
@@ -367,7 +369,7 @@ async def test_a_pinned_attempt_refuses_a_different_answer():
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
     await _shown(core, wired, step_id)
-    wired.task.card(RULE).pin = "refuse"
+    wired.task.card(RULE, 0).pin = "refuse"
 
     result = await refused(
         answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
@@ -389,7 +391,7 @@ async def test_not_pending_with_no_earlier_attempt_means_the_inbox_won():
 
     assert result.detail == "The question is no longer pending."
     assert core.reads.count(step_id) == 1  # only the read that showed the card
-    assert wired.task.card(RULE).pin is None
+    assert wired.task.card(RULE, 0).pin is None
     assert await _frames(wired, "hitl_response") == []
     runner.cancel()
 
@@ -481,8 +483,8 @@ async def test_a_cut_off_attempt_with_no_answer_read_is_delivery_uncertain(
     assert result.detail == answers.DELIVERY_UNCERTAIN
     # The card stays open with its pin; the next answer must match it.
     assert card(wired).status == "shown"
-    assert wired.task.card(RULE).pin == "approve"
-    assert wired.task.card(RULE).inflight == 0
+    assert wired.task.card(RULE, 0).pin == "approve"
+    assert wired.task.card(RULE, 0).inflight == 0
     runner.cancel()
 
 
@@ -498,7 +500,7 @@ async def test_a_refusal_before_any_write_releases_the_pin(status):
     )
 
     assert (result.status, result.detail) == (409, "The answer could not be applied.")
-    assert wired.task.card(RULE).pin is None
+    assert wired.task.card(RULE, 0).pin is None
     runner.cancel()
 
 
@@ -559,7 +561,7 @@ async def test_an_agents_question_answered_by_the_client_shows_the_pinned_text()
     core.waiting(step_id, "waiting_on_owner")
     await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
     request_id = deterministic_request_id("q-1", 0)
-    pin = wired.task.card("q-1")
+    pin = wired.task.card("q-1", 0)
     pin.pin = (("color", "'blue'"),)
     pin.pin_texts = {request_id: "blue"}
 
@@ -652,7 +654,7 @@ async def test_a_card_cancel_with_another_version_is_refused():
         409,
         "The question changed before cancellation.",
     )
-    assert wired.task.card(RULE).closing is False
+    assert wired.task.card(RULE, 0).closing is False
     runner.cancel()
 
 
@@ -673,7 +675,7 @@ async def test_a_card_cancel_cancels_the_turn_before_run_settled():
         "interaction_version": 2,
     }
     assert cancels == ["owner"]
-    assert wired.task.card(RULE).closing is True
+    assert wired.task.card(RULE, 0).closing is True
     assert (await wired.stored()).status == "canceled"
     (response,) = await _frames(wired, "hitl_response")
     assert response["payload_public"]["status"] == "canceled"
@@ -703,11 +705,16 @@ async def test_a_failed_answer_frame_write_still_lets_the_card_close():
     result = await answers.answer_question(deps(wired), ROOM, RULE, approve(), REQUEST)
     wired.writer.hitl_response = hitl_response  # type: ignore[method-assign]
 
-    # The core took the answer: it is accepted, and the turn records it.
+    # The core took the answer: it is accepted, and the turn records it and
+    # writes the frames the port could not.
     assert result["status"] == "accepted"
-    assert wired.task.card(RULE).inflight == 0
-    assert wired.task.card(RULE).zero.is_set()
+    assert wired.task.card(RULE, 0).inflight == 0
+    assert wired.task.card(RULE, 0).zero.is_set()
     await until(lambda: card(wired).status == "answered")
+    await _until_frame(wired, "run_resumed", RULE)
+    (response,) = await _frames(wired, "hitl_response")
+    assert response["payload_public"]["status"] == "responded"
+    assert response["payload_public"]["answer_text"] == "Approve"
     runner.cancel()
 
 
@@ -729,8 +736,8 @@ async def test_an_answer_the_client_raises_on_is_503_and_releases_the_pin(error)
         503,
         "The question cannot be answered right now; try again.",
     )
-    assert wired.task.card(RULE).pin is None
-    assert wired.task.card(RULE).inflight == 0
+    assert wired.task.card(RULE, 0).pin is None
+    assert wired.task.card(RULE, 0).inflight == 0
     runner.cancel()
 
 
@@ -750,7 +757,7 @@ async def test_a_failed_card_cancel_leaves_the_card_answerable():
         503,
         "The question cannot be answered right now; try again.",
     )
-    assert wired.task.card(RULE).closing is False
+    assert wired.task.card(RULE, 0).canceling is False
     accepted = await answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
     assert accepted["status"] == "accepted"
     runner.cancel()
@@ -758,3 +765,64 @@ async def test_a_failed_card_cancel_leaves_the_card_answerable():
 
 async def _failing_cancel(turn, user_id):
     raise RuntimeError("the cancel request was not stored")
+
+
+async def test_an_answer_whose_response_is_not_understood_stays_pinned():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    core.answer_outcomes = [ClientApiBadEvent(200)]
+
+    result = await refused(
+        answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+    )
+
+    assert (result.status, result.detail) == (503, answers.DELIVERY_UNCERTAIN)
+    assert wired.task.card(RULE, 0).pin == "approve"
+    runner.cancel()
+
+
+async def test_a_failed_cancel_keeps_a_close_the_task_began_meanwhile():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    state_ = wired.task.card(RULE, 0)
+
+    async def closing_then_failing(turn, user_id):
+        state_.closing = True  # the task began to close the card
+        raise RuntimeError("the cancel request was not stored")
+
+    failing = dataclasses.replace(deps(wired), cancel=closing_then_failing)
+    await refused(
+        answers.cancel_question(
+            failing, ROOM, RULE, 1, None, requested_by_user_id="owner"
+        )
+    )
+
+    assert state_.closing is True
+    late = await refused(
+        answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+    )
+    assert late.status == 409
+    assert core.answers == []
+    runner.cancel()
+
+
+async def test_a_cancel_failing_after_the_turn_took_it_reports_canceled():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+
+    async def taken_then_failing(turn, user_id):
+        wired.task.cancel()
+        raise RuntimeError("a later read failed")
+
+    failing = dataclasses.replace(deps(wired), cancel=taken_then_failing)
+    result = await answers.cancel_question(
+        failing, ROOM, RULE, 1, None, requested_by_user_id="owner"
+    )
+
+    assert result["status"] == "canceled"
+    assert wired.task.card(RULE, 0).canceling is True
+    await runner
+    assert (await wired.stored()).status == "canceled"

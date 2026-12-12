@@ -316,6 +316,11 @@ async def expire_ask(
     )
     if task is None:
         raise HTTPException(status_code=404, detail="no open card")
+    card = next(
+        card
+        for card in task.turn.questions
+        if card.open and card.interaction_id == interaction_id
+    )
     stored = await orchestrator._turn_deps.decisions.insert(
         QuestionDecision(
             interaction_id=interaction_id,
@@ -325,7 +330,9 @@ async def expire_ask(
             created_at=utcnow(),
         )
     )
-    task.enqueue(AnswerNote(interaction_id=interaction_id, outcome="decided"))
+    task.enqueue(
+        AnswerNote(interaction_id=interaction_id, round=card.round, outcome="decided")
+    )
     return {"kind": stored.kind}
 
 

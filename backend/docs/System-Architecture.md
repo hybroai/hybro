@@ -677,10 +677,12 @@ parts so far:
   time (`hitl_request` per request, then `run_waiting_input`). A later
   round of the same question is another card: its request ids and control
   frame ids carry the round, so its frames are not taken for the earlier
-  card's. The card's
-  answer goes to the core (`answer_question`, mapped from the card's text;
-  a `request_user_input` card stores its decision and the turn applies
-  it), and the read decides its close: `hitl_response` and `run_resumed`
+  card's, and its in-memory answer state (answers in flight, closing
+  flag, pinned attempt) is its own. The card's answer goes to the core
+  (`answer_question`, mapped from the card's text; a `request_user_input`
+  card stores its decision and the turn applies it). The port writes an
+  accepted answer's frames; if that write fails, the turn writes the
+  missing ones when it applies the answer. The read decides the close: `hitl_response` and `run_resumed`
   for an answer, `hitl_response` alone for a cancel or an expiry, which end
   the turn `canceled` or `failed` with the core's expiry reason. A card
   cancel cancels the turn. Every open card is closed before

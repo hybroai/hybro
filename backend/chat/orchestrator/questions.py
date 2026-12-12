@@ -666,34 +666,53 @@ async def repair_frames(host: ChatTurnHost) -> None:
         if card.status == "shown" and card.source != "user_input":
             # An answer may have reached the core before the restart: its
             # attempt is unclear, so a 409 is decided by a read (4.8).
-            host.task.card(card.interaction_id).pin_unknown = True
+            host.task.card(card.interaction_id, card.round).pin_unknown = True
         if card.status == "shown":
             await _show_frames(host, card, requested, waited=_waited(rows, card))
             continue
-        if card.status not in ("answered", "canceled", "expired"):
-            continue
-        answered = card.status == "answered"
-        missing = requested - responded
-        if missing:
-            await write_close(
-                host.deps.frames,
-                host.turn,
-                card,
-                "responded" if answered else card.status,
-                # A ``request_user_input`` card's answer is its decision's
-                # full value, never shown: its live close writes no text.
-                card.answer if answered and card.source != "user_input" else None,
-                resumed=False,
-                requested=missing,
-            )
-        if answered and requested and not resumed:
-            await host.deps.frames.control(
-                host.turn,
-                "run_resumed",
-                card.interaction_id,
-                [request.request_id for request in card.requests],
-                round_=card.round,
-            )
+        await close_frames(host, card, rows)
+
+
+async def close_frames(
+    host: ChatTurnHost, card: TurnQuestion, rows: list[dict[str, Any]]
+) -> None:
+    """A closed card's missing frames, from the room log's ``rows``: a
+    ``hitl_response`` for each request with a ``hitl_request`` and none,
+    then ``run_resumed`` when it was answered."""
+
+    if card.status not in ("answered", "canceled", "expired"):
+        return
+    requested, responded, resumed = _logged(rows, card)
+    answered = card.status == "answered"
+    missing = requested - responded
+    if missing:
+        await write_close(
+            host.deps.frames,
+            host.turn,
+            card,
+            "responded" if answered else card.status,
+            # A ``request_user_input`` card's answer is its decision's
+            # full value, never shown: its live close writes no text.
+            card.answer if answered and card.source != "user_input" else None,
+            resumed=False,
+            requested=missing,
+        )
+    if answered and requested and not resumed:
+        await host.deps.frames.control(
+            host.turn,
+            "run_resumed",
+            card.interaction_id,
+            [request.request_id for request in card.requests],
+            round_=card.round,
+        )
+
+
+def _closed_card(host: ChatTurnHost, interaction_id: str, round_: int) -> TurnQuestion:
+    return next(
+        card
+        for card in host.turn.questions
+        if card.interaction_id == interaction_id and card.round == round_
+    )
 
 
 def _waited(rows: list[dict[str, Any]], card: TurnQuestion) -> bool:
@@ -735,7 +754,7 @@ async def close_card(
     if card.status == "shown":
         # The closing flag, then the answer in flight, then its note: an
         # accepted answer closed the card (4.8, "Closing flag").
-        await host.task.close_card(card.interaction_id)
+        await host.task.close_card(card.interaction_id, card.round)
         await settle_answers(host)
         found = _open(host, card.interaction_id)
         if found is None:
@@ -786,7 +805,7 @@ def _answer_texts(
     text = answer_text(card, current)
     if text is not None:
         return {request.request_id: text for request in card.requests}
-    state = host.task.card(card.interaction_id)
+    state = host.task.card(card.interaction_id, card.round)
     if (
         current is not None
         and current.answered_by == "client"
@@ -831,9 +850,10 @@ async def apply_answer(host: ChatTurnHost, note: AnswerNote) -> None:
         host.decisions_due = True
         return
     card = _open(host, note.interaction_id)
-    if card is None:
+    if card is None or card.round != note.round:
+        # An earlier round's card: closed already.
         return
-    state = host.task.card(note.interaction_id)
+    state = host.task.card(card.interaction_id, card.round)
     if note.outcome == "accepted":
         state.pin = state.pin_texts = None
         if card.step_id is not None:
@@ -852,6 +872,11 @@ async def apply_answer(host: ChatTurnHost, note: AnswerNote) -> None:
             ),
             card,
         )
+        if note.frames_failed:
+            closed = _closed_card(host, card.interaction_id, card.round)
+            await close_frames(
+                host, closed, await host.deps.frames.turn_rows(host.turn)
+            )
         return
     if not state.inflight and card.step_id is not None:
         host.notes.due.add(card.step_id)
@@ -934,7 +959,7 @@ async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
         if card.status != "shown":
             await close_card(host, card, "drop", None, cause="end")
             continue
-        await host.task.close_card(interaction_id)
+        await host.task.close_card(interaction_id, card.round)
         # The note of an answer that finished in the wait closes it answered.
         await settle_answers(host)
         current = _open(host, interaction_id)

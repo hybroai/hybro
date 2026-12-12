@@ -489,6 +489,59 @@ async def test_a_later_rounds_card_gets_its_own_frames():
     await asyncio.gather(runner, return_exceptions=True)
 
 
+async def test_a_later_rounds_card_is_answerable_after_a_read_closed_the_first():
+    wired, core, runner = await _started(
+        more=[
+            tool_events(surface_call()),
+            tool_events(surface_call("s2")),
+            final_events("done"),
+        ]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_frame(wired, "run_waiting_input", "q-1")
+    # The owner answers round 0 in the Inbox; a read closes its card and
+    # finds the agent asking again.
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            states=[state(status="answered"), state(round=1)],
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    core.waiting(step_id)
+    await until(lambda: core.pass_ons == ["q-1", "q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="answered"), state(round=1, status="passed_on")],
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await until(
+        lambda: any(q.status == "shown" and q.round == 1 for q in wired.turn.questions)
+    )
+    assert wired.task.card("q-1", 0).closing is True
+    second = next(q for q in wired.turn.questions if q.round == 1)
+
+    answer = [{"request_id": second.requests[0].request_id, "user_input": "Centre"}]
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
 def test_the_reply_codes_map_to_the_kernels_join_failures():
     cases = {
         (409, "reply_limit_reached"): "auto_reply_limit_reached",

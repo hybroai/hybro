@@ -75,16 +75,28 @@ def _close(awaitable: Awaitable[Any]) -> None:
 
 class CardState:
     """A card's in-memory answer state (B5 plan 4.8): the answers in flight,
-    an event set when none is, and the closing flag. One backend process
-    runs the turn, so memory is enough."""
+    an event set when none is, the task's closing flag and the port's
+    canceling flag. One backend process runs the turn, so memory is enough.
+    Each round of a question is its own card, with its own state."""
 
-    __slots__ = ("closing", "inflight", "pin", "pin_texts", "pin_unknown", "zero")
+    __slots__ = (
+        "canceling",
+        "closing",
+        "inflight",
+        "pin",
+        "pin_texts",
+        "pin_unknown",
+        "zero",
+    )
 
     def __init__(self) -> None:
         self.inflight = 0
         self.zero = asyncio.Event()
         self.zero.set()
+        # Set by the task when it closes the card; never cleared.
         self.closing = False
+        # Set by the port while it asks for the card's cancel.
+        self.canceling = False
         # The mapped answer of an attempt whose delivery is unclear, and
         # whether an earlier attempt's fate is unknown (a recovered card).
         self.pin: object | None = None
@@ -112,7 +124,7 @@ class TurnTask:
         self._cancel_handled = False
         self._cancel_cause: CancelCause | None = None
         self.cancel_signal = TurnCancelSignal()
-        self._cards: dict[str, CardState] = {}
+        self._cards: dict[tuple[str, int], CardState] = {}
 
     @property
     def turn(self) -> ChatTurn:
@@ -147,20 +159,22 @@ class TurnTask:
     def cancel_handled(self) -> bool:
         return self._cancel_handled
 
-    def card(self, interaction_id: str) -> CardState:
-        """The card's answer state, made on first use."""
+    def card(self, interaction_id: str, round_: int) -> CardState:
+        """The answer state of the card for ``interaction_id`` at ``round_``,
+        made on first use."""
 
-        state = self._cards.get(interaction_id)
+        key = (interaction_id, round_)
+        state = self._cards.get(key)
         if state is None:
-            state = self._cards[interaction_id] = CardState()
+            state = self._cards[key] = CardState()
         return state
 
-    async def close_card(self, interaction_id: str) -> None:
+    async def close_card(self, interaction_id: str, round_: int) -> None:
         """Set the card's closing flag and wait until no answer is in
         flight. The wait is not through ``wait``, so a cancel meanwhile
         stays in the mailbox (plan 4.8, "Closing flag")."""
 
-        state = self.card(interaction_id)
+        state = self.card(interaction_id, round_)
         state.closing = True
         if state.inflight:
             await state.zero.wait()

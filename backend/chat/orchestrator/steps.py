@@ -1195,7 +1195,7 @@ async def _reconcile_cards(
         if action is None:
             decided = False
             continue
-        if host.task.card(card.interaction_id).inflight:
+        if host.task.card(card.interaction_id, card.round).inflight:
             # I5: the port's answer in flight closes the card; its note
             # leaves the Step due again, and until then the read decides
             # nothing (the entry must not move past a card still shown).
