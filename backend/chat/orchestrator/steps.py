@@ -987,15 +987,20 @@ async def _end_call(
     host: ChatTurnHost, call: TurnCall, step: StepView, batch_index: int
 ) -> None:
     assert call.model_call_id is not None
+    result = step_tool_result(call.model_call_id, call.tool_name, step)
     await _end_result(
         host,
         call,
-        step_tool_result(call.model_call_id, call.tool_name, step),
+        result,
         step.state,
         batch_index,
+        # Only the files the model sees: a fixed row names none, and no
+        # later turn may offer what this one never did.
         reply_files=[
             file.model_dump(mode="json") for file in getattr(step, "reply_files", [])
-        ],
+        ]
+        if result.artifact_refs
+        else [],
     )
 
 

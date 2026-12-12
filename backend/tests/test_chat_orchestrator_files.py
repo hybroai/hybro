@@ -767,3 +767,22 @@ async def test_the_hosts_metadata_reader_answers_a_returned_ref_only():
         )
         is None
     )
+
+
+async def test_a_fixed_row_keeps_no_returned_file_for_later_turns():
+    # The model never sees a file of a canceled Step: no later turn offers
+    # it either, as the router's manifest would not.
+    core = _returned_core(OUT_CSV)
+    original = core.end
+
+    def canceled(step_id, state="completed", **fields):
+        original(step_id, "failed", reason="canceled:owner", **fields)
+
+    core.end = canceled  # type: ignore[method-assign]
+    wired = await wire(_two(task_call("c1")), core=core)
+
+    await wired.run()
+
+    (call,) = (await wired.stored()).calls
+    assert _code(call) == "step_canceled"
+    assert call.reply_files == []
