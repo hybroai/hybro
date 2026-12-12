@@ -131,23 +131,25 @@ async def test_x_y_x_holds_x_at_round_two_and_takes_each_action(last):
         assert await _client_answer(flow, X) == "answered"
 
 
-@pytest.mark.asyncio
-async def test_an_approved_permission_question_is_not_sent_again_after_its_re_ask():
-    """R15 and R20: the example of 4.6."""
-    flow = await Flow.start(
-        kinds=("questionnaire", "policy_decision"),
-        spec=question_spec(X, kind="policy_decision"),
-    )
-    # The owner approves X once it is passed on; the agent acknowledges.
-    assert await flow.pass_on() == "passed_on"
+async def _x_shown_then_y_by_call_recovery(flow: Flow, *, answer: str) -> None:
+    """X reaches the owner and is answered; call recovery's inspection parks Y.
+
+    ``answer`` is who answers X: ``owner`` after a pass on (or straight to the
+    owner when X is not held), or ``client`` after a pass on, as B5 does.
+    """
+    if (await flow.entry()).held_interaction_id is not None:
+        assert await flow.pass_on() == "passed_on"
     await flow.drive()
     flow.agent.continuations.append(accepted_receipt())
-    await flow.router.route_hitl_answer(
-        interaction_id=X,
-        answers=[{"request_id": "q1", "user_input": "approve"}],
-        responder_id="user-1",
-        conversation_id="room-1",
-    )
+    if answer == "owner":
+        await flow.router.route_hitl_answer(
+            interaction_id=X,
+            answers=[{"request_id": "q1", "user_input": "approve"}],
+            responder_id="user-1",
+            conversation_id="room-1",
+        )
+    else:
+        assert await _client_answer(flow, X) == "answered"
     assert (await flow.call()).state == "working"
     # A poll fails; call recovery's inspection parks Y.
     flow.agent.inspections.append(AmbiguousRemoteEffectError("poll failed"))
@@ -157,32 +159,60 @@ async def test_an_approved_permission_question_is_not_sent_again_after_its_re_as
     )
     await flow.recover_one_call()
     await _held(flow, Y, 0)
-    # The client replies to Y; the agent asks X again.
-    flow.agent.continuations.append(
-        _asks(question_spec(X, kind="policy_decision"), "re-ask-x")
-    )
+
+
+async def _re_ask_of_x_fails_the_step(flow: Flow, spec) -> None:
+    """The client replies to Y; the agent asks X again; the Step fails."""
+    flow.agent.continuations.append(_asks(spec, "re-ask-x"))
     assert await flow.reply("r-y", interaction_id=Y) == "replied"
     sent = len(flow.agent.messages)
-    await _settle(flow)
     held_before = len(_holds(flow))
     requests_before = len(flow.of_kind("hitl_request"))
 
-    await flow.cycle()
+    await _settle(flow)
 
-    # R15: the old approval is not sent again.
+    run = await flow.run()
+    assert run.status == "failed"
+    assert run.terminal_reason == "agent_question_repeated"
+    # R15: the old answer is not sent again, and nothing else is.
     assert len(flow.agent.messages) == sent
-    call = await flow.call()
-    assert call.state == "input_required"
-    assert call.pending_interaction_id == X
-    assert (await flow.run()).status == "waiting_external"
-    # The re-ask of an answered question waits for the call; it is neither
-    # held for the client nor published.
+    # The re-ask is neither held for the client nor published.
     assert len(_holds(flow)) == held_before
     assert len(flow.of_kind("hitl_request")) == requests_before
     assert [row.interaction_id for row in await _listed(flow)] == []
-    ack = await flow.cancel()
-    assert ack.status == "canceled"
-    assert (await flow.run()).status == "canceled"
+    await flow.cycle()
+    assert len(flow.agent.messages) == sent
+    assert (await flow.call()).state in {"canceled", "failed", "completed"}
+    assert (await flow.run()).status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_re_ask_of_an_approved_permission_question_fails_the_step():
+    """R15 and R20: the example of 4.6, and #332's path A."""
+    flow = await Flow.start(
+        kinds=("questionnaire", "policy_decision"),
+        spec=question_spec(X, kind="policy_decision"),
+    )
+    await _x_shown_then_y_by_call_recovery(flow, answer="owner")
+    await _re_ask_of_x_fails_the_step(flow, question_spec(X, kind="policy_decision"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "answer"),
+    [
+        # X is not held for the client: it surfaces straight to the owner.
+        ("policy_decision", "owner"),
+        # The client answers X itself after a pass on, as B5 does.
+        ("questionnaire", "client"),
+    ],
+    ids=["straight-to-owner", "client-answer"],
+)
+async def test_a_re_ask_of_a_shown_question_fails_the_step(kind, answer):
+    spec = question_spec(X, kind=kind)
+    flow = await Flow.start(spec=spec)
+    await _x_shown_then_y_by_call_recovery(flow, answer=answer)
+    await _re_ask_of_x_fails_the_step(flow, spec)
 
 
 # -- 8e: a question after an answer -----------------------------------------------

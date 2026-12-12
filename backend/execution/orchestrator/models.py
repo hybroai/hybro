@@ -398,6 +398,10 @@ class ToolBatchEntry(ContractModel):
     # replies on its call when the Agent asked it. Round 0 is every question
     # before the first reply.
     client_question_round: int = Field(default=0, ge=0)
+    # On a ``surface_agent_questions`` entry: the round its presentation was
+    # shown to the owner in, written only after a successful publish. None
+    # when the publication was refused, or for a Run stored before it existed.
+    surfaced_round: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _entry_state_is_consistent(self) -> ToolBatchEntry:

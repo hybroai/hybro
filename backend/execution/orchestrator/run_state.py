@@ -92,6 +92,9 @@ _AGENT_CALL_DENIED_TEXT = "A check rule set by the owner denies this agent call.
 # a deny: neither the rule nor the owner's answer reaches the model.
 AGENT_CALL_REFUSED = "agent_call_refused"
 _AGENT_CALL_REFUSED_TEXT = "The owner refused this agent call."
+# The Agent asked again, after a client reply, a question its surface already
+# showed the owner in an earlier round (#332). The Step ends failed.
+AGENT_QUESTION_REPEATED = "agent_question_repeated"
 # The only two answers to a check rule's question. Exactly the first approves.
 RULE_ASK_APPROVE = "Approve"
 RULE_ASK_REJECT = "Reject"
@@ -518,6 +521,22 @@ def _forwarded_presentation_ids(run: OrchestratorRunState) -> set[str]:
     """Presentations whose surface_agent_questions call already resolved."""
     return {
         entry.presentation_id
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+        and entry.state == "terminal"
+        and entry.presentation_id
+    }
+
+
+def _forwarded_presentation_rounds(run: OrchestratorRunState) -> dict[str, int | None]:
+    """The round each resolved surface showed its presentation in.
+
+    The same entries as ``_forwarded_presentation_ids``; there is at most one
+    surface entry per presentation, as the surface's ids derive from it.
+    """
+    return {
+        entry.presentation_id: entry.surfaced_round
         for batch in run.tool_batches
         for entry in batch.entries
         if entry.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
@@ -1032,6 +1051,25 @@ def _passthrough_refused(run: OrchestratorRunState) -> bool:
         for batch in run.tool_batches
         for entry in batch.entries
     )
+
+
+def _shown_in_an_earlier_round(
+    run: OrchestratorRunState,
+    presented: list[tuple[str, int, int, ToolBatchEntry]],
+) -> bool:
+    """Whether a presented question was shown to the owner in an earlier round.
+
+    The same presentation id needs the same call and fingerprint, so it is the
+    same question asked again; a round moves only on a client reply's
+    response. An unknown round (a refused publication, or a Run stored before
+    the round was recorded) never counts.
+    """
+    rounds = _forwarded_presentation_rounds(run)
+    for presentation_id, _batch_index, _entry_index, entry in presented:
+        shown = rounds.get(presentation_id)
+        if shown is not None and entry.client_question_round > shown:
+            return True
+    return False
 
 
 def _answered_question_count(batch: ToolCallBatch) -> int:

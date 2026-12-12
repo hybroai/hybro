@@ -15,7 +15,9 @@ import pytest
 
 import container
 from tests._reply_harness import (
+    AmbiguousRemoteEffectError,
     Flow,
+    accepted_receipt,
     completed_receipt,
     question_receipt,
     question_spec,
@@ -222,3 +224,137 @@ async def test_a_reply_committed_between_the_pass_s_read_and_its_publish(
         # is neither held nor published, so the Session offers it to no one.
         assert not [a for a in _actions(flow) if a[1] == "held" and a[2] == 1]
         assert [(q.held, q.published) for q in listed] == [(False, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_card_published_for_the_re_ask_itself_keeps_its_wait(monkeypatch):
+    """#332 test 4b, the live card (plan 4.1, Q13 (a)).
+
+    As the ``[re-ask]`` case above, but the reply is sent, and its response
+    parks the call on X again, before the kernel's publish. The publish
+    succeeds: the owner's card is live for the round-1 ask, so the Run waits
+    and the owner's answer is sent. A later re-ask at round 2 fails the Step.
+    """
+    flow = await Flow.start()
+    await flow.observations_phase()
+    flow.kicks.close()
+    stall = StalledDelivery(monkeypatch)
+    at_commit = asyncio.Event()
+    commit_now = asyncio.Event()
+    cas = flow.ledger.cas
+
+    async def stalled_commit(record, *, expected_state_version):
+        if record.client_replies and not at_commit.is_set():
+            at_commit.set()
+            await commit_now.wait()
+        return await cas(record, expected_state_version=expected_state_version)
+
+    monkeypatch.setattr(flow.ledger, "cas", stalled_commit)
+    read = flow.a2a.read_pending_interaction
+    replying: list[asyncio.Task[str]] = []
+
+    async def commit_after_the_read(call_record_id):
+        pending = await read(call_record_id)
+        if replying and not commit_now.is_set():
+            commit_now.set()
+            await replying[0]
+        return pending
+
+    monkeypatch.setattr(flow.a2a, "read_pending_interaction", commit_after_the_read)
+    publish = flow.a2a.publish_parked_interaction
+    sent_before_publish: list[int] = []
+
+    async def reply_sent_before_the_publish(**kwargs):
+        if not sent_before_publish:
+            # The reply's response asks X again, with the same spec.
+            flow.agent.continuations.append(
+                lambda command: question_receipt(
+                    question_spec(),
+                    observation_id="response-ask",
+                    cursor=command.command_id,
+                )
+            )
+            await flow.continuation_phase()
+            sent_before_publish.append(len(flow.agent.messages))
+            call = await flow.call()
+            assert call.pending_interaction_id == "interaction-1"
+        return await publish(**kwargs)
+
+    monkeypatch.setattr(
+        flow.a2a, "publish_parked_interaction", reply_sent_before_the_publish
+    )
+
+    passing = asyncio.create_task(flow.pass_on())
+    await stall.entered.wait()
+    await _expire_claim(flow)
+    replying.append(asyncio.create_task(flow.reply(settle=False)))
+    await at_commit.wait()
+    stall.release.set()
+    await passing
+    assert replying[0].result() == "replied"
+    assert sent_before_publish == [1]
+    # The publish succeeded: the owner has a live card for X.
+    assert len(flow.of_kind("hitl_request")) == 1
+
+    await flow.observations_phase()
+    await flow.drive()
+
+    run = await flow.run()
+    assert run.status == "waiting_external"
+    [surface] = [
+        entry
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.surface_for_call_record_id is not None
+    ]
+    assert surface.state == "terminal"
+    assert surface.surfaced_round == 1
+    assert (await flow.entry()).client_question_round == 1
+
+    # The owner's answer to the live card is sent to the agent once.
+    flow.agent.continuations.append(accepted_receipt())
+    await flow.router.route_hitl_answer(
+        interaction_id="interaction-1",
+        answers=[{"request_id": "q1", "user_input": "Rome"}],
+        responder_id="user-1",
+        conversation_id="room-1",
+    )
+    assert len(flow.agent.messages) == 2
+    assert (await flow.call()).state == "working"
+    await flow.cycle()
+    assert len(flow.agent.messages) == 2
+
+    # Call recovery parks Y; the client replies to Y; X comes back at round 2.
+    flow.agent.inspections.append(AmbiguousRemoteEffectError("poll failed"))
+    await flow.recover_one_call()
+    flow.agent.inspections.append(
+        question_receipt(
+            question_spec("interaction-2", prompt="Which date?"),
+            observation_id="ask-y",
+        )
+    )
+    await flow.recover_one_call()
+    await flow.observations_phase()
+    await flow.drive()
+    entry = await flow.entry()
+    assert entry.held_interaction_id == "interaction-2"
+    assert entry.client_question_round == 1
+    flow.agent.continuations.append(
+        lambda command: question_receipt(
+            question_spec(), observation_id="re-ask-x", cursor=command.command_id
+        )
+    )
+    assert await flow.reply("r-y", interaction_id="interaction-2", settle=False) == (
+        "replied"
+    )
+    await flow.continuation_phase()
+    sent = len(flow.agent.messages)
+    requests = len(flow.of_kind("hitl_request"))
+    await flow.observations_phase()
+    await flow.drive()
+
+    run = await flow.run()
+    assert run.status == "failed"
+    assert run.terminal_reason == "agent_question_repeated"
+    assert len(flow.agent.messages) == sent
+    assert len(flow.of_kind("hitl_request")) == requests
