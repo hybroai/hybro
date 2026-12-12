@@ -31,6 +31,7 @@ from chat.orchestrator.frames import FrameWriter, RoomDeleting
 from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from chat.orchestrator.stream import (
@@ -178,6 +179,8 @@ class TurnDeps:
 
     store: MongoChatTurnStore
     links: MongoRoomSessionLinkStore
+    # The ``request_user_input`` cards' decisions (plan 4.6).
+    decisions: MongoQuestionDecisionStore
     frames: FrameWriter
     client: ClientApi
     profiles: Callable[[str], OrchestratorProfile]

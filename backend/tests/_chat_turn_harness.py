@@ -33,6 +33,7 @@ from chat.orchestrator.frames import FrameWriter
 from chat.orchestrator.host import ChatTurnHost, TurnDeps
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from chat.orchestrator.stream import ENDED_STATES, TurnNotes
@@ -550,8 +551,10 @@ async def wire(
     mongo = FakeMongo()
     store = MongoChatTurnStore(mongo)
     links = MongoRoomSessionLinkStore(mongo)
+    decisions = MongoQuestionDecisionStore(mongo)
     await store.ensure_indexes()
     await links.ensure_indexes()
+    await decisions.ensure_indexes()
     record = await store.insert(
         turn
         or make_turn(
@@ -595,6 +598,7 @@ async def wire(
     deps = TurnDeps(
         store=store,
         links=links,
+        decisions=decisions,
         frames=writer,
         client=core,  # type: ignore[arg-type]
         profiles=profiles or profiles_for(),

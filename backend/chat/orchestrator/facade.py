@@ -41,6 +41,7 @@ from chat.orchestrator.recovery import (
 )
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from chat.orchestrator.stream import TurnNotes
@@ -287,6 +288,7 @@ class ChatOrchestrator:
             if not all(results):
                 return False
         await deps.store.delete_room(room_id)
+        await deps.decisions.delete_room(room_id)
         await deps.links.delete(room_id)
         for turn_id in stopped:
             self.recoveries.forget(turn_id)
@@ -472,6 +474,7 @@ def build_chat_orchestrator(
     turn_deps = TurnDeps(
         store=store,
         links=MongoRoomSessionLinkStore(mongo),
+        decisions=MongoQuestionDecisionStore(mongo),
         frames=FrameWriter(
             publisher=publisher,
             room_events=room_events,

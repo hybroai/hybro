@@ -34,6 +34,7 @@ from chat.orchestrator.facade import build_chat_orchestrator
 from chat.orchestrator.readers import DispatchingAgentCallReader
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
+    MongoQuestionDecisionStore,
     MongoRoomSessionLinkStore,
 )
 from client import ClientService, MongoClientRepository
@@ -2674,6 +2675,7 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     await MongoClientRepository(mongo).ensure_indexes()
     await MongoChatTurnStore(mongo).ensure_indexes()
     await MongoRoomSessionLinkStore(mongo).ensure_indexes()
+    await MongoQuestionDecisionStore(mongo).ensure_indexes()
     await MongoRuleRepository(mongo).ensure_indexes()
     return {
         "agent_search_index_ready": agent_search_index_ready,
