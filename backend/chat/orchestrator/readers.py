@@ -12,10 +12,10 @@ The import from ``conversation.agent_call_detail`` is B1 debt, listed in
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.turns import TURN_ID_PREFIX
+from chat.orchestrator.turns import TURN_ID_PREFIX, ChatTurn
 from conversation.agent_call_detail import (
     CanonicalAgentCallDetail,
     CanonicalAgentCallDetailService,
@@ -51,21 +51,54 @@ class _TurnStates:
         return None if turn is None else turn.loop_state
 
 
+class _LoadedTurn:
+    """One turn already read: its loop state for the rule, and the files its
+    calls returned for the rule's metadata reader (B6 3.8). A Session file
+    is not a file of the chat room, so the core's own reader would not find
+    it."""
+
+    def __init__(self, turn: ChatTurn) -> None:
+        self._turn = turn
+
+    async def load(self, run_id: str) -> object | None:
+        turn = self._turn
+        return turn.loop_state if turn.turn_id == run_id else None
+
+    async def get_for_room_file(
+        self, conversation_id: str, file_id: str
+    ) -> dict[str, Any] | None:
+        for call in self._turn.calls:
+            for reply in call.reply_files:
+                if reply.get("file_id") == file_id:
+                    return {
+                        "file_name": reply.get("name"),
+                        "mime_type": reply.get("mime_type"),
+                        "size_bytes": reply.get("size_bytes"),
+                    }
+        return None
+
+
 class TurnCallDetailReader:
     """A turn's agent call: its detail, or whether the room holds it.
 
     ``None`` (and ``False``) for an unknown turn, another room's turn, or a
     public id the turn does not hold, as the core answers for a ``run-`` id.
-    Returned files are PR 6's: ``artifacts`` is empty.
+    The detail lists the call's returned files with their names, MIME types
+    and sizes from the turn's record: one turn read serves both.
     """
 
     def __init__(self, store: MongoChatTurnStore) -> None:
+        self._store = store
         self._rule = CanonicalAgentCallDetailService(_TurnStates(store))
 
     async def get(
         self, *, conversation_id: str, run_id: str, public_call_id: str
     ) -> CanonicalAgentCallDetail | None:
-        return await self._rule.get(
+        turn = await self._store.get(run_id)
+        if turn is None:
+            return None
+        loaded = _LoadedTurn(turn)
+        return await CanonicalAgentCallDetailService(loaded, loaded).get(
             conversation_id=conversation_id,
             run_id=run_id,
             public_call_id=public_call_id,

@@ -28,6 +28,7 @@ from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
 from chat.orchestrator.files import ChatFileReader
 from chat.orchestrator.frames import FrameWriter, RoomDeleting
+from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
     MongoRoomSessionLinkStore,
@@ -69,6 +70,7 @@ from execution.orchestrator.models import (
     OrchestratorProfile,
     OrchestratorRunState,
     PendingTermination,
+    PreparedResourceRef,
     RecoveryClaim,
     ResolvedTool,
     SessionNotice,
@@ -209,7 +211,6 @@ class TurnDeps:
 class ChatTurnHost:
     supervisor_hitl = None
     context_compactor = None
-    artifact_metadata_reader = None
 
     def __init__(self, task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
         self.task = task
@@ -282,6 +283,25 @@ class ChatTurnHost:
             for file in turn.files
             if file.kind == "artifact" and file.session_id != turn.session_id
         )
+
+    async def artifact_metadata_reader(
+        self, ref_id: str, *, conversation_id: str, room_epoch: int
+    ) -> PreparedResourceRef | None:
+        """A file a call of the turn returned, as the manifest's ref (B6 3.7);
+        ``None`` for a ref no call returned."""
+
+        for call in self.turn.calls:
+            for reply in call.reply_files:
+                if artifact_ref(str(reply.get("file_id") or "")) == ref_id:
+                    return PreparedResourceRef(
+                        ref_id=ref_id,
+                        kind="artifact",
+                        source_message_id=self.turn.user_message_id,
+                        mime_type=reply.get("mime_type"),
+                        size_bytes=int(reply.get("size_bytes") or 0),
+                        content_digest="",
+                    )
+        return None
 
     def call(self, call_id: str) -> TurnCall:
         return next(call for call in self.turn.calls if call.call_id == call_id)

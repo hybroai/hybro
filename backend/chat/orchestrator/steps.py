@@ -37,6 +37,7 @@ from chat.orchestrator.files import (
     resolve_files,
     step_text,
 )
+from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.stream import ENDED_STATES
 from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
 from chat.orchestrator.turns import TurnCall
@@ -59,6 +60,7 @@ from execution.orchestrator.run_state import (
     KernelRunResult,
     _canonical_turn_closure,
     _flush_batch,
+    _merge_artifact_refs,
     _tool_error,
     _tool_schema_validation_message,
 )
@@ -139,17 +141,21 @@ def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> Tool
     The fixed reasons win over ``error``: a ``canceled:<code>`` Step carries
     an error too. A ``failed`` Step's reason can be free text, so it is
     matched against the fixed reasons and never copied into a code.
+
+    The completed row and the error row name the Step's returned files by
+    ref, in order (B6 3.7); the fixed rows name none.
     """
 
     state = step.state
     reply = getattr(step, "reply", None)
+    refs = [artifact_ref(file.file_id) for file in getattr(step, "reply_files", [])]
     if state == "completed":
         return ToolResult(
             call_id=model_call_id,
             tool_name=tool_name,
             status="completed",
             content=[TextPart(text=reply)] if reply else [],
-            artifact_refs=[],
+            artifact_refs=refs,
         )
     if state == "denied":
         return _tool_error(
@@ -173,7 +179,7 @@ def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> Tool
             tool_name=tool_name,
             status="failed",
             content=[TextPart(text=error.message)] if error.message else [],
-            artifact_refs=[],
+            artifact_refs=refs,
             error_code=error.code,
             error_message=error.message,
             agent_error_code=error.agent_code,
@@ -987,6 +993,9 @@ async def _end_call(
         step_tool_result(call.model_call_id, call.tool_name, step),
         step.state,
         batch_index,
+        reply_files=[
+            file.model_dump(mode="json") for file in getattr(step, "reply_files", [])
+        ],
     )
 
 
@@ -996,9 +1005,12 @@ async def _end_result(
     result: ToolResult,
     state: str,
     batch_index: int,
+    *,
+    reply_files: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Checkpoint an ended call: its Step's state and result, and the batch
-    entry's terminal result. Its end frame is written when the batch ends."""
+    """Checkpoint an ended call: its Step's state, result and returned
+    files, and the batch entry's terminal result. Its end frame is written
+    when the batch ends."""
 
     assert call.model_call_id is not None
     validate_tool_result_correlation(
@@ -1019,6 +1031,7 @@ async def _end_result(
                 call.call_id,
                 step_state=state,
                 result=result.model_dump(mode="json"),
+                reply_files=reply_files or [],
             )
         },
     )
@@ -1032,17 +1045,31 @@ async def _end_batch(
     *,
     recoverable_declaration_failed: bool,
 ) -> Literal["retry"] | None:
-    """Flush the batch, restart the clock, then write its end frames."""
+    """Flush the batch and fold its returned files into the run's refs (the
+    loop adds them to the manifest before the next model turn), restart the
+    clock, then write its end frames."""
 
     run = await host._load(host.turn.turn_id)
     batches = list(run.tool_batches)
+    artifact_refs = _merge_artifact_refs(
+        run.artifact_refs,
+        [
+            entry.buffered_terminal_result
+            for entry in batches[batch_index].entries
+            if entry.buffered_terminal_result is not None
+        ],
+    )
     transcript, flushed = _flush_batch(
         run.transcript, batches[batch_index], host.clock.now()
     )
     batches[batch_index] = flushed
     run = await host._commit(
         run,
-        updates={"tool_batches": batches, "transcript": transcript},
+        updates={
+            "tool_batches": batches,
+            "transcript": transcript,
+            "artifact_refs": artifact_refs,
+        },
         command_id=f"chat-batch-end:{assistant.message_id}",
         status="running",
     )

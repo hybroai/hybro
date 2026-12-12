@@ -13,6 +13,7 @@ from chat.orchestrator.client import FileNotFound, PayloadTooLarge, SessionGone
 from chat.orchestrator.files import LABEL, MAX_CALL_FILES_BYTES, step_text
 from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.turns import RoomSessionLink, ToolTarget, TurnCall
+from models.session import SessionFile, SessionStepError
 from room_files import FileOperationError
 from tests._chat_orchestrator_helpers import NOW, events, make_turn, until
 from tests._chat_turn_harness import (
@@ -22,6 +23,7 @@ from tests._chat_turn_harness import (
     FakeCore,
     Wired,
     agent,
+    ended,
     task_call,
     tool_name,
     wire,
@@ -655,3 +657,113 @@ def test_file_not_found_is_a_client_api_error_not_a_refusal():
 
     error = FileNotFound(404, "file_not_found")
     assert isinstance(error, ClientApiError) and not isinstance(error, StepRefused)
+
+
+# -- returned files (3.7) ------------------------------------------------------------
+
+
+def _returned_core(*files: SessionFile) -> FakeCore:
+    """A core whose first Step returns ``files``."""
+
+    core = _core()
+    original = core.end
+    returned: list[SessionFile] = list(files)
+
+    def end(step_id, state="completed", **fields):
+        nonlocal returned
+        original(step_id, state, **{"reply_files": returned, **fields})
+        returned = []
+
+    core.end = end  # type: ignore[method-assign]
+    return core
+
+
+OUT_CSV = SessionFile(
+    file_id="ret-9", name="out.csv", mime_type="text/csv", size_bytes=8
+)
+
+
+@pytest.mark.parametrize(
+    ("step", "refs"),
+    [
+        (ended("s", "completed", reply_files=[OUT_CSV]), [artifact_ref("ret-9")]),
+        (
+            ended(
+                "s",
+                "failed",
+                reason="agent_failed",
+                error=SessionStepError(code="agent_failed", message="broke"),
+                reply_files=[OUT_CSV],
+            ),
+            [artifact_ref("ret-9")],
+        ),
+        (ended("s", "rejected", reply_files=[OUT_CSV]), []),
+        (ended("s", "failed", reason="canceled", reply_files=[OUT_CSV]), []),
+        (ended("s", "completed"), []),
+    ],
+    ids=["completed", "error", "rejected", "canceled", "no-files"],
+)
+def test_a_step_results_refs_are_its_returned_files(step, refs):
+    result = steps.step_tool_result("c1", "tool", step)
+    assert result.artifact_refs == refs
+
+
+async def test_a_returned_file_is_stored_merged_and_offered_to_the_next_batch():
+    core = _returned_core(OUT_CSV)
+    wired = await wire(
+        [
+            tool_events(task_call("c1")),
+            tool_events(_call("c2", artifacts=(artifact_ref("ret-9"),))),
+            final_events("Done."),
+        ],
+        core=core,
+    )
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    first, second = stored.calls
+    assert first.reply_files == [OUT_CSV.model_dump(mode="json")]
+    state = stored.loop_state
+    assert state is not None
+    assert state.artifact_refs == [artifact_ref("ret-9")]
+    (manifest_ref,) = [
+        ref for ref in state.resource_manifest.refs if ref.kind == "artifact"
+    ]
+    assert (manifest_ref.mime_type, manifest_ref.size_bytes) == ("text/csv", 8)
+    assert manifest_ref.source_message_id == stored.user_message_id
+    schema = _tool_schema(wired, 1)
+    assert schema["properties"]["artifact_refs"]["items"]["enum"] == [
+        artifact_ref("ret-9")
+    ]
+    # Sent as it is: a file of the turn's Session, no copy.
+    assert second.file_refs == [artifact_ref("ret-9")]
+    assert core.sends[1]["files"] == ["ret-9"]
+    assert core.adds == []
+
+
+async def test_the_hosts_metadata_reader_answers_a_returned_ref_only():
+    core = _returned_core(OUT_CSV)
+    wired = await wire(_two(task_call("c1")), core=core)
+    await wired.run()
+
+    host = wired.host()
+    described = await host.artifact_metadata_reader(
+        artifact_ref("ret-9"), conversation_id=ROOM, room_epoch=1
+    )
+    assert described is not None
+    assert described.model_dump() == {
+        "ref_id": artifact_ref("ret-9"),
+        "kind": "artifact",
+        "source_message_id": wired.turn.user_message_id,
+        "mime_type": "text/csv",
+        "size_bytes": 8,
+        "content_digest": "",
+    }
+    assert (
+        await host.artifact_metadata_reader(
+            artifact_ref("other"), conversation_id=ROOM, room_epoch=1
+        )
+        is None
+    )
