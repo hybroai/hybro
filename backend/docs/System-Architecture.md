@@ -670,8 +670,11 @@ parts so far:
   moved on, and `invalid_tool_call` when it names files, since a reply
   carries text only); it answers without the question (the held Step is canceled and
   its entry closed `interaction_abandoned`); or it asks the person with
-  `request_user_input` (refused while a question is presented). A model
-  retry closes a presented question as a final answer does. Cards come
+  `request_user_input` (refused while a question is presented). As in the
+  kernel, a refused `request_user_input` or a reply naming files skips the
+  calls the model placed after it (`skipped_due_to_prior_rejection`); a
+  refused surface skips none. A model retry closes a presented question as
+  a final answer does. Cards come
   from the Step read's question states: a passed-on question, a rule's ask
   (Approve or Reject; an Inbox cancel is a Reject) and a
   `request_user_input` call each make one card, queued and shown one at a
