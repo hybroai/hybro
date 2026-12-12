@@ -1181,3 +1181,33 @@ async def test_a_follow_up_after_a_reply_is_the_only_question_to_pass_on():
     assert wired.turn.questions[-1].round == 1
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_a_crash_at_a_failed_surface_drops_neither_its_card_nor_its_entry():
+    from tests.test_chat_orchestrator_recovery import Killed, restart
+
+    core = FakeCore()
+    core.pass_on_outcomes = [CallOutcome(status=409, code="question_not_held")]
+    wired, core, runner = await _started(
+        core=core, more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    undo = _kill_at(wired, "chat-surface-failed:")
+    await _decided(core, wired, step_id)
+    with pytest.raises(Killed):
+        await asyncio.wait_for(runner, 5)
+    undo()
+    restart(wired)
+    # One write holds the card's drop and the surface's end: neither was made.
+    stored = await wired.stored()
+    assert stored.questions[0].status == "passing_on"
+    assert entry_of(wired, "s1").state == "input_required"
+
+    recovering = await _recovering(wired)
+    await until(lambda: entry_of(wired, "s1").state == "terminal")
+    await asyncio.wait_for(recovering, 5)
+
+    surface = entry_of(wired, "s1").buffered_terminal_result
+    assert surface.error_code == "surface_publication_failed"
+    assert wired.turn.questions[0].status == "dropped"
+    assert (await wired.stored()).status == "completed"

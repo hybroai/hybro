@@ -732,13 +732,17 @@ def pass_on_read(
 
 async def surface_failed(host: ChatTurnHost, card: TurnQuestion) -> None:
     """The pass-on was refused or never published: the card is dropped and
-    the surface entry closes with ``surface_publication_failed``; the
-    question stays held and presented."""
+    the surface entry closes with ``surface_publication_failed``, in one
+    checkpoint (a restart between the two would leave the entry waiting on
+    no card); the question stays held and presented. The card was never
+    shown, so it has no frames."""
 
-    await questions.close_card(host, card, "drop", None, cause="read")
     run = await host._load(host.turn.turn_id)
-    for batch_index, batch in enumerate(run.tool_batches):
-        for entry_index, entry in enumerate(batch.entries):
+    batches = list(run.tool_batches)
+    surfaces: list[str] = []
+    for batch_index, batch in enumerate(batches):
+        entries = list(batch.entries)
+        for entry_index, entry in enumerate(entries):
             if (
                 entry.surface_for_call_record_id == card.step_id
                 and entry.interaction_id == card.interaction_id
@@ -747,19 +751,32 @@ async def surface_failed(host: ChatTurnHost, card: TurnQuestion) -> None:
                 call = ToolCall(
                     call_id=entry.call_id, tool_name=entry.tool_name, arguments={}
                 )
-                run = await host._set_entry(
-                    run,
-                    batch_index,
-                    entry_index,
-                    state="terminal",
-                    result=_tool_error(
-                        call,
-                        SURFACE_PUBLICATION_FAILED,
-                        _SURFACE_PUBLICATION_FAILED_TEXT,
-                    ),
-                    public_id=entry.opaque_public_call_id,
-                    command=f"chat-surface-failed:{entry.call_id}",
+                entries[entry_index] = entry.model_copy(
+                    update={
+                        "state": "terminal",
+                        "buffered_terminal_result": _tool_error(
+                            call,
+                            SURFACE_PUBLICATION_FAILED,
+                            _SURFACE_PUBLICATION_FAILED_TEXT,
+                        ),
+                    }
                 )
+                surfaces.append(entry.call_id)
+        batches[batch_index] = batch.model_copy(update={"entries": entries})
+    cards = [
+        item.model_copy(
+            update={"status": "dropped", "cause": "read", "decided_by": None}
+        )
+        if item.open and item.interaction_id == card.interaction_id
+        else item
+        for item in host.turn.questions
+    ]
+    await host._commit(
+        run,
+        updates={"tool_batches": batches},
+        command_id=f"chat-surface-failed:{','.join(surfaces) or card.interaction_id}",
+        turn_changes={"questions": cards},
+    )
 
 
 def surface_ends(
