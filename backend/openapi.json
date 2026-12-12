@@ -5423,7 +5423,7 @@
           "session"
         ],
         "summary": "Check Session Step",
-        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. A Step its client\ncanceled reads `failed` with reason `canceled:client_canceled`. For a\nclient the owner allowed to answer permission questions, a waiting Step\nalso carries its `question`. `reply_files` are the files the agent\nreturned; `error` says why the call to the agent did not succeed.",
+        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. A Step its client\ncanceled reads `failed` with reason `canceled:client_canceled`. For a\nclient the owner allowed to answer permission questions, a waiting Step\nalso carries its `question`. `reply_files` are the files the agent\nreturned; `error` says why the call to the agent did not succeed.\n\nOn a Session opened with `agent_questions: \"client\"`, `question_states`\nsays what became of each of the Step's questions the client may read, in\nevery state of the Step: `held`, `passing_on`, `passed_on`, `with_owner`,\n`replied`, `answered` (with `answered_by`), `canceled` or `expired`, and\nthe question's `round`. A question held for the client is always listed;\na check rule's question only for a client allowed to answer permission\nquestions, which also reads the owner's `decision` (`approve` or\n`reject`). No answer text is included. `question_states_partial: true`\nmeans part of the list could not be read; read the Step again.",
         "operationId": "check_session_step_api_v1_sessions__session_id__steps__step_id__get",
         "parameters": [
           {
@@ -5532,7 +5532,7 @@
           "session"
         ],
         "summary": "Cancel Session Step",
-        "description": "Cancel one Step of the session and return it.\n\nA working or waiting Step is canceled and reads `failed` with reason\n`canceled:client_canceled`. A Step that has ended, or whose question the\nowner already answered with a rejection, is returned as it reads; cancel\nis idempotent. While the agent call's cancel is still going, the Step may\nread `working` for a moment. The other Steps of the session keep running.\nA 503 `results_unavailable` can follow a cancel that was applied; a retry\nis safe, since a repeated cancel of a Step is accepted.",
+        "description": "Cancel one Step of the session and return it.\n\nA working or waiting Step is canceled and reads `failed` with reason\n`canceled:client_canceled`. A Step that has ended, or whose question the\nowner already answered with a rejection, is returned as it reads; cancel\nis idempotent. The Step carries its `question_states` as `GET` reads\nthem. While the agent call's cancel is still going, the Step may read\n`working` for a moment. The other Steps of the session keep running.\nA 503 `results_unavailable` can follow a cancel that was applied; a retry\nis safe, since a repeated cancel of a Step is accepted.",
         "operationId": "cancel_session_step_api_v1_sessions__session_id__steps__step_id__cancel_post",
         "parameters": [
           {
@@ -5785,7 +5785,7 @@
           "session"
         ],
         "summary": "Pass On Session Question",
-        "description": "Pass a question its client holds on to the owner.\n\nThe Step's state becomes `waiting_on_owner` once the question is\npublished. A repeat returns the same receipt. A question that is not held\nfor this client, or no longer pending that way, is refused with\n`question_not_held` or `question_not_pending`; while the Step's Run is\nstill processing the pass on it answers `question_busy`, and the client\nretries shortly.",
+        "description": "Pass a question its client holds on to the owner.\n\nThe Step's state becomes `waiting_on_owner` once the question is\npublished. A repeat returns the same receipt. A question that is not held\nfor this client, or no longer pending that way, is refused with\n`question_not_held` or `question_not_pending`; while the Step's Run is\nstill processing the pass on it answers `question_busy`, and the client\nretries shortly.\n\nThe Step's `question_states` show the pass on as `passing_on` from the\nmoment it is recorded until the question is published (`passed_on`). If\na read still shows `passing_on` more than 120 seconds later, send the\npass on again, with backoff: a repeat never delivers it twice, and past\nthat time it makes Hybro carry the recorded pass on through. A repeat\nanswers 200, a 503 (`pass_on_pending`, `clients_unavailable`,\n`questions_unavailable`), a 409 `question_not_pending` that the next\nStep read explains (`canceled`), or 429 (retry after `Retry-After`).",
         "operationId": "pass_on_session_question_api_v1_sessions__session_id__questions__question_id__pass_on_post",
         "parameters": [
           {
@@ -13224,6 +13224,20 @@
               }
             ],
             "description": "Why the Step's call to its agent did not succeed; null otherwise."
+          },
+          "question_states": {
+            "items": {
+              "$ref": "#/components/schemas/SessionQuestionState"
+            },
+            "type": "array",
+            "title": "Question States",
+            "description": "What became of each question of the Step on an opted-in Session, in the order asked; absent when empty. Read the items from `questions` and the fate from here."
+          },
+          "question_states_partial": {
+            "type": "boolean",
+            "title": "Question States Partial",
+            "description": "True when part of `question_states` could not be read; treat what is missing as undecided and read again. Absent when false.",
+            "default": false
           }
         },
         "type": "object",
@@ -13234,7 +13248,7 @@
           "sent_at"
         ],
         "title": "SessionStepStatus",
-        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nIt never carries the owner's decisions."
+        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nOn an opted-in Session, ``question_states`` says what became of each of\nthe Step's questions the client may read: one held for it, always, and a\ncheck rule's question only with the permission-answer grant. So a granted\nclient reads the owner's Approve or Reject of a check rule's question,\nand every client reads whether a question it passed on was answered, and\nby whom. No answer text is ever included."
       },
       "SessionOpenRequest": {
         "properties": {
@@ -13771,6 +13785,109 @@
         ],
         "title": "SessionStepError",
         "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, ``skill_not_found``\nwhen the agent's card has no skill the Step names, or another of\nHybro's codes when Hybro could not complete the call. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning.\nOne exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's\nown code in ``code``, with Hybro's fixed message and no ``agent_code``."
+      },
+      "SessionQuestionState": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "round": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Round",
+            "description": "The question's round: 0 when first asked, one more each time the agent asks it again after a reply."
+          },
+          "asked_by": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "system"
+            ],
+            "title": "Asked By"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "held",
+              "passing_on",
+              "passed_on",
+              "with_owner",
+              "replied",
+              "answered",
+              "canceled",
+              "expired"
+            ],
+            "title": "Status"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "approve",
+                  "reject"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision",
+            "description": "A check rule's question answered by the owner or a client: its Approve or Reject. Absent otherwise."
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "owner",
+                  "client"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered By",
+            "description": "Who answered an `answered` question. Absent otherwise."
+          },
+          "seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seq",
+            "description": "The event log record that set the status; null when the status was read from the Step's Run ahead of the log."
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At",
+            "description": "That record's time; null with `seq`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_id",
+          "round",
+          "asked_by",
+          "status"
+        ],
+        "title": "SessionQuestionState",
+        "description": "What became of one question of a Step, at its latest round.\n\nRead from the Step's event log, and from the Step's Run for a pass on\nthe log does not show yet. ``held``: the question waits for its client.\n``passing_on``: the client passed it on and Hybro is publishing it.\n``passed_on``: published to the owner after a pass on; ``with_owner``:\npublished to the owner without being held. ``replied``: the client\nreplied in its own words. ``answered``, ``canceled``, ``expired``: how\nit ended. A status never moves back within a round; a later round starts\nover. An answer's text is never included."
       }
     },
     "securitySchemes": {

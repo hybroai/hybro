@@ -364,7 +364,17 @@ async def check_session_step(
     canceled reads `failed` with reason `canceled:client_canceled`. For a
     client the owner allowed to answer permission questions, a waiting Step
     also carries its `question`. `reply_files` are the files the agent
-    returned; `error` says why the call to the agent did not succeed."""
+    returned; `error` says why the call to the agent did not succeed.
+
+    On a Session opened with `agent_questions: "client"`, `question_states`
+    says what became of each of the Step's questions the client may read, in
+    every state of the Step: `held`, `passing_on`, `passed_on`, `with_owner`,
+    `replied`, `answered` (with `answered_by`), `canceled` or `expired`, and
+    the question's `round`. A question held for the client is always listed;
+    a check rule's question only for a client allowed to answer permission
+    questions, which also reads the owner's `decision` (`approve` or
+    `reject`). No answer text is included. `question_states_partial: true`
+    means part of the list could not be read; read the Step again."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
@@ -390,8 +400,9 @@ async def cancel_session_step(
     A working or waiting Step is canceled and reads `failed` with reason
     `canceled:client_canceled`. A Step that has ended, or whose question the
     owner already answered with a rejection, is returned as it reads; cancel
-    is idempotent. While the agent call's cancel is still going, the Step may
-    read `working` for a moment. The other Steps of the session keep running.
+    is idempotent. The Step carries its `question_states` as `GET` reads
+    them. While the agent call's cancel is still going, the Step may read
+    `working` for a moment. The other Steps of the session keep running.
     A 503 `results_unavailable` can follow a cancel that was applied; a retry
     is safe, since a repeated cancel of a Step is accepted.
     """
@@ -610,6 +621,15 @@ async def pass_on_session_question(
     `question_not_held` or `question_not_pending`; while the Step's Run is
     still processing the pass on it answers `question_busy`, and the client
     retries shortly.
+
+    The Step's `question_states` show the pass on as `passing_on` from the
+    moment it is recorded until the question is published (`passed_on`). If
+    a read still shows `passing_on` more than 120 seconds later, send the
+    pass on again, with backoff: a repeat never delivers it twice, and past
+    that time it makes Hybro carry the recorded pass on through. A repeat
+    answers 200, a 503 (`pass_on_pending`, `clients_unavailable`,
+    `questions_unavailable`), a 409 `question_not_pending` that the next
+    Step read explains (`canceled`), or 429 (retry after `Retry-After`).
     """
     try:
         return await sessions.pass_on(session_id, question_id)

@@ -11,21 +11,28 @@ in-process kernel and the real HITL service:
 - an answer sent while the pass on publishes is refused as
   ``pass_on_pending``, never accepted and lost;
 - the owner's Reject of a rule's ask is in the log before ``run_resumed``.
+
+Each also reads the Step's ``question_states`` at the point it pins, through
+the Session's own projection and the router's read of the Run.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from common.dto.hitl import ClientAnswerItem
+from session.client_questions import ClientQuestions
+from session.waiter import CorrelatedOutcome
 from tests._reply_harness import Flow
 from tests.test_rule_ask_reconciler import (
     _answer,
     _owner_and_two_held_calls,
     _question_for,
 )
+from tests.test_session_client_questions import Grants
 
 
 def _shape(record: dict[str, Any]) -> tuple[str, ...]:
@@ -51,6 +58,56 @@ def _question_shapes(records: list[dict[str, Any]]) -> list[tuple[str, ...]]:
     ]
 
 
+async def _states(
+    records: list[dict[str, Any]],
+    client_request_id: str,
+    router: Any = None,
+) -> list[tuple[Any, ...]]:
+    """The Step's question states over these records, as a Step read lists
+    them for a granted client: (question, status, round, decision, seq set)."""
+    outcome = CorrelatedOutcome()
+    for record in records:
+        outcome.absorb(record, client_request_id)
+    questions = ClientQuestions(
+        approvals=SimpleNamespace(
+            get_pass_on_stages=(
+                router.get_pass_on_stages if router is not None else _no_run_read
+            )
+        ),
+        grants=Grants(True),
+    )
+    read = await questions.states(
+        SimpleNamespace(
+            session_id="sess-1", conversation_id="room-1", agent_questions="client"
+        ),
+        outcome,
+        client=SimpleNamespace(client_id="client-1"),
+    )
+    assert not read.partial
+    return [
+        (
+            item.question_id,
+            item.status,
+            item.round,
+            item.decision,
+            item.seq is not None,
+        )
+        for item in read.states
+    ]
+
+
+async def _no_run_read(*_args):
+    raise AssertionError("no held question: the Run is not read")
+
+
+async def _flow_states(flow: Flow, records=None) -> list[tuple[Any, ...]]:
+    return await _states(
+        flow.records if records is None else records,
+        flow.client_request_id,
+        flow.router,
+    )
+
+
 async def _pass_on_recorded(flow: Flow) -> bool:
     entry = await flow.entry()
     return "pass_on:interaction-1:1" in entry.processed_observation_ids
@@ -60,8 +117,11 @@ async def _pass_on_recorded(flow: Flow) -> bool:
 async def test_a_pass_on_answers_passed_on_after_its_run_waiting_input():
     flow = await Flow.start()
     assert _question_shapes(flow.records) == [("client_question", "held")]
+    assert await _flow_states(flow) == [("interaction-1", "held", 0, None, True)]
 
     assert await flow.pass_on() == "passed_on"
+
+    assert await _flow_states(flow) == [("interaction-1", "passed_on", 0, None, True)]
 
     assert _question_shapes(flow.records) == [
         ("client_question", "held"),
@@ -83,11 +143,15 @@ async def test_the_passed_on_record_precedes_the_publication(monkeypatch):
     every item's ``hitl_request``, and ``run_waiting_input`` last."""
     flow = await Flow.start()
     cuts: dict[str, list[dict[str, Any]]] = {}
+    states: dict[str, list[tuple[Any, ...]]] = {}
     emit = flow.emit_checked
 
     async def cut(event):
         kind = getattr(event, "run_event_type", None) or type(event).__name__
-        cuts.setdefault(kind, list(flow.records))
+        if kind not in cuts:
+            cuts[kind] = list(flow.records)
+            # A Step read at this point: the log so far and the Run as it is.
+            states[kind] = await _flow_states(flow, cuts[kind])
         return await emit(event)
 
     monkeypatch.setattr(flow, "emit_checked", cut)
@@ -106,6 +170,10 @@ async def test_the_passed_on_record_precedes_the_publication(monkeypatch):
         ("client_question", "passed_on"),
         ("hitl_request",),
     ]
+    # Never absent while it publishes: passing_on until run_waiting_input.
+    passing_on = [("interaction-1", "passing_on", 0, None, True)]
+    assert states["HITLRequestEvent"] == passing_on
+    assert states["run_waiting_input"] == passing_on
 
 
 @pytest.mark.asyncio
@@ -127,12 +195,27 @@ async def test_a_pass_on_recorded_before_its_passed_on_record_is_pending(
 
     assert await _pass_on_recorded(flow)
     assert _question_shapes(flow.records) == [("client_question", "held")]
+    # The read takes it from the Run: passing_on, with no log record.
+    assert await _flow_states(flow) == [("interaction-1", "passing_on", 0, None, False)]
     # A repeat answers from the Run's record; it delivers nothing again.
     assert await flow.pass_on() == "pending"
     assert _question_shapes(flow.records) == [("client_question", "held")]
 
     monkeypatch.undo()
+    publishing: list[list[tuple[Any, ...]]] = []
+    emit = flow.a2a.hitl_delivery.emit_checked
+
+    async def cut(event):
+        if type(event).__name__ == "HITLRequestEvent" and not publishing:
+            publishing.append(await _flow_states(flow))
+        return await emit(event)
+
+    flow.a2a.hitl_delivery.emit_checked = cut
     await flow.drive()
+
+    # After the kernel runs: passing_on from its record, then passed_on.
+    assert publishing == [[("interaction-1", "passing_on", 0, None, True)]]
+    assert await _flow_states(flow) == [("interaction-1", "passed_on", 0, None, True)]
 
     assert _question_shapes(flow.records) == [
         ("client_question", "held"),
@@ -194,6 +277,8 @@ async def test_a_rule_s_ask_answer_is_logged_before_run_resumed(decision):
             )
         return await emit(event)
 
+    client_request_id = world.store.runs[world.run_id].client_request_id
+
     world.room.publisher.emit_checked_identified = cut_at_resume
 
     applied = await _answer(world, first, decision)
@@ -214,6 +299,9 @@ async def test_a_rule_s_ask_answer_is_logged_before_run_resumed(decision):
         and record["payload_public"]["type"] == "run_resumed"
         for record in before_resume
     )
+    # Before the Run resumes, the decision already reads (O-4).
+    states = await _states(before_resume, client_request_id)
+    assert states[0] == (first.interaction_id, "answered", 0, decision.lower(), True)
     records = await world.room.store.read_range(
         "room-1", after=-1, limit=10_000, include_skipped=False
     )
@@ -230,3 +318,33 @@ async def test_a_rule_s_ask_answer_is_logged_before_run_resumed(decision):
         ("hitl_response",),
         ("run_event", "run_resumed"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_pass_on_of_a_canceled_run_reads_canceled(monkeypatch):
+    """A pass on that never reached the log, then the Step is canceled: the
+    read gives ``canceled`` before the end and after it."""
+    flow = await Flow.start()
+    record = flow.a2a.record_client_question
+
+    async def fail_passed_on(**kwargs):
+        if kwargs["action"] == "passed_on":
+            raise RuntimeError("the log write failed")
+        return await record(**kwargs)
+
+    monkeypatch.setattr(flow.a2a, "record_client_question", fail_passed_on)
+    assert await flow.pass_on() == "pending"
+    monkeypatch.undo()
+
+    await flow.cancel()
+
+    assert (await flow.run()).status in {"canceling", "canceled"}
+    canceled = [("interaction-1", "canceled", 0, None, False)]
+    assert await _flow_states(flow) == canceled
+    if (await flow.run()).status == "canceling":
+        await flow.drive()
+    assert (await flow.run()).status == "canceled"
+    await flow.settle_projection()
+    assert _question_shapes(flow.records)[-1] == ("run_event", "run_settled")
+    assert ("client_question", "passed_on") not in _question_shapes(flow.records)
+    assert await _flow_states(flow) == canceled

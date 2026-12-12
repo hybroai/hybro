@@ -41,6 +41,7 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionQuestionPassedOn,
+    SessionQuestionState,
     SessionStatus,
     SessionStep,
     SessionStepError,
@@ -681,6 +682,82 @@ async def test_a_step_carries_its_reply_files_and_its_error():
         "agent_message": "No quota.",
     }
     assert body["reason"] == "The run could not be completed."
+
+
+async def test_the_step_reads_carry_the_question_states():
+    app, access = make_app()
+    access.step_values = {
+        "question_states": [
+            SessionQuestionState(
+                question_id="inter-1",
+                round=1,
+                asked_by="system",
+                status="answered",
+                decision="reject",
+                answered_by="owner",
+                seq=7,
+                at=NOW,
+            ),
+            SessionQuestionState(
+                question_id="inter-2",
+                round=0,
+                asked_by="agent",
+                status="passing_on",
+            ),
+        ],
+        "question_states_partial": True,
+    }
+    async with client_for(app) as client:
+        read = await client.get("/api/v1/sessions/sess-1/steps/cr-1")
+    access.step_values = {}
+    async with client_for(app) as client:
+        cancel = await client.post("/api/v1/sessions/sess-1/steps/cr-1/cancel")
+
+    assert read.status_code == 200
+    body = read.json()
+    assert body["question_states"] == [
+        {
+            "question_id": "inter-1",
+            "round": 1,
+            "asked_by": "system",
+            "status": "answered",
+            "decision": "reject",
+            "answered_by": "owner",
+            "seq": 7,
+            "at": "2026-10-14T00:00:00Z",
+        },
+        {
+            "question_id": "inter-2",
+            "round": 0,
+            "asked_by": "agent",
+            "status": "passing_on",
+            "seq": None,
+            "at": None,
+        },
+    ]
+    assert body["question_states_partial"] is True
+    # Left out when empty and when false.
+    assert "question_states" not in cancel.json()
+    assert "question_states_partial" not in cancel.json()
+
+
+def test_the_step_routes_document_the_question_states():
+    app, _access = make_app()
+
+    paths = app.openapi()["paths"]
+    read = paths["/api/v1/sessions/{session_id}/steps/{step_id}"]["get"]
+    cancel = paths["/api/v1/sessions/{session_id}/steps/{step_id}/cancel"]["post"]
+    pass_on = paths["/api/v1/sessions/{session_id}/questions/{question_id}/pass-on"][
+        "post"
+    ]
+
+    assert "question_states" in read["description"]
+    assert "`decision`" in read["description"]
+    assert "question_states" in cancel["description"]
+    assert "120 seconds" in pass_on["description"]
+    schema = app.openapi()["components"]["schemas"]["SessionStepStatus"]
+    assert "question_states" in schema["properties"]
+    assert "never carries the owner's decisions" not in schema["description"]
 
 
 async def test_an_unavailable_result_read_is_503_on_the_step_reads():

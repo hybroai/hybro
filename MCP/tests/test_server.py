@@ -504,6 +504,30 @@ async def test_cancel_step_posts_the_steps_cancel():
     assert "canceled" in summary["next_action"]
 
 
+async def test_cancel_step_passes_the_question_states_through():
+    states = [
+        {
+            "question_id": "inter-1",
+            "round": 0,
+            "asked_by": "agent",
+            "status": "canceled",
+            "seq": None,
+            "at": None,
+        }
+    ]
+    body = step_status(question_states=states, question_states_partial=True)
+
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json=body),
+        "cancel_step",
+        {"session_id": "s1", "step_id": "cr-1"},
+    )
+
+    assert not result.is_error
+    assert result.structured_content["question_states"] == states
+    assert result.structured_content["question_states_partial"] is True
+
+
 async def test_cancel_step_of_a_working_step_says_to_check_later():
     result = await call_with_transport(
         lambda _: httpx.Response(200, json=step_status(state="working", reason=None)),
