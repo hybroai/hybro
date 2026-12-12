@@ -865,7 +865,9 @@ class ChatTurnHost:
                 public_child = entry.opaque_public_call_id is not None
                 is_parked = (
                     entry.state in {"input_required", "auth_required"}
-                    and entry.suspended_call_record_id is not None
+                    or choices.superseded(self, entry)
+                ) and (
+                    entry.suspended_call_record_id is not None
                     and entry.interaction_id is not None
                 )
                 result = ToolResult(

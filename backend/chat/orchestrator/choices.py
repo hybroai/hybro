@@ -207,6 +207,13 @@ def _superseded(entry: ToolBatchEntry, replaced: frozenset[str]) -> bool:
     return entry.state == "waiting_external" and entry.call_id in replaced
 
 
+def superseded(host: ChatTurnHost, entry: ToolBatchEntry) -> bool:
+    """A replied entry the Step's newer call stands for: the kernel keeps
+    it parked (K:2685-2712), so a run's end abandons it as a held one."""
+
+    return _superseded(entry, _replaced(host))
+
+
 def only_decisions(host: ChatTurnHost) -> bool:
     """Every open entry of every batch is a presented held question, or a
     replied one that the Step's newer call stands for."""

@@ -1328,3 +1328,20 @@ async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs():
     await until(lambda: len(wired.runtime.requests) == 4)
     recovering.cancel()
     await asyncio.gather(recovering, return_exceptions=True)
+
+
+async def test_a_cancel_while_a_reply_is_out_abandons_the_replied_question():
+    wired, core, runner = await _started(
+        more=[tool_events(task_call("j1", task="Paris")), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _replied(wired, core, step_id)
+
+    wired.task.cancel()
+    await runner
+
+    # The replied question closes as a held one does (K three-way
+    # consumption keeps it parked): abandoned, not failed with the turn.
+    parent = entry_of(wired, "c1").buffered_terminal_result
+    assert parent.status == "canceled"
+    assert parent.error_code == "interaction_abandoned"
