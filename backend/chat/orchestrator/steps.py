@@ -1807,7 +1807,10 @@ async def apply_open_steps(host: ChatTurnHost) -> None:
         for entry in batch.entries
         if entry.opaque_public_call_id is not None and entry.state != "terminal"
     }
-    for call in list(host.turn.calls):
+    for listed in list(host.turn.calls):
+        # The current record: an end written in this loop ends every call
+        # of its Step (a join and its parent).
+        call = host.call(listed.call_id)
         if call.call_id not in started or call.result is not None:
             continue
         batch_index = next(
