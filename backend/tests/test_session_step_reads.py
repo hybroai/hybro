@@ -899,4 +899,4 @@ async def test_an_open_session_with_no_step_reads_an_empty_page_without_a_scan()
 
     assert (newest.steps, newest.total_steps) == ([], 0)
     assert (full.steps, full.total_steps) == ([], 0)
-    assert [ids for ids, _after in calls if ids] == []
+    assert calls == []

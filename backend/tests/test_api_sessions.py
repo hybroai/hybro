@@ -1164,6 +1164,20 @@ async def test_a_since_that_is_no_step_is_step_not_found():
     }
 
 
+async def test_a_since_on_a_session_not_found_names_no_step():
+    app, access = make_app()
+    access.error = AppError("Session not found", code="session_not_found")
+    async with client_for(app) as client:
+        response = await client.get(STEPS, params={"since": "cr-9"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == {
+        "code": "session_not_found",
+        "message": "Session not found",
+        "session_id": "sess-1",
+    }
+
+
 def test_the_owner_steps_document_limit_since_and_total_steps():
     app, _access = make_app()
 

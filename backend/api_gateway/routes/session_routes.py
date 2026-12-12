@@ -1120,7 +1120,8 @@ async def get_session_steps(
     try:
         return await sessions.get_steps(session_id, limit=limit, since=since)
     except AppError as exc:
-        raise _http_error(exc, session_id=session_id, step_id=since) from exc
+        anchor = since if exc.code == "step_not_found" else None
+        raise _http_error(exc, session_id=session_id, step_id=anchor) from exc
 
 
 router.add_api_route(
