@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from chat.orchestrator import questions
 from chat.orchestrator.core_reads import MessageStatusReader, RoomEpochReader
 from chat.orchestrator.driver import (
     end_unstarted,
@@ -134,6 +135,9 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     run = turn.loop_state
     if run is None:
         raise RuntimeError("an open turn past accepted has no loop state")
+    # Before anything else: a card's checkpointed show or close whose frames
+    # are missing (B5 plan 4.12, I3).
+    await questions.repair_frames(host)
     if turn.status == "canceling":
         host.task.begin_cancel()
         await host.repair()

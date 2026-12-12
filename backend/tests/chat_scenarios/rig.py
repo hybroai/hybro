@@ -26,6 +26,7 @@ import signal
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -472,12 +473,20 @@ class Rig:
         await self._launch()
         await self._set_up()
 
-    async def restart(self, *, kill: bool) -> None:
+    async def restart(
+        self,
+        *,
+        kill: bool,
+        while_down: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Stop the app (SIGKILL when ``kill``, else SIGTERM and its graceful
         window) and start it again with the same home, database, port and
-        agents; the owner stays signed in."""
+        agents; the owner stays signed in. ``while_down`` runs between the
+        two, for a write the app finds when it starts."""
 
         await self._stop_process(kill=kill)
+        if while_down is not None:
+            await while_down()
         (self.home / "run" / "machine.json").unlink(missing_ok=True)
         await self._launch()
 

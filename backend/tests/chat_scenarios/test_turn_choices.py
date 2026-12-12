@@ -1,6 +1,6 @@
 """The model's choices on an agent's question, end to end (B5 plan 6:
 scenarios 2, 3, 5, 6, 8, 9, 10, 11, 12 (the Inbox cancel of a passed-on
-question), 14 and 15).
+question), 13 (a restart), 14 and 15).
 
 The fake agent asks (``ScenarioAgent(asks=...)``); the scripted model
 passes the question on, replies, drops it, or asks the person itself.
@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import pytest
 
+from chat.orchestrator.repository.mongo import CHAT_QUESTION_DECISIONS_COLLECTION
 from common.a2a_constants import HYBRO_A2A_INTERACTION_METADATA_KEY
+from common.utils.time import utcnow
 from tests.chat_scenarios.checks import finished, marker, with_message
 from tests.chat_scenarios.test_turn_questions import (
     _answer,
@@ -390,3 +392,68 @@ async def test_a_sign_in_passed_on_cannot_be_answered_on_the_card(rig):
     assert done.turn["status"] == "canceled"
     _request, response_frame = _card_frames(done)
     assert response_frame["status"] == "canceled"
+
+
+# -- 13: a restart -------------------------------------------------------------------
+
+
+async def _answered_after_restart(rig, room_id, card, text):
+    """The card's answer once the recovered turn takes it: until then the
+    port finds no task (or a task not yet waiting) and refuses."""
+
+    async def answered():
+        response = await _answer(rig, room_id, card, text)
+        return response if response.status_code == 200 else None
+
+    return await _until(answered, seconds=60.0)
+
+
+async def test_a_restart_with_a_card_shown_keeps_it_and_takes_its_answer(rig):
+    agent_id, _agent = await rig.add_agent()
+    room_id = await rig.create_room([agent_id])
+    tag = marker("ask_user")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+
+    await rig.restart(kill=True)
+    shown = await _card(rig, room_id)
+    assert shown["interaction_id"] == card["interaction_id"]
+    await _answered_after_restart(rig, room_id, card, "Paris")
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert [q["status"] for q in done.turn["questions"]] == ["answered"]
+    request_frame, response_frame = _card_frames(done)
+    assert request_frame["interaction_id"] == card["interaction_id"]
+    assert response_frame["status"] == "responded"
+
+
+async def test_a_restart_with_a_decision_stored_applies_it(rig):
+    agent_id, _agent = await rig.add_agent()
+    room_id = await rig.create_room([agent_id])
+    tag = marker("ask_user")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+    turn = await rig.turn(room_id, request_id)
+
+    async def decide():
+        await rig.insert(
+            CHAT_QUESTION_DECISIONS_COLLECTION,
+            {
+                "interaction_id": card["interaction_id"],
+                "room_id": room_id,
+                "turn_id": turn["turn_id"],
+                "kind": "answer",
+                "answers": {card["request_id"]: "Rome"},
+                "digest": None,
+                "created_at": utcnow(),
+            },
+        )
+
+    await rig.restart(kill=True, while_down=decide)
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert [q["status"] for q in done.turn["questions"]] == ["answered"]
+    _request, response_frame = _card_frames(done)
+    assert response_frame["status"] == "responded"

@@ -23,7 +23,11 @@ from approval.validation import deterministic_request_id
 from chat.orchestrator.stream import ENDED_STATES, AnswerNote
 from chat.orchestrator.turns import QuestionKind, QuestionRequest, TurnQuestion
 from execution.orchestrator.models import ToolBatchEntry, ToolInteractionQuestion
-from execution.orchestrator.run_state import RULE_ASK_APPROVE, RULE_ASK_REJECT
+from execution.orchestrator.run_state import (
+    REQUEST_USER_INPUT_TOOL_NAME,
+    RULE_ASK_APPROVE,
+    RULE_ASK_REJECT,
+)
 from models.session import (
     SessionClientItem,
     SessionClientQuestion,
@@ -192,6 +196,28 @@ def card_requests(
         _request(question.question_id, index, item, kind, public_text)
         for index, item in enumerate(question.items)
     ]
+
+
+def awaiting_input(turn: ChatTurn) -> bool:
+    """Whether the turn shows a card and no Step other than the card's own
+    works (4.13): a rule's ask keeps its entry working, so the card's own
+    Step does not count."""
+
+    shown = next((card for card in turn.questions if card.status == "shown"), None)
+    if shown is None or turn.loop_state is None:
+        return False
+    steps = {call.call_id: call.step_id for call in turn.calls}
+    for batch in turn.loop_state.tool_batches:
+        for entry in batch.entries:
+            if entry.state in ("terminal", "waiting_external", *PARKED_STATES):
+                continue
+            if entry.tool_name == REQUEST_USER_INPUT_TOOL_NAME:
+                continue
+            step_id = steps.get(entry.call_id)
+            if shown.step_id is not None and step_id == shown.step_id:
+                continue
+            return False
+    return True
 
 
 def user_input_request(
@@ -443,7 +469,9 @@ __all__ = [
     "StepOutcome",
     "answer_text",
     "apply_answer",
+    "awaiting_input",
     "published_requests",
+    "repair_frames",
     "user_input_request",
     "write_close",
     "settle_answers",
@@ -566,9 +594,20 @@ async def show_next(host: ChatTurnHost) -> None:
         ),
         head,
     )
+    await _show_frames(host, shown, set(), waited=False)
+
+
+async def _show_frames(
+    host: ChatTurnHost, shown: TurnQuestion, requested: set[str], *, waited: bool
+) -> None:
+    """A shown card's ``hitl_request`` rows not yet in ``requested``, then
+    ``run_waiting_input`` unless ``waited``."""
+
     frames = host.deps.frames
     count = len(shown.requests)
     for index, request in enumerate(shown.requests):
+        if request.request_id in requested:
+            continue
         await frames.hitl_request(
             host.turn,
             interaction_id=shown.interaction_id,
@@ -583,12 +622,73 @@ async def show_next(host: ChatTurnHost) -> None:
             question_count=count,
             question_index=index,
         )
+    if waited:
+        return
     await frames.control(
         host.turn,
         "run_waiting_input",
         shown.interaction_id,
         [request.request_id for request in shown.requests],
     )
+
+
+async def repair_frames(host: ChatTurnHost) -> None:
+    """Recovery (4.12, I3): the frames a card's checkpointed show or close
+    is missing, found by reading the room log.
+
+    A shown card gets its missing ``hitl_request`` rows and
+    ``run_waiting_input``; a card closed after it was shown gets a
+    ``hitl_response`` for each request with a ``hitl_request`` and none,
+    then ``run_resumed`` when it was answered.
+    """
+
+    cards = [card for card in host.turn.questions if card.shown_at is not None]
+    if not cards:
+        return
+    rows = await host.deps.frames.turn_rows(host.turn)
+    for card in cards:
+        requested, responded, resumed = _logged(rows, card.interaction_id)
+        if card.status == "shown":
+            await _show_frames(
+                host, card, requested, waited=_waited(rows, card.interaction_id)
+            )
+            continue
+        if card.status not in ("answered", "canceled", "expired"):
+            continue
+        answered = card.status == "answered"
+        missing = requested - responded
+        if missing:
+            await write_close(
+                host.deps.frames,
+                host.turn,
+                card,
+                "responded" if answered else card.status,
+                card.answer if answered else None,
+                resumed=False,
+                requested=missing,
+            )
+        if answered and requested and not resumed:
+            await host.deps.frames.control(
+                host.turn,
+                "run_resumed",
+                card.interaction_id,
+                [request.request_id for request in card.requests],
+            )
+
+
+def _waited(rows: list[dict[str, Any]], interaction_id: str) -> bool:
+    """Whether the card's ``run_waiting_input`` row exists."""
+
+    for row in rows:
+        payload = row.get("payload_public") or {}
+        inner = payload.get("payload") or {}
+        if (
+            row.get("kind") == "run_event"
+            and payload.get("type") == "run_waiting_input"
+            and inner.get("interaction_id") == interaction_id
+        ):
+            return True
+    return False
 
 
 async def close_card(

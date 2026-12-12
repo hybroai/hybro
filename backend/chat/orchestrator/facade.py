@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from chat.orchestrator import answers as answer_port
+from chat.orchestrator import questions
 from chat.orchestrator.accept import AcceptDeps, accept
 from chat.orchestrator.client import ClientApi
 from chat.orchestrator.core_reads import (
@@ -279,14 +280,19 @@ class ChatOrchestrator:
 
     async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
         """The open turns of ``room_ids``, as the canonical reader maps Runs
-        (plan 2.9)."""
+        (plan 2.9); ``awaiting_input`` while a shown card is all that waits
+        (B5 plan 4.13)."""
 
         return [
             RunInfo(
                 run_id=turn.turn_id,
                 conversation_id=turn.room_id,
                 state=(
-                    "canceling" if turn.status == "canceling" else RunState.PROCESSING
+                    "canceling"
+                    if turn.status == "canceling"
+                    else RunState.AWAITING_INPUT
+                    if questions.awaiting_input(turn)
+                    else RunState.PROCESSING
                 ),
                 trigger_message_id=turn.user_message_id,
                 seq=turn.state_version,

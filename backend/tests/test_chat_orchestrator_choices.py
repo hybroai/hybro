@@ -7,9 +7,12 @@ import asyncio
 import dataclasses
 import json
 
+import pytest
+
 from chat.orchestrator import choices
 from chat.orchestrator.client import CallOutcome, ClientApiRefused
 from chat.orchestrator.turns import QuestionDecision
+from common.dto import RunState
 from execution.orchestrator.models import ModelStreamEvent, ToolInteractionMessage
 from execution.orchestrator.run_state import (
     REQUEST_USER_INPUT_TOOL_NAME,
@@ -508,3 +511,229 @@ async def test_a_pass_on_still_passing_on_is_sent_again_after_120_seconds():
 
     assert wired.manual.now - started >= choices.PASSING_ON_RESEND_SECONDS
     runner.cancel()
+
+
+# -- the active-turns read (4.13) ----------------------------------------------------
+
+
+async def _active_state(wired: Wired):
+    from tests.test_chat_orchestrator_recovery import orchestrator_for
+
+    (info,) = await orchestrator_for(wired).active_turns([ROOM])
+    return info.state
+
+
+async def test_a_shown_card_with_nothing_else_working_reads_awaiting_input():
+    wired = await wire([tool_events(ask_call()), final_events("done")])
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    await _until_frame(
+        wired, "run_waiting_input", wired.turn.questions[0].interaction_id
+    )
+
+    assert await _active_state(wired) == RunState.AWAITING_INPUT
+
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_a_shown_card_while_another_step_works_reads_processing():
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        [tool_events(ask_call(), task_call("c1")), final_events("done")], core=core
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    await until(lambda: bool(core.sends))
+    await _until_frame(
+        wired, "run_waiting_input", wired.turn.questions[0].interaction_id
+    )
+
+    assert await _active_state(wired) == RunState.PROCESSING
+
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
+# -- recovery (4.12) -----------------------------------------------------------------
+
+
+async def _recovering(wired: Wired) -> asyncio.Task[None]:
+    """Recover the stored turn in a new task; returns once that task waits."""
+
+    from tests.test_chat_orchestrator_recovery import recover
+
+    before = wired.task
+    recovering = asyncio.create_task(recover(wired))
+    await until(
+        lambda: recovering.done() or (wired.task is not before and wired.task._waiting)  # noqa: SLF001
+    )
+    return recovering
+
+
+async def _card_rows(wired: Wired, interaction_id: str, kind: str) -> int:
+    return sum(
+        1
+        for row in await wired.rows()
+        if row["kind"] == kind
+        and (row.get("payload_public") or {}).get("interaction_id") == interaction_id
+    )
+
+
+async def test_a_restart_with_a_shown_ask_card_keeps_it_and_takes_its_answer():
+    from tests.test_chat_orchestrator_recovery import crash_when
+
+    wired = await wire([tool_events(ask_call()), final_events("done")])
+    await crash_when(
+        wired, lambda: any(q.status == "shown" for q in wired.turn.questions)
+    )
+    card = (await wired.stored()).questions[0]
+    await _until_frame(wired, "run_waiting_input", card.interaction_id)
+
+    recovering = await _recovering(wired)
+    answer = [{"request_id": card.requests[0].request_id, "user_input": "Rome"}]
+    result = await choices_answer(wired, card.interaction_id, answer)
+    assert result["status"] == "accepted"
+    await recovering
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.questions[0].status == "answered"
+    assert entry_of(wired, "u1").buffered_terminal_result.content[0].text == "Rome"
+    assert await _card_rows(wired, card.interaction_id, "hitl_request") == 1
+    assert await _card_rows(wired, card.interaction_id, "hitl_response") == 1
+
+
+async def test_a_restart_with_a_decision_stored_applies_it():
+    from tests.test_chat_orchestrator_recovery import crash_when
+
+    wired = await wire([tool_events(ask_call()), final_events("done")])
+    await crash_when(
+        wired, lambda: any(q.status == "shown" for q in wired.turn.questions)
+    )
+    card = (await wired.stored()).questions[0]
+    await wired.deps.decisions.insert(
+        QuestionDecision(
+            interaction_id=card.interaction_id,
+            room_id=ROOM,
+            turn_id=(await wired.stored()).turn_id,
+            kind="answer",
+            answers={card.requests[0].request_id: "Paris"},
+            created_at=NOW,
+        )
+    )
+
+    await (await _recovering(wired))
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.questions[0].status == "answered"
+    assert entry_of(wired, "u1").buffered_terminal_result.content[0].text == "Paris"
+
+
+async def test_a_restart_before_a_shown_cards_frames_writes_them_once():
+    from tests.test_chat_orchestrator_recovery import restart
+
+    wired = await wire([tool_events(ask_call()), final_events("done")])
+    control = wired.writer.control
+
+    async def killed(turn, kind, *args, **kwargs):
+        if kind == "run_waiting_input":
+            raise Killed
+        return await control(turn, kind, *args, **kwargs)
+
+    from tests.test_chat_orchestrator_recovery import Killed
+
+    wired.writer.control = killed  # type: ignore[method-assign]
+    with pytest.raises(Killed):
+        await wired.run()
+    restart(wired)
+    card = (await wired.stored()).questions[0]
+    assert card.status == "shown"
+
+    recovering = await _recovering(wired)
+    await _until_frame(wired, "run_waiting_input", card.interaction_id)
+    wired.task.cancel()
+    await recovering
+
+    assert await _card_rows(wired, card.interaction_id, "hitl_request") == 1
+
+
+async def test_a_restart_with_a_passed_on_card_reads_its_step_and_ends():
+
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_frame(wired, "run_waiting_input", "q-1")
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+    from tests.test_chat_orchestrator_recovery import restart
+
+    restart(wired)
+    # The Step was answered in the Inbox and ended while the process was down.
+    core.end(
+        step_id,
+        reply="Paris it is",
+        question_states=[state(status="answered", answered_by="owner")],
+    )
+
+    await (await _recovering(wired))
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.questions[0].status == "answered"
+    assert entry_of(wired, "s1").buffered_terminal_result.content[0].text == (
+        "Paris it is"
+    )
+
+
+async def test_a_restart_with_a_passing_on_card_held_sends_the_pass_on_again():
+    from tests.test_chat_orchestrator_recovery import restart
+
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    # Sent; the core still reads the question held.
+    await until(lambda: core.pass_ons == ["q-1"])
+    assert wired.turn.questions[0].status == "passing_on"
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+    restart(wired)
+
+    recovering = await _recovering(wired)
+    await until(lambda: core.pass_ons == ["q-1", "q-1"])
+    wired.task.cancel()
+    await recovering
+
+
+async def test_a_restart_rearms_the_ask_cards_expiry():
+    from tests.test_chat_orchestrator_recovery import crash_when
+
+    wired = await wire([tool_events(ask_call())])
+    wired.deps = dataclasses.replace(wired.deps, ask_deadline_hours=1.0)
+    await crash_when(
+        wired, lambda: any(q.status == "shown" for q in wired.turn.questions)
+    )
+
+    recovering = await _recovering(wired)
+    await advance_until_done(wired.manual, recovering, sleepers=1)
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "Human input deadline expired"
+    assert stored.questions[0].status == "expired"
