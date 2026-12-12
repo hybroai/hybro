@@ -21,6 +21,7 @@ from typing import Any
 
 from chat.orchestrator.client import (
     ClientApiRefused,
+    FileNotFound,
     SessionGone,
     StepReceipt,
     StepRefused,
@@ -44,11 +45,13 @@ from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.tools import deterministic_tool_name
 from models.agent_network import AgentDiscoveryResponse, DiscoveredAgent
 from models.session import (
+    SessionFile,
     SessionStepEnded,
     SessionStepError,
     SessionStepEvent,
     SessionStepStatus,
 )
+from room_files import FileTooLargeError
 from tests._chat_orchestrator_helpers import NOW, ManualClock, make_turn
 from tests._orchestrator_helpers import ScriptedModelRuntime, profile
 from tests.fakes.mongo_collection import FakeMongo
@@ -63,14 +66,20 @@ TURN_ID = "turn_" + "b" * 32
 SESSION = "session-1"
 
 
-def agent(agent_id: str, *, name: str | None = None, skills=()) -> DiscoveredAgent:
+def agent(
+    agent_id: str,
+    *,
+    name: str | None = None,
+    skills=(),
+    input_modes: tuple[str, ...] = ("text",),
+) -> DiscoveredAgent:
     return DiscoveredAgent.model_validate(
         {
             "agent_id": agent_id,
             "agent_card": {"name": name or agent_id},
             "name": name or agent_id,
             "description": f"{name or agent_id} does things.",
-            "input_modes": ["text"],
+            "input_modes": list(input_modes),
             "output_modes": ["text"],
             "skills": [
                 {"skill_id": skill, "name": skill, "description": f"{skill} skill"}
@@ -87,6 +96,7 @@ def ended(
     reply: str | None = "done by the agent",
     reason: str | None = None,
     error: SessionStepError | None = None,
+    reply_files: list[SessionFile] | None = None,
 ) -> SessionStepEnded:
     return SessionStepEnded(
         session_id=SESSION,
@@ -98,6 +108,7 @@ def ended(
         reply=reply if state == "completed" else None,
         sent_at=NOW,
         error=error,
+        reply_files=reply_files or [],
     )
 
 
@@ -110,6 +121,7 @@ def status_of(event: SessionStepEvent) -> SessionStepStatus:
         reply=getattr(event, "reply", None),
         sent_at=getattr(event, "sent_at", NOW),
         error=getattr(event, "error", None),
+        reply_files=getattr(event, "reply_files", []),
     )
 
 
@@ -141,6 +153,19 @@ class FakeCore:
         self.deleted_sessions: list[str] = []
         self.delete_done = True
         self._ids = itertools.count(1)
+        # File adds (B6 3.5): each answers a new copy id.
+        self.adds: list[dict[str, Any]] = []
+        self.add_errors: list[BaseException] = []
+        self.adding = 0
+        # When set, a file add waits for it, as a slow add would.
+        self.add_gate: asyncio.Event | None = None
+        self.most_adding = 0
+        self._copies = itertools.count(1)
+        # Each send pops one before anything else, when there is one.
+        self.send_errors: list[BaseException | None] = []
+        # Copies the sweep removed: a send naming one answers 404
+        # ``file_not_found``.
+        self.missing_copies: set[str] = set()
 
     def _check_open(self, session_id: object) -> None:
         if session_id in self.closed_sessions:
@@ -174,6 +199,11 @@ class FakeCore:
         self.sends.append(dict(body))
         self.send_deadlines.append(deadline)
         self._check_open(body.get("session_id"))
+        error = self.send_errors.pop(0) if self.send_errors else None
+        if error is not None:
+            raise error
+        if any(file_id in self.missing_copies for file_id in body.get("files") or []):
+            raise FileNotFound(404, "file_not_found")
         refused = self.refused.get(str(body["agent_id"]))
         if refused is not None:
             raise refused
@@ -190,6 +220,36 @@ class FakeCore:
         if self.auto_end is not None:
             self.end(step_id, self.auto_end)
         return StepReceipt(step_id=step_id, state=self.receipt_state)
+
+    async def add_file(
+        self, session_id, *, name, mime_type, content, waits, deadline
+    ) -> SessionFile:
+        self._maybe_fail("add_file")
+        if self.add_errors:
+            raise self.add_errors.pop(0)
+        self._check_open(session_id)
+        self.adding += 1
+        self.most_adding = max(self.most_adding, self.adding)
+        try:
+            if self.add_gate is not None:
+                await waits.wait(self.add_gate.wait())
+            else:
+                await asyncio.sleep(0)
+        finally:
+            self.adding -= 1
+        copy_id = f"copy-{next(self._copies)}"
+        self.adds.append(
+            {
+                "session_id": session_id,
+                "name": name,
+                "mime_type": mime_type,
+                "content": content,
+                "file_id": copy_id,
+            }
+        )
+        return SessionFile(
+            file_id=copy_id, name=name, mime_type=mime_type, size_bytes=len(content)
+        )
 
     def end(self, step_id: str, state: str = "completed", **fields: Any) -> None:
         event = ended(step_id, state, **fields)
@@ -241,6 +301,67 @@ class FakeCore:
             for step_id, event in self.steps.items()
             if event.state not in ENDED_STATES
         ]
+
+
+class ChatFiles:
+    """The chat room's files as a turn reads them (``ChatFileReader``)."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, tuple[dict[str, Any], bytes]] = {}
+        self.errors: dict[str, BaseException] = {}
+        self.lookups: list[str] = []
+        self.reads: list[str] = []
+
+    def add(
+        self,
+        file_id: str,
+        content: bytes = b"file content",
+        *,
+        name: str = "a.txt",
+        mime_type: str = "text/plain",
+        size: int | None = None,
+        room: str = ROOM,
+    ) -> dict[str, Any]:
+        """Store a ready file; returns the message's attachment item."""
+
+        size_bytes = len(content) if size is None else size
+        document = {
+            "file_id": file_id,
+            "room_id": room,
+            "file_name": name,
+            "mime_type": mime_type,
+            "size_bytes": size_bytes,
+            "status": "ready",
+        }
+        self.files[file_id] = (document, content)
+        return {
+            "file_id": file_id,
+            "file_name": name,
+            "mime_type": mime_type,
+            "size_bytes": size_bytes,
+            "file_url": f"/api/v1/files/{file_id}/content",
+        }
+
+    async def get_for_room_file(
+        self, conversation_id: str, file_id: str
+    ) -> dict[str, Any] | None:
+        self.lookups.append(file_id)
+        stored = self.files.get(file_id)
+        if stored is None or stored[0]["room_id"] != conversation_id:
+            return None
+        return dict(stored[0])
+
+    async def get_bytes(self, file_id: str, *, max_bytes: int) -> bytes | None:
+        self.reads.append(file_id)
+        error = self.errors.get(file_id)
+        if error is not None:
+            raise error
+        stored = self.files.get(file_id)
+        if stored is None:
+            return None
+        if len(stored[1]) > max_bytes:
+            raise FileTooLargeError(file_id)
+        return stored[1]
 
 
 class Rooms:
@@ -424,6 +545,7 @@ async def wire(
     secrets: list[str] | Callable[[], Any] | None = None,
     content: dict[str, Any] | None = None,
     attachment_text: Callable[[Any], Any] | None = None,
+    chat_files: ChatFiles | None = None,
 ) -> Wired:
     mongo = FakeMongo()
     store = MongoChatTurnStore(mongo)
@@ -489,6 +611,7 @@ async def wire(
         sleep=manual.sleep,
         deleting=deleting,
         attachment_text=attachment_text,
+        chat_files=chat_files,
     )
     return Wired(
         task=task,
@@ -530,6 +653,7 @@ def utc(value: datetime) -> datetime:
 
 
 __all__ = [
+    "ChatFiles",
     "FakeCore",
     "MessageWriter",
     "OWNER",

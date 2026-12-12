@@ -374,6 +374,10 @@ CONSUMER_PORT_METHODS = {
         "resolve_client_request_id"
     },
     ("chat.orchestrator.core_reads", "MessageStatusReader"): {"has_status"},
+    ("chat.orchestrator.files", "ChatFileReader"): {
+        "get_for_room_file",
+        "get_bytes",
+    },
     ("chat.orchestrator.frames", "RoomFramePublisher"): {
         "emit_checked",
         "emit_checked_identified",

@@ -11,7 +11,12 @@ import time
 
 import pytest
 
-from tests.chat_scenarios.checks import finished, marker, tool_results
+from tests.chat_scenarios.checks import (
+    finished,
+    marker,
+    tool_results,
+    with_message,
+)
 from tests.chat_scenarios.rig import Concurrency
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
@@ -68,7 +73,9 @@ async def test_sequential_calls_run_one_at_a_time(limits_rig):
 
     assert done.turn["status"] == "completed"
     assert shared.most == 1
-    assert shared.started == ["task 0", "task 1", "task 2"]
+    assert shared.started == [
+        with_message(f"task {n}", f"line {tag}") for n in range(3)
+    ]
 
 
 async def test_the_clock_stops_while_steps_run(limits_rig):
@@ -86,9 +93,11 @@ async def test_the_clock_stops_while_steps_run(limits_rig):
 
     assert done.turn["status"] == "completed"
     assert [call["step_state"] for call in done.turn["calls"]] == ["completed"] * 2
-    assert agent.received == ["batch 0", "batch 1"]
+    batches = [with_message(f"batch {n}", f"slow {tag}") for n in range(2)]
+    assert agent.received == batches
     second, third = done.requests[1], done.requests[2]
-    assert tool_results(second)[-1]["content"].endswith("\nbatch 0")
-    assert tool_results(third)[-1]["content"].endswith("\nbatch 1")
+    # The echo agent answers its whole text, the person's message last.
+    assert tool_results(second)[-1]["content"].endswith("\n" + batches[0])
+    assert tool_results(third)[-1]["content"].endswith("\n" + batches[1])
     # Only a stopped clock lets two 6-s Steps fit in a 10-s deadline.
     assert elapsed > FAST_DEADLINE_SECONDS

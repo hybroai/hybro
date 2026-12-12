@@ -1980,6 +1980,7 @@ port, or facade port, update the exact method inventory in
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` | crosses to `delivery` through the composition root; the frame writer's publisher |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
+| `ChatFileReader` | `chat.orchestrator.files` | `room_files.service.RoomFiles`, injected by the composition root | a call's attachments: the room's ready file and its bytes, copied into the Session |
 | `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | the core's side of `readers.DispatchingAgentCallReader` |
 | `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
 | `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |

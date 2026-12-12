@@ -26,6 +26,7 @@ from chat.orchestrator import steps
 from chat.orchestrator.catalog import ChatToolCatalog
 from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
 from chat.orchestrator.core_reads import ClientRequestIdResolver
+from chat.orchestrator.files import ChatFileReader
 from chat.orchestrator.frames import FrameWriter, RoomDeleting
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
@@ -200,6 +201,9 @@ class TurnDeps:
     # A chat attachment's text for the first user message (today's
     # ``_attachment_text``); ``None`` reads no text.
     attachment_text: Callable[[Any], Awaitable[str | None]] | None = None
+    # The chat room's files a call's attachments are copied from (B6 3.5);
+    # ``None`` ends a call that names a file ``file_not_found``.
+    chat_files: ChatFileReader | None = None
 
 
 class ChatTurnHost:
@@ -1083,7 +1087,9 @@ class ChatTurnHost:
     async def _move_to(self, link: RoomSessionLink) -> None:
         """Move the turn to ``link``'s Session: drop the old Session's
         stream state, then one write of the turn's Session and of each
-        unsent body. The caller restarts the reader and sends again."""
+        unsent call: its body names the new Session and no files (they are
+        resolved there again), and its re-copy is unused. The caller
+        restarts the reader and sends again."""
 
         self.notes.cursor = None
         self.link_cursor = link.stream_cursor
@@ -1093,7 +1099,13 @@ class ChatTurnHost:
             self.notes.steps.pop(call.step_id, None)
         calls = [
             call.model_copy(
-                update={"send_body": {**call.send_body, "session_id": link.session_id}}
+                update={
+                    "send_body": {
+                        **{k: v for k, v in call.send_body.items() if k != "files"},
+                        "session_id": link.session_id,
+                    },
+                    "files_recopied": False,
+                }
             )
             if call.send_body is not None
             and call.receipt_at is None

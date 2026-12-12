@@ -441,6 +441,9 @@ CHAT_TURN_ENDED_FRAMELESS = define(
 CHAT_SESSION_REOPENED = define(
     "chat_session_reopened", INFO, required={"room_id", "session_count"}
 )
+# A Step send answered file_not_found (a copy was swept): the call's
+# attachments were copied into the Session again, once.
+CHAT_FILE_RECOPIED = define("chat_file_recopied", INFO, required={"turn_id", "step_id"})
 # A Session delete the chat orchestrator sent is not done: error_class names
 # a failure with no answer, status and code a refusal.
 CHAT_SESSION_DELETE_FAILED = define(
