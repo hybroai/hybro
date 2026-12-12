@@ -794,6 +794,7 @@ async def surface_failed(host: ChatTurnHost, card: TurnQuestion) -> None:
                 )
                 surfaces.append(entry.call_id)
         batches[batch_index] = batch.model_copy(update={"entries": entries})
+    failed = ",".join(surfaces) or f"{card.interaction_id}:{card.round}"
     cards = [
         item.model_copy(
             update={"status": "dropped", "cause": "read", "decided_by": None}
@@ -805,7 +806,7 @@ async def surface_failed(host: ChatTurnHost, card: TurnQuestion) -> None:
     await host._commit(
         run,
         updates={"tool_batches": batches},
-        command_id=f"chat-surface-failed:{','.join(surfaces) or card.interaction_id}",
+        command_id=f"chat-surface-failed:{failed}",
         turn_changes={"questions": cards},
     )
 

@@ -657,7 +657,7 @@ parts so far:
   question is read again. A rejected or failed end whose question states
   are partial, on the stream or in a read, decides nothing: the Step is
   read again with the undecided backoff (a cancel's reads leave it, and
-  the cancel ends the call). The batch waits on every open
+  the turn's close ends its entry). The batch waits on every open
   Step of the turn, in any batch.
 - `questions` and `choices`: what the turn does with a held question. When
   nothing else works and no card is visible, the held questions are
