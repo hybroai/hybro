@@ -322,13 +322,17 @@ def preflight_envelope(scope: dict[str, Any], mode: str) -> dict[str, Any]:
 
 
 def user_message(
-    text: str = "hello", *, scope: dict[str, Any] | None = None, mode: str = "direct"
+    text: str = "hello",
+    *,
+    scope: dict[str, Any] | None = None,
+    mode: str = "direct",
+    content: dict[str, Any] | None = None,
 ) -> MessageRecord:
     return MessageRecord(
         conversation_id=ROOM,
         message_id=USER_MESSAGE,
         message_type="user",
-        content={"message_text": text},
+        content=content if content is not None else {"message_text": text},
         created_at=NOW,
         sender_id=OWNER,
         metadata={
@@ -418,6 +422,8 @@ async def wire(
     profiles=None,
     publisher=None,
     secrets: list[str] | Callable[[], Any] | None = None,
+    content: dict[str, Any] | None = None,
+    attachment_text: Callable[[Any], Any] | None = None,
 ) -> Wired:
     mongo = FakeMongo()
     store = MongoChatTurnStore(mongo)
@@ -458,7 +464,7 @@ async def wire(
     )
     core = core or FakeCore()
     runtime = ScriptedModelRuntime(scripts)
-    messages = Messages(user_message(text, scope=scope, mode=mode))
+    messages = Messages(user_message(text, scope=scope, mode=mode, content=content))
     message_writer = MessageWriter()
     manual = ManualClock()
     clock = TurnClock(manual)
@@ -482,6 +488,7 @@ async def wire(
         client_clock=lambda: manual.now,
         sleep=manual.sleep,
         deleting=deleting,
+        attachment_text=attachment_text,
     )
     return Wired(
         task=task,

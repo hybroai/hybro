@@ -721,3 +721,262 @@ def test_answer_text_matches_the_projection():
         expected = _final_message_document(run_with, message)
         assert answer_text(message) == expected["message_content"]["message_text"]
         assert final_message_document(run_with, message) == expected
+
+
+# -- B6: files at turn start (3.2) ---------------------------------------------------
+
+FILE_A = "a" * 32
+FILE_B = "b" * 32
+FILE_C = "c" * 32
+
+
+def _stored_attachment(file_id, mime, name, size=10, digest=None):
+    return {
+        "file_id": file_id,
+        "file_name": name,
+        "mime_type": mime,
+        "size_bytes": size,
+        "sha256": digest,
+        "file_url": f"/api/v1/files/{file_id}/content",
+    }
+
+
+def _content(text, *attachments):
+    return {"message_text": text, "attachments": list(attachments)}
+
+
+class _Reader:
+    """An attachment text reader: text for ``text/*``, none otherwise."""
+
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    async def __call__(self, attachment):
+        self.read.append(attachment.file_id)
+        if (attachment.mime_type or "").startswith("text/"):
+            return f"text of {attachment.file_id}"
+        return None
+
+
+def _first_user(wired) -> str:
+    """The text of the model request's first user message, as the provider
+    gets it."""
+
+    stored = wired.runtime.requests[0].messages
+    first = next(message for message in stored if message.role == "user")
+    return "\n".join(part.text for part in first.content)
+
+
+async def test_the_first_user_message_carries_the_routers_attachment_blocks():
+    from execution.orchestrator_routing import (
+        AttachmentEnvelope,
+        RoomMessageEnvelopeResolver,
+    )
+
+    reader = _Reader()
+    content = _content(
+        "summarize",
+        _stored_attachment(FILE_A, "text/plain", "a.txt"),
+        _stored_attachment(FILE_B, "image/png", "b.png"),
+        _stored_attachment(FILE_C, None, "c.bin"),
+    )
+    wired = await wire([final_events("hi")], content=content, attachment_text=reader)
+
+    await wired.run()
+
+    expected = await RoomMessageEnvelopeResolver(
+        get_user_message=None,  # type: ignore[arg-type]
+        list_room_agent_ids=None,  # type: ignore[arg-type]
+        attachment_text_reader=_Reader(),
+    )._resolve_attachment_texts(
+        [
+            AttachmentEnvelope(file_id=FILE_A, mime_type="text/plain", size_bytes=10),
+            AttachmentEnvelope(file_id=FILE_B, mime_type="image/png", size_bytes=10),
+            AttachmentEnvelope(file_id=FILE_C, mime_type=None, size_bytes=10),
+        ]
+    )
+    assert expected == [f"[attachment {FILE_A} (text/plain)]:\ntext of {FILE_A}"]
+    stored = await wired.stored()
+    first = stored.loop_state.transcript[0]
+    assert [part.text for part in first.content] == ["summarize", *expected]
+    # The catalog's rebuild kept the blocks with no second read.
+    assert reader.read == [FILE_A, FILE_B, FILE_C]
+    assert _first_user(wired) == "summarize\n" + expected[0]
+
+
+async def test_the_catalogs_rebuild_keeps_the_blocks_after_the_addressed_note():
+    reader = _Reader()
+    content = _content(
+        "<@agent-a|agent-a> check this",
+        _stored_attachment(FILE_A, "text/csv", "a.csv"),
+    )
+    wired = await wire(
+        [final_events("hi")],
+        content=content,
+        attachment_text=reader,
+        scope={"source": "mention", "agent_ids": ["agent-a"]},
+    )
+
+    await wired.run()
+
+    first = (await wired.stored()).loop_state.transcript[0]
+    assert [part.text for part in first.content] == [
+        "[Explicitly addressed by the user: agent-a]",
+        "check this",
+        f"[attachment {FILE_A} (text/csv)]:\ntext of {FILE_A}",
+    ]
+    assert reader.read == [FILE_A]
+
+
+async def test_a_reader_that_raises_fails_the_start():
+    async def broken(attachment):
+        raise RuntimeError("the file could not be read")
+
+    content = _content("read", _stored_attachment(FILE_A, "text/plain", "a.txt"))
+    wired = await wire([], content=content, attachment_text=broken)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "start_failed")
+    assert wired.core.sessions == []
+
+
+async def test_the_manifest_files_and_person_text_are_written_with_the_state():
+    from chat.orchestrator.turns import ChatTurn
+
+    content = _content(
+        "x" * 10_050,
+        _stored_attachment(FILE_A, "text/plain", "a.txt", size=7, digest="d" * 64),
+        # A blank id is skipped; the names still match by id.
+        _stored_attachment("  ", "text/plain", "blank.txt"),
+        _stored_attachment(FILE_B, "image/png", "b.png", size=9),
+    )
+    wired = await wire([final_events("hi")], content=content)
+    # An earlier turn of the room offered a file the next turn inherits.
+    earlier = ChatTurn.model_validate(
+        {
+            **(await wired.stored()).model_dump(),
+            "turn_id": "turn_" + "e" * 32,
+            "client_request_id": "request-0",
+            "user_message_id": "user-0",
+            "status": "completed",
+            "memory_user_text": "earlier question",
+            "memory_answer_text": "earlier answer",
+            "session_id": SESSION,
+            "created_at": NOW,
+            "updated_at": NOW,
+            "files": [
+                {
+                    "ref_id": FILE_C,
+                    "kind": "attachment",
+                    "file_id": FILE_C,
+                    "name": "c.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 3,
+                    "source_message_id": "user-0",
+                }
+            ],
+        }
+    )
+    await wired.store.insert(earlier)
+
+    await wired.run()
+
+    stored = await wired.stored()
+    manifest = stored.loop_state.resource_manifest
+    assert manifest is not None
+    assert [(ref.ref_id, ref.kind, ref.source_message_id) for ref in manifest.refs] == [
+        (FILE_A, "attachment", "user-1"),
+        (FILE_B, "attachment", "user-1"),
+        (FILE_C, "attachment", "user-0"),
+    ]
+    # No context ref (Q1).
+    assert all(ref.kind != "context" for ref in manifest.refs)
+    assert manifest.refs[0].content_digest == "d" * 64
+    assert [(f.file_id, f.name, f.size_bytes) for f in stored.files] == [
+        (FILE_A, "a.txt", 7),
+        (FILE_B, "b.png", 9),
+        (FILE_C, "c.txt", 3),
+    ]
+    assert stored.person_text == "x" * 10_000
+
+
+async def test_a_blank_message_of_files_gives_the_fixed_first_line():
+    content = _content("   ", _stored_attachment(FILE_B, "image/png", "b.png"))
+    wired = await wire([final_events("hi")], content=content, attachment_text=_Reader())
+
+    await wired.run()
+
+    assert _first_user(wired) == "[The user sent files without text.]"
+    stored = await wired.stored()
+    assert stored.person_text == ""
+    assert stored.status == "completed"
+
+
+async def test_a_blank_message_with_a_text_block_keeps_the_block_after_the_line():
+    content = _content("", _stored_attachment(FILE_A, "text/plain", "a.txt"))
+    wired = await wire([final_events("hi")], content=content, attachment_text=_Reader())
+
+    await wired.run()
+
+    assert _first_user(wired) == (
+        "[The user sent files without text.]\n"
+        f"[attachment {FILE_A} (text/plain)]:\ntext of {FILE_A}"
+    )
+    first = (await wired.stored()).loop_state.transcript[0]
+    assert [part.text for part in first.content] == [
+        "[The user sent files without text.]",
+        f"[attachment {FILE_A} (text/plain)]:\ntext of {FILE_A}",
+    ]
+
+
+async def test_a_closed_link_offers_no_returned_file_of_its_session():
+    from chat.orchestrator.turns import ChatTurn
+
+    wired = await wire([final_events("hi")])
+    await wired.links.insert_if_absent(
+        RoomSessionLink(
+            room_id=ROOM,
+            session_id="session-old",
+            session_count=1,
+            state="closed",
+            opened_at=NOW,
+            state_version=0,
+        )
+    )
+    returned = {
+        "file_id": "r1",
+        "name": "out.csv",
+        "mime_type": "text/csv",
+        "size_bytes": 8,
+    }
+    earlier = ChatTurn.model_validate(
+        {
+            **(await wired.stored()).model_dump(),
+            "turn_id": "turn_" + "e" * 32,
+            "client_request_id": "request-0",
+            "user_message_id": "user-0",
+            "status": "completed",
+            "memory_user_text": "earlier question",
+            "session_id": "session-old",
+            "created_at": NOW,
+            "updated_at": NOW,
+            "calls": [
+                {
+                    "call_id": "inv_x",
+                    "tool_name": "t",
+                    "step_id": "s:0",
+                    "reply_files": [returned],
+                }
+            ],
+        }
+    )
+    await wired.store.insert(earlier)
+
+    await wired.run()
+
+    # A closed link: no current Session, so its returned file is not offered.
+    stored = await wired.stored()
+    assert stored.files == []
+    assert stored.loop_state.resource_manifest.refs == []

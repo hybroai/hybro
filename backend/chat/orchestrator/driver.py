@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from hashlib import sha256
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
@@ -37,16 +38,24 @@ from chat.orchestrator.host import (
     TurnLeftOpen,
     session_request_id,
 )
-from chat.orchestrator.memory import ANSWER_AGENT_ID, turn_history
+from chat.orchestrator.memory import ANSWER_AGENT_ID, resource_ref, turn_history
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import TurnCanceled, TurnTask, TurnWriteConflict
-from chat.orchestrator.turns import RoomSessionLink, TurnSettlement
+from chat.orchestrator.turns import (
+    PERSON_TEXT_LIMIT,
+    RoomSessionLink,
+    TurnFile,
+    TurnSettlement,
+)
 from common.dto import MessageRecord, RoomInfo
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
-from context_memory.projection import extract_raw_message_text
+from context_memory.projection import (
+    extract_message_attachments,
+    extract_raw_message_text,
+)
 from execution.events import START_FAILED_DETAILS, emit_room_processing_status
 from execution.model_loop import model_loop_for
 from execution.orchestrator.models import (
@@ -60,8 +69,11 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator_routing import (
     MODE_PROFILE_MAP,
+    AttachmentEnvelope,
     RoomMessageEnvelope,
+    _attachments_from_message,
     _build_candidate_scope,
+    _build_resource_manifest,
     _run_user_message,
 )
 
@@ -70,6 +82,9 @@ logger = get_logger(__name__)
 _OUTCOMES = frozenset(
     {"final_answer", "failed", "aborted", "budget_exhausted", "cancellation_pending"}
 )
+# The first user message of a message with files and no text (B6 Q7): a
+# provider refuses an empty text block.
+FILES_WITHOUT_TEXT = "[The user sent files without text.]"
 
 
 def _cut(value: Any) -> Any:
@@ -233,8 +248,14 @@ class _StartError(Exception):
 
 
 async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
-    """Step 1: the loop state from what ``accept`` stored and MongoDB reads
-    only, written with the turn ``running``. No HTTP call happens here."""
+    """Step 1: the loop state from what ``accept`` stored, MongoDB reads and
+    the attachments' text, written with the turn ``running``, its files and
+    the person's text. No HTTP call happens here.
+
+    The files (B6 3.2): the message's attachments, then the earlier files,
+    in the resource manifest's order. The room's Session as last known
+    decides which earlier returned files are offered.
+    """
 
     deps = host.deps
     turn = host.turn
@@ -247,10 +268,26 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
     if room is None:
         raise ValueError("the turn's room is missing")
     profile = deps.profiles(MODE_PROFILE_MAP[turn.mode])
-    background = await turn_history(deps.store, turn)
+    link = await deps.links.get(turn.room_id)
+    current_session = (
+        link.session_id if link is not None and link.state == "open" else None
+    )
+    background, earlier = await turn_history(deps.store, turn, current_session)
+    raw = extract_message_attachments(message.content) or []
+    attachments = _attachments_from_message(SimpleNamespace(attachments=raw))
+    blocks = await _attachment_blocks(deps.attachment_text, attachments)
+    own = _attachment_files(raw, attachments, turn.user_message_id)
+    owned = {file.ref_id for file in own}
+    inherited = [file for file in reversed(earlier) if file.ref_id not in owned]
+    manifest = _build_resource_manifest(
+        source_message_id=turn.user_message_id,
+        user_text=None,
+        attachments=attachments,
+        earlier_refs=tuple(resource_ref(file) for file in reversed(earlier)),
+    )
     scope = _scope(message)
     now = host.clock.now()
-    user_message = _user_message(turn.user_message_id, message, ())
+    user_message = _user_message(turn.user_message_id, message, (), blocks)
     fingerprint = sha256(
         (
             f"{turn.room_id}:{turn.room_epoch}:"
@@ -280,7 +317,7 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         transcript=[user_message],
         background_context=background,
         tool_catalog=None,
-        resource_manifest=None,
+        resource_manifest=manifest,
         tool_batches=[],
         artifact_refs=[],
         budget=BudgetState(
@@ -298,7 +335,17 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         created_at=now,
         updated_at=now,
     )
-    await host.task.write({"loop_state": state, "status": "running", "updated_at": now})
+    await host.task.write(
+        {
+            "loop_state": state,
+            "status": "running",
+            "files": [*own, *inherited],
+            "person_text": extract_raw_message_text(message.content)[
+                :PERSON_TEXT_LIMIT
+            ],
+            "updated_at": now,
+        }
+    )
     loop_state = host.turn.loop_state
     assert loop_state is not None
     return loop_state
@@ -350,7 +397,10 @@ def _known_ids(scope: dict[str, Any], room: RoomInfo) -> list[str]:
 
 
 def _user_message(
-    message_id: str, message: MessageRecord, addressed: tuple[str, ...]
+    message_id: str,
+    message: MessageRecord,
+    addressed: tuple[str, ...],
+    attachment_texts: list[str],
 ) -> UserMessage:
     text = extract_raw_message_text(message.content)
     model_text, _ = split_agent_mentions(text)
@@ -360,11 +410,63 @@ def _user_message(
             message_text=text,
             mode="",
             candidate_agent_ids=[],
-            model_text=model_text,
+            model_text=model_text if text.strip() else FILES_WITHOUT_TEXT,
             addressed_agents=addressed,
+            attachment_texts=attachment_texts,
         ),
     )
     return built.model_copy(update={"created_at": _cut(built.created_at)})
+
+
+async def _attachment_blocks(
+    reader: Callable[[AttachmentEnvelope], Awaitable[str | None]] | None,
+    attachments: list[AttachmentEnvelope],
+) -> list[str]:
+    """Each attachment's text as the router's block
+    (``RoomMessageEnvelopeResolver._resolve_attachment_texts``). A reader
+    that raises fails the turn's start, as the router's preflight does."""
+
+    if reader is None:
+        return []
+    blocks: list[str] = []
+    for attachment in attachments:
+        text = await reader(attachment)
+        if text:
+            blocks.append(
+                f"[attachment {attachment.file_id}"
+                f" ({attachment.mime_type or 'unknown'})]:\n{text}"
+            )
+    return blocks
+
+
+def _attachment_files(
+    raw: list[Any], attachments: list[AttachmentEnvelope], message_id: str
+) -> list[TurnFile]:
+    """The message's attachments as the turn's files, each once; the name
+    comes from the stored item with the same id."""
+
+    names = {
+        item.get("file_id"): item.get("file_name")
+        for item in raw
+        if isinstance(item, dict)
+    }
+    files: dict[str, TurnFile] = {}
+    for attachment in attachments:
+        name = names.get(attachment.file_id)
+        files.setdefault(
+            attachment.file_id,
+            TurnFile(
+                ref_id=attachment.file_id,
+                kind="attachment",
+                file_id=attachment.file_id,
+                name=name if isinstance(name, str) else "",
+                mime_type=attachment.mime_type,
+                size_bytes=attachment.size_bytes,
+                content_digest=attachment.content_digest,
+                source_message_id=message_id,
+            ),
+        )
+    return list(files.values())
 
 
 async def _start_failed(host: ChatTurnHost, exc: BaseException) -> None:
@@ -531,7 +633,13 @@ async def _catalog(host: ChatTurnHost) -> bool:
         dict.fromkeys(name for agent_id, name in mentions if str(agent_id) in set(ids))
     )
     first = state.transcript[0]
-    rebuilt = _user_message(state.request.user_message_id, message, addressed)
+    # The attachment blocks follow the message's text: kept, not read again.
+    blocks = [
+        part.text
+        for part in first.content[1:]  # type: ignore[union-attr]
+        if isinstance(part, TextPart)
+    ]
+    rebuilt = _user_message(state.request.user_message_id, message, addressed, blocks)
     rebuilt = rebuilt.model_copy(update={"created_at": first.created_at})  # type: ignore[union-attr]
     await host._commit(
         state,
@@ -549,7 +657,9 @@ async def _catalog(host: ChatTurnHost) -> bool:
         command_id=f"chat-catalog:{turn.turn_id}",
         turn_changes={"tool_targets": catalog.targets},
     )
-    host.tool_catalog = ChatToolCatalog(catalog.snapshot, turn.turn_id)
+    host.tool_catalog = ChatToolCatalog(
+        catalog.snapshot, turn.turn_id, host.other_session_refs
+    )
     return True
 
 

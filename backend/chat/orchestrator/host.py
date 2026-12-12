@@ -197,6 +197,9 @@ class TurnDeps:
     # The rooms being deleted in this process (plan 2.8), shared with the
     # frame writer and ``accept``.
     deleting: set[str] = field(default_factory=set)
+    # A chat attachment's text for the first user message (today's
+    # ``_attachment_text``); ``None`` reads no text.
+    attachment_text: Callable[[Any], Awaitable[str | None]] | None = None
 
 
 class ChatTurnHost:
@@ -264,6 +267,17 @@ class ChatTurnHost:
             else max(0.0, (state.budget.deadline_at - self.clock.now()).total_seconds())
         )
         return self.client_clock() + remaining
+
+    def other_session_refs(self) -> frozenset[str]:
+        """The refs of the turn's files returned in a Session that is no
+        longer the turn's: never offered, never sent (B6 3.3)."""
+
+        turn = self.turn
+        return frozenset(
+            file.ref_id
+            for file in turn.files
+            if file.kind == "artifact" and file.session_id != turn.session_id
+        )
 
     def call(self, call_id: str) -> TurnCall:
         return next(call for call in self.turn.calls if call.call_id == call_id)
@@ -1739,7 +1753,9 @@ class ChatTurnHost:
         run = turn.loop_state
         if run is None or run.tool_catalog is None:
             raise KernelConflict("a waiting turn has no loop state or catalog")
-        self.tool_catalog = ChatToolCatalog(run.tool_catalog, turn.turn_id)
+        self.tool_catalog = ChatToolCatalog(
+            run.tool_catalog, turn.turn_id, self.other_session_refs
+        )
         # The repair first: the close handler may end the turn, and every
         # end needs the room log's starts (plan 2.4, "The entry").
         run = await self.repair()

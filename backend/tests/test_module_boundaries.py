@@ -60,6 +60,11 @@ DOMAIN_IMPORT_DEBT = frozenset(
         ("chat/orchestrator/frames.py", "execution.orchestrator.public_text"),
         ("chat/orchestrator/catalog.py", "execution.orchestrator.models"),
         ("chat/orchestrator/catalog.py", "execution.orchestrator.tools"),
+        # B6: the core's file acceptance rule, for the per-run schema.
+        (
+            "chat/orchestrator/catalog.py",
+            "execution.orchestrator.a2a_runtime.resources",
+        ),
         ("chat/orchestrator/turns.py", "execution.orchestrator.models"),
         ("chat/orchestrator/host.py", "execution.orchestrator.budget"),
         ("chat/orchestrator/host.py", "execution.orchestrator.lifecycle"),
@@ -79,6 +84,8 @@ DOMAIN_IMPORT_DEBT = frozenset(
         ("chat/orchestrator/driver.py", "execution.orchestrator.models"),
         ("chat/orchestrator/driver.py", "execution.orchestrator_routing"),
         ("chat/orchestrator/memory.py", "context_memory.projection"),
+        # B6: ``PreparedResourceRef`` for the earlier files' refs.
+        ("chat/orchestrator/memory.py", "execution.orchestrator.models"),
         ("chat/orchestrator/memory.py", "execution.orchestrator.transcript"),
         ("chat/orchestrator/memory.py", "execution.orchestrator_routing"),
         ("chat/orchestrator/readers.py", "conversation.agent_call_detail"),

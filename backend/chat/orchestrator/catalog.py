@@ -6,6 +6,11 @@ agent gives one tool per skill, or one whole-agent tool when it has none,
 named, labelled and described as today's assembler builds them
 (``execution/orchestrator/a2a_runtime/catalog_assembler.py``).
 
+Each model turn's schema adds the turn's files from the run's resource
+manifest (B6 3.3): ``artifact_refs`` and ``attachment_refs`` enums of the
+refs the agent accepts, by the core's own rule, without a returned file of
+another Session.
+
 The imports from ``execution.orchestrator`` are B1 debt, listed in
 ``tests/test_module_boundaries.py`` and removed in PR 8.
 """
@@ -13,11 +18,13 @@ The imports from ``execution.orchestrator`` are B1 debt, listed in
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
 from chat.orchestrator.turns import ToolTarget
+from execution.orchestrator.a2a_runtime.resources import resource_is_compatible
 from execution.orchestrator.models import (
     FrozenToolCatalogEntry,
     FrozenToolCatalogSnapshot,
@@ -31,6 +38,8 @@ from models.agent_network import DiscoveredAgent
 
 # A Step's text limit (A8 D4); today's tool allows 20,000.
 TASK_MAX_LENGTH = 10_000
+# A Step's file limit (``SessionMessageRequest.files``), per ref field and in all.
+MAX_CALL_FILES = 10
 _SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _FALLBACK_DESCRIPTION = "Delegate this task to the bound Agent."
 SCOPES = ("mention", "room_default", "all_agents", "saved_group")
@@ -63,6 +72,36 @@ def task_input_schema() -> dict[str, object]:
             }
         },
     }
+
+
+def agent_tool_schema(
+    artifact_refs: list[str], attachment_refs: list[str]
+) -> dict[str, object]:
+    """``task_input_schema`` with each ref field that has refs: an enum of
+    them, unique, at most ``MAX_CALL_FILES``. No ``context_refs`` (B6 Q1)."""
+
+    schema = task_input_schema()
+    properties = dict(schema["properties"])  # type: ignore[arg-type]
+    for field, refs in (
+        ("artifact_refs", artifact_refs),
+        ("attachment_refs", attachment_refs),
+    ):
+        if refs:
+            properties[field] = {
+                "type": "array",
+                "items": {"type": "string", "enum": sorted(set(refs))},
+                "uniqueItems": True,
+                "maxItems": MAX_CALL_FILES,
+            }
+    return {**schema, "properties": properties}
+
+
+def accepts_text(input_modes: list[str]) -> bool:
+    """Whether an agent takes text: today's rule for the context ref."""
+
+    return resource_is_compatible(
+        kind="context", mime_type="text/plain", input_modes=list(input_modes)
+    )
 
 
 def scope_agent_ids(
@@ -143,6 +182,7 @@ def build_catalog(
                     agent_id=agent.agent_id,
                     skill_id=skill_id,
                     label=label,
+                    agent_name=agent_name or None,
                 )
             )
     catalog_id = "catalog-" + _digest_json(
@@ -176,23 +216,65 @@ def _digest_json(value: object) -> str:
 
 
 class ChatToolCatalog:
-    """The ``ToolCatalog`` the model loop reads, over one frozen snapshot."""
+    """The ``ToolCatalog`` the model loop reads, over one frozen snapshot.
 
-    def __init__(self, snapshot: FrozenToolCatalogSnapshot, turn_id: str) -> None:
+    ``other_session_refs`` answers, at each use, the returned files of a
+    Session that is no longer the turn's: their refs are never offered.
+    """
+
+    def __init__(
+        self,
+        snapshot: FrozenToolCatalogSnapshot,
+        turn_id: str,
+        other_session_refs: Callable[[], Collection[str]],
+    ) -> None:
         self.snapshot = snapshot
         self._turn_id = turn_id
+        self._other_session_refs = other_session_refs
         self._entries = {entry.definition.name: entry for entry in snapshot.entries}
 
     def list_tools(self, run: OrchestratorRunState) -> list[ToolDefinition]:
         self._verify_run(run)
-        return [entry.definition for entry in self.snapshot.entries]
+        other = self._other_session_refs()
+        return [self._definition(run, entry, other) for entry in self.snapshot.entries]
 
     def resolve(self, run: OrchestratorRunState, tool_name: str) -> ResolvedTool:
         self._verify_run(run)
         entry = self._entries.get(tool_name)
         if entry is None:
             raise KeyError(tool_name)
-        return ResolvedTool(definition=entry.definition, binding=entry.binding)
+        return ResolvedTool(
+            definition=self._definition(run, entry, self._other_session_refs()),
+            binding=entry.binding,
+        )
+
+    @staticmethod
+    def _definition(
+        run: OrchestratorRunState,
+        entry: FrozenToolCatalogEntry,
+        other_session_refs: Collection[str],
+    ) -> ToolDefinition:
+        """The entry's definition with this model turn's ref enums, as the
+        core's ``FrozenToolCatalog`` builds them."""
+
+        manifest = run.resource_manifest
+        if manifest is None:
+            return entry.definition
+        artifacts: list[str] = []
+        attachments: list[str] = []
+        for ref in manifest.refs:
+            if ref.kind == "context" or not resource_is_compatible(
+                kind=ref.kind, mime_type=ref.mime_type, input_modes=entry.input_modes
+            ):
+                continue
+            if ref.kind == "artifact" and ref.ref_id not in other_session_refs:
+                artifacts.append(ref.ref_id)
+            elif ref.kind == "attachment":
+                attachments.append(ref.ref_id)
+        schema = agent_tool_schema(artifacts, attachments)
+        if schema == entry.definition.input_schema:
+            return entry.definition
+        return entry.definition.model_copy(update={"input_schema": schema})
 
     def _verify_run(self, run: OrchestratorRunState) -> None:
         if (
@@ -205,9 +287,12 @@ class ChatToolCatalog:
 
 __all__ = [
     "SCOPES",
+    "MAX_CALL_FILES",
     "TASK_MAX_LENGTH",
     "ChatToolCatalog",
     "TurnCatalog",
+    "accepts_text",
+    "agent_tool_schema",
     "build_catalog",
     "scope_agent_ids",
     "task_input_schema",
