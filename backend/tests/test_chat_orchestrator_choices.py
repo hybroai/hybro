@@ -1,0 +1,510 @@
+"""The model's choices on a held question (B5 plan 4.4, 4.5, 4.11): decide,
+pass on, reply, drop, and ask the person."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+
+from chat.orchestrator import choices
+from chat.orchestrator.client import CallOutcome, ClientApiRefused
+from chat.orchestrator.turns import QuestionDecision
+from execution.orchestrator.models import ModelStreamEvent, ToolInteractionMessage
+from execution.orchestrator.run_state import (
+    REQUEST_USER_INPUT_TOOL_NAME,
+    SURFACE_AGENT_QUESTIONS_TOOL_NAME,
+)
+from tests._chat_orchestrator_helpers import advance_until_done, until
+from tests._chat_turn_harness import (
+    NOW,
+    REQUEST,
+    ROOM,
+    FakeCore,
+    Wired,
+    task_call,
+    wire,
+)
+from tests._orchestrator_helpers import final_events, tool_events
+from tests.test_chat_orchestrator_answers import deps
+from tests.test_chat_orchestrator_cards import _frames, _until_frame
+from tests.test_chat_orchestrator_questions import (
+    _started,
+    asked,
+    held,
+    item,
+    read,
+    state,
+)
+
+
+def surface_call(call_id: str = "s1"):
+    return (call_id, SURFACE_AGENT_QUESTIONS_TOOL_NAME, "{}")
+
+
+def ask_call(call_id: str = "u1", question: str = "Which city?", **extra):
+    return (
+        call_id,
+        REQUEST_USER_INPUT_TOOL_NAME,
+        json.dumps({"question": question, **extra}),
+    )
+
+
+def entries(wired: Wired):
+    run = wired.turn.loop_state
+    assert run is not None
+    return [entry for batch in run.tool_batches for entry in batch.entries]
+
+
+def entry_of(wired: Wired, call_id: str):
+    return next(entry for entry in entries(wired) if entry.call_id == call_id)
+
+
+async def _decided(core: FakeCore, wired: Wired, step_id: str) -> None:
+    """The Step's question is held and nothing else works: the model is
+    asked again, with the question presented."""
+
+    core.statuses[step_id] = [held(step_id)]
+    core.question_steps["q-1"] = step_id
+    core.waiting(step_id)
+    await until(lambda: len(wired.runtime.requests) >= 2)
+
+
+def tool_names(wired: Wired, index: int = -1) -> list[str]:
+    return [tool.name for tool in wired.runtime.requests[index].tools]
+
+
+# -- decide (4.4) --------------------------------------------------------------------
+
+
+async def test_a_held_question_with_nothing_working_is_presented_to_the_model():
+    wired, core, runner = await _started(more=[final_events("done")])
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+
+    presented = [
+        item
+        for item in wired.turn.loop_state.transcript  # type: ignore[union-attr]
+        if isinstance(item, ToolInteractionMessage)
+    ]
+    assert [item.interaction_id for item in presented] == ["q-1"]
+    assert SURFACE_AGENT_QUESTIONS_TOOL_NAME in tool_names(wired)
+    assert REQUEST_USER_INPUT_TOOL_NAME in tool_names(wired)
+    await runner
+    stored = await wired.stored()
+    assert stored.status == "completed"
+
+
+async def test_a_held_question_waits_while_a_sibling_works():
+    wired, core, runner = await _started(task_call("c1"), task_call("c2"))
+    step_id = core.sends[0]["client_request_id"]
+    await until(lambda: len(core.sends) == 2)
+
+    core.statuses[step_id] = [held(step_id)]
+    core.waiting(step_id)
+    await until(lambda: entry_of(wired, "c1").state == "input_required")
+
+    assert entry_of(wired, "c1").presented is False
+    assert len(wired.runtime.requests) == 1
+    runner.cancel()
+
+
+# -- drop (4.5.3) --------------------------------------------------------------------
+
+
+async def test_a_final_answer_drops_the_held_question():
+    wired, core, runner = await _started(more=[final_events("done")])
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert [cancel[0] for cancel in core.cancels] == [step_id]
+    result = stored.calls[0].result
+    assert result is not None and result["error_code"] == "interaction_abandoned"
+
+
+# -- pass on (4.5.1) -----------------------------------------------------------------
+
+
+async def test_a_surface_passes_the_question_on_and_shows_its_card():
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    assert wired.turn.questions[0].status in ("passing_on", "queued", "shown")
+
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_frame(wired, "run_waiting_input", "q-1")
+    shown = wired.turn.questions[0]
+    assert shown.status == "shown"
+    assert [request.item_id for request in shown.requests] == ["city"]
+    assert entry_of(wired, "s1").state == "input_required"
+
+    core.end(step_id, reply="Paris it is")
+    await runner
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    surface = entry_of(wired, "s1")
+    assert surface.state == "terminal"
+    assert surface.buffered_terminal_result.content[0].text == "Paris it is"
+    assert len(wired.runtime.requests) == 3
+
+
+async def test_a_refused_pass_on_of_a_held_question_fails_the_surface():
+    core = FakeCore()
+    core.pass_on_outcomes = [
+        CallOutcome(status=409, code="question_not_held"),
+    ]
+    wired, core, runner = await _started(
+        core=core,
+        more=[tool_events(surface_call()), final_events("done")],
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    surface = entry_of(wired, "s1")
+    assert surface.state == "terminal"
+    assert surface.buffered_terminal_result.error_code == "surface_publication_failed"
+    assert wired.turn.questions[0].status == "dropped"
+    await runner
+
+
+async def test_a_surface_with_no_presented_target_is_refused():
+    wired = await wire([tool_events(surface_call("s0")), final_events("done")])
+    await wired.run()
+
+    surface = entry_of(wired, "s0")
+    assert surface.buffered_terminal_result.error_code == (
+        "surface_target_not_presented"
+    )
+
+
+# -- reply (4.5.2) -------------------------------------------------------------------
+
+
+async def test_a_call_of_the_same_agent_replies_to_its_held_question():
+    wired, core, runner = await _started(
+        more=[
+            tool_events(task_call("j1", task="Paris")),
+            final_events("done"),
+        ]
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(core.replies) == 1)
+
+    assert core.replies == [("q-1", "j1:reply", "Paris")]
+    assert len(core.sends) == 1
+    await until(lambda: entry_of(wired, "j1").state == "waiting_external")
+    join = wired.turn.calls[-1]
+    assert join.join_of == wired.turn.calls[0].call_id
+    assert join.step_id == step_id
+    assert join.send_body is None
+
+    core.end(step_id, reply="Paris it is")
+    await runner
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert all(call.result is not None for call in stored.calls)
+    assert entry_of(wired, "c1").state == "terminal"
+    assert entry_of(wired, "j1").buffered_terminal_result.content[0].text == (
+        "Paris it is"
+    )
+
+
+async def test_a_refused_reply_ends_the_join_and_keeps_the_question_held():
+    core = FakeCore()
+    core.reply_errors = [ClientApiRefused(409, "question_not_held")]
+    wired, core, runner = await _started(
+        core=core,
+        more=[
+            tool_events(task_call("j1", task="Paris")),
+            final_events("done"),
+        ],
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    join = entry_of(wired, "j1")
+    assert join.buffered_terminal_result.error_code == "join_target_not_interactive"
+    await runner
+    # The final answer drops the question still held.
+    assert entry_of(wired, "c1").buffered_terminal_result.error_code == (
+        "interaction_abandoned"
+    )
+
+
+async def test_the_fifth_join_in_a_row_is_refused(monkeypatch):
+    # The limit at 0 stands for four joins already made in a row.
+    monkeypatch.setattr(choices, "MAX_CONSECUTIVE_MODEL_JOINS", 0)
+    wired, core, runner = await _started(
+        more=[tool_events(task_call("j1", task="Paris")), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    assert core.replies == []
+    join = entry_of(wired, "j1")
+    assert join.buffered_terminal_result.error_code == "auto_reply_limit_reached"
+    await runner
+
+
+# -- ask the person (4.11) -----------------------------------------------------------
+
+
+async def test_request_user_input_shows_a_card_and_its_answer_is_the_result():
+    wired = await wire(
+        [tool_events(ask_call(choices=["Paris", "Rome"])), final_events("done")]
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    card = wired.turn.questions[0]
+    assert card.source == "user_input"
+    assert card.requests[0].choices == ["Paris", "Rome"]
+    await _until_frame(wired, "run_waiting_input", card.interaction_id)
+    assert (await wired.stored()).status == "waiting"
+
+    answer = [{"request_id": card.requests[0].request_id, "user_input": "Rome"}]
+    result = await choices_answer(wired, card.interaction_id, answer)
+    assert result["status"] == "accepted"
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.questions[0].status == "answered"
+    ask = entry_of(wired, "u1")
+    assert ask.buffered_terminal_result.content[0].text == "Rome"
+    kinds = [
+        row["payload_public"]["type"] for row in await _frames(wired, "run_resumed")
+    ]
+    assert kinds == ["run_resumed"]
+
+
+async def choices_answer(wired: Wired, interaction_id: str, answer):
+    from chat.orchestrator import answers
+
+    return await answers.answer_question(
+        deps(wired), ROOM, interaction_id, answer, REQUEST
+    )
+
+
+async def test_request_user_input_is_refused_while_a_question_is_presented():
+    wired, core, runner = await _started(
+        more=[tool_events(ask_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    ask = entry_of(wired, "u1")
+    assert ask.buffered_terminal_result.error_code == "invalid_tool_call"
+    assert wired.turn.questions == []
+    await runner
+
+
+async def test_a_request_user_input_card_expires():
+    core = FakeCore()
+    wired = await wire([tool_events(ask_call())], core=core)
+    wired.deps = dataclasses.replace(wired.deps, ask_deadline_hours=1.0)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    assert wired.turn.questions[0].expires_at is not None
+
+    await advance_until_done(wired.manual, runner, sleepers=1)
+
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == "Human input deadline expired"
+    assert stored.questions[0].status == "expired"
+
+
+# -- more of 4.4, 4.5 and 4.10 -------------------------------------------------------
+
+
+def provider_error():
+    return [ModelStreamEvent(kind="error", error_class="network", retryable=True)]
+
+
+async def test_a_model_retry_cancels_the_held_step_and_abandons_its_entry():
+    wired, core, runner = await _started(more=[provider_error(), final_events("done")])
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert [cancel[0] for cancel in core.cancels][:1] == [step_id]
+    assert entry_of(wired, "c1").buffered_terminal_result.error_code == (
+        "interaction_abandoned"
+    )
+    # The retried model call saw the abandoned call's result.
+    assert len(wired.runtime.requests) == 3
+
+
+async def test_two_surfaces_in_one_batch_refuse_the_second():
+    wired, core, runner = await _started(
+        more=[
+            tool_events(surface_call("s1"), surface_call("s2")),
+            final_events("done"),
+        ]
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+
+    assert entry_of(wired, "s2").buffered_terminal_result.error_code == (
+        "surface_batch_limit"
+    )
+    assert entry_of(wired, "s1").state == "input_required"
+    runner.cancel()
+
+
+async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            "waiting_on_owner",
+            states=[state(status="passed_on")],
+            questions_=[asked(step_id)],
+        )
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_frame(wired, "run_waiting_input", "q-1")
+
+    request_id = wired.turn.questions[0].requests[0].request_id
+    answer = [{"request_id": request_id, "user_input": "Paris"}]
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    # The agent asks again at the next round.
+    core.statuses[step_id] = [
+        read(
+            step_id,
+            states=[state(status="answered"), state(round=1)],
+            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
+        )
+    ]
+    core.waiting(step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    surface = entry_of(wired, "s1")
+    assert surface.buffered_terminal_result.content[0].text == choices.FOLLOW_UP_TEXT
+    parked = entry_of(wired, "c1")
+    assert parked.client_question_round == 1
+    assert parked.presented is True
+    await runner
+
+
+def test_the_reply_codes_map_to_the_kernels_join_failures():
+    cases = {
+        (409, "reply_limit_reached"): "auto_reply_limit_reached",
+        (409, "question_not_held"): "join_target_not_interactive",
+        (404, "question_not_found"): "join_target_not_interactive",
+        (422, None): "invalid_tool_call",
+        (409, "request_conflict"): "invalid_tool_call",
+        (503, None): "model_reply_dispatch_failed",
+        (None, None): "model_reply_dispatch_failed",
+    }
+    for (status, code), expected in cases.items():
+        error = ClientApiRefused(status, code)
+        assert choices._join_code(error)[0] == expected, (status, code)
+
+
+async def test_an_answer_stored_before_the_turn_settles_closes_its_card_answered():
+    wired = await wire([tool_events(ask_call()), final_events("done")])
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    card = wired.turn.questions[0]
+    await wired.deps.decisions.insert(
+        QuestionDecision(
+            interaction_id=card.interaction_id,
+            room_id=ROOM,
+            turn_id=wired.turn.turn_id,
+            kind="answer",
+            answers={card.requests[0].request_id: "Paris"},
+            created_at=NOW,
+        )
+    )
+    wired.task.cancel()
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "canceled"
+    assert stored.questions[0].status == "answered"
+    kinds = [
+        row["payload_public"]["type"] for row in await _frames(wired, "run_resumed")
+    ]
+    assert kinds == ["run_resumed"]
+
+
+async def test_a_pass_on_the_core_cancels_unpublished_fails_the_surface():
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    await until(lambda: core.pass_ons == ["q-1"])
+
+    core.statuses[step_id] = [
+        read(step_id, "working", states=[state(status="canceled", seq=None)])
+    ]
+    core.waiting(step_id, "working")
+    await until(lambda: entry_of(wired, "s1").state == "terminal")
+
+    assert entry_of(wired, "s1").buffered_terminal_result.error_code == (
+        "surface_publication_failed"
+    )
+    assert wired.turn.questions[0].status == "dropped"
+    runner.cancel()
+
+
+async def test_a_pass_on_still_passing_on_is_sent_again_after_120_seconds():
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided(core, wired, step_id)
+    core.statuses[step_id] = [
+        read(step_id, "waiting_on_client", states=[state(status="passing_on")])
+    ]
+    await until(lambda: core.pass_ons == ["q-1"])
+    await until(lambda: core.reads.count(step_id) >= 2)
+    started = wired.manual.now
+
+    while len(core.pass_ons) < 2:
+        await wired.manual.parked(1)
+        wired.manual.advance_to_next()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    assert wired.manual.now - started >= choices.PASSING_ON_RESEND_SECONDS
+    runner.cancel()

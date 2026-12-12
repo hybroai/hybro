@@ -138,6 +138,7 @@ class ChatOrchestrator:
             client_clock=turn_deps.client_clock,
             sleep=turn_deps.sleep,
             cancel=self._cancel_turn,
+            decisions=turn_deps.decisions,
         )
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
@@ -504,6 +505,7 @@ def build_chat_orchestrator(
     interval_seconds: float,
     chat_files: ChatFileReader,
     attachment_text: Callable[[Any], Awaitable[str | None]],
+    ask_deadline_hours: float | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ChatOrchestrator:
     """The orchestrator over the core's stores and reads; no HTTP call.
@@ -547,6 +549,7 @@ def build_chat_orchestrator(
         model_runtime=model_runtime,
         context_compiler=context_compiler,
         secret_values=secret_values,
+        ask_deadline_hours=ask_deadline_hours,
         deleting=deleting,
         attachment_text=attachment_text,
         chat_files=chat_files,

@@ -2262,6 +2262,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
                 chat_files=file_storage,
                 attachment_text=_attachment_text,
+                ask_deadline_hours=runtime.settings.approval_deadline_hours,
             )
             logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
             # The detail route and the quote check read a turn's calls through

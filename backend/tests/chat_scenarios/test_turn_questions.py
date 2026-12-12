@@ -68,7 +68,8 @@ async def test_a_held_question_never_expires(rig):
 
     agent_id, agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
-    tag = marker("one_call")
+    # The model's turn after the question is held: the question stays held.
+    tag = marker("held_call")
     request_id, ack = await _send(rig, room_id, f"ask {tag}")
     turn, step = await _held_step(rig, room_id, request_id)
     (state,) = step["question_states"]

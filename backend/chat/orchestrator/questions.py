@@ -194,6 +194,49 @@ def card_requests(
     ]
 
 
+def user_input_request(
+    interaction_id: str,
+    question: str,
+    choices: list[str],
+    public_text: Callable[[str], str],
+) -> QuestionRequest:
+    """The one request of a ``request_user_input`` card (4.11)."""
+
+    return QuestionRequest(
+        request_id=deterministic_request_id(interaction_id, 0),
+        prompt=public_text(question)[:PROMPT_LIMIT],
+        prompt_type="single_choice" if choices else "text",
+        choices=[public_text(choice) for choice in choices],
+        choice_values=list(choices),
+        answer_kind="single_choice" if choices else "text",
+    )
+
+
+def published_requests(
+    host: ChatTurnHost, card: TurnQuestion, status: SessionStepStatus
+) -> TurnQuestion | None:
+    """A ``passing_on`` card with the requests of its passed-on question,
+    from the read (4.5.1); ``None`` when the read lists no such question."""
+
+    question = next(
+        (
+            item
+            for item in status.questions
+            if item.question_id == card.interaction_id and item.round == card.round
+        ),
+        None,
+    )
+    if question is None:
+        return None
+    kind = card_kind(question)
+    return card.model_copy(
+        update={
+            "kind": kind,
+            "requests": card_requests(question, kind, host.deps.frames.public_text),
+        }
+    )
+
+
 def _request(
     interaction_id: str,
     index: int,
@@ -400,6 +443,8 @@ __all__ = [
     "StepOutcome",
     "answer_text",
     "apply_answer",
+    "published_requests",
+    "user_input_request",
     "write_close",
     "settle_answers",
     "carded",
@@ -659,12 +704,19 @@ async def apply_answer(host: ChatTurnHost, note: AnswerNote) -> None:
     checkpointed ``answered`` (its frames are the port's); any other only
     leaves the card's Step due for a read once no answer is in flight."""
 
+    if note.outcome == "decided":
+        # The decisions store has it; ``choices.apply_decisions`` applies it.
+        host.decisions_due = True
+        return
     card = _open(host, note.interaction_id)
     if card is None:
         return
     state = host.task.card(note.interaction_id)
     if note.outcome == "accepted":
         state.pin = state.pin_texts = None
+        if card.step_id is not None:
+            # A read the answer in flight left undecided is taken again.
+            host.notes.due.add(card.step_id)
         await _store(
             host,
             card.model_copy(

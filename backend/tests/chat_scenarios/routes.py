@@ -8,6 +8,8 @@ optional ``cause``) calls ``chat_orchestrator.cancel`` and answers its
 and ``POST .../questions/{interaction_id}/cancel`` call the card port
 (``pending_questions``, ``answer_question``, ``cancel_question``) with the
 rooms HITL routes' bodies; PR 7 wires those routes to the port.
+``POST .../questions/{interaction_id}/expire-ask`` is the expiry trigger
+of a ``request_user_input`` card.
 
 ``POST /test/chat/rooms/{room_id}/messages`` takes the rooms send route's
 body and checks (copied from ``send_message`` in
@@ -281,6 +283,50 @@ async def expire_question(
     if not changed:
         raise HTTPException(status_code=404, detail="no interaction")
     return {"counts": await _reconcile()}
+
+
+@router.post("/test/chat/rooms/{room_id}/questions/{interaction_id}/expire-ask")
+async def expire_ask(
+    room_id: str,
+    interaction_id: str,
+    request: Request,
+    user: Annotated[ClerkUser, Depends(get_current_user)],
+    store: Annotated[Any, Depends(get_room_store)],
+) -> dict[str, Any]:
+    """The expiry trigger for a ``request_user_input`` card: its expiry
+    decision is inserted, as the turn's own expiry pass inserts it at
+    ``expires_at``, then the turn is woken to apply it."""
+
+    from chat.orchestrator.stream import AnswerNote
+    from chat.orchestrator.turns import QuestionDecision
+    from common.utils.time import utcnow
+
+    await _get_verified_room(room_id, user, store)
+    orchestrator = request.app.state.chat_orchestrator
+    task = next(
+        (
+            task
+            for task in orchestrator._tasks.values()
+            if any(
+                card.open and card.interaction_id == interaction_id
+                for card in task.turn.questions
+            )
+        ),
+        None,
+    )
+    if task is None:
+        raise HTTPException(status_code=404, detail="no open card")
+    stored = await orchestrator._turn_deps.decisions.insert(
+        QuestionDecision(
+            interaction_id=interaction_id,
+            room_id=room_id,
+            turn_id=task.turn.turn_id,
+            kind="expiry",
+            created_at=utcnow(),
+        )
+    )
+    task.enqueue(AnswerNote(interaction_id=interaction_id, outcome="decided"))
+    return {"kind": stored.kind}
 
 
 @router.post("/test/chat/hitl/reconcile")

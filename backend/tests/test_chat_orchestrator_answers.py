@@ -46,6 +46,7 @@ def deps(wired: Wired, *, cancels: list[str] | None = None) -> AnswerDeps:
         client_clock=lambda: wired.manual.now,
         sleep=sleep,
         cancel=cancel,
+        decisions=wired.deps.decisions,
     )
 
 

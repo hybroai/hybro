@@ -48,6 +48,7 @@ from execution.orchestrator.tools import deterministic_tool_name
 from models.agent_network import AgentDiscoveryResponse, DiscoveredAgent
 from models.session import (
     SessionFile,
+    SessionQuestionReplied,
     SessionStepEnded,
     SessionStepError,
     SessionStepEvent,
@@ -164,6 +165,14 @@ class FakeCore:
         # repeats); an outcome may be an Event the answer waits on first.
         self.answers: list[tuple[str, dict[str, Any]]] = []
         self.answer_outcomes: list[Any] = []
+        # The pass-ons and replies sent, and what each answers (the last
+        # pass-on outcome repeats; a reply error is used once).
+        self.pass_ons: list[str] = []
+        self.pass_on_outcomes: list[CallOutcome] = []
+        self.replies: list[tuple[str, str, str]] = []
+        self.reply_errors: list[Exception | None] = []
+        # question id -> its Step, for the reply's receipt.
+        self.question_steps: dict[str, str] = {}
         self._ids = itertools.count(1)
         # File adds (B6 3.5): each answers a new copy id.
         self.adds: list[dict[str, Any]] = []
@@ -297,6 +306,26 @@ class FakeCore:
             await outcome.wait()
             return CallOutcome(status=200)
         return outcome
+
+    async def pass_on(self, session_id, question_id, *, waits, deadline):
+        self.pass_ons.append(question_id)
+        queued = self.pass_on_outcomes
+        if not queued:
+            return CallOutcome(status=202)
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    async def reply(self, session_id, question_id, *, reply_id, text, waits, deadline):
+        self.replies.append((question_id, reply_id, text))
+        error = self.reply_errors.pop(0) if self.reply_errors else None
+        if error is not None:
+            raise error
+        return SessionQuestionReplied(
+            session_id=session_id,
+            step_id=self.question_steps.get(question_id, ""),
+            question_id=question_id,
+            reply_id=reply_id,
+            client_request_id=self.question_steps.get(question_id, ""),
+        )
 
     def waiting(self, step_id: str, state: str = "waiting_on_client") -> None:
         """Push a ``step_state`` note of a Step that waits (or works)."""

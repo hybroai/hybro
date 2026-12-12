@@ -124,6 +124,11 @@ async def _started(*calls, core: FakeCore | None = None, more=None):
     return wired, core, runner
 
 
+# A sibling call that keeps working: the turn waits on it, so the model is
+# not asked to decide on the held question (B5 4.4).
+_BUSY = (task_call("c1"), task_call("c2"))
+
+
 async def _parked(core: FakeCore, wired: Wired, step_id: str, status, index: int = 0):
     core.statuses[step_id] = [status]
     core.waiting(step_id)
@@ -136,7 +141,7 @@ async def _parked(core: FakeCore, wired: Wired, step_id: str, status, index: int
 
 
 async def test_a_held_question_parks_its_entry_and_the_turn_waits():
-    wired, core, runner = await _started()
+    wired, core, runner = await _started(*_BUSY)
     step_id = core.sends[0]["client_request_id"]
 
     await _parked(core, wired, step_id, held(step_id))
@@ -165,7 +170,7 @@ async def test_a_held_question_parks_its_entry_and_the_turn_waits():
     stored = await wired.stored()
     assert stored.status == "waiting"
     assert stored.calls[0].result is None
-    # Decide is off (commit 3): the model is not called with the question.
+    # A sibling still works: the model is not asked to decide yet.
     for _ in range(20):
         await asyncio.sleep(0)
     assert not runner.done()
@@ -248,7 +253,7 @@ def test_the_fingerprint_digests_the_id_and_the_items():
 
 
 async def test_a_read_with_nothing_to_change_writes_nothing():
-    wired, core, runner = await _started()
+    wired, core, runner = await _started(*_BUSY)
     step_id = core.sends[0]["client_request_id"]
     await _parked(core, wired, step_id, held(step_id))
     version = wired.turn.state_version
@@ -307,7 +312,7 @@ async def test_a_parked_step_that_ends_gives_its_result():
 
 @pytest.mark.parametrize("status", ["replied", "answered", "canceled", "expired"])
 async def test_the_entrys_question_moving_on_makes_it_waiting_external(status):
-    wired, core, runner = await _started()
+    wired, core, runner = await _started(*_BUSY)
     step_id = core.sends[0]["client_request_id"]
     await _parked(core, wired, step_id, held(step_id))
 
@@ -321,7 +326,7 @@ async def test_the_entrys_question_moving_on_makes_it_waiting_external(status):
 
 
 async def test_a_re_ask_after_a_reply_parks_the_entry_at_the_next_round():
-    wired, core, runner = await _started()
+    wired, core, runner = await _started(*_BUSY)
     step_id = core.sends[0]["client_request_id"]
     await _parked(core, wired, step_id, held(step_id))
     core.statuses[step_id] = [
@@ -350,7 +355,7 @@ async def test_a_re_ask_after_a_reply_parks_the_entry_at_the_next_round():
 
 
 async def test_an_earlier_status_after_a_later_one_changes_nothing():
-    wired, core, runner = await _started()
+    wired, core, runner = await _started(*_BUSY)
     step_id = core.sends[0]["client_request_id"]
     await _parked(core, wired, step_id, held(step_id))
     core.statuses[step_id] = [
@@ -493,7 +498,7 @@ async def test_an_empty_read_followed_by_another_read_cancels_nothing(later):
 
 
 async def test_an_empty_read_of_an_entry_that_had_a_question_cancels_nothing():
-    wired, core, runner = await _started()
+    wired, core, runner = await _started(*_BUSY)
     step_id = core.sends[0]["client_request_id"]
     await _parked(core, wired, step_id, held(step_id))
     reads = len(core.reads)

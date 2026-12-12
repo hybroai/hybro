@@ -74,7 +74,8 @@ class StepNote:
 @dataclass(frozen=True, slots=True)
 class AnswerNote:
     """The port's outcome for a card answer (B5 plan 4.8): ``accepted``
-    with its texts, ``refused`` (a 409), ``uncertain`` (a 503) or ``failed``.
+    with its texts, ``refused`` (a 409), ``uncertain`` (a 503) or ``failed``;
+    ``decided`` for a ``request_user_input`` card's stored decision (4.11).
     Enqueued on every exit, before the in-flight count drops."""
 
     interaction_id: str

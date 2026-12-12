@@ -25,12 +25,13 @@ from chat.orchestrator.client import (
     DirectWaits,
 )
 from chat.orchestrator.frames import FrameWriter
-from chat.orchestrator.repository import MongoChatTurnStore
+from chat.orchestrator.repository import MongoChatTurnStore, MongoQuestionDecisionStore
 from chat.orchestrator.stream import AnswerNote
 from chat.orchestrator.task import CardState, TurnTask
 from chat.orchestrator.turns import (
     OPEN_TURN_STATUSES,
     ChatTurn,
+    QuestionDecision,
     QuestionRequest,
     TurnQuestion,
 )
@@ -49,6 +50,7 @@ from common.dto.hitl import (
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
+from common.utils.time import utcnow
 from execution.orchestrator_routing import (
     UnsupportedEnvelopeError,
     _answer_for_question,
@@ -113,6 +115,8 @@ class AnswerDeps:
     sleep: Callable[[float], Awaitable[None]]
     # The turn's cancel (the facade's), by the card's turn and the user.
     cancel: Callable[[ChatTurn, str], Awaitable[None]]
+    # The ``request_user_input`` cards' decisions (4.11).
+    decisions: MongoQuestionDecisionStore
 
 
 # -- reads ---------------------------------------------------------------------------
@@ -223,6 +227,19 @@ def map_answer(card: TurnQuestion, answers: list[dict[str, Any]]) -> Mapped:
             body={"answer": decision, "by_person": True},
             key=decision,
             texts={request.request_id: shown},
+        )
+    if card.kind == "user_input":
+        (request,) = card.requests
+        text = given[request.request_id]
+        value = (
+            _choice(request, text.strip()) if request.choice_values else text.strip()
+        )
+        if not value:
+            raise QuestionRefused(409, REQUEST_MISMATCH)
+        return Mapped(
+            body={"answer": value},
+            key=value,
+            texts={request.request_id: text},
         )
     items: list[dict[str, Any]] = []
     for request in card.requests:
@@ -348,13 +365,9 @@ async def answer_question(
     mapped = map_answer(card, answers)
     state = task.card(interaction_id)
     # One synchronous step: nothing awaits between the checks and the count.
-    if (
-        card.status != "shown"
-        or state.closing
-        or task.cancel_signal.cancelled
-        or state.inflight
-    ):
-        raise QuestionRefused(409, NOT_PENDING)
+    _check_shown(task, card, state)
+    if card.source == "user_input":
+        return await _decide(deps, turn, task, card, mapped)
     if state.pin is not None and state.pin != mapped.key:
         raise QuestionRefused(409, EARLIER)
     state.inflight += 1
@@ -401,6 +414,58 @@ async def answer_question(
         "status": "accepted",
         "request_id": card.requests[0].request_id,
         "interaction_id": interaction_id,
+        "client_request_id": turn.client_request_id,
+    }
+
+
+def _check_shown(task: TurnTask, card: TurnQuestion, state: CardState) -> None:
+    if (
+        card.status != "shown"
+        or state.closing
+        or task.cancel_signal.cancelled
+        or state.inflight
+    ):
+        raise QuestionRefused(409, NOT_PENDING)
+
+
+async def _decide(
+    deps: AnswerDeps,
+    turn: ChatTurn,
+    task: TurnTask,
+    card: TurnQuestion,
+    mapped: Mapped,
+) -> dict[str, Any]:
+    """A ``request_user_input`` card's answer: the first decision inserted
+    wins (4.11); the turn's task applies it and writes the card's frames."""
+
+    stored = await asyncio.shield(
+        deps.decisions.insert(
+            QuestionDecision(
+                interaction_id=card.interaction_id,
+                room_id=turn.room_id,
+                turn_id=turn.turn_id,
+                kind="answer",
+                answers={
+                    request.request_id: str(mapped.key) for request in card.requests
+                },
+                created_at=utcnow(),
+            )
+        )
+    )
+    task.enqueue(AnswerNote(interaction_id=card.interaction_id, outcome="decided"))
+    if stored.kind != "answer" or stored.answers != {
+        request.request_id: str(mapped.key) for request in card.requests
+    }:
+        raise QuestionRefused(409, NOT_PENDING)
+    logger.emit(
+        E.CHAT_QUESTION_ANSWERED,
+        turn_id=log_id(turn.turn_id),
+        interaction_id=log_id(card.interaction_id),
+    )
+    return {
+        "status": "accepted",
+        "request_id": card.requests[0].request_id,
+        "interaction_id": card.interaction_id,
         "client_request_id": turn.client_request_id,
     }
 

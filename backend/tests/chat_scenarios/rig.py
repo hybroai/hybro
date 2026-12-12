@@ -131,7 +131,8 @@ class ScenarioAgent(A2A10AgentStub):
     leaves the task ``input-required`` with it; with none left the task
     completes with ``reply``. An ask is ``{"question": text}`` (a free-text
     question) and optional ``"metadata"`` (the status message's metadata,
-    for Hybro's interaction spec). Follow-ups' texts are in ``follow_ups``.
+    for Hybro's interaction spec); ``"sign_in": True`` leaves the task
+    ``auth-required`` (with an ``auth_challenge`` spec in the metadata). Follow-ups' texts are in ``follow_ups``.
     """
 
     def __init__(
@@ -312,6 +313,8 @@ class ScenarioAgent(A2A10AgentStub):
             )
             # Each round's status message is its own message.
             task["status"]["message"]["messageId"] = f"ask-{secrets.token_hex(6)}"
+            if ask.get("sign_in"):
+                task["status"]["state"] = "TASK_STATE_AUTH_REQUIRED"
         else:
             task = self._completed(task_id, context_id, self.reply)
         self._tasks[task_id] = task
