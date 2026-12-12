@@ -603,3 +603,133 @@ async def test_a_card_whose_answer_frames_are_logged_closes_answered_at_the_end(
     assert card(wired).status == "answered"
     assert len(await _frames(wired, "hitl_response")) == 1
     assert len(await _frames(wired, "run_resumed")) == 1
+
+
+def _partial_read(step_id: str, state_: str, **fields: Any):
+    """A read of an ended Step whose question states could not all be read."""
+
+    from tests._chat_turn_harness import ended, status_of
+
+    return status_of(ended(step_id, state_, **fields)).model_copy(
+        update={"question_states": [], "question_states_partial": True}
+    )
+
+
+def _rejected_reads(step_id: str) -> list[Any]:
+    from tests._chat_turn_harness import ended, status_of
+
+    rejected = [rule_state("answered", decision="reject")]
+    return [
+        _partial_read(step_id, "rejected"),
+        status_of(ended(step_id, "rejected", question_states=rejected)),
+    ]
+
+
+async def _until_done(wired: Wired, runner: asyncio.Task[Any]) -> None:
+    """Run the turn to its end, moving the clock past each backoff."""
+
+    for _ in range(20):
+        if runner.done():
+            break
+        if wired.manual.parked_count:
+            wired.manual.advance_to_next()
+        await asyncio.sleep(0)
+        for _ in range(50):
+            await asyncio.sleep(0)
+    await asyncio.wait_for(runner, 5)
+
+
+async def test_a_partial_rejected_end_from_the_sixty_second_read_is_read_again():
+    from tests._chat_turn_harness import wire
+    from tests._orchestrator_helpers import final_events, tool_events
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    step_id = core.sends[0]["client_request_id"]
+    core.statuses[step_id] = _rejected_reads(step_id)
+
+    await wired.manual.parked(1)
+    wired.manual.advance_to_next()
+    await _until_done(wired, runner)
+
+    assert len(core.reads) >= 2
+    stored = await wired.stored()
+    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
+
+
+async def test_a_partial_rejected_end_from_the_receipts_read_is_read_again():
+    from tests._chat_turn_harness import wire
+    from tests._orchestrator_helpers import final_events, tool_events
+
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "rejected"
+    original = core.send_step
+
+    async def send(body, **kwargs):
+        receipt = await original(body, **kwargs)
+        step_id = str(body["client_request_id"])
+        core.statuses[step_id] = _rejected_reads(step_id)
+        return receipt
+
+    core.send_step = send  # type: ignore[method-assign]
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    runner = asyncio.create_task(wired.run())
+    await _until_done(wired, runner)
+
+    assert len(core.reads) >= 2
+    stored = await wired.stored()
+    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
+
+
+async def test_a_partial_rejected_end_read_after_cursor_ahead_is_read_again():
+    from tests._chat_turn_harness import wire
+    from tests._orchestrator_helpers import final_events, tool_events
+    from tests.test_chat_orchestrator_close import AheadCore, _link
+
+    core = AheadCore()
+    core.auto_end = None
+    original = core.send_step
+
+    async def send(body, **kwargs):
+        receipt = await original(body, **kwargs)
+        step_id = str(body["client_request_id"])
+        core.statuses[step_id] = _rejected_reads(step_id)
+        return receipt
+
+    core.send_step = send  # type: ignore[method-assign]
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    await _link(wired, stream_cursor=900)
+    runner = asyncio.create_task(wired.run())
+    await _until_done(wired, runner)
+
+    # The stored cursor was refused: the open Step was read, not streamed.
+    assert core.streams[0] == "900"
+    assert len(core.reads) >= 2
+    stored = await wired.stored()
+    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
+
+
+async def test_a_partial_failed_read_of_a_shown_card_is_read_again():
+    from tests._chat_turn_harness import ended, status_of
+
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    expired = [rule_state("expired", seq=9)]
+    reason = "Human input deadline expired"
+    core.statuses[step_id] = [
+        _partial_read(step_id, "failed", reason=reason),
+        status_of(ended(step_id, "failed", reason=reason, question_states=expired)),
+    ]
+    reads = len(core.reads)
+    core.waiting(step_id, "working")
+    await _until_done(wired, runner)
+
+    assert len(core.reads) >= reads + 2
+    stored = await wired.stored()
+    assert stored.status == "failed"
+    assert stored.reason == questions.EXPIRED_REASON
