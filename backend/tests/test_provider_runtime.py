@@ -52,7 +52,7 @@ from tests._orchestrator_helpers import (
 )
 from tests.fakes.llm_runtime import oauth_config, oauth_credential
 
-MODELS = {"openai": "gpt-4o-mini", "deepseek": "deepseek-v4-flash"}
+MODELS = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
 CODES = ("provider_not_configured", "credential_invalid")
 
 
@@ -210,16 +210,16 @@ async def test_save_then_call_uses_the_new_provider_without_restart(store, adapt
 
     save(store, "openai", "key-a")
     first = await text(gateway)
-    assert (first.content, first.model) == ("openai:key-a", "gpt-4o-mini")
+    assert (first.content, first.model) == ("openai:key-a", "gpt-6-luna")
     await text(gateway)
     assert len(adapters.built) == 1  # One client per pair, not per call.
 
     save(store, "deepseek", "key-b")
     second = await text(gateway)
-    assert (second.content, second.model) == ("deepseek:key-b", "deepseek-v4-flash")
+    assert (second.content, second.model) == ("deepseek:key-b", "deepseek-flash")
     route = gateway._model_registry.get_route_configuration("supervisor_model")
     assert route.provider == "deepseek"
-    assert (await gateway.select_text()).model.model_id == "deepseek-v4-flash"
+    assert (await gateway.select_text()).model.model_id == "deepseek-flash"
 
 
 async def test_timer_picks_up_another_process_edit_without_a_model_call(store):
@@ -234,7 +234,7 @@ async def test_timer_picks_up_another_process_edit_without_a_model_call(store):
         "from common.config.runtime_store import RuntimeConfigStore\n"
         "RuntimeConfigStore(Path(sys.argv[1])).save(RuntimeConfig(\n"
         "    provider=RuntimeProvider(id='deepseek', auth='api_key'),\n"
-        "    models=RuntimeModels(text='deepseek-v4-flash')),\n"
+        "    models=RuntimeModels(text='deepseek-flash')),\n"
         "    ApiKeyCredential(provider='deepseek', api_key=SecretStr('other')), {})\n"
     )
     await runtime.start()
@@ -270,14 +270,14 @@ async def test_concurrent_calls_during_a_swap_each_see_one_pair(store, adapters)
     done_before = await asyncio.gather(*before)
 
     assert {(r.content, r.model) for r in done_before} == {
-        ("openai:key-a", "gpt-4o-mini")
+        ("openai:key-a", "gpt-6-luna")
     }
     assert {(r.content, r.model) for r in done_after} == {
-        ("deepseek:key-b", "deepseek-v4-flash")
+        ("deepseek:key-b", "deepseek-flash")
     }
     openai, deepseek = adapters.built
-    assert set(openai.models) == {"gpt-4o-mini"}
-    assert set(deepseek.models) == {"deepseek-v4-flash"}
+    assert set(openai.models) == {"gpt-6-luna"}
+    assert set(deepseek.models) == {"deepseek-flash"}
 
 
 async def test_oauth_refresh_survives_restart_only_edits(store):

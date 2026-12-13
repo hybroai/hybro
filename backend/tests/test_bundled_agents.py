@@ -451,7 +451,7 @@ async def test_provider_pair_swap_regates_through_the_runtime_listener(tmp_path)
     store.save(
         RuntimeConfig(
             provider=RuntimeProvider(id="openai", auth="api_key"),
-            models=RuntimeModels(text="gpt-4o-mini"),
+            models=RuntimeModels(text="gpt-6-luna"),
         ),
         ApiKeyCredential(provider="openai", api_key="fixture-not-a-provider-key"),
         {},

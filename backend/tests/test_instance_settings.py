@@ -77,7 +77,7 @@ _KIND_TYPES = {
 def selection() -> RuntimeConfig:
     return RuntimeConfig(
         provider=RuntimeProvider(id="openai", auth="api_key"),
-        models=RuntimeModels(text="gpt-4o-mini"),
+        models=RuntimeModels(text="gpt-6-luna"),
     )
 
 

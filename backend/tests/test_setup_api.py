@@ -112,7 +112,7 @@ def api_key_body(**overrides) -> dict:
     return {
         "provider": "deepseek",
         "api_key": KEY,
-        "text_model": "deepseek-v4-flash",
+        "text_model": "deepseek-flash",
         **overrides,
     }
 
@@ -148,7 +148,7 @@ async def test_unconfigured_status_and_model_choices(harness):
         "/models", params={"provider": "openai", "auth": "api_key"}
     )
     assert models.json() == {
-        "text": ["gpt-5-mini", "gpt-4o-mini"],
+        "text": ["gpt-6.1-terra", "gpt-6-luna"],
         "image": ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst"],
     }
     oauth = await harness.http.get(
@@ -169,7 +169,7 @@ async def test_api_key_save_verifies_once_saves_and_applies_live(harness):
     assert body["changed"] is True
     assert body["status"]["state"] == "configured"
     assert body["status"]["provider"] == "deepseek"
-    assert harness.verifier.calls == [("deepseek", "deepseek-v4-flash")]
+    assert harness.verifier.calls == [("deepseek", "deepseek-flash")]
     # The saving request already sees the new pair.
     assert harness.runtime.current.state == "configured"
     assert KEY in (harness.store.home / "auth.json").read_text()
@@ -191,7 +191,7 @@ async def test_failed_verification_saves_nothing_and_hides_the_key(harness):
 @pytest.mark.parametrize(
     "body",
     [
-        api_key_body(text_model="gpt-4o-mini"),
+        api_key_body(text_model="gpt-6-luna"),
         api_key_body(image_model="gpt-image-2.5-flare"),
         api_key_body(api_key=""),
         api_key_body(extra="field"),
@@ -211,7 +211,7 @@ CODE = "fixture-authorization-code-marker"
     ("method", "path", "body"),
     [
         ("POST", "/api-key", api_key_body(api_key=KEY + "x" * 4096)),
-        ("POST", "/api-key", {"api_key": KEY, "text_model": "deepseek-v4-flash"}),
+        ("POST", "/api-key", {"api_key": KEY, "text_model": "deepseek-flash"}),
         ("POST", "/api-key", api_key_body(provider=KEY)),
         ("POST", "/api-key", api_key_body(text_model=123, note=KEY)),
         ("POST", "/api-key", api_key_body(**{KEY: KEY})),
@@ -489,7 +489,7 @@ async def test_model_save_without_a_key_reuses_the_saved_key(harness):
     await harness.http.post("/api-key", json=api_key_body())
     other = await harness.http.post(
         "/api-key",
-        json=api_key_body(provider="openai", api_key=None, text_model="gpt-5-mini"),
+        json=api_key_body(provider="openai", api_key=None, text_model="gpt-6.1-terra"),
     )
     assert other.status_code == 409 and other.json()["code"] == "key_required"
     choices = (

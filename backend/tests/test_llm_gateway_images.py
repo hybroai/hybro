@@ -57,7 +57,7 @@ def image_state(model="gpt-image-2.5-flare"):
 
 def test_image_selection_is_optional_and_provider_specific():
     state = image_state()
-    assert validate_models(state.config).model_id == "gpt-4o-mini"
+    assert validate_models(state.config).model_id == "gpt-6-luna"
     assert model_choices(state.config.provider).image == (
         "gpt-image-2.5-flare",
         "gpt-image-2.5-sunburst",

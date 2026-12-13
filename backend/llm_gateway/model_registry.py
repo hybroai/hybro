@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from llm_gateway.provider_runtime import ProviderRuntime
 
 _OPENAI_REASONING_LEVELS = ("low", "medium", "high")
-_OPENAI_REASONING_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+_OPENAI_REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
 
 def _supported_thinking_levels(

@@ -97,7 +97,7 @@ from tests.test_orchestrator_client_question_action import (
 
 
 def _save_api_key(store: RuntimeConfigStore, provider: str, key: str) -> None:
-    models = {"openai": "gpt-4o-mini", "deepseek": "deepseek-v4-flash"}
+    models = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
     store.save(
         RuntimeConfig(
             provider=RuntimeProvider(id=provider, auth="api_key"),

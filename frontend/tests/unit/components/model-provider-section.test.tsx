@@ -11,7 +11,7 @@ import { ModelProviderSection } from '@/components/settings/model-provider-secti
 
 // Every setup route is mocked; nothing reaches a backend or a model provider.
 const unconfigured = { state: 'unconfigured', image_size: '1024x1024', last_error: null }
-const deepseek = { state: 'configured', provider: 'deepseek', auth: 'api_key', text_model: 'deepseek-v4-flash', image_model: null, image_size: '1024x1024', last_error: null }
+const deepseek = { state: 'configured', provider: 'deepseek', auth: 'api_key', text_model: 'deepseek-flash', image_model: null, image_size: '1024x1024', last_error: null }
 const chatgpt = { state: 'configured', provider: 'openai', auth: 'oauth', text_model: 'gpt-6.1-sol', image_model: null, image_size: '1024x1024', last_error: null }
 const pending = { login_id: 'login-1', state: 'pending', authorization_url: 'https://auth.openai.com/oauth/authorize?state=fixture', listener: true, expires_at: 0, error: null }
 
@@ -44,7 +44,7 @@ beforeEach(() => {
     http.get(getApiUrl('setup/models'), ({ request }) => {
       const provider = new URL(request.url).searchParams.get('provider')
       return HttpResponse.json(provider === 'deepseek'
-        ? { text: ['deepseek-v4-flash', 'deepseek-v4-pro'], image: [] }
+        ? { text: ['deepseek-flash', 'deepseek-v4-pro'], image: [] }
         : { text: ['gpt-6.1-sol', 'gpt-6.1-mini'], image: [] })
     }),
     http.post(getApiUrl('setup/api-key'), record('api-key', () => ({ changed: true, status: deepseek }))),
@@ -66,7 +66,7 @@ describe('ModelProviderSection', () => {
     expect(screen.getByLabelText('Text model').closest('fieldset')).toBeDisabled()
 
     fireEvent.click(screen.getByRole('radio', { name: 'DeepSeek' }))
-    await waitFor(() => expect(screen.getByLabelText('Text model')).toHaveValue('deepseek-v4-flash'))
+    await waitFor(() => expect(screen.getByLabelText('Text model')).toHaveValue('deepseek-flash'))
     expect(screen.getByText('Image generation needs OpenAI. Image Generator stays off.')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('DeepSeek API key'), { target: { value: 'sk-fixture' } })
     fireEvent.click(screen.getByRole('button', { name: 'Check and save' }))
@@ -74,7 +74,7 @@ describe('ModelProviderSection', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: AGENT_CATALOG_KEY }))
     // A provider save can leave a restart pending (image size), so the Settings restart state is reread.
     expect(invalidate).toHaveBeenCalledWith({ queryKey: instanceSettingsQueryKey })
-    expect(bodies).toEqual([{ path: 'api-key', body: { provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-v4-flash', image_model: null } }])
+    expect(bodies).toEqual([{ path: 'api-key', body: { provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-flash', image_model: null } }])
     expect(await screen.findByText('API key saved')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Replace key' })).toBeInTheDocument()
     expect(statusCard()).toHaveTextContent('Connected')
@@ -86,7 +86,7 @@ describe('ModelProviderSection', () => {
     status = deepseek
     renderSection()
     expect(await screen.findByText('API key saved')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByLabelText('Text model')).toHaveValue('deepseek-v4-flash'))
+    await waitFor(() => expect(screen.getByLabelText('Text model')).toHaveValue('deepseek-flash'))
     const save = screen.getByRole('button', { name: 'Save models' })
     expect(save).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Text model'), { target: { value: 'deepseek-v4-pro' } })

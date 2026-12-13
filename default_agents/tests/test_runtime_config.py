@@ -25,7 +25,7 @@ def test_dotenv_is_not_a_configuration_source(tmp_path, monkeypatch):
 def test_scoped_projection_is_validated_and_token_not_in_repr(monkeypatch):
     monkeypatch.setenv("HYBRO_AGENT_CONFIG", json.dumps({"base_url": "http://backend:8000/api/v1/internal/llm", "token": "fixture-secret-" * 4, "image_size": "1024x1024"}))
     config = get_config()
-    assert config.text_model == "gpt-4o-mini"
+    assert config.text_model == "gpt-6-luna"
     assert "fixture-secret" not in repr(config)
     assert get_config() is config
 

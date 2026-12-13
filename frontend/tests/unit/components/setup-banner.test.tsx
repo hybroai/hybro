@@ -62,7 +62,7 @@ describe('Overview setup banner', () => {
 
   it('clears the dismissal once the provider is healthy', async () => {
     localStorage.setItem(DISMISSED_KEY, 'unconfigured')
-    status = { state: 'configured', provider: 'openai', auth: 'api_key', text_model: 'gpt-5-mini', image_size: 'auto', last_error: null }
+    status = { state: 'configured', provider: 'openai', auth: 'api_key', text_model: 'gpt-6.1-terra', image_size: 'auto', last_error: null }
     render(<OverviewSetupBanner />)
     await waitFor(() => expect(localStorage.getItem(DISMISSED_KEY)).toBeNull())
     expect(screen.queryByTestId('setup-banner')).toBeNull()

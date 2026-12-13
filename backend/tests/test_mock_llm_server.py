@@ -278,3 +278,127 @@ def test_pending_interaction_without_surface_tool_does_not_synthesize(handler):
     assert calls is None
     assert finish == "stop"
     assert "Final Synthesized" not in text
+
+
+@pytest.fixture(scope="module")
+def live_mock_server():
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    handler_class = runpy.run_path(str(SCRIPT))["MockLLMHandler"]
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_class)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        yield f"http://{host}:{port}/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_models_endpoint_lists_unique_models(live_mock_server):
+    import httpx
+
+    response = httpx.get(f"{live_mock_server}/models", timeout=5)
+    assert response.status_code == 200
+    ids = [item["id"] for item in response.json()["data"]]
+    assert ids == ["gpt-6-luna", "gpt-6.1-terra", "text-embedding-3-small"]
+
+
+@pytest.mark.asyncio
+async def test_responses_endpoint_streams_supervisor_delegation_surface_and_synthesis(
+    live_mock_server,
+):
+    from llm_gateway.providers.openai_provider import OpenAIProvider
+
+    provider = OpenAIProvider(api_key="mock-key", base_url=live_mock_server)
+    try:
+
+        def gateway_for(transcript: list, pending: list[ToolInteractionMessage]):
+            run = make_run()
+            tools = [
+                ToolDefinition(
+                    name=AGENT,
+                    label="Travel planner",
+                    description="Plan a trip",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"task": {"type": "string"}},
+                    },
+                    execution_mode="sequential",
+                    side_effect_level="read",
+                )
+            ]
+            if pending:
+                run = run.model_copy(
+                    update={
+                        "tool_batches": [
+                            ToolCallBatch(
+                                assistant_message_id="assistant-1",
+                                entries=[
+                                    ToolBatchEntry(
+                                        call_id=item.call_id,
+                                        tool_name=item.tool_name,
+                                        assistant_message_id="assistant-1",
+                                        source_index=index,
+                                        state="input_required",
+                                        presented=True,
+                                        presentation_id=item.presentation_id,
+                                        interaction_id=item.interaction_id,
+                                        interaction_fingerprint=item.interaction_fingerprint,
+                                    )
+                                    for index, item in enumerate(pending)
+                                ],
+                            )
+                        ]
+                    }
+                )
+                tools.append(_surface_agent_questions_tool_definition(run))
+            turn = ModelTurnRequest(
+                turn_id="turn-responses",
+                model=run.profile.model,
+                system_prompt="Delegate to the travel planner.",
+                messages=agent_messages_to_model(
+                    [user_message("Generate a travel plan"), *transcript],
+                    prepare_orchestration_context=True,
+                ),
+                tools=tools,
+            )
+            return _to_gateway_request(turn, attempt=1).model_copy(
+                update={"model_id": "gpt-6-luna", "api": "responses"}
+            )
+
+        # Turn 1: delegates to agent tool over /v1/responses.
+        turn1 = [
+            event async for event in provider.stream_turn_once(gateway_for([], []))
+        ]
+        assert any(e.kind == "tool_call_start" and e.tool_name == AGENT for e in turn1)
+        assert turn1[-1].kind == "finish" and turn1[-1].finish_reason == "tool_calls"
+
+        # Turn 2: surfaces pending HITL question over /v1/responses.
+        interaction = _interaction()
+        turn2 = [
+            event
+            async for event in provider.stream_turn_once(
+                gateway_for([_call(), interaction], [interaction])
+            )
+        ]
+        assert any(
+            e.kind == "tool_call_start" and e.tool_name == SURFACE for e in turn2
+        )
+        assert turn2[-1].kind == "finish" and turn2[-1].finish_reason == "tool_calls"
+
+        # Turn 3: streams final synthesis text over /v1/responses.
+        turn3 = [
+            event
+            async for event in provider.stream_turn_once(
+                gateway_for([_call(), _result()], [])
+            )
+        ]
+        text = "".join(e.delta or "" for e in turn3 if e.kind == "text_delta")
+        assert text.startswith("### Final Synthesized Trip Plan & Itinerary")
+        assert turn3[-1].kind == "finish" and turn3[-1].finish_reason == "stop"
+    finally:
+        await provider._client.close()

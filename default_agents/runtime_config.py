@@ -12,8 +12,8 @@ class AgentConfig:
     base_url: str
     token: str = field(repr=False)
     image_size: str = "1024x1024"
-    text_model: str = "gpt-4o-mini"  # SDK label; backend setup chooses the real model.
-    image_model: str = "gpt-image-1"
+    text_model: str = "gpt-6-luna"  # SDK label; backend setup chooses the real model.
+    image_model: str = "gpt-image-2.5-flare"
 
 
 @lru_cache(maxsize=1)

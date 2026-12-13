@@ -185,7 +185,7 @@ class OpenAIProvider:
             "tool_choice": request.tool_choice,
             "stream": True,
             "stream_options": {"include_usage": True},
-            # gpt-5/o-series models reject max_tokens; max_completion_tokens
+            # gpt-5/gpt-6/o-series models reject max_tokens; max_completion_tokens
             # is accepted by every current chat model the gateway routes.
             "max_completion_tokens": request.max_output_tokens,
         }
@@ -775,9 +775,12 @@ def _normalize_finish_reason(reason: str) -> str:
 __all__ = ["OpenAIProvider"]
 
 
+_OPENAI_REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+
+
 def _chat_options(model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     # Reasoning models reject the legacy token parameter accepted by this API.
-    if not model.startswith(("gpt-5", "o1", "o3", "o4")):
+    if not model.strip().lower().startswith(_OPENAI_REASONING_MODEL_PREFIXES):
         return kwargs
     options = dict(kwargs)
     if "max_tokens" in options:
