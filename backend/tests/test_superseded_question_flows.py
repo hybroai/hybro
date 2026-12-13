@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import pytest
 
 from approval.exceptions import HITLDeliveryUncertainError
+from execution.orchestrator.a2a_runtime import recovery as recovery_module
 from execution.orchestrator.a2a_runtime.errors import (
     AmbiguousRemoteEffectError,
     RecoverableAdapterError,
@@ -143,6 +144,96 @@ async def test_call_recovery_s_inspection_of_a_superseded_re_ask_fails_the_call(
     await _fails(flow, sent=len(flow.agent.messages), requests=requests)
     # The re-ask itself was never recorded.
     assert await flow.ingress.inbox.load("re-ask-x") is None
+
+
+async def _call_recovery_sees_the_re_ask(flow: Flow) -> None:
+    """Y replied, a poll failed: the next inspection returns X again."""
+    flow.agent.continuations.append(accepted_receipt())
+    assert await flow.reply("r-y", interaction_id=Y) == "replied"
+    command_id = (await flow.call()).client_replies[-1].command_id
+    flow.agent.inspections.append(AmbiguousRemoteEffectError("poll failed"))
+    await flow.recover_one_call()
+    flow.agent.inspections.append(
+        question_receipt(question_spec(), observation_id="re-ask-x", cursor=command_id)
+    )
+
+
+@pytest.mark.asyncio
+async def test_call_recovery_releases_the_call_when_its_failure_cas_has_no_winner(
+    monkeypatch,
+):
+    flow, _ = await _reply_y_parked()
+    await _call_recovery_sees_the_re_ask(flow)
+    recovery = flow.call_recovery
+    load_or_cas = recovery._cas_or_load_winner
+    lost: list[bool] = []
+
+    async def no_winner_once(candidate, *, expected_state_version):
+        if candidate.state == "failed" and not lost:
+            lost.append(True)
+            return None, False
+        return await load_or_cas(
+            candidate, expected_state_version=expected_state_version
+        )
+
+    monkeypatch.setattr(recovery, "_cas_or_load_winner", no_winner_once)
+    emitted: list[tuple[str, dict]] = []
+    emit = recovery_module.logger.emit
+
+    def recording(spec, /, **fields):
+        emitted.append((spec.name, fields))
+        return emit(spec, **fields)
+
+    monkeypatch.setattr(recovery_module.logger, "emit", recording)
+
+    assert await flow.recover_one_call() is True
+
+    call = await flow.call()
+    assert call.state == "working"
+    assert call.claim_owner is None
+    assert call.next_attempt_at is not None
+    assert [
+        fields for name, fields in emitted if name.endswith("failure_deferred")
+    ] == [
+        {
+            "call_record_id": call.call_record_id,
+            "error_type": "RecoverableCheckpointError",
+        }
+    ]
+    # The next pass inspects again and fails the call.
+    flow.agent.inspections.append(
+        question_receipt(
+            question_spec(),
+            observation_id="re-ask-x-2",
+            cursor=call.client_replies[-1].command_id,
+        )
+    )
+    assert await flow.recover_one_call() is True
+    assert (await flow.call()).error_code == "agent_question_repeated"
+
+
+@pytest.mark.asyncio
+async def test_call_recovery_writes_no_failure_once_the_room_epoch_is_gone(
+    monkeypatch,
+):
+    flow, _ = await _reply_y_parked()
+    await _call_recovery_sees_the_re_ask(flow)
+    epochs = flow.call_recovery.room_epochs
+    verify = epochs.verify_active
+
+    async def gone_at_the_failure_fence(conversation_id, room_epoch):
+        if await flow.ingress.inbox.load("question-repeated-re-ask-x") is not None:
+            return False
+        return await verify(conversation_id, room_epoch)
+
+    monkeypatch.setattr(epochs, "verify_active", gone_at_the_failure_fence)
+
+    assert await flow.recover_one_call() is False
+
+    call = await flow.call()
+    assert call.state == "working"
+    synthetic = await flow.ingress.inbox.load("question-repeated-re-ask-x")
+    assert synthetic.state == "pending"
 
 
 # -- Test 9d: continuation recovery's inspection (Q8 (a)) ------------------------
@@ -340,6 +431,64 @@ async def test_a_lost_inbox_claim_writes_no_failure(monkeypatch):
     assert call.state == "input_required"
     synthetic = await flow.ingress.inbox.load("question-repeated-stuck-x")
     assert synthetic.state == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_call_moved_before_the_ingress_fence_keeps_its_row_pending(
+    monkeypatch,
+):
+    """Call recovery claims the stuck call between the ingress's load and
+    its fence: the failure's CAS loses to that claim, the call is not failed
+    over it, and the row is retried."""
+    flow = await _owner_only_y_parked()
+    await _stuck_on_x(flow)
+    renew = flow.processor._renew_and_verify_epoch
+    moved: list[int] = []
+
+    async def claimed_by_call_recovery_at_the_failure_fence(claimed, record, **kwargs):
+        if (
+            not moved
+            and await flow.ingress.inbox.load("question-repeated-stuck-x") is not None
+        ):
+            moved.append(
+                (await flow.set_call(claim_owner="call-recovery")).state_version
+            )
+        return await renew(claimed, record, **kwargs)
+
+    monkeypatch.setattr(
+        flow.processor,
+        "_renew_and_verify_epoch",
+        claimed_by_call_recovery_at_the_failure_fence,
+    )
+
+    await flow.processor.process("stuck-x")
+
+    call = await flow.call()
+    assert (call.state, call.claim_owner) == ("input_required", "call-recovery")
+    assert call.state_version == moved[0]
+    assert (await flow.ingress.inbox.load("stuck-x")).state == "pending"
+
+    # Once call recovery lets go, the retried row fails the call.
+    await flow.set_call(claim_owner=None)
+    await _drain_row(flow, "stuck-x")
+    assert (await flow.call()).error_code == "agent_question_repeated"
+
+
+async def _drain_row(flow: Flow, row_id: str) -> None:
+    row = await flow.ingress.inbox.load(row_id)
+    if row.claim_owner is not None or row.next_attempt_at is not None:
+        await flow.ingress.inbox.cas(
+            row.model_copy(
+                update={
+                    "claim_owner": None,
+                    "claim_expires_at": None,
+                    "next_attempt_at": None,
+                    "state_version": row.state_version + 1,
+                }
+            ),
+            expected_state_version=row.state_version,
+        )
+    await flow.processor.process(row_id)
 
 
 @pytest.mark.asyncio

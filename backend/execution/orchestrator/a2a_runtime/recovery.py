@@ -13,6 +13,7 @@ from typing import Any
 
 from common.dto.hitl import A2AInteractionSpec
 from common.observability import events as E
+from common.observability.logging import log_id
 from common.utils.logger import get_logger
 
 from ..kernel import KernelConflict
@@ -657,7 +658,12 @@ class A2ACallRecoveryService:
                 fence=fence,
                 cas=cas,
             )
-        except RecoverableCheckpointError:
+        except RecoverableCheckpointError as exc:
+            logger.emit(
+                E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
+                call_record_id=log_id(record.call_record_id),
+                error_type=type(exc).__name__,
+            )
             persisted, outcome = None, "refused"
         if outcome == "fence_failed":
             return False

@@ -813,8 +813,10 @@ class A2AObservationProcessor:
     ) -> str:
         """Fail a call stuck on a question it moved past; complete the row.
 
-        The fence renews this row's inbox claim, not the call. The failure
-        row is drained on its own, through the executor-outcome branch.
+        The fence renews this row's inbox claim, not the call, and keeps the
+        call the predicate was checked on: a call that moved since loses the
+        CAS, and the row is retried. The failure row is drained on its own,
+        through the executor-outcome branch.
         """
         claims = [claimed]
 
@@ -825,11 +827,7 @@ class A2AObservationProcessor:
             if renewed is None:
                 return None
             claims.append(renewed)
-            try:
-                return await self._reload_call_after_activation(record.call_record_id)
-            except RecoverableAdapterError:
-                await self._release_inbox(renewed, state="pending")
-                raise
+            return record
 
         async def cas(
             candidate: AgentCallLedgerRecord, expected: int

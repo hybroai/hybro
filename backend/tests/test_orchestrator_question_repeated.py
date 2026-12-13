@@ -235,7 +235,11 @@ async def test_a_crash_before_the_failure_is_finished_by_the_next_drive(
     after = history.events[events_before:]
     # One failure Turn and one settlement.
     assert after.count("turn_started") == 1
-    assert after.count("run_failed") <= 1
+    # The lifecycle names no settlement; the Run's commands do: one failure
+    # Turn's command and one termination.
+    commands = recovered.run.processed_command_ids
+    assert sum(c.startswith("passthrough-failure:") for c in commands) == 1
+    assert commands.count(f"terminate-intent:{run_id}") == 1
     assert runtime.abandoned == [("parent-1", "interaction-1")]
     again = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle

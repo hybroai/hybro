@@ -405,8 +405,31 @@ async def test_a_crash_at_the_join_after_the_record_is_finished_by_the_ingress(
     )
 
 
+def _recorded(monkeypatch) -> list[tuple[str, dict]]:
+    emitted: list[tuple[str, dict]] = []
+    emit = runtime_module.logger.emit
+
+    def recording(spec, /, **fields):
+        emitted.append((spec.name, fields))
+        return emit(spec, **fields)
+
+    monkeypatch.setattr(runtime_module.logger, "emit", recording)
+    return emitted
+
+
+def _failure_deferred(emitted) -> list[dict]:
+    return [
+        fields
+        for name, fields in emitted
+        if name == "a2a_question_repeated_failure_deferred"
+    ]
+
+
 @pytest.mark.asyncio
-async def test_a_failed_finalize_at_the_join_suspends_and_its_retry_resolves():
+async def test_a_failed_finalize_at_the_join_suspends_and_its_retry_resolves(
+    monkeypatch,
+):
+    emitted = _recorded(monkeypatch)
     harness = await Harness.start()
     finalize = harness.real.terminal_finalizer.finalize
     failed: list[bool] = []
@@ -430,6 +453,9 @@ async def test_a_failed_finalize_at_the_join_suspends_and_its_retry_resolves():
     assert isinstance(first, ToolSuspension)
     assert first.status == "waiting_external"
     assert (await harness.parent_now()).state == "failed"
+    (deferred,) = _failure_deferred(emitted)
+    assert deferred["error_type"] == "RecoverableCheckpointError"
+    assert "finalizer unavailable" not in repr(deferred)
 
     retry = await harness.real.dispatch_model_reply(
         join,
@@ -442,3 +468,47 @@ async def test_a_failed_finalize_at_the_join_suspends_and_its_retry_resolves():
     assert retry.tool_name == join.tool.definition.name
     assert retry.error_code == "agent_question_repeated"
     assert harness.replies_sent() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_join_whose_failure_cas_loses_to_a_live_winner_suspends(
+    monkeypatch,
+):
+    """A call that moved between the join's read and its failure CAS (call
+    recovery's claim) is not failed over it; the join suspends and retries."""
+    emitted = _recorded(monkeypatch)
+    harness = await Harness.start()
+    cas = harness.ledger.cas
+    moved: list[int] = []
+
+    async def claimed_first(record, *, expected_state_version):
+        if record.state == "failed" and not moved:
+            current = await harness.parent_now()
+            claimed = current.model_copy(
+                update={
+                    "claim_owner": "call-recovery",
+                    "state_version": current.state_version + 1,
+                }
+            )
+            assert (
+                await cas(claimed, expected_state_version=current.state_version)
+                == "accepted"
+            )
+            moved.append(claimed.state_version)
+        return await cas(record, expected_state_version=expected_state_version)
+
+    harness.ledger.cas = claimed_first
+    join = make_invocation(run_id=harness.run_id, call_id="join-1")
+
+    first = await harness.real.dispatch_model_reply(
+        join,
+        parent_call_record_id=harness.parent.call_record_id,
+        interaction_fingerprint=None,
+        signal=NeverCancelled(),
+    )
+
+    assert isinstance(first, ToolSuspension)
+    parent = await harness.parent_now()
+    assert parent.state_version == moved[0]
+    assert parent.state != "failed"
+    assert _failure_deferred(emitted) == []

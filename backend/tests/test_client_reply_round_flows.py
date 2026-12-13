@@ -190,7 +190,8 @@ async def _re_ask_of_x_fails_the_step(flow: Flow, spec) -> None:
     assert [row.interaction_id for row in await _listed(flow)] == []
     await flow.cycle()
     assert len(flow.agent.messages) == sent
-    assert (await flow.call()).state in {"canceled", "failed", "completed"}
+    # The Run's termination ended the call.
+    assert (await flow.call()).state == "canceled"
     assert (await flow.run()).status == "failed"
 
 

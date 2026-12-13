@@ -1141,13 +1141,23 @@ class A2AAgentToolRuntime:
                 cas=cas,
                 mark_outcome=False,
             )
-        except RecoverableCheckpointError:
+        except RecoverableCheckpointError as exc:
+            logger.emit(
+                E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
+                call_record_id=log_id(parent.call_record_id),
+                error_type=type(exc).__name__,
+            )
             return await self._model_reply_suspension(join_invocation, join_call)
         if outcome != "written" or winner is None or winner.terminal_result is None:
             return await self._model_reply_suspension(join_invocation, join_call)
         try:
             await self.terminal_finalizer.finalize(winner)
-        except RecoverableCheckpointError:
+        except RecoverableCheckpointError as exc:
+            logger.emit(
+                E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
+                call_record_id=log_id(parent.call_record_id),
+                error_type=type(exc).__name__,
+            )
             return await self._model_reply_suspension(join_invocation, winner)
         return winner.terminal_result.model_copy(
             update={

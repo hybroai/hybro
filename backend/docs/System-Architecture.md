@@ -907,7 +907,8 @@ registered on `events.CATALOG`. Code logs through
   and the exception fields, never the exception message. A `_deferred` event
   (`run_cancellation_reconciliation_deferred`, `hitl_answer_reconcile_deferred`,
   `hitl_continuation_recovery_deferred`, `a2a_push_processing_deferred`,
-  `a2a_model_reply_join_deferred`) marks a
+  `a2a_model_reply_join_deferred`, `a2a_question_repeated_failure_deferred`)
+  marks a
   failure that durable recovery retries; `a2a_recovery_phase_failed` (with
   `phase`) reports one recovery-cycle phase that failed while the cycle went on.
   After each cycle `recovery_cycle_completed` reports `failed_phases`,
