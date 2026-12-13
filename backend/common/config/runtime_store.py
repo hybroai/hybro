@@ -680,12 +680,6 @@ class RuntimeConfigStore:
                 )
             original = _json_object(data) if data is not None else {"version": 1}
             document = validate(_with_settings_edits(original, edits))
-            if (
-                previous.models is not None
-                and isinstance(document.get("models"), dict)
-                and previous.models != RuntimeConfig.model_validate(original).models
-            ):
-                document["models"] = previous.models.model_dump(exclude_none=True)
             if document == original:
                 return previous, previous
             encoded = (json.dumps(document, indent=2, allow_nan=False) + "\n").encode()

@@ -2794,10 +2794,12 @@ redirects, or ambient proxies. OAuth offers `gpt-6.1-sol` (recommended),
 model's access is verified once. OpenAI API-key setup offers `gpt-6.1-terra`
 (recommended) and `gpt-6-luna`. DeepSeek offers `deepseek-flash`. Anthropic
 offers `claude-haiku-4-5-20251001`. Reading `config.json` rewrites retired
-saved IDs to those replacements: `gpt-5-mini` to `gpt-6.1-terra`,
-`gpt-4o-mini` to `gpt-6-luna`, `deepseek-v4-flash` to `deepseek-flash`,
-`gpt-5.6-sol` and `gpt-5.6-terra` to `gpt-6.1-sol`, and the `gpt-image-1`
-family to `gpt-image-2.5-flare`. The file itself changes on the next save. Codex user content uses explicit `input_text` arrays; assistant history uses
+saved IDs to same- or lower-tier replacements: `gpt-5-mini` and `gpt-4o-mini`
+to `gpt-6-luna`, `deepseek-v4-flash` to `deepseek-flash`, `gpt-5.6-sol` to
+`gpt-6-sol`, `gpt-5.6-terra` to `gpt-6-luna`, and `gpt-image-1` /
+`gpt-image-1-mini` to `gpt-image-2.5-flare`. The file itself changes on the
+next setup save (`RuntimeConfigStore.save` or `update_config`);
+`update_settings` leaves `models` untouched. Codex user content uses explicit `input_text` arrays; assistant history uses
 complete `output_text` items with unique request-local message IDs; original
 function call IDs are unchanged. A terminal response closes the stream
 immediately; failed or contradictory events never become success; truncated

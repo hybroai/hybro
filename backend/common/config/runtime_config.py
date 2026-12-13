@@ -66,15 +66,17 @@ class RuntimeModels(_StrictModel):
 
 
 # Saved selections that left the model catalog. Applied when config.json is
-# read so an existing install still starts; the file is rewritten on the next save.
+# read so an existing install still starts; the file is rewritten on the next
+# setup save. Each entry maps to the same or a lower-cost tier rather than
+# silently upgrading to a higher tier.
 _DEPRECATED_TEXT: dict[tuple[str, str], dict[str, str]] = {
     ("openai", "api_key"): {
-        "gpt-5-mini": "gpt-6.1-terra",
+        "gpt-5-mini": "gpt-6-luna",
         "gpt-4o-mini": "gpt-6-luna",
     },
     ("openai", "oauth"): {
-        "gpt-5.6-sol": "gpt-6.1-sol",
-        "gpt-5.6-terra": "gpt-6.1-sol",
+        "gpt-5.6-sol": "gpt-6-sol",
+        "gpt-5.6-terra": "gpt-6-luna",
     },
     ("deepseek", "api_key"): {
         "deepseek-v4-flash": "deepseek-flash",

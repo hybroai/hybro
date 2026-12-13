@@ -402,3 +402,49 @@ async def test_responses_endpoint_streams_supervisor_delegation_surface_and_synt
         assert turn3[-1].kind == "finish" and turn3[-1].finish_reason == "stop"
     finally:
         await provider._client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_endpoint_non_streaming_text_and_tool_calls(live_mock_server):
+    from openai import AsyncOpenAI
+
+    client = AsyncOpenAI(api_key="mock-key", base_url=live_mock_server)
+    try:
+        text_resp = await client.responses.create(
+            model="gpt-6-luna",
+            instructions="You are a helpful assistant.",
+            input=[{"role": "user", "content": "Hello"}],
+            stream=False,
+        )
+        assert text_resp.status == "completed"
+        assert text_resp.model == "gpt-6-luna"
+        assert text_resp.output_text == (
+            "I have processed your request and completed the task successfully."
+        )
+
+        tool_resp = await client.responses.create(
+            model="gpt-6-luna",
+            instructions="Delegate to the travel planner.",
+            input=[{"role": "user", "content": "Generate a travel plan"}],
+            tools=[
+                {
+                    "type": "function",
+                    "name": AGENT,
+                    "description": "Plan a trip",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"task": {"type": "string"}},
+                    },
+                }
+            ],
+            stream=False,
+        )
+        assert tool_resp.status == "completed"
+        assert len(tool_resp.output) == 1
+        assert tool_resp.output[0].type == "function_call"
+        assert tool_resp.output[0].name == AGENT
+        assert json.loads(tool_resp.output[0].arguments)["task"] == (
+            "Generate a travel plan"
+        )
+    finally:
+        await client.close()

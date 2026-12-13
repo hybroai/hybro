@@ -415,6 +415,45 @@ def test_invalid_config_still_fails_at_boot(store, document):
         ProviderRuntime(store)
 
 
+@pytest.mark.parametrize(
+    ("provider", "retired_models", "expected_models"),
+    [
+        (
+            "openai",
+            {"text": "gpt-5-mini", "image": "gpt-image-1"},
+            RuntimeModels(text="gpt-6-luna", image="gpt-image-2.5-flare"),
+        ),
+        (
+            "deepseek",
+            {"text": "deepseek-v4-flash"},
+            RuntimeModels(text="deepseek-flash"),
+        ),
+    ],
+)
+def test_retired_saved_models_boot_as_configured(
+    store, provider, retired_models, expected_models
+):
+    store.home.mkdir(mode=0o700)
+    (store.home / "config.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "provider": {"id": provider, "auth": "api_key"},
+                "models": retired_models,
+            }
+        )
+    )
+    auth_path = store.home / "auth.json"
+    auth_path.write_text(
+        json.dumps({"provider": provider, "auth": "api_key", "api_key": "fixture-key"})
+    )
+    auth_path.chmod(0o600)
+
+    runtime = ProviderRuntime(store)
+    assert runtime.current.state == "configured"
+    assert runtime.current.config.models == expected_models
+
+
 @pytest.mark.parametrize("code", CODES)
 def test_api_maps_provider_not_configured_to_409(code):
     app = FastAPI()

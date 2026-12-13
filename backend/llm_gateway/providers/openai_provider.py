@@ -772,15 +772,14 @@ def _normalize_finish_reason(reason: str) -> str:
     }.get(reason, "error")
 
 
-__all__ = ["OpenAIProvider"]
+OPENAI_REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
-
-_OPENAI_REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+__all__ = ["OPENAI_REASONING_MODEL_PREFIXES", "OpenAIProvider"]
 
 
 def _chat_options(model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     # Reasoning models reject the legacy token parameter accepted by this API.
-    if not model.strip().lower().startswith(_OPENAI_REASONING_MODEL_PREFIXES):
+    if not model.strip().lower().startswith(OPENAI_REASONING_MODEL_PREFIXES):
         return kwargs
     options = dict(kwargs)
     if "max_tokens" in options:

@@ -328,3 +328,12 @@ no configuration file fails to load, and are removed in a later release:
 nothing, because a public listener needs no flag. `frontend.server_url` is not
 deprecated: it names the address a public install answers to (see
 [Addresses Hybro answers to](#addresses-hybro-answers-to)).
+
+Retired or expiring model IDs already saved in `config.json` (`gpt-5-mini`,
+`gpt-4o-mini`, `gpt-5.6-sol`, `gpt-5.6-terra`, `deepseek-v4-flash`,
+`gpt-image-1`, and `gpt-image-1-mini`) are rewritten in memory to their catalog
+replacements when `config.json` is read so existing installs still start; the
+file itself is rewritten on the next setup save (the Settings API never touches
+`models`). Once a setup save writes a newer catalog ID such as `gpt-6.1-terra`
+or `deepseek-flash` to `config.json`, an older Hybro release whose catalog lacks
+that ID cannot start until the selection is changed back.
