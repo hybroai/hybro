@@ -13,7 +13,7 @@ from llm_gateway.providers.deepseek_provider import DeepSeekProvider
 
 def _completion(content: str = '{"ok": true}') -> SimpleNamespace:
     return SimpleNamespace(
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         usage=SimpleNamespace(
             prompt_tokens=3,
             completion_tokens=4,
@@ -57,7 +57,7 @@ async def test_deepseek_provider_generates_text_and_preserves_tool_arguments():
 
     response = await provider.generate(
         [{"role": "user", "content": "hello"}],
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         tools=tools,
         tool_choice="auto",
     )
@@ -69,7 +69,7 @@ async def test_deepseek_provider_generates_text_and_preserves_tool_arguments():
         total_tokens=7,
     )
     create.assert_awaited_once_with(
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         messages=[{"role": "user", "content": "hello"}],
         tools=tools,
         tool_choice="auto",
@@ -88,7 +88,7 @@ async def test_deepseek_provider_preserves_explicit_thinking_mode():
 
     await provider.generate(
         [{"role": "user", "content": "hello"}],
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         extra_body={
             "thinking": {"type": "enabled"},
             "reasoning_effort": "low",
@@ -122,13 +122,13 @@ async def test_deepseek_structured_generation_uses_json_object_and_schema_prompt
 
     response = await provider.generate_structured(
         messages,
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         schema=schema,
     )
 
     assert response == LLMStructuredResponse(
         data={"ok": True},
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         usage=LLMUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7),
         raw_response={"id": "deepseek-completion"},
     )
@@ -153,7 +153,7 @@ async def test_deepseek_json_mode_adds_json_instruction():
 
     await provider.generate_structured(
         [{"role": "user", "content": "hello"}],
-        model="deepseek-v4-flash",
+        model="deepseek-flash",
         json_mode=True,
     )
 
@@ -187,7 +187,7 @@ async def test_deepseek_provider_streams_content_deltas():
         chunk
         async for chunk in provider.generate_stream(
             [{"role": "user", "content": "hello"}],
-            model="deepseek-v4-flash",
+            model="deepseek-flash",
         )
     ]
 
@@ -212,7 +212,7 @@ async def test_gateway_routes_all_generation_to_deepseek_and_embeddings_to_opena
 ):
     from tests.test_llm_gateway_config import _configure
 
-    _configure(tmp_path, monkeypatch, "deepseek", "deepseek-v4-flash")
+    _configure(tmp_path, monkeypatch, "deepseek", "deepseek-flash")
     settings = Settings(
         deepseek_api_key="test-deepseek-key",
         deepseek_model_name="deepseek-v4-pro",
@@ -221,11 +221,11 @@ async def test_gateway_routes_all_generation_to_deepseek_and_embeddings_to_opena
     registry = ModelRegistryImpl(settings)
     deepseek = SimpleNamespace(
         generate=AsyncMock(
-            return_value=LLMResponse(content="ok", model="deepseek-v4-flash")
+            return_value=LLMResponse(content="ok", model="deepseek-flash")
         ),
         generate_structured=AsyncMock(
             return_value=LLMStructuredResponse(
-                data={"ok": True}, model="deepseek-v4-flash"
+                data={"ok": True}, model="deepseek-flash"
             )
         ),
         generate_stream=lambda *_args, **_kwargs: _empty_stream(),
@@ -246,7 +246,7 @@ async def test_gateway_routes_all_generation_to_deepseek_and_embeddings_to_opena
 
     assert deepseek.generate.await_count == 3
     assert all(
-        call.kwargs["model"] == "deepseek-v4-flash"
+        call.kwargs["model"] == "deepseek-flash"
         for call in deepseek.generate.await_args_list
     )
     openai.embed.assert_awaited_once_with("hello", model="text-embedding-3-small")

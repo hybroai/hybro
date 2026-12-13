@@ -315,6 +315,8 @@ def _get_llm(model: str, temperature: float):
             temperature=temperature,
             base_url=config.base_url,
             api_key=config.token,
+            # Hybro's internal LLM proxy serves /chat/completions, not /responses.
+            use_responses_api=False,
         ).bind_tools(TOOLS)
     return _LLM_CACHE[key]
 
@@ -356,7 +358,7 @@ class WeatherAgentChain(RunnableSerializable[dict, dict]):
     4. Returns final response as dict with "output" key
     """
 
-    model: str = "gpt-4o-mini"
+    model: str = "gpt-6-luna"
     temperature: float = 0
     max_iterations: int = 5
 
@@ -444,7 +446,7 @@ def create_weather_agent(
     Returns:
         WeatherAgentChain instance ready to invoke
     """
-    model = "gpt-4o-mini"  # SDK label only; backend setup owns model selection.
+    model = "gpt-6-luna"  # SDK label only; backend setup owns model selection.
 
     # Create and return the agent chain. The LLM itself is built lazily on the
     # first request (see WeatherAgentChain.llm), so the server can start and

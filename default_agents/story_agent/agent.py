@@ -25,6 +25,8 @@ class StoryAgent:
             base_url=config.base_url,
             api_key=config.token,
             temperature=0.9,
+            # Hybro's internal LLM proxy serves /chat/completions, not /responses.
+            use_responses_api=False,
         )
         return self._model
 

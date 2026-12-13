@@ -119,7 +119,7 @@ beforeEach(async () => {
 })
 
 describe("Chat page — model provider gating", () => {
-  const configured = { state: "configured", provider: "openai", auth: "api_key", text_model: "gpt-5-mini", image_model: "gpt-image-1", image_size: "auto", last_error: null }
+  const configured = { state: "configured", provider: "openai", auth: "api_key", text_model: "gpt-6.1-terra", image_model: "gpt-image-2.5-flare", image_size: "auto", last_error: null }
 
   const story = createAgent({ agent_id: "s1", name: "Story Agent", source: "bundled" })
   const image = (status: "active" | "inactive", reason: Agent["inactive_reason"] = null) =>

@@ -34,7 +34,11 @@ def _message_content_text(content) -> str:
     if isinstance(content, list):
         text_parts = []
         for part in content:
-            if isinstance(part, dict) and part.get("type") == "text":
+            if isinstance(part, dict) and part.get("type") in {
+                "text",
+                "input_text",
+                "output_text",
+            }:
                 text_parts.append(part.get("text", ""))
             elif isinstance(part, str):
                 text_parts.append(part)
@@ -42,6 +46,82 @@ def _message_content_text(content) -> str:
     if isinstance(content, str):
         return content
     return str(content or "")
+
+
+def _responses_to_chat_messages(payload: dict) -> list[dict]:
+    """Translate OpenAI Responses API input/instructions to chat messages."""
+    messages: list[dict] = []
+    instructions = payload.get("instructions")
+    if isinstance(instructions, str) and instructions:
+        messages.append({"role": "system", "content": instructions})
+    raw_input = payload.get("input", [])
+    if isinstance(raw_input, str):
+        messages.append({"role": "user", "content": raw_input})
+        return messages
+    if not isinstance(raw_input, list):
+        return messages
+    for item in raw_input:
+        if isinstance(item, str):
+            messages.append({"role": "user", "content": item})
+            continue
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "function_call":
+            call = {
+                "id": item.get("call_id", ""),
+                "type": "function",
+                "function": {
+                    "name": item.get("name", ""),
+                    "arguments": item.get("arguments", "{}"),
+                },
+            }
+            if messages and messages[-1].get("role") == "assistant":
+                messages[-1].setdefault("tool_calls", []).append(call)
+            else:
+                messages.append(
+                    {"role": "assistant", "content": None, "tool_calls": [call]}
+                )
+        elif item_type == "function_call_output":
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": item.get("call_id", ""),
+                    "content": _message_content_text(item.get("output")),
+                }
+            )
+        elif item.get("role"):
+            messages.append(
+                {
+                    "role": item["role"],
+                    "content": _message_content_text(item.get("content")),
+                }
+            )
+    return messages
+
+
+def _responses_to_chat_tools(tools: list[dict]) -> list[dict]:
+    """Normalize Responses API function tool definitions to chat-completions shape."""
+    normalized: list[dict] = []
+    for tool in tools:
+        if (
+            isinstance(tool, dict)
+            and "function" not in tool
+            and tool.get("type") == "function"
+        ):
+            normalized.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.get("name"),
+                        "description": tool.get("description", ""),
+                        "parameters": tool.get("parameters", {}),
+                    },
+                }
+            )
+        else:
+            normalized.append(tool)
+    return normalized
 
 
 def extract_last_user_and_tool_info(messages: list[dict]) -> tuple[str, list[dict], bool]:
@@ -175,9 +255,8 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "object": "list",
                 "data": [
-                    {"id": "gpt-4o", "object": "model", "owned_by": "mock"},
-                    {"id": "gpt-4o-mini", "object": "model", "owned_by": "mock"},
-                    {"id": "gpt-5-mini", "object": "model", "owned_by": "mock"},
+                    {"id": "gpt-6-luna", "object": "model", "owned_by": "mock"},
+                    {"id": "gpt-6.1-terra", "object": "model", "owned_by": "mock"},
                     {"id": "text-embedding-3-small", "object": "model", "owned_by": "mock"},
                 ],
             })
@@ -191,6 +270,9 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             return
         if normalized_path.endswith("/chat/completions"):
             self._handle_chat_completions()
+            return
+        if normalized_path.endswith("/responses"):
+            self._handle_responses()
             return
         if normalized_path.endswith(("/images/generations", "/images/edits")):
             self._handle_images()
@@ -245,7 +327,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             stream = payload.get("stream", False)
             messages = payload.get("messages", [])
             tools = payload.get("tools", [])
-            model = payload.get("model", "gpt-4o")
+            model = payload.get("model", "gpt-6-luna")
 
             tool_calls, text_content, finish_reason = self._decide_response(messages, tools, payload)
             logger.info("Chat: model=%s, stream=%s, tools=%d, msgs=%d => finish=%s, has_tools=%s, tool_calls=%s",
@@ -259,6 +341,39 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                 self._send_non_streaming_response(model, tool_calls, text_content, finish_reason)
         except Exception as exc:
             logger.exception("Error handling chat completions: %s", exc)
+            self.send_error(500, str(exc))
+
+    def _handle_responses(self):
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body_bytes = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(body_bytes.decode("utf-8"))
+            stream = payload.get("stream", False)
+            messages = _responses_to_chat_messages(payload)
+            tools = _responses_to_chat_tools(payload.get("tools", []))
+            model = payload.get("model", "gpt-6-luna")
+
+            tool_calls, text_content, finish_reason = self._decide_response(
+                messages, tools, payload
+            )
+            logger.info(
+                "Responses: model=%s, stream=%s, tools=%d, msgs=%d => finish=%s, has_tools=%s, tool_calls=%s",
+                model,
+                stream,
+                len(tools),
+                len(messages),
+                finish_reason,
+                bool(tool_calls),
+                [tc.get("function", {}).get("name") for tc in (tool_calls or [])],
+            )
+            if stream:
+                self._stream_responses_response(model, tool_calls, text_content)
+            else:
+                self._send_non_streaming_responses_response(
+                    model, tool_calls, text_content
+                )
+        except Exception as exc:
+            logger.exception("Error handling responses: %s", exc)
             self.send_error(500, str(exc))
 
     def _decide_response(self, messages: list[dict], tools: list[dict], payload: dict) -> tuple[list[dict] | None, str, str]:
@@ -508,6 +623,177 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             },
         }
         self._send_json(response)
+
+    def _responses_envelope(
+        self, model: str, output: list[dict], *, response_id: str | None = None
+    ) -> dict:
+        return {
+            "id": response_id or f"resp_mock_{uuid.uuid4().hex[:8]}",
+            "object": "response",
+            "created_at": int(time.time()),
+            "status": "completed",
+            "model": model,
+            "output": output,
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+                "input_tokens": 15,
+                "output_tokens": 25,
+                "total_tokens": 40,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0},
+            },
+        }
+
+    def _write_sse_event(self, event: dict) -> None:
+        line = f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+        self.wfile.write(line.encode("utf-8"))
+        self.wfile.flush()
+
+    def _stream_responses_response(
+        self, model: str, tool_calls: list[dict] | None, text_content: str
+    ) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        response_id = f"resp_mock_{uuid.uuid4().hex[:8]}"
+        sequence = 1
+        output: list[dict] = []
+
+        if tool_calls:
+            for idx, tc in enumerate(tool_calls):
+                item_id = f"fc_{uuid.uuid4().hex[:8]}"
+                call_id = tc["id"]
+                name = tc["function"]["name"]
+                arguments = tc["function"]["arguments"]
+                in_progress = {
+                    "id": item_id,
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": "",
+                    "status": "in_progress",
+                }
+                self._write_sse_event(
+                    {
+                        "type": "response.output_item.added",
+                        "sequence_number": sequence,
+                        "output_index": idx,
+                        "item": in_progress,
+                    }
+                )
+                sequence += 1
+                self._write_sse_event(
+                    {
+                        "type": "response.function_call_arguments.delta",
+                        "sequence_number": sequence,
+                        "item_id": item_id,
+                        "output_index": idx,
+                        "delta": arguments,
+                    }
+                )
+                sequence += 1
+                completed_item = {
+                    "id": item_id,
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": arguments,
+                    "status": "completed",
+                }
+                output.append(completed_item)
+                self._write_sse_event(
+                    {
+                        "type": "response.output_item.done",
+                        "sequence_number": sequence,
+                        "output_index": idx,
+                        "item": completed_item,
+                    }
+                )
+                sequence += 1
+        else:
+            msg_id = f"msg_{uuid.uuid4().hex[:8]}"
+            words = text_content.split(" ")
+            for i in range(0, len(words), 4):
+                chunk_text = " ".join(words[i : i + 4]) + (
+                    " " if i + 4 < len(words) else ""
+                )
+                self._write_sse_event(
+                    {
+                        "type": "response.output_text.delta",
+                        "sequence_number": sequence,
+                        "item_id": msg_id,
+                        "output_index": 0,
+                        "content_index": 0,
+                        "delta": chunk_text,
+                        "logprobs": [],
+                    }
+                )
+                sequence += 1
+            output.append(
+                {
+                    "id": msg_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": text_content,
+                            "annotations": [],
+                        }
+                    ],
+                }
+            )
+
+        self._write_sse_event(
+            {
+                "type": "response.completed",
+                "sequence_number": sequence,
+                "response": self._responses_envelope(
+                    model, output, response_id=response_id
+                ),
+            }
+        )
+
+    def _send_non_streaming_responses_response(
+        self, model: str, tool_calls: list[dict] | None, text_content: str
+    ) -> None:
+        output: list[dict] = []
+        if tool_calls:
+            for tc in tool_calls:
+                output.append(
+                    {
+                        "id": f"fc_{uuid.uuid4().hex[:8]}",
+                        "type": "function_call",
+                        "call_id": tc["id"],
+                        "name": tc["function"]["name"],
+                        "arguments": tc["function"]["arguments"],
+                        "status": "completed",
+                    }
+                )
+        else:
+            output.append(
+                {
+                    "id": f"msg_{uuid.uuid4().hex[:8]}",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": text_content,
+                            "annotations": [],
+                        }
+                    ],
+                }
+            )
+        self._send_json(self._responses_envelope(model, output))
 
     def log_message(self, format, *args):
         logger.info("%s - %s", self.address_string(), format % args)

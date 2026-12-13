@@ -16,7 +16,7 @@ from llm_gateway.config import LLMGatewayConfig
 from llm_gateway.errors import ProviderNotConfigured
 
 
-def _configure(tmp_path, monkeypatch, provider="openai", model="gpt-5-mini"):
+def _configure(tmp_path, monkeypatch, provider="openai", model="gpt-6.1-terra"):
     home = tmp_path / "runtime"
     monkeypatch.setenv("HYBRO_HOME", str(home))
     RuntimeConfigStore(home).save(
@@ -37,7 +37,7 @@ async def test_openai_api_key_setup_wires_stored_key_into_embeddings(
     from llm_gateway import gateway as gateway_module
     from llm_gateway.gateway import LLMGatewayImpl
 
-    _configure(tmp_path, monkeypatch, "openai", "gpt-4o-mini")
+    _configure(tmp_path, monkeypatch, "openai", "gpt-6-luna")
     built = []
 
     def factory(*args, **kwargs):
@@ -55,7 +55,7 @@ async def test_openai_api_key_setup_wires_stored_key_into_embeddings(
 
 
 def test_from_settings_wires_runtime_policy_and_setup_provider(tmp_path, monkeypatch):
-    _configure(tmp_path, monkeypatch, "deepseek", "deepseek-v4-flash")
+    _configure(tmp_path, monkeypatch, "deepseek", "deepseek-flash")
     settings = Settings(
         llm_gateway_max_attempts=4,
         llm_gateway_retry_backoff_seconds=1.25,

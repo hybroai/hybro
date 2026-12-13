@@ -22,7 +22,7 @@ def _route(**updates) -> ModelRouteInfo:
     values = {
         "logical_name": "supervisor_model",
         "provider": "openai",
-        "model_id": "gpt-5-mini",
+        "model_id": "gpt-6.1-terra",
         "api": "chat_completions",
         "supports_native_tools": True,
         "supports_provider_strict_schema": True,
@@ -105,8 +105,8 @@ def test_orchestrator_prompts_treat_prior_answers_as_context_not_execution_proof
 def test_openai_reasoning_routes_use_responses_api_for_native_tools():
     registry = ModelRegistryImpl(
         Settings(
-            lead_ai_model="gpt-5-mini",
-            classifier_ai_model="gpt-4o-mini",
+            lead_ai_model="gpt-6.1-terra",
+            classifier_ai_model="gpt-6-luna",
             supervisor_model="gpt-5.4-mini",
         ),
         generation_provider="openai",
@@ -114,10 +114,7 @@ def test_openai_reasoning_routes_use_responses_api_for_native_tools():
 
     assert registry.get_route_configuration("supervisor_model").api == "responses"
     assert registry.get_route_configuration("lead_ai_model").api == "responses"
-    assert (
-        registry.get_route_configuration("classifier_ai_model").api
-        == "chat_completions"
-    )
+    assert registry.get_route_configuration("classifier_ai_model").api == "responses"
 
 
 def test_fast_and_ultimate_profiles_resolve_from_defaults():
@@ -131,7 +128,7 @@ def test_fast_and_ultimate_profiles_resolve_from_defaults():
 
     assert fast.profile_id == "fast"
     assert fast.model.route == "supervisor_model"
-    assert fast.model.model_id == "gpt-5-mini"
+    assert fast.model.model_id == "gpt-6.1-terra"
     assert fast.prompt.prompt_id == "orchestrator_fast"
     assert fast.prompt.version == "5"
     assert fast.prompt.rendered_system_prompt == FAST_ORCHESTRATOR_SYSTEM_PROMPT

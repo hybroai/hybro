@@ -16,9 +16,9 @@ describe('setup API client', () => {
     let seen = ''
     server.use(http.get(getApiUrl('setup/models'), ({ request }) => {
       seen = new URL(request.url).search
-      return HttpResponse.json({ text: ['gpt-5-mini'], image: ['gpt-image-1'] })
+      return HttpResponse.json({ text: ['gpt-6.1-terra'], image: ['gpt-image-2.5-flare'] })
     }))
-    await expect(getSetupModels('openai', 'api_key')).resolves.toEqual({ text: ['gpt-5-mini'], image: ['gpt-image-1'] })
+    await expect(getSetupModels('openai', 'api_key')).resolves.toEqual({ text: ['gpt-6.1-terra'], image: ['gpt-image-2.5-flare'] })
     expect(seen).toBe('?provider=openai&auth=api_key')
   })
 
@@ -30,8 +30,8 @@ describe('setup API client', () => {
       query = new URL(request.url).search
       return HttpResponse.json({ changed: true, status: { state: 'configured', image_size: 'auto' } })
     }))
-    await saveApiKey({ provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-v4-flash', image_model: null })
-    expect(body).toEqual({ provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-v4-flash', image_model: null })
+    await saveApiKey({ provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-flash', image_model: null })
+    expect(body).toEqual({ provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-flash', image_model: null })
     expect(query).toBe('')
   })
 

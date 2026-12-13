@@ -65,6 +65,29 @@ class RuntimeModels(_StrictModel):
     image: ModelId | None = None
 
 
+# Saved selections that left the model catalog. Applied when config.json is
+# read so an existing install still starts; the file is rewritten on the next
+# setup save. Each entry maps to the same or a lower-cost tier rather than
+# silently upgrading to a higher tier.
+_DEPRECATED_TEXT: dict[tuple[str, str], dict[str, str]] = {
+    ("openai", "api_key"): {
+        "gpt-5-mini": "gpt-6-luna",
+        "gpt-4o-mini": "gpt-6-luna",
+    },
+    ("openai", "oauth"): {
+        "gpt-5.6-sol": "gpt-6-sol",
+        "gpt-5.6-terra": "gpt-6-luna",
+    },
+    ("deepseek", "api_key"): {
+        "deepseek-v4-flash": "deepseek-flash",
+    },
+}
+_DEPRECATED_IMAGE = {
+    "gpt-image-1": "gpt-image-2.5-flare",
+    "gpt-image-1-mini": "gpt-image-2.5-flare",
+}
+
+
 class RuntimeConfig(_StrictModel):
     version: Literal[1] = 1
     # Both present or both absent; absent means no Provider is configured yet.
@@ -264,6 +287,29 @@ CREDENTIAL_ADAPTER: TypeAdapter[StoredCredential] = TypeAdapter(StoredCredential
 class ResolvedCredential:
     source: Literal["environment", "stored"]
     credential: ApiKeyCredential | OAuthCredential
+
+
+def replace_deprecated_models(config: RuntimeConfig) -> RuntimeConfig:
+    """Rewrite retired model IDs to the catalog replacements."""
+    if config.provider is None or config.models is None:
+        return config
+    text = _DEPRECATED_TEXT.get((config.provider.id, config.provider.auth), {}).get(
+        config.models.text, config.models.text
+    )
+    image = config.models.image
+    if (
+        image is not None
+        and config.provider.id == "openai"
+        and config.provider.auth == "api_key"
+    ):
+        image = _DEPRECATED_IMAGE.get(image, image)
+    if text == config.models.text and image == config.models.image:
+        return config
+    return config.model_copy(
+        update={
+            "models": config.models.model_copy(update={"text": text, "image": image})
+        }
+    )
 
 
 def resolve_credential(

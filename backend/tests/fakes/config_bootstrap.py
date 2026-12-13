@@ -20,7 +20,7 @@ for key in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"):
         {
             "version": 1,
             "provider": {"id": "openai", "auth": "api_key"},
-            "models": {"text": "gpt-4o-mini"},
+            "models": {"text": "gpt-6-luna"},
             "backend": {
                 "auth_mode": "mock",
                 # The names the test clients send as Host are this instance's

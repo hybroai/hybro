@@ -376,7 +376,7 @@ async def test_setup_save_does_not_conflict(harness):
     harness.store.save(
         RuntimeConfig(
             provider=RuntimeProvider(id="openai", auth="api_key"),
-            models=RuntimeModels(text="gpt-4o-mini"),
+            models=RuntimeModels(text="gpt-6-luna"),
         ),
         ApiKeyCredential(provider="openai", api_key=SecretStr("fixture-key")),
         {},
@@ -425,7 +425,7 @@ async def test_other_sections_and_auth_are_untouched(harness):
     harness.store.save(
         RuntimeConfig(
             provider=RuntimeProvider(id="openai", auth="api_key"),
-            models=RuntimeModels(text="gpt-4o-mini"),
+            models=RuntimeModels(text="gpt-6-luna"),
         ),
         ApiKeyCredential(provider="openai", api_key=SecretStr("fixture-key")),
         {},

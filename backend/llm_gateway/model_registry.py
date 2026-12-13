@@ -7,12 +7,12 @@ from common.config.loader import settings
 from common.dto.base import FrozenDTO
 from llm_gateway.config import resolve_generation_provider
 from llm_gateway.errors import LLMModelRoutingError
+from llm_gateway.providers.openai_provider import OPENAI_REASONING_MODEL_PREFIXES
 
 if TYPE_CHECKING:
     from llm_gateway.provider_runtime import ProviderRuntime
 
 _OPENAI_REASONING_LEVELS = ("low", "medium", "high")
-_OPENAI_REASONING_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 
 def _supported_thinking_levels(
@@ -21,7 +21,7 @@ def _supported_thinking_levels(
     """Return explicit provider reasoning controls for known model families."""
 
     normalized = model_id.strip().lower()
-    if provider == "openai" and normalized.startswith(_OPENAI_REASONING_MODEL_PREFIXES):
+    if provider == "openai" and normalized.startswith(OPENAI_REASONING_MODEL_PREFIXES):
         return _OPENAI_REASONING_LEVELS
     return ()
 

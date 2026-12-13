@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def selection():
     return RuntimeConfig(
         provider=RuntimeProvider(id="openai", auth="api_key"),
-        models=RuntimeModels(text="gpt-4o-mini"),
+        models=RuntimeModels(text="gpt-6-luna"),
     )
 
 
@@ -94,6 +94,134 @@ def test_environment_key_is_saved_and_no_longer_a_runtime_source(tmp_path):
     assert state.authentication.credential.api_key.get_secret_value() == "fixture-key"
 
 
+@pytest.mark.parametrize(
+    ("provider", "auth", "text", "image", "expected_text", "expected_image"),
+    [
+        ("openai", "api_key", "gpt-5-mini", None, "gpt-6-luna", None),
+        (
+            "openai",
+            "api_key",
+            "gpt-4o-mini",
+            "gpt-image-1",
+            "gpt-6-luna",
+            "gpt-image-2.5-flare",
+        ),
+        (
+            "openai",
+            "api_key",
+            "gpt-6.1-terra",
+            "gpt-image-1-mini",
+            "gpt-6.1-terra",
+            "gpt-image-2.5-flare",
+        ),
+        ("deepseek", "api_key", "deepseek-v4-flash", None, "deepseek-flash", None),
+        ("openai", "oauth", "gpt-5.6-sol", None, "gpt-6-sol", None),
+        ("openai", "oauth", "gpt-5.6-terra", None, "gpt-6-luna", None),
+        ("openai", "oauth", "gpt-4o-mini", None, "gpt-4o-mini", None),
+        (
+            "openai",
+            "oauth",
+            "gpt-6.1-sol",
+            "gpt-image-1",
+            "gpt-6.1-sol",
+            "gpt-image-1",
+        ),
+    ],
+)
+def test_retired_saved_models_are_rewritten_on_load(
+    provider, auth, text, image, expected_text, expected_image
+):
+    models = {"text": text}
+    if image is not None:
+        models["image"] = image
+    loaded = parse_config(
+        json.dumps(
+            {
+                "version": 1,
+                "provider": {"id": provider, "auth": auth},
+                "models": models,
+            }
+        ).encode()
+    )
+    assert loaded.models is not None
+    assert loaded.models.text == expected_text
+    assert loaded.models.image == expected_image
+
+
+def test_retired_saved_models_are_rewritten_on_next_setup_save(tmp_path):
+    store = configured(tmp_path)
+    config_path = store.home / "config.json"
+
+    def write_retired() -> None:
+        config_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "provider": {"id": "openai", "auth": "api_key"},
+                    "models": {"text": "gpt-5-mini", "image": "gpt-image-1"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    # Setup save with the rewritten models and same credential still rewrites the file.
+    write_retired()
+    credential = store.read_stored_credential()
+    replacement = RuntimeConfig(
+        provider=RuntimeProvider(id="openai", auth="api_key"),
+        models=RuntimeModels(text="gpt-6-luna", image="gpt-image-2.5-flare"),
+    )
+    assert store.save(replacement, credential, {}, expected_stored=credential) is True
+    assert json.loads(config_path.read_text())["models"] == {
+        "text": "gpt-6-luna",
+        "image": "gpt-image-2.5-flare",
+    }
+    assert store.save(replacement, credential, {}, expected_stored=credential) is False
+
+    # update_config (e.g. image_size) also rewrites retired models on disk.
+    write_retired()
+    store.update_config(["image_size"], "auto")
+    assert json.loads(config_path.read_text())["models"] == {
+        "text": "gpt-6-luna",
+        "image": "gpt-image-2.5-flare",
+    }
+
+    # Settings API never touches models: a no-op leaves config.json bytes untouched,
+    # and a backend edit updates only backend while returning normalized models.
+    write_retired()
+    before_bytes = config_path.read_bytes()
+    revision = store.read_config().settings_revision
+    previous, current = store.update_settings(
+        {},
+        expected_revision=revision,
+        validate=lambda doc: doc,
+    )
+    assert previous == current
+    assert current.models == RuntimeModels(
+        text="gpt-6-luna", image="gpt-image-2.5-flare"
+    )
+    assert config_path.read_bytes() == before_bytes
+
+    previous, current = store.update_settings(
+        {("backend", "log_level"): "DEBUG"},
+        expected_revision=revision,
+        validate=lambda doc: doc,
+    )
+    assert previous.backend == {}
+    assert current.backend == {"log_level": "DEBUG"}
+    assert previous.models == RuntimeModels(
+        text="gpt-6-luna", image="gpt-image-2.5-flare"
+    )
+    assert current.models == RuntimeModels(
+        text="gpt-6-luna", image="gpt-image-2.5-flare"
+    )
+    assert json.loads(config_path.read_text())["models"] == {
+        "text": "gpt-5-mini",
+        "image": "gpt-image-1",
+    }
+
+
 def test_setup_preserves_application_and_service_settings(tmp_path):
     store = configured(tmp_path)
     store.update_config(["backend", "log_level"], "DEBUG")
@@ -101,7 +229,7 @@ def test_setup_preserves_application_and_service_settings(tmp_path):
     services = store.ensure_service_credentials()
     before = store.read_stored_credential()
     changed = selection().model_copy(
-        update={"models": RuntimeModels(text="gpt-5-mini")}
+        update={"models": RuntimeModels(text="gpt-6.1-terra")}
     )
     store.save(changed, before, {}, expected_stored=before)
     assert store.read_config().backend == {"log_level": "DEBUG"}

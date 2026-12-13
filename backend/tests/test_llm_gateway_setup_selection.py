@@ -22,8 +22,8 @@ from llm_gateway.turn_types import GatewayTurnEvent, GatewayTurnRequest
 from tests.fakes.llm_runtime import runtime_state
 
 MODELS = {
-    "openai": "gpt-4o-mini",
-    "deepseek": "deepseek-v4-flash",
+    "openai": "gpt-6-luna",
+    "deepseek": "deepseek-flash",
     "anthropic": "claude-haiku-4-5-20251001",
 }
 
@@ -244,6 +244,49 @@ async def test_setup_selected_wire_through_original_gateway(
                 200,
                 headers={"content-type": "text/event-stream"},
                 stream=Body(wire([start(), *text_block('{"ok":true}'), *stop()])),
+            )
+        if payload.get("stream") and request.url.path.endswith("/responses"):
+            events = [
+                {
+                    "type": "response.output_text.delta",
+                    "output_index": 0,
+                    "item_id": "msg_1",
+                    "delta": '{"ok":true}',
+                    "sequence_number": 1,
+                },
+                {
+                    "type": "response.completed",
+                    "sequence_number": 2,
+                    "response": {
+                        "id": "provider-id",
+                        "object": "response",
+                        "created_at": 1,
+                        "status": "completed",
+                        "model": MODELS[selected],
+                        "output": [],
+                        "parallel_tool_calls": True,
+                        "tool_choice": "auto",
+                        "tools": [],
+                        "usage": {
+                            "input_tokens": 1,
+                            "output_tokens": 1,
+                            "total_tokens": 2,
+                            "input_tokens_details": {
+                                "cached_tokens": 0,
+                                "cache_write_tokens": 0,
+                            },
+                            "output_tokens_details": {"reasoning_tokens": 0},
+                        },
+                    },
+                },
+            ]
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text="".join(
+                    "event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n"
+                    for event in events
+                ),
             )
         if payload.get("stream"):
             event = {

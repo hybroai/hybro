@@ -572,3 +572,32 @@ async def test_openai_length_finish_surfaces_started_tool_call_as_truncated():
     assert error.value.tool_name == "echo"
     assert error.value.tool_index == 0
     assert error.value.raw_arguments_digest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-6.1-terra", "gpt-6-luna"])
+async def test_openai_generate_uses_max_completion_tokens_and_drops_temperature_for_gpt6(
+    model: str,
+):
+    completion = SimpleNamespace(
+        model=model,
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hello"))],
+        usage=None,
+    )
+    create = AsyncMock(return_value=completion)
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+
+    response = await OpenAIProvider(client=client).generate(
+        [{"role": "user", "content": "hi"}],
+        model=model,
+        max_tokens=4096,
+        temperature=0.2,
+    )
+
+    assert response.content == "hello"
+    kwargs = create.await_args.kwargs
+    assert kwargs["max_completion_tokens"] == 4096
+    assert "max_tokens" not in kwargs
+    assert "temperature" not in kwargs

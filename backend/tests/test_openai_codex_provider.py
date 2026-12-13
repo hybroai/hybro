@@ -725,7 +725,7 @@ async def test_oauth_never_selects_api_models_or_images(tmp_path):
     with pytest.raises(RuntimeConfigurationError):
         create_image_provider(state, "https://untrusted.invalid")
     with pytest.raises(LLMModelRoutingError):
-        await provider([], []).generate([], "gpt-5-mini")
+        await provider([], []).generate([], "gpt-6.1-terra")
     # No request made or generated image DTO/route changes needed.
     assert GatewayImageRequest is not None
 

@@ -50,13 +50,13 @@ class Settings(BaseModel):
 
     openai_api_key: str = ""
     openai_base_url: str = ""
-    lead_ai_model: str = "gpt-5-mini"
-    classifier_ai_model: str = "gpt-4o-mini"
+    lead_ai_model: str = "gpt-6.1-terra"
+    classifier_ai_model: str = "gpt-6-luna"
     embedding_model: str = "text-embedding-3-small"
     supervisor_model: str | None = None
 
     deepseek_api_key: str = ""
-    deepseek_model_name: str = "deepseek-v4-flash"
+    deepseek_model_name: str = "deepseek-flash"
 
     # Rejection-only migration sentinels. Gemini is not a supported provider.
     google_api_key: str = ""
