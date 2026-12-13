@@ -438,8 +438,10 @@ async def test_a_call_moved_before_the_ingress_fence_keeps_its_row_pending(
     monkeypatch,
 ):
     """Call recovery claims the stuck call between the ingress's load and
-    its fence: the failure's CAS loses to that claim, the call is not failed
-    over it, and the row is retried."""
+    its fence: the failure's CAS loses to that claim, so this pass does not
+    fail the call over it, and the row is retried. The failure row stays
+    pending; whichever drain comes next settles the call failed, which holds
+    because a call parked on an abandoned question can only end."""
     flow = await _owner_only_y_parked()
     await _stuck_on_x(flow)
     renew = flow.processor._renew_and_verify_epoch
@@ -468,6 +470,10 @@ async def test_a_call_moved_before_the_ingress_fence_keeps_its_row_pending(
     assert call.state_version == moved[0]
     assert (await flow.ingress.inbox.load("stuck-x")).state == "pending"
 
+    # The failure row was recorded before the fence and is still pending.
+    assert (
+        await flow.ingress.inbox.load("question-repeated-stuck-x")
+    ).state == "pending"
     # Once call recovery lets go, the retried row fails the call.
     await flow.set_call(claim_owner=None)
     await _drain_row(flow, "stuck-x")

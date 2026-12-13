@@ -814,9 +814,11 @@ class A2AObservationProcessor:
         """Fail a call stuck on a question it moved past; complete the row.
 
         The fence renews this row's inbox claim, not the call, and keeps the
-        call the predicate was checked on: a call that moved since loses the
-        CAS, and the row is retried. The failure row is drained on its own,
-        through the executor-outcome branch.
+        call the predicate was checked on: a call that moved since loses this
+        CAS, and the row is retried. The failure row, recorded before the
+        fence, stays pending and is drained on its own, through the
+        executor-outcome branch; it settles the call failed even then, since a
+        call parked on an abandoned question can only end.
         """
         claims = [claimed]
 
