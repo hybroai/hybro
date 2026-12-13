@@ -212,7 +212,9 @@ class SessionStepError(BaseModel):
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
     when the agent does not take one of the Step's files, ``skill_not_found``
-    when the agent's card has no skill the Step names, or another of
+    when the agent's card has no skill the Step names,
+    ``agent_question_repeated`` when the agent asked again a question it had
+    already asked in this Step (start a new Step), or another of
     Hybro's codes when Hybro could not complete the call. The list may grow:
     treat an unknown ``code`` as a failure with no special meaning.
     One exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's

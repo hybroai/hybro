@@ -387,8 +387,9 @@ A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
-call, `file_not_accepted`, `skill_not_found`, or another code that may be
-added later), and
+call, `file_not_accepted`, `skill_not_found`, `agent_question_repeated`
+when the agent asked again a question it had already asked in the step, or
+another code that may be added later), and
 `agent_code` and `agent_message` are the agent's own. A step run on Hybro
 0.4.10 or earlier may carry the agent's code in `code` instead. When the
 results cannot be read, the reads return 503 `results_unavailable`; retry.

@@ -16,6 +16,8 @@ import pytest
 from common.dto.hitl import ClientAnswerItem, HITLQuestionAnswer
 from execution.orchestrator.a2a_runtime.errors import AmbiguousRemoteEffectError
 from execution.orchestrator.a2a_runtime.models import DurableHITLAnswerRecord
+from execution.orchestrator_routing import step_result_from_stored
+from session.waiter import CorrelatedOutcome
 from tests._reply_harness import (
     Flow,
     accepted_receipt,
@@ -23,10 +25,16 @@ from tests._reply_harness import (
     question_receipt,
     question_spec,
 )
+from tests.orchestrator_harness.in_memory import _stored_step_result
+from tests.test_question_status_orderings import _states
 
 X = "interaction-1"
 Y = "interaction-2"
 Z = "interaction-3"
+QUESTION_REPEATED_MESSAGE = (
+    "The agent asked again a question it had already asked in this step, so "
+    "the step cannot go on. Start a new step."
+)
 
 
 def _asks(spec, observation_id: str):
@@ -213,6 +221,51 @@ async def test_a_re_ask_of_a_shown_question_fails_the_step(kind, answer):
     flow = await Flow.start(spec=spec)
     await _x_shown_then_y_by_call_recovery(flow, answer=answer)
     await _re_ask_of_x_fails_the_step(flow, spec)
+
+
+@pytest.mark.asyncio
+async def test_the_client_s_view_of_a_step_ended_by_a_re_ask():
+    """Test 3: the re-ask writes no question record, and a late owner frame
+    for X cannot move it; the Step reads ``agent_question_repeated``."""
+    spec = question_spec(X, kind="policy_decision")
+    flow = await Flow.start(kinds=("questionnaire", "policy_decision"), spec=spec)
+    await _x_shown_then_y_by_call_recovery(flow, answer="owner")
+    await _re_ask_of_x_fails_the_step(flow, spec)
+    await flow.settle_projection()
+
+    expected = [(X, "answered", 0, None, True), (Y, "replied", 0, None, True)]
+    states = await _states(flow.records, flow.client_request_id, flow.router)
+    assert sorted(states) == expected
+    answered_by = await _answered_by(flow, X)
+    assert answered_by == "owner"
+
+    # A late error frame for X has the same rank as ``answered``: ignored.
+    (response,) = [
+        record
+        for record in flow.of_kind("hitl_response")
+        if record["payload_public"].get("interaction_id") == X
+    ]
+    late = {
+        **response,
+        "room_seq": len(flow.records) + 1,
+        "payload_public": {**response["payload_public"], "status": "error"},
+    }
+    flow.records.append(late)
+    states = await _states(flow.records, flow.client_request_id, flow.router)
+    assert sorted(states) == expected
+
+    result = step_result_from_stored(_stored_step_result(await flow.run()))
+    assert result.error is not None
+    assert result.error.code == "agent_question_repeated"
+    assert result.error.message == QUESTION_REPEATED_MESSAGE
+    assert (result.error.agent_code, result.error.agent_message) == (None, None)
+
+
+async def _answered_by(flow: Flow, interaction_id: str) -> str | None:
+    outcome = CorrelatedOutcome()
+    for record in flow.records:
+        outcome.absorb(record, flow.client_request_id)
+    return outcome.question_tracks[interaction_id].answered_by
 
 
 # -- 8e: a question after an answer -----------------------------------------------

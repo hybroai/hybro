@@ -315,7 +315,9 @@ characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call (with no `message`), `file_not_accepted` when the
 agent does not take one of the step's files, `skill_not_found` when the
-agent's card has no skill the step names, or another of Hybro's codes
+agent's card has no skill the step names, `agent_question_repeated` when
+the agent asked again a question it had already asked in the step (start a
+new step), or another of Hybro's codes
 with the message "Hybro could not complete the call to the agent." The list
 may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
