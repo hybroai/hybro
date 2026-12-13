@@ -76,9 +76,10 @@ export function parseSessionListState(params: URLSearchParams): SessionListState
     q: params.get('q') ?? '',
     name: params.get('name') ?? '',
     status,
-    // One client id per parameter; a value the server would refuse is left
-    // out, so a hand-edited URL never makes a list request that cannot succeed.
-    client: params.getAll('client').filter(value => CLIENT_ID_PATTERN.test(value)).slice(0, MAX_CLIENT_FILTER),
+    // One client id per parameter, each once; a value the server would refuse
+    // is left out, so a hand-edited URL never makes a list request that cannot
+    // succeed.
+    client: [...new Set(params.getAll('client').filter(value => CLIENT_ID_PATTERN.test(value)))].slice(0, MAX_CLIENT_FILTER),
     created: timeRange(params.get('created')),
     updated: timeRange(params.get('updated')),
     sort: SORT_FIELDS.includes(sort as SessionSortField) ? sort as SessionSortField : 'updated',

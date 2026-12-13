@@ -180,6 +180,21 @@ describe('SessionsTablePage client filter on the server', () => {
     expect(data.calls.at(-1)?.clientIds).toEqual([])
   })
 
+  it('asks the server for a client repeated in the URL once', () => {
+    nav.query = 'client=client_ci&client=no_token&client=client_ci'
+    render(<SessionsTablePage />)
+    expect(data.calls.at(-1)?.clientIds).toEqual(['client_ci', 'no_token'])
+  })
+
+  it('counts a client repeated in the URL once toward the 100', async () => {
+    data.clients = [clientView('client_ops', 'Ops bot')]
+    const ids = Array.from({ length: 99 }, (_, index) => `client_${String(index).padStart(3, '0')}`)
+    nav.query = [...ids, 'client_000'].map(id => `client=${id}`).join('&')
+    render(<SessionsTablePage />)
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by client' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Ops bot' })).not.toHaveAttribute('aria-disabled')
+  }, 20_000)
+
   it('offers the owner\'s clients that no loaded session has, and No token', async () => {
     data.clients = [clientView('client_ci', 'CI bot'), clientView('hybro_orchestrator', 'Hybro Orchestrator Agent'), clientView('client_ops', 'Ops bot')]
     nav.query = 'client=client_gone'

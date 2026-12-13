@@ -1089,8 +1089,8 @@ segment.
   the query key the sidebar badge and the Overview share, and a filtered list
   is keyed by its sorted ids and keeps the previous rows on screen while it
   loads (showing loading rows, not an empty result, when none of them is the
-  chosen clients'). The URL keeps only client ids the backend accepts, at most
-  100, and once 100 are checked the other clients cannot be. The client menu
+  chosen clients'). The URL keeps each client id the backend accepts once, at
+  most 100, and once 100 are checked the other clients cannot be. The client menu
   lists the owner's clients (`useClients`, the managed orchestrator client
   included), "No token", and any client a row or the URL names. With a client
   filter and no rows the list says no session matches. When the backend says

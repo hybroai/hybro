@@ -145,4 +145,11 @@ describe('sessionName', () => {
     expect(parseSessionListState(new URLSearchParams('client=client_ci&client=no_token')).client).toEqual(['client_ci', 'no_token'])
     expect(parseSessionListState(new URLSearchParams('source=Old')).client).toEqual([])
   })
+
+  it('reads a client repeated in the URL once, and caps distinct ids at 100', () => {
+    expect(parseSessionListState(new URLSearchParams('client=client_ci&client=no_token&client=client_ci')).client).toEqual(['client_ci', 'no_token'])
+    const ids = Array.from({ length: 100 }, (_, index) => `client_${String(index).padStart(3, '0')}`)
+    const query = ['client_000', ...ids, 'client_100'].map(id => `client=${id}`).join('&')
+    expect(parseSessionListState(new URLSearchParams(query)).client).toEqual(ids)
+  })
 })
