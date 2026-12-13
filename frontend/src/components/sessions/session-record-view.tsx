@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Bot, Check, Copy, Loader2 } from 'lucide-react'
@@ -35,7 +35,10 @@ import {
   type SessionStep,
   type SessionStepItem,
   type SessionStepQuestion,
+  type SessionSteps,
+  type SessionStepsQuery,
 } from '@/lib/api/session'
+import { ApiError } from '@/lib/api-client'
 import { useAuth } from '@/lib/auth'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { parseHitlPresentation } from '@/lib/hitl/presentation'
@@ -51,6 +54,38 @@ const ACTIVE_POLL_MS = 4_000
 const IDLE_POLL_MS = 20_000
 const LONG_REPLY_CHARS = 600
 const LONG_REPLY_LINES = 8
+
+// The ticket opens on the newest Steps and loads earlier ones on request; past
+// the backend's largest page it reads every Step.
+const STEPS_PAGE = 50
+const STEPS_MAX_PAGE = 200
+
+// What the next steps read asks for: the newest page; every Step from the
+// oldest loaded one (anchor), so loaded Steps never slide out; a bigger newest
+// page (earlier); or every Step (all).
+type StepsRequest =
+  | { mode: 'newest' }
+  | { mode: 'anchored'; since: string }
+  | { mode: 'earlier'; limit: number }
+  | { mode: 'all' }
+type LoadedSteps = SessionSteps & { mode: StepsRequest['mode'] }
+
+const NEWEST: StepsRequest = { mode: 'newest' }
+
+function stepsQuery(request: StepsRequest): SessionStepsQuery | undefined {
+  switch (request.mode) {
+    case 'newest': return { limit: STEPS_PAGE }
+    case 'anchored': return { since: request.since }
+    case 'earlier': return { limit: request.limit }
+    case 'all': return undefined
+  }
+}
+
+function isStepNotFound(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 404) return false
+  const detail = (error.details as { detail?: { code?: unknown } } | undefined)?.detail
+  return detail?.code === 'step_not_found'
+}
 
 const recordKey = (sessionId: string) => ['session-record', sessionId] as const
 const stepsKey = (sessionId: string) => ['session-steps', sessionId] as const
@@ -487,11 +522,58 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
   const pollMs = active ? ACTIVE_POLL_MS : IDLE_POLL_MS
 
+  // The key never changes: what to ask for lives in refs the read reads, so
+  // the loaded Steps stay in the query's data across every change.
+  const requestRef = useRef<StepsRequest>(NEWEST)
+  const anchorRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
   const steps = useQuery({
     queryKey: stepsKey(sessionId),
-    queryFn: ({ signal }) => getSessionSteps(sessionId, getToken, signal),
+    queryFn: async ({ signal }): Promise<LoadedSteps> => {
+      const request = requestRef.current
+      // A read a refetch or an invalidation canceled writes nothing.
+      const forget = (error: unknown) => {
+        if (!signal.aborted && isStepNotFound(error)) {
+          anchorRef.current = null
+          requestRef.current = NEWEST
+        }
+      }
+      let mode = request.mode
+      let response: SessionSteps
+      try {
+        response = await getSessionSteps(sessionId, getToken, signal, stepsQuery(request))
+      } catch (error) {
+        if (request.mode === 'anchored') forget(error)
+        throw error
+      }
+      const anchor = anchorRef.current
+      if (request.mode === 'earlier' && anchor !== null && !response.steps.some(step => step.step_id === anchor)) {
+        // More Steps were recorded since the last poll than the click asked
+        // for: read from the anchor instead, so nothing loaded drops out.
+        try {
+          response = await getSessionSteps(sessionId, getToken, signal, { since: anchor })
+        } catch (error) {
+          forget(error)
+          throw error
+        }
+        mode = 'anchored'
+      }
+      if (!signal.aborted && mode !== 'all' && response.steps.length > 0) {
+        anchorRef.current = response.steps[0].step_id
+        requestRef.current = { mode: 'anchored', since: response.steps[0].step_id }
+      }
+      return { ...response, mode }
+    },
     enabled: Boolean(conversationId),
     refetchInterval: pollMs,
+    // Leaving the ticket drops its Steps: a new mount starts from the newest.
+    gcTime: 0,
   })
   const pending = useQuery({
     queryKey: pendingKey(conversationId ?? ''),
@@ -501,6 +583,46 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   })
 
   const sessionSteps = steps.data?.steps ?? []
+  const canLoadEarlier = steps.data !== undefined && steps.data.mode !== 'all'
+    && steps.data.total_steps > steps.data.steps.length
+
+  const loadEarlier = async () => {
+    const limit = sessionSteps.length + STEPS_PAGE
+    const request: StepsRequest = limit > STEPS_MAX_PAGE ? { mode: 'all' } : { mode: 'earlier', limit }
+    const errorsBefore = steps.errorUpdateCount
+    setLoadingEarlier(true)
+    requestRef.current = request
+    const result = await steps.refetch()
+    if (!mountedRef.current) return
+    setLoadingEarlier(false)
+    // Retries ask for the same read; only its final failure is reported, and
+    // not when a not-found anchor already sent the next read to the newest.
+    if (result.status === 'error' && result.errorUpdateCount > errorsBefore && requestRef.current === request) {
+      requestRef.current = anchorRef.current !== null ? { mode: 'anchored', since: anchorRef.current } : NEWEST
+      toast.error("Earlier steps couldn't load. Try again.")
+    }
+  }
+
+  // Keep the reader's place when earlier Steps are added above: find the Step
+  // that was first, and scroll by how far it moved. Steps are found through a
+  // map, never a selector built from a client's free-text id.
+  const stepElements = useRef(new Map<string, HTMLElement>())
+  const firstStep = useRef<{ id: string; top: number } | null>(null)
+  const firstStepId = sessionSteps[0]?.step_id ?? null
+  useLayoutEffect(() => {
+    const previous = firstStep.current
+    if (previous && previous.id !== firstStepId) {
+      const element = stepElements.current.get(previous.id)
+      if (element) {
+        const moved = element.getBoundingClientRect().top + window.scrollY - previous.top
+        if (moved) window.scrollBy(0, moved)
+      }
+    }
+    const first = firstStepId !== null ? stepElements.current.get(firstStepId) : undefined
+    firstStep.current = first && firstStepId !== null
+      ? { id: firstStepId, top: first.getBoundingClientRect().top + window.scrollY }
+      : null
+  })
   const prompts = useMemo(() => {
     const views = (pending.data?.requests ?? []).map(toPromptView).filter(view => view !== null)
     const first = views[0]?.interactionId
@@ -580,30 +702,58 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex flex-col gap-4 px-6 py-6 max-md:px-3">
       {back}
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      {/* The ticket keeps the reader's place itself when earlier Steps load. */}
+      <div className="grid items-start gap-6 [overflow-anchor:none] lg:grid-cols-[minmax(0,1fr)_18rem]">
         <section aria-labelledby="session-title" className="flex min-w-0 max-w-3xl flex-col gap-6">
-          <h1 id="session-title" className="text-2xl font-semibold tracking-tight">{sessionName(data)}</h1>
+          {/* The status line sits out of flow in the gap under the title, so it never moves the Steps. */}
+          <div className="relative">
+            <h1 id="session-title" className="text-2xl font-semibold tracking-tight">{sessionName(data)}</h1>
+            {steps.isError && steps.data ? (
+              <p role="status" className="absolute right-0 top-full mt-1 text-xs text-muted-foreground">Couldn&apos;t refresh. Retrying.</p>
+            ) : null}
+          </div>
           {steps.isLoading ? (
             <Skeleton className="h-24 w-full" />
-          ) : steps.isError ? (
+          ) : steps.isError && !steps.data ? (
             <p className="text-sm text-destructive">The record couldn&apos;t load. It refreshes automatically.</p>
           ) : sessionSteps.length === 0 ? (
             <p className="text-sm text-muted-foreground">No requests yet.</p>
           ) : (
-            <ol aria-label="Session record" className="flex flex-col gap-6">
-              {sessionSteps.map((step, index) => (
-                <li key={step.step_id} className="flex flex-col gap-6">
-                  {index > 0 ? <hr className="border-border" /> : null}
-                  <ol className="flex flex-col gap-6">
-                    <StepEntries
-                      step={step}
-                      client={sessionClientName(data)}
-                      answeredBelow={deciding ? prompts[0]?.interactionId ?? null : null}
-                    />
-                  </ol>
-                </li>
-              ))}
-            </ol>
+            <>
+              {canLoadEarlier ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-fit"
+                  disabled={loadingEarlier}
+                  onClick={() => { void loadEarlier() }}
+                >
+                  {loadingEarlier ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
+                  Show earlier steps
+                </Button>
+              ) : null}
+              <ol aria-label="Session record" className="flex flex-col gap-6">
+                {sessionSteps.map((step, index) => (
+                  <li
+                    key={step.step_id}
+                    ref={element => {
+                      if (element) stepElements.current.set(step.step_id, element)
+                      return () => { stepElements.current.delete(step.step_id) }
+                    }}
+                    className="flex flex-col gap-6"
+                  >
+                    {index > 0 ? <hr className="border-border" /> : null}
+                    <ol className="flex flex-col gap-6">
+                      <StepEntries
+                        step={step}
+                        client={sessionClientName(data)}
+                        answeredBelow={deciding ? prompts[0]?.interactionId ?? null : null}
+                      />
+                    </ol>
+                  </li>
+                ))}
+              </ol>
+            </>
           )}
           {deciding && conversationId ? (
             <div ref={cardRef}>
@@ -611,7 +761,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
             </div>
           ) : null}
         </section>
-        <DetailsPanel record={data} requests={sessionSteps.length} closing={close.isPending} onClose={() => close.mutate()} />
+        <DetailsPanel record={data} requests={steps.data?.total_steps ?? 0} closing={close.isPending} onClose={() => close.mutate()} />
       </div>
     </div>
   )

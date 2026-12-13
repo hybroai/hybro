@@ -536,7 +536,11 @@ change removes the old path. Stage C is part of stage B.
    - Scenario tests drive the new path in the real app, and the functional
      tests run chat end to end on the switch.
    - The Sessions page filters by client and pages a Session's steps, since
-     every chat room becomes a long Session.
+     every chat room becomes a long Session: done (BS). The owner's list
+     takes `client_id` (repeatable, up to 100) and says `has_more`; a
+     Session's steps take `limit` or `since` and say `total_steps`; the
+     Inbox asks the server for the chosen clients, and the ticket opens on
+     the newest Steps and loads earlier ones on request.
    - A turn's lifecycle: done (B4). A turn can be canceled, and the cancel
      is stored, so it survives a failed recovery and a restart; a restart
      resumes a turn that waits on its steps and ends every other open turn

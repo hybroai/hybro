@@ -150,6 +150,23 @@ class FakeSessionStore:
     async def steps(self, session_id: str) -> list[SessionStepRecord]:
         return list(self.steps_by_session.get(session_id, []))
 
+    async def newest_steps(
+        self, session_id: str, limit: int
+    ) -> list[SessionStepRecord]:
+        return list(self.steps_by_session.get(session_id, []))[-limit:]
+
+    async def steps_since(
+        self, session_id: str, step_id: str
+    ) -> list[SessionStepRecord] | None:
+        steps = self.steps_by_session.get(session_id, [])
+        for index, step in enumerate(steps):
+            if step.step_id == step_id:
+                return list(steps[index:])
+        return None
+
+    async def count_steps(self, session_id: str) -> int:
+        return len(self.steps_by_session.get(session_id, []))
+
     async def latest_step(self, session_id: str) -> SessionStepRecord | None:
         steps = self.steps_by_session.get(session_id, [])
         return steps[-1] if steps else None
@@ -208,12 +225,18 @@ class FakeSessionStore:
         return sorted(pending, key=lambda r: r.close_pending_at)[:limit]
 
     async def list_for_owner(
-        self, owner_user_id: str, limit: int = 100
+        self,
+        owner_user_id: str,
+        limit: int = 100,
+        *,
+        client_ids: list[str] | None = None,
     ) -> list[SessionRecord]:
         records = [
             r
             for r in self.records.values()
-            if r.owner_user_id == owner_user_id and r.deleting_at is None
+            if r.owner_user_id == owner_user_id
+            and r.deleting_at is None
+            and _of_clients(r, client_ids)
         ]
         return sorted(records, key=lambda r: r.last_activity_at, reverse=True)[:limit]
 
@@ -247,14 +270,22 @@ class FakeSessionStore:
         self.steps_by_session.pop(session_id, None)
         self.records.pop(session_id, None)
 
-    async def list_open_conversations(self, owner_user_id: str) -> dict[str, str]:
+    async def list_open_conversations(
+        self, owner_user_id: str, *, client_ids: list[str] | None = None
+    ) -> dict[str, str]:
         return {
             r.conversation_id: r.session_id
             for r in self.records.values()
             if r.owner_user_id == owner_user_id
             and r.status == "open"
             and r.conversation_id
+            and _of_clients(r, client_ids)
         }
+
+
+def _of_clients(record: SessionRecord, client_ids: list[str] | None) -> bool:
+    """The store's client filter: a session with no client is "No token"'s."""
+    return client_ids is None or (record.client_id or "no_token") in client_ids
 
 
 class FakeRooms:
@@ -1811,6 +1842,133 @@ async def test_owner_list_keeps_a_waiting_session_beyond_the_page():
 
     listed = {session.session_id: session.state for session in sessions}
     assert listed["sess-1"] == "waiting_on_owner"
+
+
+def _newer(h: Harness, index: int, client_id: str | None) -> SessionRecord:
+    """A session of ``client_id`` with no container, ``index`` minutes newer
+    than the sent one."""
+    sent = h.store.records["sess-1"]
+    record = sent.model_copy(
+        update={
+            "session_id": f"newer-{index}",
+            "client_id": client_id,
+            "conversation_id": None,
+            "creation_request_id": f"newer-{index}",
+            "last_activity_at": sent.last_activity_at + timedelta(minutes=index + 1),
+        }
+    )
+    h.store.records[record.session_id] = record
+    return record
+
+
+@pytest.mark.asyncio
+async def test_owner_list_by_client_lists_only_its_sessions():
+    h = make_harness(on_schedule=[STARTED, settled("completed")])
+    await h.send()
+    _newer(h, 0, CI.client_id)
+    _newer(h, 1, OTHER.client_id)
+    _newer(h, 2, CI.client_id)
+
+    ci = await h.facade.list_for_owner(owner=OWNER, client_ids=[CI.client_id])
+    both = await h.facade.list_for_owner(
+        owner=OWNER, client_ids=[CI.client_id, "no_token"]
+    )
+    unknown = await h.facade.list_for_owner(owner=OWNER, client_ids=["client_x"])
+
+    assert [s.session_id for s in ci.sessions] == ["newer-2", "newer-0"]
+    assert {s.client.name for s in ci.sessions} == {"CI bot"}
+    assert [s.session_id for s in both.sessions] == ["newer-2", "newer-0", "sess-1"]
+    assert unknown.sessions == []
+    assert unknown.has_more is False
+
+
+@pytest.mark.asyncio
+async def test_owner_list_passes_each_client_once():
+    h = make_harness(on_schedule=[STARTED, settled("completed")])
+    await h.send()
+    seen: list[list[str] | None] = []
+    list_page = h.store.list_for_owner
+    list_open = h.store.list_open_conversations
+
+    async def page(owner_user_id, limit=100, *, client_ids=None):
+        seen.append(client_ids)
+        return await list_page(owner_user_id, limit, client_ids=client_ids)
+
+    async def open_rooms(owner_user_id, *, client_ids=None):
+        seen.append(client_ids)
+        return await list_open(owner_user_id, client_ids=client_ids)
+
+    h.store.list_for_owner = page
+    h.store.list_open_conversations = open_rooms
+
+    await h.facade.list_for_owner(
+        owner=OWNER, client_ids=[CI.client_id, "no_token", CI.client_id]
+    )
+    await h.facade.list_for_owner(owner=OWNER)
+
+    assert seen == [
+        [CI.client_id, "no_token"],
+        [CI.client_id, "no_token"],
+        None,
+        None,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_owner_list_by_client_adds_only_its_waiting_sessions():
+    h = make_harness(on_schedule=[STARTED, WAITING])
+    await h.send()
+    h.engine.runs = [_run(RunState.AWAITING_INPUT, trigger="msg-1")]
+    for index in range(100):
+        _newer(h, index, CI.client_id)
+
+    # The waiting session is "No token"'s, outside CI's page of 100.
+    ci = await h.facade.list_for_owner(owner=OWNER, client_ids=[CI.client_id])
+    mine = await h.facade.list_for_owner(
+        owner=OWNER, client_ids=["no_token", CI.client_id]
+    )
+
+    assert "sess-1" not in {s.session_id for s in ci.sessions}
+    assert len(ci.sessions) == 100
+    listed = {s.session_id: s.state for s in mine.sessions}
+    assert listed["sess-1"] == "waiting_on_owner"
+
+
+@pytest.mark.asyncio
+async def test_owner_list_has_more_only_past_the_page():
+    h = make_harness(on_schedule=[STARTED, settled("completed")])
+    await h.send()
+    for index in range(99):
+        _newer(h, index, CI.client_id)
+
+    at_100 = await h.facade.list_for_owner(owner=OWNER)
+    _newer(h, 99, CI.client_id)
+    at_101 = await h.facade.list_for_owner(owner=OWNER)
+    ci_100 = await h.facade.list_for_owner(owner=OWNER, client_ids=[CI.client_id])
+
+    assert (len(at_100.sessions), at_100.has_more) == (100, False)
+    assert (len(at_101.sessions), at_101.has_more) == (100, True)
+    # The oldest falls off the page.
+    assert "sess-1" not in {s.session_id for s in at_101.sessions}
+    assert (len(ci_100.sessions), ci_100.has_more) == (100, False)
+
+
+@pytest.mark.asyncio
+async def test_owner_list_cuts_the_page_before_adding_the_waiting_sessions():
+    h = make_harness(on_schedule=[STARTED, WAITING])
+    await h.send()
+    h.engine.runs = [_run(RunState.AWAITING_INPUT, trigger="msg-1")]
+    newer = [_newer(h, index, CI.client_id) for index in range(101)]
+
+    listing = await h.facade.list_for_owner(owner=OWNER)
+
+    ids = [s.session_id for s in listing.sessions]
+    # The 100 newest, plus the waiting one; the 101st newest is left out.
+    assert len(ids) == 101
+    assert ids[0] == "sess-1"
+    assert set(ids[1:]) == {record.session_id for record in newer[1:]}
+    assert newer[0].session_id not in ids
+    assert listing.has_more is True
 
 
 @pytest.mark.asyncio

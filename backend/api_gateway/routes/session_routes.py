@@ -37,6 +37,7 @@ from common.observability import log_id
 from common.utils.logger import get_logger
 from models.session import (
     MAX_SESSION_FILE_BYTES,
+    ClientIdFilter,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
@@ -272,15 +273,79 @@ async def open_session(
         raise _http_error(exc, client_request_id=request.client_request_id) from exc
 
 
-@router.get(
-    "/sessions",
-    responses={**_OWNER_AUTH, 403: {"description": "Only the owner"}},
-)
+_OWNER_READ_FIELD_HINTS = {
+    "client_id": "client_id, 1 to 100 client ids of 1 to 128 letters, digits, "
+    "'.', '_', ':' or '-'",
+    "limit": "limit, an integer from 1 to 200, and not with since",
+    "since": "since, a step id of 1 to 256 characters, and not with limit",
+    "session_id": "session_id, 1 to 256 characters",
+}
+
+
+class _BothGiven(Exception):
+    """The steps read got both ``limit`` and ``since``."""
+
+
+def _owner_read_fields(exc: RequestValidationError) -> list[str]:
+    """The query or path parameters at fault."""
+    return sorted(
+        {
+            str(loc[1])
+            for error in exc.errors()
+            if len(loc := error.get("loc", ())) > 1 and loc[0] in {"query", "path"}
+        }
+    )
+
+
+class _OwnerReadRoute(APIRoute):
+    """An owner read whose 422 names the parameter at fault, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except _BothGiven:
+                return _invalid_request(["limit", "since"], _OWNER_READ_FIELD_HINTS)
+            except RequestValidationError as exc:
+                return _invalid_request(
+                    _owner_read_fields(exc), _OWNER_READ_FIELD_HINTS
+                )
+
+        return handle
+
+
 async def list_sessions(
     sessions: OwnerSessionAccessDependency,
+    client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
 ) -> SessionListResponse:
-    """List the owner's sessions, most recently active first."""
-    return await sessions.list_sessions()
+    """List the owner's 100 most recently active sessions, plus the open ones
+    waiting on the owner that fall outside them.
+
+    `client_id`, repeatable, 1 to 100 values: only the sessions of these
+    clients. `no_token` also lists the sessions from before clients. An
+    unknown id lists none. `has_more` is true when more sessions match than
+    the 100 listed. A bad `client_id` is 422 `invalid_request`.
+    """
+    return await sessions.list_sessions(client_ids=client_id)
+
+
+router.add_api_route(
+    "/sessions",
+    list_sessions,
+    methods=["GET"],
+    responses={
+        **_OWNER_AUTH,
+        403: {"description": "Only the owner"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`client_id` is empty, not a client id, or given "
+            "more than 100 times",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
 
 
 @router.get(
@@ -1034,19 +1099,47 @@ async def get_session_record(
         raise _http_error(exc, session_id=session_id) from exc
 
 
-@router.get(
-    "/sessions/{session_id}/steps",
-    responses={**_ERRORS, **_OWNER_AUTH},
-)
 async def get_session_steps(
-    session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
+    session_id: SessionIdentifier,
+    sessions: OwnerSessionAccessDependency,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    since: SessionIdentifier | None = None,
 ) -> SessionSteps:
     """Return the session's Steps, oldest first: each client message with its
-    agent, state, result, timing and the Questions it asked the owner."""
+    agent, state, result, timing and the Questions it asked the owner.
+
+    Without a parameter, every Step. `limit`, 1 to 200: the newest `limit`
+    Steps. `since`, a step id: that Step and every later one; a `since` that
+    names no Step of the session is 404 `step_not_found`. `limit` and `since`
+    together, or a bad value, is 422 `invalid_request`. `total_steps` counts
+    every Step of the session; the Steps a response leaves out are older than
+    the ones it holds.
+    """
+    if limit is not None and since is not None:
+        raise _BothGiven
     try:
-        return await sessions.get_steps(session_id)
+        return await sessions.get_steps(session_id, limit=limit, since=since)
     except AppError as exc:
-        raise _http_error(exc, session_id=session_id) from exc
+        anchor = since if exc.code == "step_not_found" else None
+        raise _http_error(exc, session_id=session_id, step_id=anchor) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/steps",
+    get_session_steps,
+    methods=["GET"],
+    responses={
+        **_ERRORS,
+        **_OWNER_AUTH,
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`limit` is not an integer from 1 to 200, `since` "
+            "is empty or longer than 256 characters, both are given, or the "
+            "path parameter is invalid",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
 
 
 @router.post(

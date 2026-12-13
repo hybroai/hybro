@@ -1286,7 +1286,7 @@
           "session"
         ],
         "summary": "List Sessions",
-        "description": "List the owner's sessions, most recently active first.",
+        "description": "List the owner's 100 most recently active sessions, plus the open ones\nwaiting on the owner that fall outside them.\n\n`client_id`, repeatable, 1 to 100 values: only the sessions of these\nclients. `no_token` also lists the sessions from before clients. An\nunknown id lists none. `has_more` is true when more sessions match than\nthe 100 listed. A bad `client_id` is 422 `invalid_request`.",
         "operationId": "list_sessions_api_v1_sessions_get",
         "responses": {
           "200": {
@@ -1307,8 +1307,41 @@
           },
           "403": {
             "description": "Only the owner"
+          },
+          "422": {
+            "description": "`client_id` is empty, not a client id, or given more than 100 times",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInvalidRequest"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                  },
+                  "maxItems": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Client Id"
+            }
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -1782,7 +1815,7 @@
           "session"
         ],
         "summary": "Get Session Steps",
-        "description": "Return the session's Steps, oldest first: each client message with its\nagent, state, result, timing and the Questions it asked the owner.",
+        "description": "Return the session's Steps, oldest first: each client message with its\nagent, state, result, timing and the Questions it asked the owner.\n\nWithout a parameter, every Step. `limit`, 1 to 200: the newest `limit`\nSteps. `since`, a step id: that Step and every later one; a `since` that\nnames no Step of the session is 404 `step_not_found`. `limit` and `since`\ntogether, or a bad value, is 422 `invalid_request`. `total_steps` counts\nevery Step of the session; the Steps a response leaves out are older than\nthe ones it holds.",
         "operationId": "get_session_steps_api_v1_sessions__session_id__steps_get",
         "parameters": [
           {
@@ -1794,6 +1827,42 @@
               "minLength": 1,
               "maxLength": 256,
               "title": "Session Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 200,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
             }
           }
         ],
@@ -1852,11 +1921,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionErrorResponse"
+                  "$ref": "#/components/schemas/SessionInvalidRequest"
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "`limit` is not an integer from 1 to 200, `since` is empty or longer than 256 characters, both are given, or the path parameter is invalid"
           },
           "401": {
             "description": "Authentication required"
@@ -8652,10 +8721,16 @@
             },
             "type": "array",
             "title": "Sessions"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "default": false
           }
         },
         "type": "object",
-        "title": "SessionListResponse"
+        "title": "SessionListResponse",
+        "description": "The owner's session list; ``has_more`` is true when more sessions match\nthan the 100 most recently active listed."
       },
       "SessionMessageRequest": {
         "properties": {
@@ -9425,6 +9500,11 @@
             },
             "type": "array",
             "title": "Steps"
+          },
+          "total_steps": {
+            "type": "integer",
+            "title": "Total Steps",
+            "default": 0
           }
         },
         "type": "object",
@@ -9432,7 +9512,7 @@
           "session_id"
         ],
         "title": "SessionSteps",
-        "description": "The owner's view of a session's Steps, oldest first."
+        "description": "The owner's view of a session's Steps, oldest first.\n\n``total_steps`` counts every Step of the session; the Steps a response\nleaves out are older than the ones it holds."
       },
       "SessionSummary": {
         "properties": {

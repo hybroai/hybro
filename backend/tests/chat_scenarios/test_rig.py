@@ -56,7 +56,7 @@ async def test_a_retried_open_returns_the_same_session_with_no_step(rig):
     assert second == first
     response = await rig.owner.get(f"{rig.api_url}/sessions/{first}/steps")
     assert response.status_code == 200, response.text
-    assert response.json() == {"session_id": first, "steps": []}
+    assert response.json() == {"session_id": first, "steps": [], "total_steps": 0}
 
 
 # -- B4: the fault proxy, the model's hold and a restart -----------------------

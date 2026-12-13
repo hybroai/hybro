@@ -585,8 +585,10 @@ async def test_a_waiting_session_that_starts_deleting_during_the_list_is_not_lis
     ]
     read_rooms = h.store.list_open_conversations
 
-    async def read_then_delete(owner_user_id: str) -> dict[str, str]:
-        rooms = await read_rooms(owner_user_id)
+    async def read_then_delete(
+        owner_user_id: str, *, client_ids: list[str] | None = None
+    ) -> dict[str, str]:
+        rooms = await read_rooms(owner_user_id, client_ids=client_ids)
         _deleting_now(h)
         return rooms
 

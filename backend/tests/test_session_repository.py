@@ -94,7 +94,7 @@ async def test_ensure_indexes_creates_partial_unique_creation_index():
     keys, options = calls["session_close_pending"]
     assert keys == [("close_pending_at", 1)]
     assert options["partialFilterExpression"] == {"close_pending_at": {"$type": "date"}}
-    assert len(SESSION_INDEXES) == 5
+    assert len(SESSION_INDEXES) == 6
     collection.drop_index.assert_not_awaited()
 
 
@@ -845,3 +845,218 @@ async def test_reserve_stores_the_agent_questions_value():
 
     inserted = collection.insert_one.await_args.args[0]
     assert inserted["agent_questions"] == "client"
+
+
+# -- The owner's list by client ----------------------------------------------------
+
+
+def test_the_fake_in_with_none_matches_a_missing_field_as_mongo_does():
+    from tests.fakes.mongo_collection import matches
+
+    assert matches({}, {"client_id": {"$in": ["no_token", None]}})
+    assert matches({"client_id": None}, {"client_id": {"$in": [None]}})
+    assert not matches({}, {"client_id": {"$in": ["no_token"]}})
+    assert not matches({"client_id": "client_a"}, {"client_id": {"$in": [None]}})
+
+
+async def _listed_repository() -> MongoSessionRepository:
+    """Sessions of two clients, one of no client, and one stored before
+    clients with no ``client_id`` key; newest last."""
+    mongo = FakeMongo()
+    repository = MongoSessionRepository(mongo)
+    await repository.ensure_indexes()
+    for index, client_id in enumerate(
+        ["client_a", "client_b", "client_a", "no_token", None]
+    ):
+        await repository.reserve(
+            _record(
+                session_id=f"sess-{index}",
+                client_id=client_id,
+                creation_request_id=f"cr-{index}",
+                conversation_id=f"conv-{index}",
+                last_activity_at=NOW + timedelta(minutes=index),
+            )
+        )
+    mongo.collection("sessions").rows.append(
+        {
+            **_record(
+                session_id="sess-old",
+                creation_request_id=None,
+                conversation_id="conv-old",
+                last_activity_at=NOW + timedelta(minutes=10),
+            ).model_dump(exclude={"client_id"}),
+            "_id": 999,
+        }
+    )
+    return repository
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_filters_by_client_newest_first():
+    repository = await _listed_repository()
+
+    listed = await repository.list_for_owner("owner-1", client_ids=["client_a"])
+
+    assert [record.session_id for record in listed] == ["sess-2", "sess-0"]
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_of_no_token_lists_the_sessions_without_a_client():
+    repository = await _listed_repository()
+
+    listed = await repository.list_for_owner(
+        "owner-1", 2, client_ids=["no_token", "client_b"]
+    )
+    everything = await repository.list_for_owner(
+        "owner-1", client_ids=["no_token", "client_b"]
+    )
+
+    # A stored null and a missing key both count as "No token"; the limit holds.
+    assert [record.session_id for record in listed] == ["sess-old", "sess-4"]
+    assert [record.session_id for record in everything] == [
+        "sess-old",
+        "sess-4",
+        "sess-3",
+        "sess-1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_of_an_unknown_client_lists_none():
+    repository = await _listed_repository()
+
+    assert await repository.list_for_owner("owner-1", client_ids=["client_x"]) == []
+
+
+@pytest.mark.asyncio
+async def test_list_for_owner_query_names_the_clients_and_none_for_no_token():
+    repository, collection = _repository()
+
+    await repository.list_for_owner("owner-1", 101, client_ids=["no_token", "c_1"])
+
+    assert collection.find.await_args.args[0] == {
+        "owner_user_id": "owner-1",
+        "deleting_at": None,
+        "client_id": {"$in": ["no_token", "c_1", None]},
+    }
+    assert collection.find.await_args.kwargs["sort"] == [("last_activity_at", -1)]
+    assert collection.find.await_args.kwargs["limit"] == 101
+
+
+@pytest.mark.asyncio
+async def test_list_open_conversations_filters_by_client():
+    repository = await _listed_repository()
+
+    assert await repository.list_open_conversations(
+        "owner-1", client_ids=["client_a"]
+    ) == {"conv-0": "sess-0", "conv-2": "sess-2"}
+    assert await repository.list_open_conversations(
+        "owner-1", client_ids=["no_token"]
+    ) == {"conv-3": "sess-3", "conv-4": "sess-4", "conv-old": "sess-old"}
+    assert len(await repository.list_open_conversations("owner-1")) == 6
+
+
+@pytest.mark.asyncio
+async def test_ensure_indexes_creates_the_owner_client_activity_index():
+    mongo = FakeMongo()
+
+    await MongoSessionRepository(mongo).ensure_indexes()
+
+    index = mongo.collection("sessions").indexes["session_owner_client_activity"]
+    assert index["key"] == [
+        ("owner_user_id", 1),
+        ("client_id", 1),
+        ("last_activity_at", -1),
+    ]
+    assert "unique" not in index
+    assert "partialFilterExpression" not in index
+
+
+# -- The owner's step view: the newest, from a step, the count -----------------
+
+
+async def _steps_repository(count: int, offsets: list[int] | None = None):
+    repository, mongo = await _fake_repository()
+    for index in range(count):
+        offset = offsets[index] if offsets is not None else index
+        await repository.record_step(
+            _step(step_id=f"cr-{index}", sent_at=NOW + timedelta(seconds=offset))
+        )
+    # Another session's steps never count.
+    await mongo.collection("session_steps").insert_one(
+        _step(session_id="sess-other", step_id="cr-0").model_dump()
+    )
+    return repository, mongo
+
+
+@pytest.mark.asyncio
+async def test_newest_steps_read_the_newest_oldest_first():
+    # cr-1 to cr-3 share one send time: _id keeps their insert order.
+    repository, mongo = await _steps_repository(5, [0, 1, 1, 1, 2])
+
+    newest = await repository.newest_steps("sess-1", 3)
+    everything = await repository.newest_steps("sess-1", 50)
+
+    assert [step.step_id for step in newest] == ["cr-2", "cr-3", "cr-4"]
+    assert [step.step_id for step in everything] == [f"cr-{n}" for n in range(5)]
+    assert newest[0] == await repository.step("sess-1", "cr-2")
+
+
+@pytest.mark.asyncio
+async def test_newest_steps_read_one_indexed_page_backwards():
+    repository, collection = _repository()
+    steps = _mock_collection()
+    repository._steps = steps  # type: ignore[attr-defined]
+    steps.find.return_value = [
+        {**_step(step_id="cr-2").model_dump(), "_id": 2},
+        {**_step(step_id="cr-1").model_dump(), "_id": 1},
+    ]
+
+    newest = await repository.newest_steps("sess-1", 2)
+
+    assert [step.step_id for step in newest] == ["cr-1", "cr-2"]
+    assert steps.find.await_args.args[0] == {"session_id": "sess-1"}
+    assert steps.find.await_args.kwargs["sort"] == [("sent_at", -1), ("_id", -1)]
+    assert steps.find.await_args.kwargs["limit"] == 2
+
+
+@pytest.mark.asyncio
+async def test_steps_since_read_the_anchor_and_every_later_step_in_pages(
+    monkeypatch,
+):
+    monkeypatch.setattr("session.repository.mongo._STEP_PAGE", 2)
+    # cr-1 to cr-3 share one send time; the anchor is in the middle of them.
+    repository, mongo = await _steps_repository(7, [0, 1, 1, 1, 2, 3, 4])
+    collection = mongo.collection("session_steps")
+    real_find = collection.find
+    limits: list[int | None] = []
+
+    async def find(query, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return await real_find(query, **kwargs)
+
+    collection.find = find  # type: ignore[method-assign]
+
+    since = await repository.steps_since("sess-1", "cr-2")
+
+    assert since is not None
+    assert [step.step_id for step in since] == ["cr-2", "cr-3", "cr-4", "cr-5", "cr-6"]
+    # One anchor read, then bounded pages to the end.
+    assert limits == [1, 2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_steps_since_an_unknown_step_is_none():
+    repository, _mongo = await _steps_repository(2)
+
+    assert await repository.steps_since("sess-1", "cr-missing") is None
+    # A step of another session is no anchor here.
+    assert await repository.steps_since("sess-2", "cr-0") is None
+
+
+@pytest.mark.asyncio
+async def test_count_steps_counts_the_sessions_steps():
+    repository, _mongo = await _steps_repository(3)
+
+    assert await repository.count_steps("sess-1") == 3
+    assert await repository.count_steps("sess-none") == 0

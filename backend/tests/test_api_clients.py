@@ -170,14 +170,14 @@ class RecordingFacade:
         self.calls.append(("close_for_owner", owner, None))
         return SessionClosed(session_id=session_id, status="closed")
 
-    async def list_for_owner(self, *, owner):
+    async def list_for_owner(self, *, owner, client_ids=None):
         self.calls.append(("list", owner, None))
         return SessionListResponse()
 
     async def record_for_owner(self, session_id, *, owner):
         raise AssertionError("not used")
 
-    async def steps_for_owner(self, session_id, *, owner):
+    async def steps_for_owner(self, session_id, *, owner, limit=None, since=None):
         raise AssertionError("not used")
 
 

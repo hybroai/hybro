@@ -870,7 +870,8 @@ Selectors under `src/lib/selectors/` adapt store state into UI-specific slices:
 - Sends a fresh `X-Request-ID` on every call.
 - Logs `api_request_client_error` (warn, 4xx), `api_request_failed` (error),
   `api_request_timed_out` (error), and `api_request_aborted` (debug), each
-  with `request_id`, `method`, and `url`, plus `status` when there is one.
+  with `request_id`, `method`, and `url` without its query string (a query
+  can carry a client's ids), plus `status` when there is one.
 
 ### Logging and request ids
 
@@ -1080,10 +1081,42 @@ segment.
   it in quotes as text the client gave, marked not verified (`ClientLabel`,
   `sessionClientLabel`), in the list and as a "Client label" detail row. Sort
   and the client filter use the client (`client` in the URL, by
-  `client_id`); search also matches the client label. The record is
+  `client_id`); search also matches the client label. The list is the
+  backend's page (`useSessions`, `GET /sessions`): the 100 most recently
+  active sessions plus those waiting on the owner. A client filter is asked
+  of the backend (`client_id`, one per chosen client), so a client whose
+  sessions are not among the 100 still lists them; the unfiltered list keeps
+  the query key the sidebar badge and the Overview share, and a filtered list
+  is keyed by its sorted ids and keeps the previous rows on screen while it
+  loads (showing loading rows, not an empty result, when none of them is the
+  chosen clients'). The URL keeps each client id the backend accepts once, at
+  most 100, and once 100 are checked the other clients cannot be. The client menu
+  lists the owner's clients (`useClients`, the managed orchestrator client
+  included), "No token", and any client a row or the URL names. With a client
+  filter and no rows the list says no session matches. When the backend says
+  `has_more`, the footer adds "Showing the 100 most recently active sessions,
+  plus those waiting on you." and, without a client filter, "Filter by client
+  to narrow the list." The record is
   the session's Steps from the backend (`getSessionSteps`,
-  `GET /sessions/{id}/steps`; the browser does not read the room event log)
-  and reads as plain sentences with
+  `GET /sessions/{id}/steps`; the browser does not read the room event log).
+  The ticket opens on the newest 50 Steps (`limit=50`); after a read with
+  Steps, each poll asks from the oldest loaded Step (`since`), so new Steps
+  join the end and the loaded ones never slide out. "Show earlier steps",
+  shown while `total_steps` exceeds the loaded Steps, asks for the newest
+  loaded count plus 50 (falling back to a second read from the oldest loaded
+  Step when the answer misses it), and past 200 reads every Step, which it
+  then keeps doing. The query key never changes: what to ask for lives in refs
+  the read reads, a canceled read writes nothing, and `gcTime: 0` drops the
+  Steps when the ticket is left, so it reopens on the newest. A failed read
+  with Steps loaded keeps them and shows "Couldn't refresh. Retrying." under
+  the title, out of flow so it never moves the Steps; a failed earlier read also shows a toast and keeps the button; a
+  `step_not_found` on the oldest loaded Step makes the next read the newest
+  50. Earlier Steps load above the reader without moving the page: the ticket
+  measures the Step that was first and scrolls by how far it moved, with the
+  browser's own scroll anchoring off. A question waiting on the owner from a
+  Step older than the loaded ones still shows its card below the record; its
+  Step's sentences appear once the earlier Steps are loaded. The Details
+  "Requests" count is `total_steps`. The record reads as plain sentences with
   an avatar per actor (a registered agent's own `getAgentAvatarUri` avatar,
   by the Step's `agent_id`; a generic agent avatar for the
   external client or a Step without an agent; "You" for the owner): the client asked an agent (the prompt, and the

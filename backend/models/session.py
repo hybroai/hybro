@@ -45,6 +45,9 @@ AgentQuestions = Literal["owner", "client"]
 SessionIdentifier = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
 ]
+# A client id in the owner's list filter: every client id (``client_`` and 24
+# hex, ``no_token``, ``hybro_orchestrator``) matches.
+ClientIdFilter = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 ClientRequestId = Annotated[
     str,
     StringConstraints(
@@ -745,7 +748,11 @@ class SessionSummary(BaseModel):
 
 
 class SessionListResponse(BaseModel):
+    """The owner's session list; ``has_more`` is true when more sessions match
+    than the 100 most recently active listed."""
+
     sessions: list[SessionSummary] = Field(default_factory=list)
+    has_more: bool = False
 
 
 class SessionOwnerRecord(BaseModel):
@@ -863,10 +870,15 @@ class SessionStep(BaseModel):
 
 
 class SessionSteps(BaseModel):
-    """The owner's view of a session's Steps, oldest first."""
+    """The owner's view of a session's Steps, oldest first.
+
+    ``total_steps`` counts every Step of the session; the Steps a response
+    leaves out are older than the ones it holds.
+    """
 
     session_id: str
     steps: list[SessionStep] = Field(default_factory=list)
+    total_steps: int = 0
 
 
 class SessionErrorDetail(BaseModel):

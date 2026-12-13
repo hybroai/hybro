@@ -4848,9 +4848,9 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/questions/{question_id}/pass-on` | releases a question an opted-in Session holds for its client to the owner; returns `session_id`, `step_id`, `question_id`, `client_request_id`, `status` (`passed_on`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/reply` | body `{"reply_id", "text"}` (text 1 to 10,000 characters): replies in the client's own words to a question its opted-in Session holds; 202 with `session_id`, `step_id`, `question_id`, `reply_id`, `client_request_id`, `status` (`replied`) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
-| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner |
+| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: the 100 most recently active sessions plus every open session with an active run awaiting the owner, and `has_more` (true when more sessions match than the 100). Optional query `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`: only those clients' sessions, and only their waiting sessions are added; `no_token` also matches a session from before clients (a null or missing `client_id`); an unknown id lists none. The filter reads the `session_owner_client_activity` index (`owner_user_id`, `client_id`, `last_activity_at` descending). A bad `client_id` is 422 `invalid_request` with `fields: ["client_id"]` and fixed text, never the input |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
-| GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps` |
+| GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
@@ -5656,7 +5656,18 @@ reply),
 `sent_at`, `started_at` (`run_started`), `finished_at` and `duration_ms` (the
 `run_settled` payload's `settled_at` and `duration_ms`), and `questions`. It is
 built from the same single pass over the room event log as `history`; it
-never reads Execution's records. A Question is one interaction of the
+never reads Execution's records. `GET /sessions/{session_id}/steps` with no
+parameter returns every Step, and its pass starts at the start of the log.
+With `limit` (1 to 200) it returns the newest `limit` Steps, read backwards
+on `session_step_order`; with `since` (a step id) the Step and every later one
+in `(sent_at, _id)` order, after one read of the anchor on
+`session_step_unique` (404 `step_not_found` when the session has no such Step,
+checked after the owner check). Either way the pass starts at the oldest
+selected Step's `event_seq` and reads to the end of the log, since a Step's
+records can follow later Steps' records; an empty selection makes no pass and
+no message or question read. `total_steps` counts the session's Steps, read
+after the page; the Steps a response leaves out are older than the ones it
+holds. A Question is one interaction of the
 request: `hitl_request` and `hitl_response` records whose `client_request_id`
 is the Step's, grouped by `interaction_id`. It carries `question_id` (the
 interaction id), `asked_by` (the frame's `source`: `agent`, or `system` for a
