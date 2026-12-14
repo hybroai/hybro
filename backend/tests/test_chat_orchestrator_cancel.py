@@ -125,7 +125,8 @@ def _turn(orchestrator) -> Any:
 # -- the table -----------------------------------------------------------------------
 
 
-async def test_a_mid_model_cancel_ends_canceled_in_the_task(caplog):
+@pytest.mark.parametrize("cause", ["user_requested", "room_closed"])
+async def test_a_mid_model_cancel_ends_canceled_in_the_task(caplog, cause):
     caplog.set_level(logging.INFO)
     model = HeldModel()
     wired = await wire([])
@@ -134,7 +135,7 @@ async def test_a_mid_model_cancel_ends_canceled_in_the_task(caplog):
     await _live(wired, orchestrator)
     await model.started.wait()
 
-    ack = await _cancel(orchestrator)
+    ack = await _cancel(orchestrator, cause=cause)
     await settle(orchestrator)
 
     assert ack == CancellationAck(
@@ -142,7 +143,7 @@ async def test_a_mid_model_cancel_ends_canceled_in_the_task(caplog):
     )
     stored = await wired.stored()
     assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
-    assert stored.loop_state.cancellation_cause == "user_requested"
+    assert stored.loop_state.cancellation_cause == cause
     assert await wired.folded() == "canceled"
     assert await statuses_of(wired) == ["canceled"]
     assert events(caplog, "chat_turn_recovered") == []

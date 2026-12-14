@@ -169,14 +169,15 @@ EXPECTED_METHODS = {
         },
     },
     "chat.protocols": {
-        # Methods are added by the PR that first needs them; PR 7 calls
-        # ``cancel`` and ``active_turns``.
+        # What the rooms routes call: the send, the cancel by message, the
+        # active reads, and the HITL routes for a card a room's turn holds.
         "ChatOrchestratorPort": {
             "accept",
             "active_turns",
             "answer_question",
             "cancel",
             "cancel_question",
+            "holds_question",
             "pending_questions",
         },
         "ChatRooms": {

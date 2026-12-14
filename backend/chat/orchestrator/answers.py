@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from approval.exceptions import HITLConflictError
@@ -49,6 +50,7 @@ from common.dto.hitl import (
     HITLSingleChoiceAnswer,
     HITLTextAnswer,
 )
+from common.json_types import JsonMap
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
@@ -124,11 +126,18 @@ class AnswerDeps:
 # -- reads ---------------------------------------------------------------------------
 
 
-async def pending_questions(deps: AnswerDeps, room_id: str) -> list[dict[str, Any]]:
-    """The room's shown cards, one entry per request (``hitl_routes.py``'s
-    whitelisted fields, with ``interaction_version``)."""
+async def holds_question(deps: AnswerDeps, room_id: str, interaction_id: str) -> bool:
+    """Whether a turn of the room holds the card, open or ended."""
 
-    pending: list[dict[str, Any]] = []
+    return bool(await deps.store.with_question(room_id, interaction_id))
+
+
+async def pending_questions(deps: AnswerDeps, room_id: str) -> list[JsonMap]:
+    """The room's shown cards, one entry per request (``hitl_routes.py``'s
+    whitelisted fields, with ``interaction_version``). The times are ISO-8601
+    strings, as the route dumps the core's rows."""
+
+    pending: list[JsonMap] = []
     for turn in await deps.store.open_in_rooms([room_id]):
         task = deps.tasks.get(turn.turn_id)
         current = task.turn if task is not None else turn
@@ -153,9 +162,15 @@ async def pending_questions(deps: AnswerDeps, room_id: str) -> list[dict[str, An
                         "question_index": index,
                         "client_request_id": current.client_request_id,
                         "related_message_id": current.user_message_id,
+                        "created_at": _iso(card.shown_at),
+                        "expires_at": _iso(card.expires_at),
                     }
                 )
     return pending
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment is not None else None
 
 
 async def _find(
@@ -353,9 +368,9 @@ async def answer_question(
     deps: AnswerDeps,
     room_id: str,
     interaction_id: str,
-    answers: list[dict[str, Any]],
+    answers: list[JsonMap],
     client_request_id: str | None,
-) -> dict[str, Any]:
+) -> JsonMap:
     """Answer a shown card (4.8). Returns today's respond-batch body."""
 
     turn, task = await _find(deps, room_id, interaction_id)
@@ -446,7 +461,7 @@ async def _decide(
     task: TurnTask,
     card: TurnQuestion,
     mapped: Mapped,
-) -> dict[str, Any]:
+) -> JsonMap:
     """A ``request_user_input`` card's answer: the first decision inserted
     wins (4.11); the turn's task applies it and writes the card's frames."""
 
@@ -671,12 +686,14 @@ async def cancel_question(
     client_request_id: str | None,
     *,
     requested_by_user_id: str,
-) -> dict[str, Any]:
-    """Cancel a shown card: the turn is canceled (4.8, 4.9)."""
+) -> JsonMap:
+    """Cancel a shown card: the turn is canceled (4.8, 4.9).
 
+    The body's ``client_request_id`` is ignored, as the rooms route ignores
+    it today (B7 Q5 (a)); ``expected_interaction_version`` fences the card."""
+
+    del client_request_id
     turn, task = await _find(deps, room_id, interaction_id)
-    if client_request_id is not None and client_request_id != turn.client_request_id:
-        raise QuestionRefused(409, NOT_CANCELABLE)
     card = _open_card(task.turn, interaction_id)
     if card is None or card.status != "shown":
         raise QuestionRefused(409, NOT_CANCELABLE)
@@ -721,6 +738,7 @@ __all__ = [
     "QuestionRefused",
     "answer_question",
     "cancel_question",
+    "holds_question",
     "map_answer",
     "pending_questions",
 ]
