@@ -30,7 +30,9 @@ flowchart TD
     APIGateway --> ChatRoutes[chat.protocols.ChatRooms / chat.ChatService]
     APIGateway --> SessionRoutes[session.protocols.SessionAccess]
     APIGateway --> OwnerPorts[owner protocols / facades]
-    APIGateway --> Execution[execution.ExecutionFacade.execute]
+    APIGateway -->|room chat sends, cancels, cards| ChatOrchestrator[chat.orchestrator.ChatOrchestrator]
+    ChatOrchestrator -->|Client API| SessionRoutes
+    APIGateway --> Execution[execution.ExecutionFacade]
     SessionRoutes --> Execution
     ChatRoutes --> Chat[chat.ChatFacade]
     ChatRoutes -->|bound message reader| Conversation
@@ -409,8 +411,34 @@ read from the stored turn after up to 10 s),
 `active_turns` (the rooms' open turns as `RunInfo`: `awaiting_input` while
 a shown card is all the turn waits on, the card's own Step aside), and the
 card port `pending_questions`, `answer_question` and `cancel_question`
-(see `questions` and `choices` below); the rooms routes do
-not call them yet (B1 PR 7 moves room sends and cancels to them). The composition root builds it at
+(see `questions` and `choices` below), plus `holds_question` (whether a
+chat turn of the room holds a card id). The rooms routes call them (B7):
+
+- `POST /rooms/{id}/messages` checks the body and the room as before, writes
+  a changed mode, and answers `accept`'s ack; it never calls
+  `engine.execute` or `schedule_orchestration`, which stay for `/sessions`.
+- `POST /sse/message/{id}/cancel` calls `cancel`; a message with no turn
+  (one sent before the switch) goes to `engine.cancel`, as before. The ack
+  maps to the route's body as an engine ack does.
+- `GET /rooms/{id}` and `GET /rooms/{id}/active-runs` list the room's open
+  turn from `active_turns`, then its open Runs from the engine (a
+  pre-switch chat Run, a Session room's). Each read that fails is logged
+  (`active_run_lookup_failed`) and reads as empty, so the other still
+  shows. `GET /rooms` takes a room's open turn over its latest Run for the
+  list's badge; a failed turn read logs `active_turns_lookup_failed` and
+  the list keeps the Runs.
+- `POST .../hitl/respond-batch` and `.../hitl/interactions/{id}/cancel`
+  go to the port when `holds_question(room, id)`, and to the HITL manager
+  otherwise (a Session room's Step question, a pre-switch card). A
+  `ChatQuestionRefused` keeps its status and fixed detail; any other port
+  error is the route's fixed 500. The card cancel ignores the body's
+  `client_request_id`; an answer keeps its 409 for another turn's.
+- `GET .../hitl/pending` lists the manager's rows, then the port's cards
+  (the public pending fields plus `related_message_id`; an absent time is
+  left out). A failed port read fails the list with the fixed 500.
+
+`get_chat_orchestrator` answers 503 "Room chat is unavailable" when the app
+has no orchestrator. The composition root builds it at
 every start (`facade.build_chat_orchestrator`, as
 `app.state.chat_orchestrator`), after the canonical runtime and the
 active-Run reader exist: `ClientService.ensure_managed_client()` makes sure
@@ -793,14 +821,12 @@ parts so far:
 
 The scenario rig (`backend/tests/chat_scenarios/`) drives one turn end to
 end: the app in a subprocess against a replica-set MongoDB, fake agents, and
-a scripted model given through `create_app(llm_turn_gateway=...)`. Its
-test-only route, `POST /test/chat/rooms/{room_id}/messages`, takes the rooms
-send route's body and calls `app.state.chat_orchestrator.accept`; its card
-routes (`GET /test/chat/rooms/{room_id}/questions`, `POST
-.../questions/answer`, `POST .../questions/{interaction_id}/cancel` and the
-expiry trigger `.../expire-ask`) call the card port. Only the rig's
-`serve.py` mounts them, and B1 PR 7 removes them when the rooms routes move
-to the orchestrator.
+a scripted model given through `create_app(llm_turn_gateway=...)`. It
+sends, stops, lists and answers through the app's own rooms, cancel and
+HITL routes. Its test-only routes are the triggers that have no rooms
+route: a Step read as the orchestrator's client reads it, a Step question's
+expiry, a `request_user_input` card's expiry (`.../expire-ask`) and one
+HITL reconciler pass. Only the rig's `serve.py` mounts them.
 
 The package imports only `chat`, `common`, `conversation`, `dal`,
 `llm_gateway`, `models` and `room_files`, plus that debt, and only the
@@ -947,6 +973,16 @@ registered on `events.CATALOG`. Code logs through
   `_deferred` event (for example `hitl_interaction_expiry_deferred`), which
   means the next reconciler pass retries it. Store reads and writes that
   swallow an error emit `hitl_store_operation_failed` with `operation`.
+- The rooms routes log a failed turn read of `GET /rooms/{id}` and
+  `.../active-runs` as `active_run_lookup_failed` (`conversation_id` through
+  `log_id`, the error class) and of `GET /rooms` as
+  `active_turns_lookup_failed` (the error class, `room_count`); a failed port
+  call on a HITL route as `hitl_route_failed` with its `operation`. The send
+  logs `gateway_send_message_received` and `gateway_send_message_completed`;
+  it schedules nothing, so it logs no `gateway_send_message_background_scheduled`.
+- The startup step that ends the old path's open `fast` and `ultimate` Runs
+  logs `model_loop_run_upgrade_skipped` (warning: `run_id` through `log_id`,
+  the error class) and `model_loop_runs_ended_at_upgrade` (the counts).
 - `chat.orchestrator` logs `chat_client_api_unavailable` (`reason`:
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
@@ -2022,9 +2058,9 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `users`, `user_sessions`, `setup_codes` | `account.repository.mongo.MongoAccountRepository` |
 | `clients`, `client_settings` | `client.repository.mongo.MongoClientRepository` |
 | `rules` | `policy.repository.mongo.MongoRuleRepository` |
-| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` (no production writer until B1 PR 7) |
-| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` (no production writer until B1 PR 7) |
-| `chat_question_decisions` | `chat.orchestrator.repository.mongo.MongoQuestionDecisionStore` (unique `interaction_id`; no production writer until B1 PR 7) |
+| `chat_turns` | `chat.orchestrator.repository.mongo.MongoChatTurnStore` |
+| `chat_room_sessions` | `chat.orchestrator.repository.mongo.MongoRoomSessionLinkStore` |
+| `chat_question_decisions` | `chat.orchestrator.repository.mongo.MongoQuestionDecisionStore` (unique `interaction_id`) |
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
@@ -2118,7 +2154,7 @@ port, or facade port, update the exact method inventory in
 | `HITLPersistencePort` | `approval.protocols` | the `hitl_runtime_store` `SimpleNamespace` port in `container.py` | crosses to composition root |
 | `HITLTerminalLifecyclePort` | `approval.protocols` | `approval.adapters.HITLTerminalLifecycleAdapter` | internal to `approval` |
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
-| `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` (from B1 PR 7) |
+| `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` |
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` | crosses to `delivery` through the composition root; the frame writer's publisher |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
@@ -3360,10 +3396,15 @@ from the root.
    execution contract (`mode`, `agent_scope`).
 3. `api_gateway.routes.room_routes.send_message` verifies room ownership,
    validates the contract, persists a changed mode as the room default, builds
-   an `ExecutionRequest`, calls `ExecutionFacade.execute`, and on a successful
-   new message calls `ExecutionFacade.schedule_orchestration`, which spawns an
-   in-process asyncio task; `cancel_inflight_tasks` interrupts these tasks at
-   graceful shutdown without terminalizing their durable Runs.
+   an `ExecutionRequest`, and answers the bundled orchestrator's
+   `ChatOrchestratorPort.accept` (see [`chat`](#chat)): it replays a stored
+   send, refuses one while a card is pending or the room has an open Run or
+   turn, stores the user message and starts the turn, which plans through the
+   Client API as a client of `/sessions`. The steps below are the path a
+   Session send takes there (`POST /sessions/messages`), and the one a room
+   message took before the switch; `cancel_inflight_tasks` interrupts its
+   in-process tasks at graceful shutdown without terminalizing their durable
+   Runs.
 4. `ExecutionFacade.execute`:
    - computes the versioned request fingerprint and looks up the normalized
      `(conversation_id, client_request_id)` key before any pending-HITL or active-Run
@@ -3716,15 +3757,43 @@ Lexical matching serves discovery and suggestion surfaces only.
 `OrchestratorKernel` owns the Run lifecycle: the provider-neutral run loop, CAS
 checkpoints, atomic recoverable tool batches, two-phase tool acceptance,
 suspension, correlated observation, recovery, and terminal settlement. It runs
-each model turn through the model loop (`execution/model_loop/`): `_run_normal`
-builds one `ModelLoop` per call with `model_loop_for(self)`, passing itself as
-the `ModelLoopHost`, and calls `step` for each model turn (`None` means take
+each model turn through a model loop it is given: its `model_loop` argument
+(`Callable[[ModelLoopHost], ModelLoop] | None`, kept as `model_loop_factory`).
+`_run_normal` builds one `ModelLoop` per call from it, passing itself as the
+`ModelLoopHost`, and calls `step` for each model turn (`None` means take
 another loop iteration) and `resume_overflow` for a pending context-overflow
 notice. A model turn compiles the context, calls the model, streams public
 text, writes durable compaction summaries, and hands the Assistant message back
 through the host's checkpoint. The kernel holds the model runtime, context
 compiler and compactor only to hand them to the loop, and imports no model-loop
-module at import time. `RoomAgentSession` is an
+module.
+
+Production passes no loop: room chat runs on the bundled orchestrator, so a
+`fast` or `ultimate` Run is one the old chat path left. The kernel's guard
+ends such a Run when it is reached: after the `canceling`, terminal and
+pending-termination checks, a Run with no loop whose profile is not
+`passthrough` and whose status is not `finalizing` first publishes the
+checkpointed tool terminals of its batches, then ends `failed`
+`interrupted`, with no model turn or tool call. A `finalizing` Run goes on to
+`_complete` (no model call); its unprocessed context-overflow notice is left
+unprocessed. `passthrough` Runs never use a loop. Tests that drive a `fast` or
+`ultimate` Run pass `model_loop_for`.
+
+At every start, after the Run store is bound and before the recovery job
+starts, `execution.model_loop_upgrade.end_model_loop_runs` reads each open
+`fast` or `ultimate` Run (`list_open_model_loop_runs`, an aggregate whose
+`$match` is the partial index `orchestrator_active_room_model_loop_unique`'s
+filter, paged by `room_id` 500 at a time) and asks each queued, running,
+`waiting_external` or `awaiting_user` one to cancel through Stop's durable
+CAS (`request_run_cancellation`, cause `user_requested`, no network call).
+A `canceling` or quarantined Run and a `finalizing` one are left; recovery
+then ends them as a restart does. A Run whose load or CAS fails is logged
+(`model_loop_run_upgrade_skipped`, warning) and skipped; the step logs
+`model_loop_runs_ended_at_upgrade` with the counts `requested`,
+`already_canceling`, `left_finalizing` and `skipped`. A failure of the read
+fails the startup. Cancellation recovery closes what Stop closes: the Run's
+calls (a remote cancel for one with a task), its `approval` rows, and the
+call's parked question. `RoomAgentSession` is an
 exactly-once lifecycle facade; `ContextCompiler` and `BudgetPolicy` bound each
 turn. `GatewayModelRuntime` owns bounded retries,
 hard-deadline handling, typed provider failures, and per-attempt usage and retry
