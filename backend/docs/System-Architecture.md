@@ -4122,12 +4122,15 @@ generic prompt.
   The failure is a terminal inbox row `question-repeated-{observation_id}`
   (status `failed`, the code and a fixed message), written with the call's
   CAS as an expired continuation's is; no remote cancel is sent, no answer is
-  sent again, and no question record is written. At the join, a transient
-  store error in the failure write or in its finalize returns a suspension,
-  which the kernel retries as a reply it could not confirm, and so does one in
-  finalizing a parent that already ended. `agent_interaction_no_progress` is
-  the answered question returned at once; `agent_question_repeated` is a
-  question the agent moved past and came back to.
+  sent again, and no question record is written. If the observations phase
+  takes the failure row before its outcome mark, the site logs
+  `a2a_executor_outcome_row_taken` and goes on with the call's final state. At
+  the join, a transient store error in the failure write or in its finalize
+  returns a suspension, which the kernel retries as a reply it could not
+  confirm, and so does one in finalizing a parent that already ended.
+  `agent_interaction_no_progress` is the answered question returned at once;
+  `agent_question_repeated` is a question the agent moved past and came back
+  to.
 - A continuation that cannot be delivered fails its call the way an expired
   one does: through a terminal inbox row that the ingress delivers to the Run.
   This covers an `AgentCardContractError`, exhausted transport retries

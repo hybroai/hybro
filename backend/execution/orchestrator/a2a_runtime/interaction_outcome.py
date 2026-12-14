@@ -17,10 +17,13 @@ from common.dto.delivery import (
     HITLResolvedEvent,
 )
 from common.dto.hitl import A2AInteractionSpec, HITLQuestionAnswer
+from common.observability import events as E
+from common.observability.logging import log_id
+from common.utils.logger import get_logger
 
 from ..models import TextPart, ToolResult
 from ..persistence import TERMINAL_RUN_STATUSES
-from .errors import RecoverableCheckpointError
+from .errors import ObservationIngressError, RecoverableCheckpointError
 from .hitl_prompt import (
     prompt_type_for_question,
     public_answer_text,
@@ -35,6 +38,8 @@ from .models import (
     NormalizedA2AObservation,
 )
 from .ports import HITLApplicationPort, NormalizedObservationRecorder
+
+logger = get_logger(__name__)
 
 InteractionParkKind = Literal["typed_waiting", "untyped_completed", "invalid_failed"]
 
@@ -344,9 +349,18 @@ async def _mark_repeated_question_outcome(
         and observation_id in persisted.recent_observation_ids
         and persisted.terminal_result_digest == failed.terminal_result_digest
     ):
-        await observations.mark_executor_outcome(
-            observation_id, outcome_digest=persisted.terminal_result_digest
-        )
+        try:
+            await observations.mark_executor_outcome(
+                observation_id, outcome_digest=persisted.terminal_result_digest
+            )
+        except ObservationIngressError:
+            # The observations phase took the row after the call CAS; it
+            # finishes the row, and the call is final either way.
+            logger.emit(
+                E.A2A_EXECUTOR_OUTCOME_ROW_TAKEN,
+                call_record_id=log_id(persisted.call_record_id),
+                observation_id=log_id(observation_id),
+            )
 
 
 async def park_call_for_interaction(

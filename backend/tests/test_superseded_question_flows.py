@@ -19,6 +19,7 @@ from execution.orchestrator.a2a_runtime.errors import (
     AmbiguousRemoteEffectError,
     RecoverableAdapterError,
 )
+from execution.orchestrator.a2a_runtime.ingress import ObservationIngressError
 from tests._reply_harness import (
     Flow,
     accepted_receipt,
@@ -696,3 +697,27 @@ async def test_a_transient_error_in_the_ingress_s_failure_write_releases_the_row
         assert call.error_code == "agent_question_repeated"
     else:
         assert call.state_version == before.state_version
+
+
+@pytest.mark.asyncio
+async def test_a_failure_row_taken_before_its_mark_still_ends_the_step(monkeypatch):
+    """The observations phase routed the failure row before ``_deliver``
+    marked it: the owner's answer is still accepted, and the row ends the
+    Step."""
+    flow = await _owner_only_y_parked()
+    requests = len(flow.of_kind("hitl_request"))
+    flow.agent.continuations.append(
+        question_receipt(question_spec(), observation_id="re-ask-x")
+    )
+    mark = flow.ingress.mark_executor_outcome
+
+    async def taken(observation_id, *, outcome_digest):
+        if observation_id.startswith("question-repeated-"):
+            raise ObservationIngressError("observation already routed to sink")
+        return await mark(observation_id, outcome_digest=outcome_digest)
+
+    monkeypatch.setattr(flow.ingress, "mark_executor_outcome", taken)
+
+    await _owner_answers(flow, Y)
+
+    await _fails(flow, sent=len(flow.agent.messages), requests=requests)

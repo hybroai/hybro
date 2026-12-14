@@ -23,7 +23,11 @@ from ..models import (
     ToolSuspension,
 )
 from ..ports import InvocationCheckpointReader
-from .errors import RecoverableAdapterError, RecoverableCheckpointError
+from .errors import (
+    ObservationIngressError,
+    RecoverableAdapterError,
+    RecoverableCheckpointError,
+)
 from .hitl_prompt import model_answer_text
 from .interaction_outcome import (
     fail_repeated_question,
@@ -78,10 +82,6 @@ class InvocationOutcomeCheckpointReader(Protocol):
         invocation_id: str,
         observation_id: str,
     ) -> bool: ...
-
-
-class ObservationIngressError(ValueError):
-    pass
 
 
 class _ObservationEpochConsumed(Exception):

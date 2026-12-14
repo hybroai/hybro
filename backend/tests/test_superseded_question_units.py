@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+import execution.orchestrator.a2a_runtime.interaction_outcome as outcome_module
+from execution.orchestrator.a2a_runtime.ingress import ObservationIngressError
 from execution.orchestrator.a2a_runtime.interaction_outcome import (
     _digest_json,
     fail_repeated_question,
@@ -267,3 +269,37 @@ async def test_a_stop_inside_the_write_is_finished_by_the_ingress(stop, monkeypa
     ]
     row = await flow.ingress.inbox.load("question-repeated-re-ask-x")
     assert row.state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_row_taken_before_the_mark_still_returns_the_failure(monkeypatch):
+    """The observations phase may route the new row before the mark; the
+    call is final, so the write returns it and logs the taken row."""
+    flow = await _owner_only_y_parked()
+
+    async def taken(observation_id, *, outcome_digest):
+        raise ObservationIngressError("observation already routed to sink")
+
+    monkeypatch.setattr(flow.ingress, "mark_executor_outcome", taken)
+    emitted: list[tuple[str, dict]] = []
+    emit = outcome_module.logger.emit
+
+    def recording(spec, /, **fields):
+        emitted.append((spec.name, fields))
+        return emit(spec, **fields)
+
+    monkeypatch.setattr(outcome_module.logger, "emit", recording)
+
+    outcome, persisted = await _fail(flow)
+
+    assert outcome == "written"
+    assert persisted.state == "failed"
+    assert emitted == [
+        (
+            "a2a_executor_outcome_row_taken",
+            {
+                "call_record_id": persisted.call_record_id,
+                "observation_id": "question-repeated-re-ask-x",
+            },
+        )
+    ]

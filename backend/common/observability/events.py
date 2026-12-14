@@ -1034,8 +1034,10 @@ HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
     WARNING,
     required={"call_record_id", "observation_id"},
 )
-# The observations phase took a terminal answer's row between the live
-# executor's call CAS and its outcome mark; it finishes the row.
+# The observations phase took a terminal row between the call CAS and its
+# outcome mark: a terminal answer's row in the live executor, or a repeated
+# question's failure row (#332) at any site that writes one; it finishes the
+# row.
 A2A_EXECUTOR_OUTCOME_ROW_TAKEN = define(
     "a2a_executor_outcome_row_taken",
     WARNING,
