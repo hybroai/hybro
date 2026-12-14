@@ -584,6 +584,7 @@ async def setup_processor(
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=outcomes or Outcomes(),
+        observations=ingress,
         policy=policy,
     )
     return processor, inbox, ledger, sink, hitl, ingress
@@ -976,6 +977,12 @@ async def test_executor_observation_reroutes_to_sink_after_late_suspension():
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=outcomes,
+        observations=A2AObservationIngress(
+            inbox=inbox,
+            conflicts=InMemoryObservationConflictStore(),
+            ledger=ledger,
+            authenticator=RejectExternalIngressAuthenticator(),
+        ),
     )
 
     assert await processor.process(obs.observation_id) == "accepted"
@@ -1050,6 +1057,12 @@ async def test_executor_observation_reroutes_to_sink_after_late_hitl_suspension(
         sink=sink,
         checkpoint_reader=SuspendedAtInputRequiredOnly(),
         outcome_reader=outcomes,
+        observations=A2AObservationIngress(
+            inbox=inbox,
+            conflicts=InMemoryObservationConflictStore(),
+            ledger=ledger,
+            authenticator=RejectExternalIngressAuthenticator(),
+        ),
     )
 
     assert await processor.process(obs.observation_id) == "accepted"

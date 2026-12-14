@@ -906,7 +906,9 @@ registered on `events.CATALOG`. Code logs through
   `conversation_id`, `client_request_id`, `call_record_id`, `observation_id`)
   and the exception fields, never the exception message. A `_deferred` event
   (`run_cancellation_reconciliation_deferred`, `hitl_answer_reconcile_deferred`,
-  `hitl_continuation_recovery_deferred`, `a2a_push_processing_deferred`) marks a
+  `hitl_continuation_recovery_deferred`, `a2a_push_processing_deferred`,
+  `a2a_model_reply_join_deferred`, `a2a_question_repeated_failure_deferred`)
+  marks a
   failure that durable recovery retries; `a2a_recovery_phase_failed` (with
   `phase`) reports one recovery-cycle phase that failed while the cycle went on.
   After each cycle `recovery_cycle_completed` reports `failed_phases`,
@@ -3818,6 +3820,21 @@ question rows, and rows for a terminal call, keep their path. A call recorded
 before `parked_at` existed has none and keeps the old behavior until its next
 park.
 
+Two question rows differ. A question row of an interaction the call itself
+abandoned as `superseded_by_new_interaction`, with the same fingerprint (read
+through `HITLApplicationPort.abandonment`), is not applied: such an
+interaction can never be activated again, so a park on it would hang. When
+the row is not yet applied and the call is not parked on that interaction (a
+late stream row of the first ask, or a re-ask recorded before this rule), the
+ingress completes it as evidence and decides nothing; a real re-ask is caught
+by the next inspection of the call. When the call is already parked on it (a
+Run stuck before this rule), the ingress records a terminal failure row of its
+own, `question-repeated-<observation_id>` with `agent_question_repeated`, fails
+the call from it under the row's inbox claim, and completes the original row;
+the failure row reaches the Run through the executor-outcome branch. A
+transient error in the read or in the failure write (its record, the claim's
+renewal, the call's CAS or the outcome mark) releases the row as pending.
+
 The durable adapter boundary translates only retryable provider persistence
 failures into `RecoverableAdapterError`; checkpoint, authorization, epoch,
 resource, transport, and ambiguous-effect adapters use narrow typed subclasses.
@@ -4103,6 +4120,25 @@ generic prompt.
   proves receipt: if it returns the exact answered interaction and fingerprint,
   the call fails with `agent_interaction_no_progress`. Continuation expiry uses
   the reconciliation decision time.
+- A question the call already moved past (its interaction abandoned as
+  `superseded_by_new_interaction`) that the agent asks again, with the same
+  interaction and fingerprint, fails the call with `agent_question_repeated`.
+  `repeats_superseded_question` decides it from the port read
+  `HITLApplicationPort.abandonment`, wherever the observation is read: a
+  continuation's synchronous response, call recovery's or continuation
+  recovery's inspection, the observation ingress, and the model Run's join.
+  The failure is a terminal inbox row `question-repeated-{observation_id}`
+  (status `failed`, the code and a fixed message), written with the call's
+  CAS as an expired continuation's is; no remote cancel is sent, no answer is
+  sent again, and no question record is written. If the observations phase
+  takes the failure row before its outcome mark, the site logs
+  `a2a_executor_outcome_row_taken` and goes on with the call's final state. At
+  the join, a transient store error in the failure write or in its finalize
+  returns a suspension, which the kernel retries as a reply it could not
+  confirm, and so does one in finalizing a parent that already ended.
+  `agent_interaction_no_progress` is the answered question returned at once;
+  `agent_question_repeated` is a question the agent moved past and came back
+  to.
 - A continuation that cannot be delivered fails its call the way an expired
   one does: through a terminal inbox row that the ingress delivers to the Run.
   This covers an `AgentCardContractError`, exhausted transport retries
@@ -5020,6 +5056,10 @@ does not parse is left out and logs `step_result_parse_failed` (`run_id`).
   `file_not_accepted`, `message` "The agent does not accept one of the step's
   files."; for one that ended `passthrough_skill_not_found`: `code`
   `skill_not_found`, `message` "The agent has no skill with this id."
+- `error`, for a Run that ended `agent_question_repeated` or a dispatch result
+  with that `error_code`: `code` `agent_question_repeated`, `message` "The
+  agent asked again a question it had already asked in this step, so the step
+  cannot go on. Start a new step."
 - `error`, for a dispatch result whose status is `failed`, `rejected`,
   `expired` or `canceled`: `code` is the result's `error_code` (Hybro's code),
   with the fixed `message` "Hybro could not complete the call to the agent."
@@ -5288,6 +5328,14 @@ the call's latest park on a call with replies. The agent's response is read
 from the reply's command id: a result ends the call, a new question or the
 same question asked again parks it, and the kernel holds it as a new round
 (`ToolSuspension.reply_round`, `ToolBatchEntry.client_question_round`).
+A question that already reached the owner in an earlier round and is asked
+again after a reply ends the Step `failed` with `agent_question_repeated`:
+nothing is sent to the agent, and the re-ask is neither held nor published.
+The surface entry records the round its question was shown in
+(`ToolBatchEntry.surfaced_round`), written only after the publication
+succeeds, so a refused publication keeps its wait. A card published for the
+re-ask itself keeps its wait too: its observation moves `surfaced_round` to
+its own round.
 The lag: a result in the reply's response arrives with the kick's wake; an
 acknowledged task is found by the follow-up probes up to 15 s, else by
 inspection in 30 to 90 s. Logs (`reply_committed`, `reply_kick_failed`,

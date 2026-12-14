@@ -53,7 +53,9 @@ from .ingress import ObservationIngressError
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
     emit_hitl_request_events,
+    fail_repeated_question,
     park_call_for_interaction,
+    repeats_superseded_question,
 )
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
@@ -891,7 +893,14 @@ class A2AAgentToolRuntime:
             if call.terminal_result is not None:
                 try:
                     await self.terminal_finalizer.finalize(call)
-                except RecoverableCheckpointError:
+                except RecoverableAdapterError as exc:
+                    # A transient store error, as from the HITL row's read,
+                    # is retried like a checkpoint error: the join suspends.
+                    logger.emit(
+                        E.A2A_MODEL_REPLY_JOIN_DEFERRED,
+                        call_record_id=log_id(call.call_record_id),
+                        error_type=type(exc).__name__,
+                    )
                     return await self._model_reply_suspension(invocation, call)
                 return call.terminal_result.model_copy(
                     update={
@@ -1047,6 +1056,23 @@ class A2AAgentToolRuntime:
                     update={"call_record_id": parent.call_record_id}
                 )
             try:
+                repeated = await repeats_superseded_question(
+                    parent, observation, self.hitl
+                )
+            except RecoverableAdapterError as exc:
+                logger.emit(
+                    E.A2A_MODEL_REPLY_JOIN_DEFERRED,
+                    call_record_id=log_id(parent.call_record_id),
+                    error_type=type(exc).__name__,
+                )
+                return await self._model_reply_suspension(invocation, call)
+            if repeated:
+                # The Agent asks again a question the call moved past: parked,
+                # it would hang (#332). Fail the parent call instead.
+                return await self._fail_repeated_question_for_join(
+                    parent, observation, invocation, call
+                )
+            try:
                 persisted, kind = await park_call_for_interaction(
                     call=parent,
                     observation=observation,
@@ -1075,6 +1101,76 @@ class A2AAgentToolRuntime:
         )
         return await self._model_reply_suspension(
             invocation, call, delivery_state=delivery_state
+        )
+
+    async def _fail_repeated_question_for_join(
+        self,
+        parent: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        join_invocation: ToolInvocation,
+        join_call: AgentCallLedgerRecord,
+    ) -> ToolResult | ToolSuspension:
+        """Fail the parent for a repeated superseded question; resolve the join.
+
+        The join holds no claim on the parent, so its fence is the room epoch
+        only. The row is not marked as the executor's outcome, as the join's
+        terminal branch marks none.
+        """
+
+        async def fence(
+            current: AgentCallLedgerRecord,
+        ) -> AgentCallLedgerRecord | None:
+            if not await self.room_epochs.verify_active(
+                current.conversation_id, current.room_epoch
+            ):
+                return None
+            return await self.ledger.load_by_record_id(current.call_record_id)
+
+        async def cas(
+            candidate: AgentCallLedgerRecord, expected: int
+        ) -> AgentCallLedgerRecord:
+            outcome = await self.ledger.cas(candidate, expected_state_version=expected)
+            if outcome in {"accepted", "replayed"}:
+                return candidate
+            winner = await self.ledger.load_by_record_id(candidate.call_record_id)
+            if winner is None:
+                raise RecoverableCheckpointError(
+                    "repeated question CAS winner could not be classified"
+                )
+            return winner
+
+        try:
+            outcome, winner = await fail_repeated_question(
+                parent,
+                observation,
+                observations=self.observations,
+                fence=fence,
+                cas=cas,
+                mark_outcome=False,
+            )
+        except RecoverableAdapterError as exc:
+            logger.emit(
+                E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
+                call_record_id=log_id(parent.call_record_id),
+                error_type=type(exc).__name__,
+            )
+            return await self._model_reply_suspension(join_invocation, join_call)
+        if outcome != "written" or winner is None or winner.terminal_result is None:
+            return await self._model_reply_suspension(join_invocation, join_call)
+        try:
+            await self.terminal_finalizer.finalize(winner)
+        except RecoverableAdapterError as exc:
+            logger.emit(
+                E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
+                call_record_id=log_id(parent.call_record_id),
+                error_type=type(exc).__name__,
+            )
+            return await self._model_reply_suspension(join_invocation, winner)
+        return winner.terminal_result.model_copy(
+            update={
+                "call_id": join_invocation.invocation_id,
+                "tool_name": join_invocation.tool.definition.name,
+            }
         )
 
     async def _terminalize_parent_for_join(

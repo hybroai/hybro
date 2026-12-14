@@ -99,6 +99,7 @@ from execution.orchestrator.models import (
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
 from execution.orchestrator.run_state import (
+    AGENT_QUESTION_REPEATED,
     SURFACE_AGENT_QUESTIONS_TOOL_NAME,
     client_question_action_observation,
     client_question_call_entries,
@@ -416,6 +417,10 @@ _UNSUCCESSFUL_RESULT_STATUSES = frozenset({"failed", "rejected", "expired", "can
 _HYBRO_CALL_FAILED_MESSAGE = "Hybro could not complete the call to the agent."
 _FILE_NOT_ACCEPTED_MESSAGE = "The agent does not accept one of the step's files."
 _SKILL_NOT_FOUND_MESSAGE = "The agent has no skill with this id."
+_QUESTION_REPEATED_MESSAGE = (
+    "The agent asked again a question it had already asked in this step, so "
+    "the step cannot go on. Start a new step."
+)
 
 
 def step_result_from_stored(stored: StoredStepResult) -> StepResult:
@@ -440,6 +445,12 @@ def step_result_from_stored(stored: StoredStepResult) -> StepResult:
     elif stored.terminal_reason == "passthrough_skill_not_found":
         error = StepResultError(
             code="skill_not_found", message=_SKILL_NOT_FOUND_MESSAGE
+        )
+    elif AGENT_QUESTION_REPEATED in (stored.terminal_reason, stored.error_code):
+        # The kernel ends the Run with this reason (a re-ask after a reply);
+        # a2a_runtime fails the call with this code (a superseded re-ask).
+        error = StepResultError(
+            code=AGENT_QUESTION_REPEATED, message=_QUESTION_REPEATED_MESSAGE
         )
     elif stored.result_status in _UNSUCCESSFUL_RESULT_STATUSES:
         error = StepResultError(

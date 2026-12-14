@@ -404,3 +404,48 @@ async def test_an_inbox_cancel_of_a_shown_rules_ask_is_a_reject(rig):
     assert response_frame["answer_text"] == "Reject"
     order = _order(done)
     assert order.index("run_resumed") < order.index("run_settled")
+
+
+# -- #332: a re-ask of an answered question ------------------------------------------
+
+
+async def test_a_re_ask_of_an_answered_question_ends_the_turn_s_step(rig):
+    """The agent asks X, then Y, then X again (the same message id and text,
+    so the same interaction and fingerprint). X was moved past when Y came:
+    the Step fails ``agent_question_repeated`` and the turn goes on."""
+    from tests.chat_scenarios.checks import finished, tool_results
+
+    x = {"question": "Which city?", "message_id": "ask-x"}
+    agent_id, agent = await rig.add_agent(
+        asks=[x, {"question": "Which date?"}, dict(x)]
+    )
+    room_id = await rig.create_room([agent_id])
+    tag = marker("surface_then_reply")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+    assert card["prompt"] == "Which city?"
+    response = await _answer(rig, room_id, card, "Paris")
+    assert response.status_code == 200, response.text
+    # One worker interval plus the turn: the rig's turn bound.
+    done = await finished(rig, room_id, request_id, tag)
+
+    # The card's answer and the reply to Y; nothing after the re-ask.
+    assert agent.follow_ups == ["Paris", "reply 2"]
+    assert done.turn["status"] == "completed"
+    # The call and its join (the reply to Y) read the one ended Step.
+    call, join = done.turn["calls"]
+    assert join["join_of"] == call["call_id"]
+    for row in (call, join):
+        assert row["step_state"] == "failed"
+        assert row["result"]["error_code"] == "agent_question_repeated"
+    # The model's last request ends with the failed reply's row.
+    result = tool_results(done.requests[-1])[-1]
+    assert result["is_error"] is True
+    assert "asked again a question" in result["content"]
+    # No second card: X's request and its answer only.
+    frames = _card_frames(done)
+    assert [(f.get("status"), f["interaction_id"]) for f in frames] == [
+        (None, card["interaction_id"]),
+        ("responded", card["interaction_id"]),
+    ]
+    assert await _cards(rig, room_id) == []

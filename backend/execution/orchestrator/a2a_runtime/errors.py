@@ -47,3 +47,7 @@ class AgentCardContractError(RuntimeError):
 
 class AmbiguousRemoteEffectError(RecoverableAdapterError):
     """Transport may have produced a remote effect before acknowledgement failed."""
+
+
+class ObservationIngressError(ValueError):
+    """An observation row cannot take the requested inbox transition."""

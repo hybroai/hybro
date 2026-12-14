@@ -23,8 +23,16 @@ from ..models import (
     ToolSuspension,
 )
 from ..ports import InvocationCheckpointReader
-from .errors import RecoverableAdapterError, RecoverableCheckpointError
+from .errors import (
+    ObservationIngressError,
+    RecoverableAdapterError,
+    RecoverableCheckpointError,
+)
 from .hitl_prompt import model_answer_text
+from .interaction_outcome import (
+    fail_repeated_question,
+    repeats_superseded_question,
+)
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
     ConflictingTerminalObservation,
@@ -74,10 +82,6 @@ class InvocationOutcomeCheckpointReader(Protocol):
         invocation_id: str,
         observation_id: str,
     ) -> bool: ...
-
-
-class ObservationIngressError(ValueError):
-    pass
 
 
 class _ObservationEpochConsumed(Exception):
@@ -308,10 +312,14 @@ class A2AObservationProcessor:
         sink: ToolObservationSink,
         checkpoint_reader: InvocationCheckpointReader,
         outcome_reader: InvocationOutcomeCheckpointReader,
+        observations: NormalizedObservationRecorder,
         policy: A2ARuntimePolicy | None = None,
         worker_id: str = "a2a-observation",
     ) -> None:
         self.inbox = inbox
+        # Records the failure row of a repeated superseded question (#332),
+        # through the ingress's lineage and conflict checks.
+        self.observations = observations
         self.conflicts = conflicts
         self.ledger = ledger
         self.room_epochs = room_epochs
@@ -533,6 +541,24 @@ class A2AObservationProcessor:
             # checkpoint keeps this safe even after the bounded recent-ID window
             # has evicted the original observation.
             return await self._release_inbox(claimed, state="completed")
+        if interaction is not None:
+            try:
+                repeated = await repeats_superseded_question(
+                    record, observation, self.hitl
+                )
+            except RecoverableAdapterError:
+                await self._release_inbox(claimed, state="pending")
+                raise
+            if repeated and not interaction_already_attached:
+                # A not-yet-applied row of a question the call moved past: a
+                # late stream row of its first ask, or a re-ask recorded
+                # before #332. Evidence only; an inspection catches a real
+                # re-ask (Q10 (a)).
+                return await self._release_inbox(claimed, state="completed")
+            if repeated:
+                # A call parked on a question it had moved past, stuck before
+                # #332: fail it through a failure row of its own.
+                return await self._fail_repeated_question(claimed, record, observation)
         try:
             changed = (
                 record
@@ -778,6 +804,64 @@ class A2AObservationProcessor:
             route="executor",
             outcome_digest=record.terminal_result_digest,
         )
+
+    async def _fail_repeated_question(
+        self,
+        claimed: A2AObservationInboxRecord,
+        record: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+    ) -> str:
+        """Fail a call stuck on a question it moved past; complete the row.
+
+        The fence renews this row's inbox claim, not the call, and keeps the
+        call the predicate was checked on: a call that moved since loses this
+        CAS, and the row is retried. The failure row, recorded before the
+        fence, stays pending and is drained on its own, through the
+        executor-outcome branch; it settles the call failed even then, since a
+        call parked on an abandoned question can only end.
+        """
+        claims = [claimed]
+
+        async def fence(
+            _current: AgentCallLedgerRecord,
+        ) -> AgentCallLedgerRecord | None:
+            renewed = await self._renew_and_verify_epoch(claims[-1], record)
+            if renewed is None:
+                return None
+            claims.append(renewed)
+            return record
+
+        async def cas(
+            candidate: AgentCallLedgerRecord, expected: int
+        ) -> AgentCallLedgerRecord:
+            return await self._cas_or_load_call_winner(
+                candidate, expected_state_version=expected
+            )
+
+        try:
+            outcome, persisted = await fail_repeated_question(
+                record,
+                observation,
+                observations=self.observations,
+                fence=fence,
+                cas=cas,
+            )
+        except RecoverableAdapterError:
+            # From the record, the fence's renewal, the CAS or the mark: the
+            # row is retried. Where the fence already released the renewed
+            # claim (an inactive epoch whose finalize failed), this second
+            # release fails its version check and changes nothing.
+            await self._release_inbox(claims[-1], state="pending")
+            raise
+        if outcome == "fence_failed":
+            return "conflict"
+        if (
+            outcome == "refused"
+            or persisted is None
+            or persisted.state not in TERMINAL_AGENT_CALL_STATES
+        ):
+            return await self._release_inbox(claims[-1], state="pending")
+        return await self._release_inbox(claims[-1], state="completed")
 
     async def _complete_if_run_terminal(
         self,

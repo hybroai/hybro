@@ -66,6 +66,7 @@ from .run_state import (
     _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR,
     AGENT_CALL_DENIED,
     AGENT_CALL_REFUSED,
+    AGENT_QUESTION_REPEATED,
     JOIN_DISPATCH_RETRY_BACKOFF_SECONDS,
     MAX_CONSECUTIVE_MODEL_JOINS,
     MAX_JOIN_DISPATCH_RETRIES,
@@ -124,6 +125,7 @@ from .run_state import (
     _result_text,
     _rule_hold_asked,
     _schema_ref_enum,
+    _shown_in_an_earlier_round,
     _surface_agent_questions_tool_definition,
     _terminal_closure_is_complete,
     _terminal_closure_plan,
@@ -759,6 +761,15 @@ class OrchestratorKernel:
             # surface row before presenting the next private round; otherwise
             # canonical fold retains a phantom open Tool and the Composer sees
             # answered questions as queued.
+            # The same question asked again closes its own live card: the
+            # owner was shown it for this ask, so the round it was shown in
+            # moves to the re-ask's round (#332 plan 4.1, Q13 (a)).
+            same_question_asked_again = (
+                not isinstance(observation.outcome, ToolResult)
+                and observation.outcome.interaction_id == entry.interaction_id
+                and observation.outcome.interaction_fingerprint
+                == entry.interaction_fingerprint
+            )
             for surface_batch_index, surface_batch in enumerate(batches):
                 if surface_batch_index == batch_index:
                     continue
@@ -793,11 +804,16 @@ class OrchestratorKernel:
                                 artifact_refs=[],
                             )
                         )
+                        surface_update: dict[str, object] = {
+                            "state": "terminal",
+                            "buffered_terminal_result": surface_result,
+                        }
+                        if same_question_asked_again:
+                            surface_update["surfaced_round"] = entries[
+                                entry_index
+                            ].client_question_round
                         surface_entries[surface_entry_index] = surface_entry.model_copy(
-                            update={
-                                "state": "terminal",
-                                "buffered_terminal_result": surface_result,
-                            }
+                            update=surface_update
                         )
                         surface_changed = True
                 if surface_changed:
@@ -1635,6 +1651,9 @@ class OrchestratorKernel:
             entry_index,
             state="input_required",
             opaque_public_call_id=public_call_id,
+            # The round the owner was shown, written only after a successful
+            # publish: a refused publication leaves it None.
+            surfaced_round=parked_entry.client_question_round,
             command=f"surface-questions:{call.call_id}",
         )
 
@@ -3657,6 +3676,14 @@ class OrchestratorKernel:
                 run, unanswered, signal, lifecycle=lifecycle
             )
         if presented:
+            if _shown_in_an_earlier_round(run, presented):
+                # The Agent asked again, after a client reply, a question
+                # already shown in an earlier round. R15 keeps the earlier
+                # answer from being sent, and nothing else would wake the Run
+                # (#332): the Step ends with an error.
+                return await self._passthrough_fail(
+                    run, reason=AGENT_QUESTION_REPEATED, lifecycle=lifecycle
+                )
             # The owner's answer already closed the surface call; the Agent's
             # continuation result arrives later as a tool observation.
             if run.status != "waiting_external":
@@ -4686,6 +4713,7 @@ class OrchestratorKernel:
         denied_by_rule: bool | None = None,
         rule_hold: RuleHold | None = None,
         rule_deferred: bool | None = None,
+        surfaced_round: int | None = None,
         run_updates: dict[str, object] | None = None,
     ) -> OrchestratorRunState:
         """Write one tool entry, with any Run fields in the same checkpoint."""
@@ -4713,6 +4741,8 @@ class OrchestratorKernel:
             update["rule_hold"] = rule_hold
         if rule_deferred is not None:
             update["rule_deferred"] = rule_deferred
+        if surfaced_round is not None:
+            update["surfaced_round"] = surfaced_round
         desired_entry = original_entry.model_copy(update=update)
         entries[entry_index] = desired_entry
         batches[batch_index] = batch.model_copy(update={"entries": entries})

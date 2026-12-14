@@ -176,6 +176,19 @@ def _surface(index: int, tools: list[str]) -> Step:
     return Step(deltas=("Answered.",))
 
 
+def _surface_then_reply(index: int, tools: list[str]) -> Step:
+    """A call; its question passed on to the person; after the card's answer,
+    a reply to the follow-up question; then text."""
+
+    if index == 0 and tools:
+        return Step(calls=(Call(0, {"task": "first task"}),))
+    if index == 1 and SURFACE in tools:
+        return Step(calls=(Call(SURFACE, {}),))
+    if index == 2 and tools:
+        return Step(calls=(Call(0, {"task": "reply 2"}),))
+    return Step(deltas=("Gave up.",))
+
+
 def _reply(index: int, tools: list[str]) -> Step:
     """A call; then a reply to its question each turn (five); then text."""
 
@@ -238,6 +251,7 @@ SCRIPTS: dict[str, Script] = {
     "no_provider": _no_provider,
     **_FILES,
     "surface": _surface,
+    "surface_then_reply": _surface_then_reply,
     "reply": _reply,
     "ask_user": _ask_user,
     "ask_and_call": _ask_and_call,

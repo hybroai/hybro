@@ -22,7 +22,10 @@ from execution.orchestrator.a2a_runtime.models import (
 from execution.orchestrator.a2a_runtime.persistence import (
     HITL_INTERACTIONS_COLLECTION,
 )
-from execution.repository.orchestrator.stores import _restore_utc_datetimes
+from execution.repository.orchestrator.stores import (
+    _mongo_await,
+    _restore_utc_datetimes,
+)
 
 
 class MongoHITLApplicationStore:
@@ -77,7 +80,10 @@ class MongoHITLApplicationStore:
     async def load_interaction(
         self, interaction_id: str
     ) -> StoredHITLInteraction | None:
-        doc = await self._collection.find_one({"interaction_id": interaction_id})
+        # A transient error is retriable for every caller (#332 plan 4.3).
+        doc = await _mongo_await(
+            self._collection.find_one({"interaction_id": interaction_id})
+        )
         if doc is None:
             return None
         return _interaction_from_doc(doc)

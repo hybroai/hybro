@@ -50,6 +50,11 @@ from tests._chat_turn_harness import (
 )
 from tests._orchestrator_helpers import final_events, profile, tool_events
 
+QUESTION_REPEATED_TEXT = (
+    "The agent asked again a question it had already asked in this step, so "
+    "the step cannot go on. Start a new step."
+)
+
 # -- 9.6: the result the model sees -------------------------------------------------
 
 
@@ -185,6 +190,23 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
                 None,
             ),
             id="skill-not-found",
+        ),
+        pytest.param(
+            _core_step(
+                "failed",
+                reason="The run could not be completed.",
+                stored=_kernel("canceled", "interaction_abandoned"),
+                terminal_reason="agent_question_repeated",
+            ),
+            (
+                "failed",
+                [QUESTION_REPEATED_TEXT],
+                "agent_question_repeated",
+                QUESTION_REPEATED_TEXT,
+                None,
+                None,
+            ),
+            id="agent-question-repeated",
         ),
         pytest.param(
             _core_step("failed", reason=projection.RUN_NOT_STARTED),

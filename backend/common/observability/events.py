@@ -1009,6 +1009,24 @@ HITL_ANSWER_RECONCILE_DEFERRED = define(
 HITL_CONTINUATION_RECOVERY_DEFERRED = define(
     "hitl_continuation_recovery_deferred", WARNING, required={"call_record_id"}
 )
+# Writing or finalizing the failure of a call whose Agent asked again a
+# question the call moved past (#332) met a recoverable checkpoint error;
+# call recovery releases the call for a later pass, and a model Run's join
+# returns a suspension. Only the exception's class name is logged.
+A2A_QUESTION_REPEATED_FAILURE_DEFERRED = define(
+    "a2a_question_repeated_failure_deferred",
+    WARNING,
+    required={"call_record_id", "error_type"},
+)
+# A model Run's join met a recoverable store error: reading whether its
+# response asks again a question the call moved past (#332), or finalizing a
+# parent that already ended; the join returns a suspension. Only the
+# exception's class name is logged.
+A2A_MODEL_REPLY_JOIN_DEFERRED = define(
+    "a2a_model_reply_join_deferred",
+    WARNING,
+    required={"call_record_id", "error_type"},
+)
 # The observations phase took a refused continuation's failure row between
 # the call's failure CAS and its outcome mark; it delivers the row.
 HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
@@ -1016,8 +1034,10 @@ HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
     WARNING,
     required={"call_record_id", "observation_id"},
 )
-# The observations phase took a terminal answer's row between the live
-# executor's call CAS and its outcome mark; it finishes the row.
+# The observations phase took a terminal row between the call CAS and its
+# outcome mark: a terminal answer's row in the live executor, or a repeated
+# question's failure row (#332) at any site that writes one; it finishes the
+# row.
 A2A_EXECUTOR_OUTCOME_ROW_TAKEN = define(
     "a2a_executor_outcome_row_taken",
     WARNING,

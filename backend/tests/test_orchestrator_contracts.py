@@ -785,6 +785,7 @@ def test_protocols_are_narrow_and_explicit():
             "get_published_interactions",
             "list_by_run_ids",
             "is_published",
+            "abandonment",
             "publish",
             "read_answers",
             "read_answer_record",

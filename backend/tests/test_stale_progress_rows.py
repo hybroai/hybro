@@ -139,6 +139,7 @@ async def setup(*, ledger=None, checkpoints=None, policy=None):
         sink=sink,
         checkpoint_reader=checkpoints,
         outcome_reader=Outcomes(),
+        observations=ingress,
         policy=policy,
     )
     return {

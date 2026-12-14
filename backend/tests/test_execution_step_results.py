@@ -18,7 +18,12 @@ from common.observability import events as E
 from execution.adapters.resources import RoomFilesResourceMaterializer
 from execution.facade import ExecutionFacade
 from execution.orchestrator.a2a_runtime.resources import freeze_call_manifest
-from execution.orchestrator.models import OrchestratorRunState, ToolResult
+from execution.orchestrator.models import (
+    OrchestratorRunState,
+    StoredStepResult,
+    ToolResult,
+)
+from execution.orchestrator_routing import step_result_from_stored
 from room_files import RoomFiles
 from tests._orchestrator_a2a_helpers import binding
 from tests._orchestrator_helpers import NeverCancelled, make_run
@@ -41,6 +46,10 @@ ROOM = "room-1"
 HYBRO_MESSAGE = "Hybro could not complete the call to the agent."
 FILE_NOT_ACCEPTED = "The agent does not accept one of the step's files."
 SKILL_NOT_FOUND = "The agent has no skill with this id."
+QUESTION_REPEATED = (
+    "The agent asked again a question it had already asked in this step, so "
+    "the step cannot go on. Start a new step."
+)
 FILE_A = "f" * 32
 FILE_B = "e" * 32
 
@@ -402,3 +411,54 @@ async def test_more_than_500_ids_are_read_in_chunks():
 def test_the_parse_failure_event_is_a_warning_with_the_run_id():
     assert E.STEP_RESULT_PARSE_FAILED.level == logging.WARNING
     assert "run_id" in E.STEP_RESULT_PARSE_FAILED.required
+
+
+# -- A re-asked question (#332) ---------------------------------------------------
+
+
+def _stored(**fields) -> StoredStepResult:
+    return StoredStepResult(run_id="run-1", status="failed", **fields)
+
+
+def test_a_re_ask_ended_by_the_kernel_reads_its_code_over_the_call_s():
+    """Path A: the call is canceled with another code; the Run's reason wins."""
+    result = step_result_from_stored(
+        _stored(
+            terminal_reason="agent_question_repeated",
+            result_status="canceled",
+            error_code="interaction_abandoned",
+        )
+    )
+
+    assert result.error == StepResultError(
+        code="agent_question_repeated", message=QUESTION_REPEATED
+    )
+
+
+def test_a_re_ask_failing_the_call_reads_the_fixed_message():
+    """Path B: the call's own code, with the fixed message, not Hybro's."""
+    result = step_result_from_stored(
+        _stored(
+            terminal_reason="agent_failed",
+            result_status="failed",
+            error_code="agent_question_repeated",
+        )
+    )
+
+    assert result.error == StepResultError(
+        code="agent_question_repeated", message=QUESTION_REPEATED
+    )
+
+
+def test_an_agent_s_own_code_agent_question_repeated_does_not_map():
+    result = step_result_from_stored(
+        _stored(
+            terminal_reason="agent_failed",
+            result_status="failed",
+            agent_error_code="agent_question_repeated",
+        )
+    )
+
+    assert result.error == StepResultError(
+        code="agent_failed", agent_code="agent_question_repeated"
+    )

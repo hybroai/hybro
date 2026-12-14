@@ -186,6 +186,7 @@ async def _push_setup(*, call: AgentCallLedgerRecord | None = None, policy=None)
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=Outcomes(),
+        observations=observations,
     )
     client = _direct_client()
     receiver = A2APushNotificationIngress(

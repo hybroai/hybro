@@ -373,6 +373,7 @@ class Flow:
             sink=self.host.observation_sink(),
             checkpoint_reader=checkpoints,
             outcome_reader=checkpoints,
+            observations=ingress,
         )
         self.inbox_recovery = A2AInboxRecoveryService(
             processor=self.processor, inbox=ingress.inbox

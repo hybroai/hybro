@@ -37,7 +37,9 @@ from .interaction_outcome import (
     acknowledge_reply,
     continuation_in_flight,
     emit_hitl_resolved_events,
+    fail_repeated_question,
     park_call_for_interaction,
+    repeats_superseded_question,
     unproven_re_ask,
 )
 from .ledger import (
@@ -1253,6 +1255,15 @@ class A2AContinuationCoordinator:
                 # The replied question again, before any proof that the
                 # Agent got the reply: a stale snapshot. Record nothing.
                 return await self._mark_uncertain(call)
+            if await repeats_superseded_question(
+                call, receipt.interaction_observation, self.hitl
+            ):
+                # The Agent asks again a question this call moved past:
+                # parked, it would hang on an interaction that can never be
+                # activated again (#332). Fail the call instead.
+                return await self._fail_repeated_question(
+                    call, receipt.interaction_observation, acknowledge=not inspect
+                )
             if not inspect:
                 call = acknowledge_reply(call, at=datetime.now(UTC))
             if _blocks_untyped_interaction_completion(
@@ -1478,6 +1489,44 @@ class A2AContinuationCoordinator:
                 observation.observation_id,
                 outcome_digest=persisted.terminal_result_digest,
             )
+        return await self._finalized_state(persisted)
+
+    async def _fail_repeated_question(
+        self,
+        call: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        *,
+        acknowledge: bool,
+    ) -> str:
+        """Fail the call for a repeated superseded question, as no-progress."""
+
+        async def fence(
+            current: AgentCallLedgerRecord,
+        ) -> AgentCallLedgerRecord | None:
+            renewed = await self._renew_and_verify(current)
+            if renewed is not None and acknowledge:
+                # A synchronous response proves the reply arrived.
+                renewed = acknowledge_reply(renewed, at=datetime.now(UTC))
+            return renewed
+
+        async def cas(
+            candidate: AgentCallLedgerRecord, expected: int
+        ) -> AgentCallLedgerRecord:
+            return await self._cas_or_load_winner(
+                candidate, expected_state_version=expected
+            )
+
+        outcome, persisted = await fail_repeated_question(
+            call,
+            observation,
+            observations=self.observations,
+            fence=fence,
+            cas=cas,
+        )
+        if persisted is None:
+            return "delivery_uncertain"
+        if outcome == "refused":
+            return await self._mark_uncertain(persisted)
         return await self._finalized_state(persisted)
 
     async def _expire(self, call: AgentCallLedgerRecord) -> str:
