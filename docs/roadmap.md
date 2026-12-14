@@ -687,14 +687,16 @@ the current one on use; a call with over 25 MiB of files fails
 The switch (B7) adds: the room list and `active-runs` show a turn whose card
 is shown as `awaiting_input`. Stop on a message whose turn has ended answers
 `already_terminal` with the turn's status, a turn that is writing its
-outcome included (a turn ended `canceled` answers `canceled`). An answer to a chat card whose body names another
+outcome included (a turn ended `canceled` answers `canceled`). An answer to
+a chat card whose body names another
 `client_request_id` than the card's turn is refused with 409, and a chat
 `request_user_input` card's answer says `accepted` where it said `applied`.
 At the upgrade, a chat Run that was `finalizing` ends failed, or completes
 when a recovery owner held its claim, as after any restart; a chat Run that
 a background pass resumes before the upgrade step ends failed `interrupted`;
-a `canceling` Run whose recovery is quarantined, and a dormant Run whose
-cancel was skipped, keep their room busy until Stop or the next start; an
+a `canceling` Run whose recovery is quarantined keeps its room busy until
+Stop, and a dormant Run whose cancel was skipped until Stop or the next
+start; an
 interaction outside a call's pending one stays open and may keep the room
 refused until its card is canceled; and an old-path message stored with no
 Run is failed by the unstarted-send sweep after ten minutes, and a resend of
