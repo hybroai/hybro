@@ -4619,6 +4619,14 @@ class OrchestratorKernel:
                 stored.run, status, cancellation_cause
             ):
                 return KernelRunResult("cancellation_pending", stored.run)
+            if (
+                run.status == "canceling"
+                and stored.run.status == "canceling"
+                and stored.run.cancellation_command_id == run.cancellation_command_id
+            ):
+                # Another writer changed the Run this cancel is settling, as
+                # at a checkpoint; the Run is still canceling for it.
+                raise KernelCancellationPending
             _not_ended(stored.run)
             raise KernelConflict("terminal status store CAS lost")
         settled = await self.projection_driver.settle(run.run_id)

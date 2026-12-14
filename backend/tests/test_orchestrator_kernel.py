@@ -1665,3 +1665,90 @@ async def test_failed_supervisor_ask_user_creation_is_logged(caplog):
     assert "free text" not in caplog.text
     assert record.error_type == "RuntimeError"
     assert "secret-detail" not in caplog.text
+
+
+class _TerminalWriteRaceStore(InMemoryOrchestratorRunStore):
+    """Lets another writer change the Run right before the terminal write."""
+
+    def __init__(self, intervene):
+        super().__init__()
+        self._intervene = intervene
+        self.raced = False
+
+    async def cas_mutate(self, run, *, expected_state_version, command_id):
+        if command_id.startswith("terminate:") and not self.raced:
+            self.raced = True
+            current = self.runs[run.run_id]
+            self.runs[run.run_id] = current.model_copy(
+                update={
+                    **self._intervene(current),
+                    "state_version": current.state_version + 1,
+                }
+            )
+        return await super().cas_mutate(
+            run,
+            expected_state_version=expected_state_version,
+            command_id=command_id,
+        )
+
+
+async def _canceling_kernel(intervene):
+    from execution.orchestrator_routing import request_run_cancellation
+
+    store = _TerminalWriteRaceStore(intervene)
+    kernel, store, _, _ = await make_kernel([], run_store=store)
+    run_id = next(iter(store.runs))
+    run = await request_run_cancellation(
+        store, await store.load(run_id), cause="user_requested"
+    )
+    assert run.status == "canceling"
+    return kernel, store, run
+
+
+@pytest.mark.asyncio
+async def test_terminal_write_conflict_on_the_same_cancel_is_cancellation_pending():
+    from execution.orchestrator.run_state import KernelCancellationPending
+
+    # A recovery claim only bumps the version of the canceling Run.
+    kernel, store, run = await _canceling_kernel(lambda _current: {})
+
+    with pytest.raises(KernelCancellationPending):
+        await kernel.terminalize(
+            run.run_id,
+            status="canceled",
+            reason="canceled:user_requested",
+            cancellation_cause="user_requested",
+        )
+
+    assert store.raced
+    saved = await store.load(run.run_id)
+    assert saved.status == "canceling"
+    assert saved.cancellation_command_id == run.cancellation_command_id
+
+
+@pytest.mark.asyncio
+async def test_terminal_write_conflict_under_another_cancel_command_still_conflicts():
+    kernel, store, run = await _canceling_kernel(
+        lambda _current: {"cancellation_command_id": "cancel:other"}
+    )
+
+    with pytest.raises(KernelConflict, match="terminal status store CAS lost"):
+        await kernel.terminalize(
+            run.run_id,
+            status="canceled",
+            reason="canceled:user_requested",
+            cancellation_cause="user_requested",
+        )
+    assert store.raced
+
+
+@pytest.mark.asyncio
+async def test_terminal_write_conflict_on_a_run_not_canceling_still_conflicts():
+    store = _TerminalWriteRaceStore(lambda _current: {})
+    kernel, store, _, _ = await make_kernel([], run_store=store)
+    run_id = next(iter(store.runs))
+    assert (await store.load(run_id)).status != "canceling"
+
+    with pytest.raises(KernelConflict, match="terminal status store CAS lost"):
+        await kernel.terminalize(run_id, status="failed", reason="failed")
+    assert store.raced

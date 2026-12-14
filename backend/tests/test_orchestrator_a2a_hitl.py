@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -1314,6 +1314,203 @@ async def test_recovery_cancel_steps_with_a_shown_agent_question_settle():
         world, cancellation_code="shutdown"
     )
     assert kinds == STOP_WITH_SHOWN_QUESTION_KINDS
+
+
+# -- An inbox cancel that races the recovery claim ---------------------------
+
+
+def _race_a_recovery_claim(world, *, claim_before: str | None) -> None:
+    """Let a recovery pass claim the Run right before one kernel write.
+
+    With ``claim_before`` the claim lands right before the kernel's first write
+    whose command starts with it (its first checkpoint, ``terminate-intent``,
+    or its terminal write, ``terminate:canceled``), as the recovery tick can
+    once a cancel made the Run's cancellation claim due. The claimed Run is
+    kept in ``world.claims``; ``world.signal`` records the session signals.
+    """
+    store = world.store
+    world.claims = []
+    original = store.cas_mutate
+
+    async def cas_mutate(candidate, *, expected_state_version, command_id):
+        if (
+            claim_before is not None
+            and not world.claims
+            and command_id.startswith(claim_before)
+        ):
+            current = await store.load(candidate.run_id)
+            claimed = await store.claim_recovery(
+                candidate.run_id,
+                expected_state_version=current.state_version,
+                owner_id="recovery-pass",
+                lease_expires_at=world.now + timedelta(seconds=60),
+                claimed_at=world.now,
+            )
+            assert claimed.outcome == "accepted"
+            world.claims.append(claimed.run)
+        return await original(
+            candidate,
+            expected_state_version=expected_state_version,
+            command_id=command_id,
+        )
+
+    store.cas_mutate = cas_mutate
+    world.signal = AsyncMock(wraps=world.host.signal_run_cancellation)
+    world.host.signal_run_cancellation = world.signal
+
+
+async def _finish_as_the_recovery_pass(world) -> None:
+    """Run the canceling steps of the recovery pass that claimed the Run.
+
+    In recovery's order, under its lease. The real recovery_cycle is not
+    covered: not its due query, its supervisor cleanup or its release.
+    """
+    from orchestrator_composition import _run_with_recovery_lease
+
+    (claimed,) = world.claims
+    await world.coordinator.cancel_run(
+        claimed.run_id, reason="cancellation_recovery", notify_remote=True
+    )
+    await _run_with_recovery_lease(
+        run_store=world.store,
+        run_id=claimed.run_id,
+        owner_id="recovery-pass",
+        work=world.host.reconcile_cancellation(claimed),
+        lease_duration=timedelta(seconds=60),
+        renew_interval_seconds=20,
+    )
+    await world.host.signal_run_cancellation(claimed, claimed.cancellation_command_id)
+
+
+async def _inbox_cancel_world(*, claim_before: str | None):
+    """A canceling Run whose inbox cancel reaches the container terminalizer.
+
+    The inbox cancel of an approval-owned question (a supervisor or check-rule
+    question) settles its Run through ``terminalize_canonical_hitl_run``; this
+    world's parked Agent question stands in for that question's Run.
+    """
+    from execution.orchestrator_routing import request_run_cancellation
+
+    world = await _canonical_hitl_world()
+    run = await request_run_cancellation(
+        world.store, await world.store.load(world.run.run_id), cause="user_requested"
+    )
+    assert run.status == "canceling"
+    _race_a_recovery_claim(world, claim_before=claim_before)
+    world.runtime = SimpleNamespace(
+        run_store=world.store,
+        cancellation_coordinator=world.coordinator,
+        session_host=world.host,
+    )
+    return world
+
+
+async def _inbox_cancel(world) -> bool:
+    from container import terminalize_canonical_hitl_run
+
+    return await terminalize_canonical_hitl_run(
+        world.runtime,
+        SimpleNamespace(orchestration_run_id=world.run.run_id, request_id="hitl-1"),
+        terminal_status="canceled",
+        reason="The owner canceled the question",
+        session_listener=AsyncMock(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_inbox_cancel_without_a_racing_claim_settles_the_run():
+    world = await _inbox_cancel_world(claim_before=None)
+
+    assert await _inbox_cancel(world) is True
+
+    assert world.claims == []
+    run = await world.store.load(world.run.run_id)
+    world.signal.assert_awaited_once_with(ANY, run.cancellation_command_id)
+    await _assert_settled_with_shown_question(world, cancellation_code="user_requested")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim_before", ["terminate-intent", "terminate:canceled"])
+async def test_inbox_cancel_leaves_a_racing_cancel_to_recovery(claim_before):
+    world = await _inbox_cancel_world(claim_before=claim_before)
+
+    assert await _inbox_cancel(world) is True
+
+    (claimed,) = world.claims
+    current = await world.store.load(world.run.run_id)
+    assert current.status == "canceling"
+    assert current.recovery_claim.owner_id == "recovery-pass"
+    world.signal.assert_not_awaited()
+
+    await _finish_as_the_recovery_pass(world)
+
+    world.signal.assert_awaited_once_with(claimed, claimed.cancellation_command_id)
+    await _assert_settled_with_shown_question(world, cancellation_code="user_requested")
+
+
+@pytest.mark.asyncio
+async def test_stop_racing_a_recovery_claim_at_the_terminal_write_is_pending():
+    # Stop treats any failure to settle as pending and leaves the Run to
+    # recovery; a race at the terminal write is one of them.
+    world = await _canonical_hitl_world()
+    _race_a_recovery_claim(world, claim_before="terminate:canceled")
+
+    ack = await world.router.route_cancellation_by_user_message(
+        world.run.request.user_message_id, reason="user_requested"
+    )
+
+    assert ack.status == "cancellation_pending"
+    assert len(world.claims) == 1
+    assert (await world.store.load(world.run.run_id)).status == "canceling"
+    world.signal.assert_not_awaited()
+
+    await _finish_as_the_recovery_pass(world)
+
+    await _assert_settled_with_shown_question(world, cancellation_code="user_requested")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim_before", ["terminate-intent", "terminate:canceled"])
+async def test_agent_question_cancel_leaves_a_racing_cancel_to_recovery(
+    claim_before, caplog
+):
+    world = await _canonical_hitl_world()
+    run = world.run
+    _race_a_recovery_claim(world, claim_before=claim_before)
+
+    # The answer is today's success: the interaction is canceled.
+    assert (
+        await world.router.cancel_hitl_interaction(
+            conversation_id=run.conversation_id,
+            interaction_id="interaction-1",
+            expected_version=1,
+        )
+        == 1
+    )
+
+    assert len(world.claims) == 1
+    assert world.a2a.hitl.is_abandoned_for_test("interaction-1")
+    current = await world.store.load(run.run_id)
+    assert current.status == "canceling"
+    assert current.recovery_claim.owner_id == "recovery-pass"
+    world.signal.assert_not_awaited()
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage() == "run_cancellation_reconciliation_deferred"
+    ] == ["run_cancellation_reconciliation_deferred"]
+
+    await _finish_as_the_recovery_pass(world)
+
+    (claimed,) = world.claims
+    world.signal.assert_awaited_once_with(claimed, claimed.cancellation_command_id)
+    assert (await world.store.load(run.run_id)).status == "canceled"
+    assert await world.worker.run_once(due_at=world.now) == 2
+    assert await world.worker.run_once(due_at=world.now) == 0
+    (turn,) = _fold_from_scratch(world.records)["turns"]
+    assert turn["state"] == "canceled"
+    assert turn["terminal_code"] == "user_requested"
+    assert turn["active_interaction_id"] is None
 
 
 # -- The owner fence on a Run with held kinds --------------------------------

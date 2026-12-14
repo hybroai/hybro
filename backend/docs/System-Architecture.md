@@ -4258,7 +4258,20 @@ wait on an Agent; they pass `notify_remote=True`, so each Agent with a remote
 task still gets the fire-and-forget remote cancel. When a supervisor approval
 fails or expires, `terminalize_canonical_hitl_run` cancels the Run's calls
 locally before terminalizing it as `failed`. User cancellation of an
-orchestrator HITL interaction abandons the interaction and cancels the Run. Late
+orchestrator HITL interaction abandons the interaction and cancels the Run. When
+the owner cancels a question and another writer changes the canceling Run while
+the cancel settles it (a recovery pass claiming it, a Stop, another
+terminalizer), the Kernel raises `KernelCancellationPending`, at a checkpoint or
+at the terminal-status write. This holds for both inbox cancel paths: an Agent
+question's (`OrchestratorRouter.cancel_hitl_interaction`) and an approval-owned
+question's, a supervisor or check-rule question
+(`terminalize_canonical_hitl_run`). At the terminal-status write it
+raises that only while the Run is still `canceling` under the same cancellation
+command; any other conflict there stays `KernelConflict`. The cancel then
+succeeds, logs `run_cancellation_reconciliation_deferred`, and sends no session
+signal: the other writer settles and signals the Run, or the Run's cancellation
+recovery claim stays due and recovery does. Recovery does not count
+`KernelCancellationPending` toward quarantine. Late
 Agent observations remain audit evidence and cannot overwrite the canceled call,
 Tool, Turn, or Run. Generic recovery repairs missing or wrong-kind dedicated
 cancellation rows, and a canceling aggregate whose embedded claim mirror is not

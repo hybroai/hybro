@@ -1345,9 +1345,31 @@ class DualRuntimeRouter:
             route=route,
             status="canceled",
         )
-        await self._runtime.session_host.reconcile_cancellation(run)
-        await self._runtime.session_host.signal_run_cancellation(run, command_id)
+        await self._settle_canceled_interaction_run(run, command_id)
         return expected_version
+
+    async def _settle_canceled_interaction_run(self, run: Any, command_id: str) -> None:
+        """Settle the canceling Run of a canceled interaction and signal it."""
+        from execution.orchestrator.run_state import KernelCancellationPending
+
+        assert self._runtime is not None
+        try:
+            await self._runtime.session_host.reconcile_cancellation(run)
+        except KernelCancellationPending as exc:
+            # Another writer changed the canceling Run under the kernel: a
+            # recovery pass that claimed it, a Stop, or another terminalizer.
+            # That writer settles and signals the Run; otherwise the Run's
+            # cancellation recovery claim stays due and recovery does. The
+            # interaction is already canceled, so the cancel still succeeds.
+            logger.emit(
+                E.RUN_CANCELLATION_RECONCILIATION_DEFERRED,
+                exc=exc,
+                run_id=run.run_id,
+                conversation_id=run.conversation_id,
+                client_request_id=run.client_request_id,
+            )
+            return
+        await self._runtime.session_host.signal_run_cancellation(run, command_id)
 
     async def _refuse_unpublished(self, run: Any, interaction_id: str) -> None:
         """409 an owner action on a question its client has not released."""
