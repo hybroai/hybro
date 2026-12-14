@@ -215,6 +215,11 @@ ROOM_SNAPSHOT_LATE_EVENT_SKIPPED = define(
     INFO,
     required={"conversation_id", "run_id", "room_seq", "event_type", "reason"},
 )
+ROOM_SNAPSHOT_SETTLEMENT_CLOSED_QUESTION = define(
+    "room_snapshot_settlement_closed_question",
+    INFO,
+    required={"conversation_id", "run_id", "room_seq", "interaction_id"},
+)
 SSE_STREAM_STARTED = define(
     "sse_stream_started", INFO, required={"conversation_id", "connection_id"}
 )
