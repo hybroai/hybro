@@ -893,7 +893,14 @@ class A2AAgentToolRuntime:
             if call.terminal_result is not None:
                 try:
                     await self.terminal_finalizer.finalize(call)
-                except RecoverableCheckpointError:
+                except RecoverableAdapterError as exc:
+                    # A transient store error, as from the HITL row's read,
+                    # is retried like a checkpoint error: the join suspends.
+                    logger.emit(
+                        E.A2A_MODEL_REPLY_JOIN_DEFERRED,
+                        call_record_id=log_id(call.call_record_id),
+                        error_type=type(exc).__name__,
+                    )
                     return await self._model_reply_suspension(invocation, call)
                 return call.terminal_result.model_copy(
                     update={
@@ -1141,7 +1148,7 @@ class A2AAgentToolRuntime:
                 cas=cas,
                 mark_outcome=False,
             )
-        except RecoverableCheckpointError as exc:
+        except RecoverableAdapterError as exc:
             logger.emit(
                 E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
                 call_record_id=log_id(parent.call_record_id),
@@ -1152,7 +1159,7 @@ class A2AAgentToolRuntime:
             return await self._model_reply_suspension(join_invocation, join_call)
         try:
             await self.terminal_finalizer.finalize(winner)
-        except RecoverableCheckpointError as exc:
+        except RecoverableAdapterError as exc:
             logger.emit(
                 E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
                 call_record_id=log_id(parent.call_record_id),

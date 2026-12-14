@@ -1018,9 +1018,10 @@ A2A_QUESTION_REPEATED_FAILURE_DEFERRED = define(
     WARNING,
     required={"call_record_id", "error_type"},
 )
-# A model Run's join could not read whether its response asks again a
-# question the call moved past (#332); the join returns a suspension. Only
-# the exception's class name is logged.
+# A model Run's join met a recoverable store error: reading whether its
+# response asks again a question the call moved past (#332), or finalizing a
+# parent that already ended; the join returns a suspension. Only the
+# exception's class name is logged.
 A2A_MODEL_REPLY_JOIN_DEFERRED = define(
     "a2a_model_reply_join_deferred",
     WARNING,

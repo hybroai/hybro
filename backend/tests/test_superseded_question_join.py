@@ -512,3 +512,80 @@ async def test_a_join_whose_failure_cas_loses_to_a_live_winner_suspends(
     assert parent.state_version == moved[0]
     assert parent.state != "failed"
     assert _failure_deferred(emitted) == []
+
+
+async def _join_once(harness):
+    return await harness.real.dispatch_model_reply(
+        make_invocation(run_id=harness.run_id, call_id="join-1"),
+        parent_call_record_id=harness.parent.call_record_id,
+        interaction_fingerprint=None,
+        signal=NeverCancelled(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_transient_store_error_in_the_join_s_failure_write_suspends(
+    monkeypatch,
+):
+    """A transient error recording the failure row is a suspension the
+    kernel retries, not an immediate tool_execution_failed. Nothing was
+    written, so the parent stays resuming: Q11 (a)'s outcome, where call
+    recovery's inspection fails it later."""
+    emitted = _recorded(monkeypatch)
+    harness = await Harness.start()
+    record = harness.real.observations.record
+    failed: list[bool] = []
+
+    async def transient_once(observation):
+        if observation.observation_id.startswith("question-repeated-") and not failed:
+            failed.append(True)
+            raise RecoverableAdapterError("transient secret detail")
+        return await record(observation)
+
+    monkeypatch.setattr(harness.real.observations, "record", transient_once)
+
+    first = await _join_once(harness)
+
+    assert isinstance(first, ToolSuspension)
+    assert first.status == "waiting_external"
+    (deferred,) = _failure_deferred(emitted)
+    assert deferred["error_type"] == "RecoverableAdapterError"
+    assert "transient secret detail" not in repr(deferred)
+    assert (await harness.parent_now()).state == "resuming"
+    assert await harness.ingress.inbox.load("question-repeated-re-ask-x") is None
+    retry = await _join_once(harness)
+    assert isinstance(retry, ToolSuspension)
+    assert harness.replies_sent() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_transient_finalize_error_on_the_join_s_replay_suspends(
+    monkeypatch,
+):
+    """The parent failed, then finalize met a transient store error twice:
+    in the failure write, and in the replay of the joined, ended parent."""
+    emitted = _recorded(monkeypatch)
+    harness = await Harness.start()
+    finalize = harness.real.terminal_finalizer.finalize
+    failures: list[bool] = []
+
+    async def transient_twice(call):
+        if len(failures) < 2:
+            failures.append(True)
+            raise RecoverableAdapterError("transient secret detail")
+        return await finalize(call)
+
+    harness.real.terminal_finalizer.finalize = transient_twice
+
+    first = await _join_once(harness)
+    assert isinstance(first, ToolSuspension)
+    assert (await harness.parent_now()).state == "failed"
+    second = await _join_once(harness)
+    assert isinstance(second, ToolSuspension)
+    joins = [fields for name, fields in emitted if name.endswith("join_deferred")]
+    assert [fields["error_type"] for fields in joins] == ["RecoverableAdapterError"]
+    assert "transient secret detail" not in repr(joins)
+
+    third = await _join_once(harness)
+    assert third.error_code == "agent_question_repeated"
+    assert harness.replies_sent() == 1
