@@ -36,6 +36,7 @@ from execution.orchestrator_routing import (
 )
 from models.request import RoomCenterUserMessageRequest
 from models.room import MessageContent, Room, RoomUserMessage, UserAttachment
+from tests.conftest import FakeChatOrchestrator
 from tests.test_execution_facade import _make_facade
 from tests.test_orchestrator_passthrough import passthrough_profile
 
@@ -345,8 +346,7 @@ async def test_orchestration_envelope_persists_request_mode(requested, stored):
 
 @pytest.mark.asyncio
 async def test_chat_route_still_rejects_passthrough_mode():
-    engine = MagicMock()
-    engine.execute = AsyncMock()
+    orchestrator = FakeChatOrchestrator()
     request = MagicMock()
     request.json = AsyncMock(
         return_value={
@@ -362,14 +362,14 @@ async def test_chat_route_still_rejects_passthrough_mode():
         request,
         user=SimpleNamespace(user_id="owner-1"),
         store=MagicMock(),
-        engine=engine,
+        orchestrator=orchestrator,
         rooms=MagicMock(),
     )
 
     assert response.success is False
     assert response.status_code == 400
     assert "direct, supervisor" in (response.error or "")
-    engine.execute.assert_not_called()
+    assert orchestrator.accepted == []
 
 
 # -- Profile resolution and configuration ------------------------------------

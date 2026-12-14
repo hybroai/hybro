@@ -374,3 +374,16 @@ async def test_recovery_cancels_a_held_calls_remote_task(monkeypatch):
     assert [command.call_record_id for command in world.agent.canceled] == [
         call.call_record_id
     ]
+
+
+def test_the_lifespan_ends_model_loop_runs_before_recovery_starts():
+    """After the Run store is bound, before the recovery and projection jobs."""
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "container.py").read_text()
+    bound = source.index("execution_facade.bind_run_store(")
+    step = source.index("await end_model_loop_runs(")
+    recovery = source.index("await orchestrator_recovery_job.start()")
+    projection = source.index("await orchestrator_projection_job.start()")
+    assert bound < step < recovery < projection
+    assert source.count("end_model_loop_runs(") == 1

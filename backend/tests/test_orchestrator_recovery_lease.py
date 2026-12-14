@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from execution.model_loop import model_loop_for
 from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import KernelConflict, OrchestratorKernel
@@ -274,6 +275,7 @@ async def test_slow_kernel_checkpoint_commits_while_recovery_lease_renews():
                 yield event
 
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=SlowRuntime([final_events("lease-safe")]),
         tool_runtime=RecordingFakeToolRuntime(),

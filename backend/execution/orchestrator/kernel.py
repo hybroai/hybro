@@ -234,11 +234,6 @@ def _rule_ask_argument_name(name: str, secrets: Iterable[str]) -> str:
     return plain[:RULE_ASK_ARGUMENT_NAME_LIMIT] or "_"
 
 
-class _OwnModelLoop:
-    """The default loop factory: the model loop's own ``model_loop_for``."""
-
-
-OWN_MODEL_LOOP = _OwnModelLoop()
 ModelLoopFactory = Callable[[ModelLoopHost], ModelLoop]
 
 
@@ -267,7 +262,7 @@ class OrchestratorKernel:
         | None = None,
         run_call_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
-        model_loop: ModelLoopFactory | _OwnModelLoop | None = OWN_MODEL_LOOP,
+        model_loop: ModelLoopFactory | None = None,
     ) -> None:
         self.run_store = run_store
         self.model_runtime = model_runtime
@@ -533,10 +528,6 @@ class OrchestratorKernel:
 
     def _model_loop(self) -> ModelLoop | None:
         factory = self.model_loop_factory
-        if isinstance(factory, _OwnModelLoop):
-            from execution.model_loop import model_loop_for
-
-            factory = model_loop_for
         return None if factory is None else factory(self)
 
     async def _end_without_model_loop(

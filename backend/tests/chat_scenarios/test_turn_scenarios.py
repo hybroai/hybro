@@ -520,7 +520,7 @@ async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     session_room = response.json()["conversation_id"]
 
     response = await rig.owner.post(
-        f"{rig.api_url}/test/chat/rooms/{session_room}/messages",
+        f"{rig.api_url}/rooms/{session_room}/messages",
         json={
             "message": {
                 "room_id": session_room,
@@ -535,6 +535,9 @@ async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     )
 
     assert response.status_code == 409, response.text
+    from api_gateway.errors import SESSION_CONVERSATION_READ_ONLY
+
+    assert response.json() == {"detail": SESSION_CONVERSATION_READ_ONLY}
 
 
 # -- history and quotes ----------------------------------------------------------------

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import container
+from execution.model_loop import model_loop_for
 from execution.orchestrator.a2a_runtime.observations import (
     RunAddressedToolObservationSink,
 )
@@ -170,6 +171,7 @@ def _kernel(
     store = run_store or InMemoryOrchestratorRunStore()
     store.runs[run.run_id] = run
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=object(),  # type: ignore[arg-type]
         tool_runtime=tool_runtime or RecordingFakeToolRuntime(),

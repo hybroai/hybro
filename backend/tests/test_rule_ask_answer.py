@@ -16,6 +16,7 @@ from api_gateway.routes.hitl_routes import respond_to_hitl_interaction
 from approval.application import HITLApplicationCoordinator
 from approval.exceptions import HITLConflictError
 from models.hitl import HITLBatchResponseRequest
+from tests.conftest import FakeChatOrchestrator
 from tests.test_hitl_milestone2 import _interaction, _request_doc
 
 
@@ -144,6 +145,7 @@ async def test_the_answer_route_refuses_a_bad_answer_with_a_conflict(
             body,
             mock_user,
             manager=manager,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=ownership,
         )
 

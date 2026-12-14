@@ -28,6 +28,7 @@ from models.response import (
     RoomCenterRoomSettingResponse,
 )
 from models.room import MessageContent, Room, RoomUserMessage
+from tests.conftest import FakeChatOrchestrator
 
 pytestmark = pytest.mark.core
 
@@ -138,18 +139,23 @@ class TestRoomLifecycleFlow:
         assert create_call["room_agent_ids"] == ["agent-1"]
 
         # Step 2: Query room setting (real endpoint verifies ownership)
+        orchestrator = FakeChatOrchestrator()
+        orchestrator.accept = AsyncMock(
+            return_value=ExecutionAck(success=True, message_id=message_id)
+        )
         setting_resp = await inquiry_room_setting(
             conversation_id,
             flow_user,
             store=mock_db,
             engine=mock_execution_engine,
+            orchestrator=orchestrator,
             rooms=mock_rc,
         )
         assert setting_resp.success is True
         assert setting_resp.room.conversation_id == conversation_id
 
-        # Step 3: Send message (real endpoint builds request,
-        # calls execution engine, queues background task)
+        # Step 3: Send message (real endpoint builds the request and hands
+        # it to the bundled orchestrator)
         req3 = MagicMock()
         req3.json = AsyncMock(
             return_value={
@@ -164,12 +170,13 @@ class TestRoomLifecycleFlow:
             req3,
             flow_user,
             store=mock_db,
-            engine=mock_execution_engine,
+            orchestrator=orchestrator,
             rooms=mock_rc,
         )
         assert send_resp.success is True
         assert send_resp.message_id == message_id
-        mock_execution_engine.schedule_orchestration.assert_called_once()
+        orchestrator.accept.assert_awaited_once()
+        mock_execution_engine.execute.assert_not_called()
 
         # Step 4: Query messages
         msgs_resp = await inquiry_room_messages(
@@ -220,6 +227,7 @@ class TestRoomLifecycleFlow:
                 kwargs["rooms"] = MagicMock()
             if endpoint_fn is not inquiry_room_messages:
                 kwargs["engine"] = MagicMock()
+                kwargs["orchestrator"] = FakeChatOrchestrator()
             with pytest.raises(HTTPException) as exc:
                 await endpoint_fn("guarded-room", **kwargs)
             assert exc.value.status_code == 403
@@ -236,7 +244,11 @@ class TestRoomLifecycleFlow:
         )
         with pytest.raises(HTTPException) as exc:
             await send_message(
-                "guarded-room", req, other_user, store=mock_db, engine=MagicMock()
+                "guarded-room",
+                req,
+                other_user,
+                store=mock_db,
+                orchestrator=FakeChatOrchestrator(),
             )
         assert exc.value.status_code == 403
 
@@ -382,6 +394,7 @@ class TestMessageCancellationFlow:
             flow_user,
             db=mock_db,
             engine=mock_execution_engine,
+            orchestrator=FakeChatOrchestrator(),
         )
 
         assert result["success"] is True

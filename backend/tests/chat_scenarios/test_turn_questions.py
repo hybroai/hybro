@@ -114,9 +114,7 @@ async def _rule(rig, agent_id):
 
 
 async def _cards(rig, room_id):
-    response = await rig.owner.get(f"{rig.api_url}/test/chat/rooms/{room_id}/questions")
-    response.raise_for_status()
-    return response.json()["requests"]
+    return await rig.cards(room_id)
 
 
 async def _card(rig, room_id, *, other_than=None):
@@ -130,13 +128,11 @@ async def _card(rig, room_id, *, other_than=None):
 
 
 async def _answer(rig, room_id, card, text):
-    return await rig.owner.post(
-        f"{rig.api_url}/test/chat/rooms/{room_id}/questions/answer",
-        json={
-            "interaction_id": card["interaction_id"],
-            "answers": [{"request_id": card["request_id"], "user_input": text}],
-            "client_request_id": card["client_request_id"],
-        },
+    return await rig.answer_card(
+        room_id,
+        card["interaction_id"],
+        [{"request_id": card["request_id"], "user_input": text}],
+        card["client_request_id"],
     )
 
 
@@ -264,14 +260,10 @@ async def test_a_card_canceled_cancels_the_turn(rig):
     try:
         request_id, _ack = await _send(rig, room_id, f"ask {tag}")
         card = await _card(rig, room_id)
-        cancel = (
-            f"{rig.api_url}/test/chat/rooms/{room_id}/questions/"
-            f"{card['interaction_id']}/cancel"
-        )
-        stale = await rig.owner.post(cancel, json={"expected_interaction_version": 9})
+        stale = await rig.cancel_card(room_id, card["interaction_id"], 9)
         assert stale.status_code == 409, stale.text
-        response = await rig.owner.post(
-            cancel, json={"expected_interaction_version": card["interaction_version"]}
+        response = await rig.cancel_card(
+            room_id, card["interaction_id"], card["interaction_version"]
         )
         assert response.status_code == 200, response.text
         assert response.json() == {

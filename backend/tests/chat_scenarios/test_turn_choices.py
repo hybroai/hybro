@@ -227,10 +227,8 @@ async def test_request_user_input_canceled_cancels_the_turn(rig):
     tag = marker("ask_user")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")
     card = await _card(rig, room_id)
-    response = await rig.owner.post(
-        f"{rig.api_url}/test/chat/rooms/{room_id}/questions/"
-        f"{card['interaction_id']}/cancel",
-        json={"expected_interaction_version": card["interaction_version"]},
+    response = await rig.cancel_card(
+        room_id, card["interaction_id"], card["interaction_version"]
     )
     assert response.status_code == 200, response.text
     done = await finished(rig, room_id, request_id, tag)
@@ -381,10 +379,8 @@ async def test_a_sign_in_passed_on_cannot_be_answered_on_the_card(rig):
     assert card["prompt_type"] == "authentication"
     response = await _answer(rig, room_id, card, "done")
     assert response.status_code == 409, response.text
-    response = await rig.owner.post(
-        f"{rig.api_url}/test/chat/rooms/{room_id}/questions/"
-        f"{card['interaction_id']}/cancel",
-        json={"expected_interaction_version": card["interaction_version"]},
+    response = await rig.cancel_card(
+        room_id, card["interaction_id"], card["interaction_version"]
     )
     assert response.status_code == 200, response.text
     done = await finished(rig, room_id, request_id, tag)

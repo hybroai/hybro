@@ -14,6 +14,7 @@ from api_gateway.routes.room_routes import (
 from common.auth import ClerkUser
 from conversation.facade import ConversationFacade
 from conversation.repository.mongo import RoomMongoRepository
+from tests.conftest import FakeChatOrchestrator
 
 
 @pytest.mark.asyncio
@@ -201,7 +202,12 @@ async def test_history_uses_repository_order_and_bulk_status():
         )
     )
 
-    response = await get_room_history(user=_user(), engine=engine, rooms=chat_rooms)
+    response = await get_room_history(
+        user=_user(),
+        engine=engine,
+        orchestrator=FakeChatOrchestrator(),
+        rooms=chat_rooms,
+    )
 
     assert [item.conversation_id for item in response.items] == [
         "pinned-one",

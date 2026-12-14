@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from execution.model_loop import model_loop_for
 from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import OrchestratorKernel
@@ -56,6 +57,7 @@ def _kernel(
     store: MongoOrchestratorRunStore, runtime: AgentRuntime
 ) -> OrchestratorKernel:
     return OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=ScriptedModelRuntime([]),
         tool_runtime=runtime,

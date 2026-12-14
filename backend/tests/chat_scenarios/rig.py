@@ -937,7 +937,7 @@ class Rig:
         extra: dict[str, Any] | None = None,
         attachments: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Send through the test route; the acknowledgement's body.
+        """Send through the rooms route; the acknowledgement's body.
 
         ``attachments`` are uploaded file ids, sent as the chat page sends
         them: a top-level ``attachments`` list of ``{"file_id": id}``.
@@ -960,7 +960,7 @@ class Rig:
         if attachments:
             body["attachments"] = [{"file_id": file_id} for file_id in attachments]
         response = await self.owner.post(
-            f"{self.api_url}/test/chat/rooms/{room_id}/messages", json=body
+            f"{self.api_url}/rooms/{room_id}/messages", json=body
         )
         return {"http_status": response.status_code, **response.json()}
 
@@ -988,27 +988,81 @@ class Rig:
             return []
         return await self.find("room_files", {"room_id": container})
 
-    async def cancel(
-        self, room_id: str, message_id: str, *, cause: str = "user_requested"
-    ) -> dict[str, Any]:
-        """Cancel through the test route; its status and body."""
+    async def cancel(self, room_id: str, message_id: str) -> dict[str, Any]:
+        """Stop, through ``POST /sse/message/{id}/cancel``; its status and
+        body (``success``, ``message_id``, ``status``, ``outcome``)."""
 
         assert self.owner is not None
         response = await self.owner.post(
-            f"{self.api_url}/test/chat/messages/{message_id}/cancel",
-            json={"room_id": room_id, "cause": cause},
-            timeout=30.0,
+            f"{self.api_url}/sse/message/{message_id}/cancel", timeout=30.0
         )
         return {"http_status": response.status_code, **response.json()}
 
     async def active(self, room_ids: list[str]) -> list[dict[str, Any]]:
+        """Each room's ``GET /rooms/{id}/active-runs``, in order."""
+
         assert self.owner is not None
-        response = await self.owner.get(
-            f"{self.api_url}/test/chat/rooms/active",
-            params=[("room_id", room_id) for room_id in room_ids],
-        )
+        refs: list[dict[str, Any]] = []
+        for room_id in room_ids:
+            response = await self.owner.get(
+                f"{self.api_url}/rooms/{room_id}/active-runs"
+            )
+            response.raise_for_status()
+            refs.extend(response.json()["active_runs"])
+        return refs
+
+    async def badges(self) -> dict[str, str]:
+        """The room list's status of each of the owner's rooms."""
+
+        assert self.owner is not None
+        response = await self.owner.get(f"{self.api_url}/rooms")
         response.raise_for_status()
-        return response.json()
+        return {
+            item["conversation_id"]: item["status"] for item in response.json()["items"]
+        }
+
+    # -- cards, through the rooms HITL routes ----------------------------------------
+
+    async def cards(self, room_id: str) -> list[dict[str, Any]]:
+        """``GET /rooms/{id}/hitl/pending``'s requests."""
+
+        assert self.owner is not None
+        response = await self.owner.get(f"{self.api_url}/rooms/{room_id}/hitl/pending")
+        response.raise_for_status()
+        return response.json()["requests"]
+
+    async def answer_card(
+        self,
+        room_id: str,
+        interaction_id: str,
+        answers: list[dict[str, Any]],
+        client_request_id: str | None,
+    ) -> httpx.Response:
+        """``POST /rooms/{id}/hitl/respond-batch``."""
+
+        assert self.owner is not None
+        body: dict[str, Any] = {"interaction_id": interaction_id, "answers": answers}
+        if client_request_id is not None:
+            body["client_request_id"] = client_request_id
+        return await self.owner.post(
+            f"{self.api_url}/rooms/{room_id}/hitl/respond-batch", json=body
+        )
+
+    async def cancel_card(
+        self, room_id: str, interaction_id: str, expected_interaction_version: int
+    ) -> httpx.Response:
+        """``POST /rooms/{id}/hitl/interactions/{interaction_id}/cancel``, with
+        a fresh ``client_request_id`` as the chat page sends."""
+
+        assert self.owner is not None
+        return await self.owner.post(
+            f"{self.api_url}/rooms/{room_id}/hitl/interactions/{interaction_id}/cancel",
+            json={
+                "interaction_id": interaction_id,
+                "expected_interaction_version": expected_interaction_version,
+                "client_request_id": secrets.token_hex(8),
+            },
+        )
 
     async def turn(self, room_id: str, client_request_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(

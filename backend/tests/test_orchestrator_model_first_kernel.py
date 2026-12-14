@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from execution.model_loop import model_loop_for
 from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
 from execution.orchestrator.kernel import (
     KernelConflict,
@@ -2948,6 +2949,7 @@ async def test_cross_batch_hitl_answer_restart_closes_latest_message_and_folds()
 
     def restarted_kernel() -> OrchestratorKernel:
         return OrchestratorKernel(
+            model_loop=model_loop_for,
             run_store=store,
             model_runtime=kernel.model_runtime,
             tool_runtime=kernel.tool_runtime,

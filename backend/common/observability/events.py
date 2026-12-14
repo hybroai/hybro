@@ -195,13 +195,11 @@ GATEWAY_SEND_MESSAGE_COMPLETED = define(
     INFO,
     required={"conversation_id", "message_id", "client_request_id", "outcome"},
 )
-GATEWAY_SEND_MESSAGE_BACKGROUND_SCHEDULED = define(
-    "gateway_send_message_background_scheduled",
-    INFO,
-    required={"conversation_id", "message_id", "client_request_id"},
-)
 ACTIVE_RUN_LOOKUP_FAILED = define(
     "active_run_lookup_failed", WARNING, required={"conversation_id"}
+)
+ACTIVE_TURNS_LOOKUP_FAILED = define(
+    "active_turns_lookup_failed", WARNING, required={"error_class", "room_count"}
 )
 HITL_ROUTE_FAILED = define(
     "hitl_route_failed", ERROR, required={"conversation_id", "operation"}

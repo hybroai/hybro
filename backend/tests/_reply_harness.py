@@ -1061,7 +1061,18 @@ class ModelLoopWorld:
             lambda: DefaultRunFactory(clock=_RealClock(), id_factory=FixedIDs()),
         )
         real_kernel = composition.OrchestratorKernel
-        wrap = kernel_wrapper or (lambda kernel_type: kernel_type)
+
+        def with_model_loop(kernel_type):
+            # Production kernels have no model loop; this Run is made by the
+            # old chat path, which had one.
+            from execution.model_loop import model_loop_for
+
+            def create_kernel(**kwargs):
+                return kernel_type(**kwargs, model_loop=model_loop_for)
+
+            return create_kernel
+
+        wrap = kernel_wrapper or with_model_loop
         monkeypatch.setattr(composition, "OrchestratorKernel", wrap(real_kernel))
         self.runtime = composition.create_orchestrator_runtime(
             mongo=deps.mongo,

@@ -700,6 +700,7 @@ def patch_sse_deps(
         "mongodb": mock_mongodb,
         "hitl_service": mock_hitl_service,
         "execution_engine": execution_engine,
+        "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             sse_store=mock_db_service,
             sse_transport=mock_sse_transport,
@@ -725,6 +726,7 @@ def patch_chat_rooms_deps(mock_db_service, mock_chat_rooms, make_api_gateway_dep
         "db_service": mock_db_service,
         "chat_rooms": mock_chat_rooms,
         "execution_engine": execution_engine,
+        "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             room_store=mock_db_service,
             chat_rooms=mock_chat_rooms,
