@@ -3824,7 +3824,8 @@ Run stuck before this rule), the ingress records a terminal failure row of its
 own, `question-repeated-<observation_id>` with `agent_question_repeated`, fails
 the call from it under the row's inbox claim, and completes the original row;
 the failure row reaches the Run through the executor-outcome branch. A
-transient read error releases the row as pending.
+transient error in the read or in the failure write (its record, the claim's
+renewal, the call's CAS or the outcome mark) releases the row as pending.
 
 The durable adapter boundary translates only retryable provider persistence
 failures into `RecoverableAdapterError`; checkpoint, authorization, epoch,

@@ -834,21 +834,25 @@ class A2AObservationProcessor:
         async def cas(
             candidate: AgentCallLedgerRecord, expected: int
         ) -> AgentCallLedgerRecord:
-            try:
-                return await self._cas_or_load_call_winner(
-                    candidate, expected_state_version=expected
-                )
-            except RecoverableAdapterError:
-                await self._release_inbox(claims[-1], state="pending")
-                raise
+            return await self._cas_or_load_call_winner(
+                candidate, expected_state_version=expected
+            )
 
-        outcome, persisted = await fail_repeated_question(
-            record,
-            observation,
-            observations=self.observations,
-            fence=fence,
-            cas=cas,
-        )
+        try:
+            outcome, persisted = await fail_repeated_question(
+                record,
+                observation,
+                observations=self.observations,
+                fence=fence,
+                cas=cas,
+            )
+        except RecoverableAdapterError:
+            # From the record, the fence's renewal, the CAS or the mark: the
+            # row is retried. Where the fence already released the renewed
+            # claim (an inactive epoch whose finalize failed), this second
+            # release fails its version check and changes nothing.
+            await self._release_inbox(claims[-1], state="pending")
+            raise
         if outcome == "fence_failed":
             return "conflict"
         if (

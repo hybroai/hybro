@@ -643,3 +643,56 @@ async def test_a_failed_read_at_the_ingress_releases_the_row_pending():
     assert (await flow.ingress.inbox.load("stuck-x")).state == "pending"
     assert await flow.ingress.inbox.load("question-repeated-stuck-x") is None
     assert (await flow.call()).state_version == before.state_version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["record", "fence", "mark"])
+async def test_a_transient_error_in_the_ingress_s_failure_write_releases_the_row(
+    monkeypatch, step
+):
+    """Any transient error inside the write releases the claimed row pending,
+    not only one from the CAS."""
+    flow = await _owner_only_y_parked()
+    await _stuck_on_x(flow)
+    before = await flow.call()
+    if step == "record":
+        record = flow.processor.observations.record
+
+        async def transient(observation):
+            if observation.observation_id.startswith("question-repeated-"):
+                raise RecoverableAdapterError("transient")
+            return await record(observation)
+
+        monkeypatch.setattr(flow.processor.observations, "record", transient)
+    elif step == "mark":
+        mark = flow.processor.observations.mark_executor_outcome
+
+        async def transient(observation_id, *, outcome_digest):
+            if observation_id.startswith("question-repeated-"):
+                raise RecoverableAdapterError("transient")
+            return await mark(observation_id, outcome_digest=outcome_digest)
+
+        monkeypatch.setattr(
+            flow.processor.observations, "mark_executor_outcome", transient
+        )
+    else:
+        renew = flow.processor._renew_and_verify_epoch
+
+        async def transient(claimed, record, **kwargs):
+            if await flow.ingress.inbox.load("question-repeated-stuck-x") is not None:
+                raise RecoverableAdapterError("transient")
+            return await renew(claimed, record, **kwargs)
+
+        monkeypatch.setattr(flow.processor, "_renew_and_verify_epoch", transient)
+
+    assert await flow.processor.process("stuck-x") == "retryable"
+
+    row = await flow.ingress.inbox.load("stuck-x")
+    assert row.state == "pending"
+    assert row.claim_owner is None
+    call = await flow.call()
+    if step == "mark":
+        # The mark comes after the call's CAS: the call is already failed.
+        assert call.error_code == "agent_question_repeated"
+    else:
+        assert call.state_version == before.state_version
