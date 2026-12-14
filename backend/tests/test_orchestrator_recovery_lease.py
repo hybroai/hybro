@@ -112,6 +112,22 @@ def test_non_invariant_failure_resets_consecutive_quarantine_counter():
     assert decision.next_attempt_at == NOW + timedelta(seconds=5)
 
 
+def test_a_cancel_lost_at_the_terminal_write_does_not_count_toward_quarantine():
+    from execution.orchestrator.run_state import KernelCancellationPending
+
+    # The kernel raises KernelCancellationPending when another writer changed
+    # a canceling Run under recovery's own reconcile; recovery retries it soon.
+    claim = make_run().recovery_claim.model_copy(update={"failure_count": 2})
+
+    decision = _generic_recovery_failure_decision(
+        claim, KernelCancellationPending(), now=NOW
+    )
+
+    assert decision.failure_count == 0
+    assert decision.quarantined_at is None
+    assert decision.next_attempt_at == NOW + timedelta(seconds=5)
+
+
 @pytest.mark.asyncio
 async def test_successful_recovery_release_resets_prior_failure_count():
     store = InMemoryOrchestratorRunStore()

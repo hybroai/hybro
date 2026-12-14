@@ -59,15 +59,18 @@ function codePointSlice(value: string, start: number, end: number): string {
   return Array.from(value).slice(start, end).join('')
 }
 
-function hasOpenChildren(turn: TurnProjection): boolean {
+function hasOpenChildrenOtherThanQuestion(turn: TurnProjection): boolean {
   return Boolean(
     turn.currentAssistant
-    || turn.activeInteractionId
     || turn.internalTurns.some((item) => item.status === 'active')
     || turn.activity.some((item) => (
       item.kind === 'tool' && (item.status === 'running' || item.status === 'suspended')
     )),
   )
+}
+
+function hasOpenChildren(turn: TurnProjection): boolean {
+  return Boolean(turn.activeInteractionId) || hasOpenChildrenOtherThanQuestion(turn)
 }
 
 function isSettled(turn: TurnProjection): boolean {
@@ -248,7 +251,16 @@ function foldRunEvent(
 
   if (data.type === 'run_settled') {
     const payload = data.payload as RunSettledPayload
-    if (hasOpenChildren(turn)) return failed(turns, 'run_settled arrived with open child lifecycle state')
+    if (hasOpenChildrenOtherThanQuestion(turn)) return failed(turns, 'run_settled arrived with open child lifecycle state')
+    if (turn.activeInteractionId) {
+      // A Stop or a recovery cancel of a Run parked on a shown question
+      // writes no response for it. A canceled or failed settlement closes the
+      // Turn over it, as in the backend snapshot; a completed one cannot.
+      if (payload.status !== 'canceled' && payload.status !== 'failed') {
+        return failed(turns, 'run_settled arrived with open child lifecycle state')
+      }
+      turn.activeInteractionId = undefined
+    }
     if (payload.status === 'completed') {
       const lastInternal = turn.internalTurns[turn.internalTurns.length - 1]
       const earlierTurnsClosed = turn.internalTurns.slice(0, -1).every((item) => (

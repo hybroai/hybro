@@ -785,12 +785,20 @@ function applySnapshotHitl(
       relatedMessageId: requestUserMessageId,
       clientRequestId: requestClientId,
     })
-    store.upsertMessage({ ...incoming, hitlResolved: terminal }, 'sse')
+    // A canonical Turn that settled while it still showed this card (a Stop
+    // or a recovery cancel writes no response for the question) can take no
+    // answer, so the card comes back closed.
+    const settledOwner = hasCanonicalSnapshotCapability(snapshot)
+      && claimsCanonicalRoot
+      && ownerMatches
+      && (owner?.state === 'completed' || owner?.state === 'failed' || owner?.state === 'canceled')
+    const closed = terminal || settledOwner
+    store.upsertMessage({ ...incoming, hitlResolved: closed }, 'sse')
     const requestKey = hitlRequestKey(
       typeof request.interaction_id === 'string' ? request.interaction_id : undefined,
       requestId,
     )
-    if (terminal) {
+    if (closed) {
       hitlRequestIndex.delete(requestKey)
       hitlRequestIndex.delete(requestId)
     } else {

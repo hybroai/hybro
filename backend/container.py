@@ -519,11 +519,13 @@ async def terminalize_canonical_hitl_run(
 
     Returns False when the request is not owned by a canonical Run. Agent calls
     of the Run are canceled locally before it ends, so parallel calls do not
-    stay non-terminal; while that cancellation is pending the call raises and
-    the HITL reconciler retries.
+    stay non-terminal. A canceled Run whose calls are still pending, or that
+    another writer changes while it settles, is left to cancellation recovery;
+    a failed one raises while its calls are pending.
     """
     from execution.orchestrator.a2a_runtime.ledger import TERMINAL_AGENT_CALL_STATES
     from execution.orchestrator.lifecycle import SessionEvent
+    from execution.orchestrator.run_state import KernelCancellationPending
 
     run_id = request.orchestration_run_id
     if orchestrator_runtime is None or not run_id:
@@ -542,7 +544,21 @@ async def terminalize_canonical_hitl_run(
         )
         if any(state not in TERMINAL_AGENT_CALL_STATES for state in results.values()):
             return True
-        await orchestrator_runtime.session_host.reconcile_cancellation(run)
+        try:
+            await orchestrator_runtime.session_host.reconcile_cancellation(run)
+        except KernelCancellationPending as exc:
+            # Another writer changed the canceling Run under the kernel: a
+            # recovery pass that claimed it, a Stop, or another terminalizer.
+            # That writer settles and signals the Run; otherwise the Run's
+            # cancellation recovery claim stays due and recovery does.
+            logger.emit(
+                E.RUN_CANCELLATION_RECONCILIATION_DEFERRED,
+                exc=exc,
+                run_id=run.run_id,
+                conversation_id=run.conversation_id,
+                client_request_id=run.client_request_id,
+            )
+            return True
         await orchestrator_runtime.session_host.signal_run_cancellation(run, command_id)
         return True
 

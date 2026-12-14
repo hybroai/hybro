@@ -4258,7 +4258,20 @@ wait on an Agent; they pass `notify_remote=True`, so each Agent with a remote
 task still gets the fire-and-forget remote cancel. When a supervisor approval
 fails or expires, `terminalize_canonical_hitl_run` cancels the Run's calls
 locally before terminalizing it as `failed`. User cancellation of an
-orchestrator HITL interaction abandons the interaction and cancels the Run. Late
+orchestrator HITL interaction abandons the interaction and cancels the Run. When
+the owner cancels a question and another writer changes the canceling Run while
+the cancel settles it (a recovery pass claiming it, a Stop, another
+terminalizer), the Kernel raises `KernelCancellationPending`, at a checkpoint or
+at the terminal-status write. This holds for both inbox cancel paths: an Agent
+question's (`OrchestratorRouter.cancel_hitl_interaction`) and an approval-owned
+question's, a supervisor or check-rule question
+(`terminalize_canonical_hitl_run`). At the terminal-status write it
+raises that only while the Run is still `canceling` under the same cancellation
+command; any other conflict there stays `KernelConflict`. The cancel then
+succeeds, logs `run_cancellation_reconciliation_deferred`, and sends no session
+signal: the other writer settles and signals the Run, or the Run's cancellation
+recovery claim stays due and recovery does. Recovery does not count
+`KernelCancellationPending` toward quarantine. Late
 Agent observations remain audit evidence and cannot overwrite the canceled call,
 Tool, Turn, or Run. Generic recovery repairs missing or wrong-kind dedicated
 cancellation rows, and a canceling aggregate whose embedded claim mirror is not
@@ -4652,13 +4665,28 @@ between two of them, for
 example when the HITL reconciler projects the rest of an open interaction
 after the Run settled and before the Run's questions are closed, or when that
 close failed.
-Skipping the rest would leave the questionnaire incomplete for good. This does
-not cover a Stop that interrupts the rows: the Stop closes every question of
-the interaction before `run_settled`, and a close for a question whose request
-row was not yet appended is still refused. The second is a `run_settled` whose `run_started` never reached the
+Skipping the rest would leave the questionnaire incomplete for good. A close
+for a question whose request row was not yet appended is still refused. The
+second is a `run_settled` whose `run_started` never reached the
 Room: a Run stopped before its `run_started` was appended still settles. Each
 skip logs `room_snapshot_late_event_skipped` with ids only and a `reason`
-(`turn_settled` or `turn_not_started`), once per fold of that event. Still
+(`turn_settled` or `turn_not_started`), once per fold of that event.
+
+`run_settled` needs closed children: no open Assistant message, no active
+internal Turn and no running or suspended Tool. A shown question is the one
+exception. A Stop or a recovery cancel of a Run parked on a published Agent
+question writes no `hitl_response` for it: the finalizer abandons the
+interaction and publishes nothing, and Stop's own HITL cleanup then finds no
+eligible interaction. So the Turn still holds its active question when
+`run_settled` arrives. A `canceled` or `failed` settlement with no other open
+child clears the Turn's active question and settles it; the interaction stays
+`awaiting_input`, its Turn request stays `requested`, and the room's request
+row carries no response status. The fold logs
+`room_snapshot_settlement_closed_question` at INFO with ids only
+(`conversation_id`, `run_id`, `room_seq`, `interaction_id`), once per fold of
+that row: a forced refold, a checkpoint eviction or a restart logs it again. A
+`completed` settlement with an active question, and any settlement with
+another open child, is still refused. Still
 rejected: an event whose correlation does not match its Turn, an invalid
 payload (including a canonical `hitl_request` with no `interaction_id`), any
 other event before `run_started`, an event after the final

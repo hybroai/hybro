@@ -469,9 +469,8 @@ A late `hitl_response` for a request the settled Turn holds still closes it,
 and a late `hitl_request` that adds the missing question of a questionnaire
 the Turn holds open is still taken, with the backend's exact rule, so a Run
 that settles between two of a questionnaire's rows does not leave it
-incomplete. (A Stop that interrupts the rows closes every question first; a
-close for a question whose request row was not yet appended is still a
-violation.) A
+incomplete. (A close for a question whose request row was not yet appended
+is still a violation.) A
 `run_settled` that contradicts the settled status is still a violation. Known
 gap: the live `hitl_request` handler does not check for a settled Turn, so a
 late question can show a prompt that the next snapshot, which skips it, no
@@ -524,7 +523,12 @@ an already assembled delta stream and `message_end.text`; a mismatch requests
 protocol recovery instead of truncating/replacing text. It also owns commentary/final
 classification, opaque Tool rows, retries, exact-root HITL interactions, the
 provisional final, its three-field `agent_response` commitment, child closure,
-and `run_settled`. A `turn_end` must name exactly the internal turn's Tool
+and `run_settled`. `run_settled` needs closed children, except a shown
+question: a Stop or a recovery cancel of a Run parked on a published Agent
+question writes no response for it, so a `canceled` or `failed` settlement
+with no other open child clears the Turn's active question, as the backend
+fold does. A `completed` settlement with an active question is still a
+violation. A `turn_end` must name exactly the internal turn's Tool
 rows, all closed, in any order: it lists them in call order, and the rows keep
 start order. Activity order is `room_seq`; no timestamp, prose, content,
 Agent-name, card-status, or recency inference participates.
@@ -752,7 +756,13 @@ can dispatch a continuation that might immediately ask a follow-up question.
 The message-store handler and pending REST overlay serve HITL rows without a canonical root.
 Snapshot HITL applies canonical claims only after exact-root validation even when
 a message entity already exists, and canceled/expired/error members hydrate as
-resolved so they cannot replace the normal composer.
+resolved so they cannot replace the normal composer. In a snapshot with the
+canonical capability, a canonical request with no response whose owner Turn
+(matched by `run_id` and its exact root) is `completed`, `failed` or
+`canceled` also hydrates resolved and leaves `hitlRequestIndex`: the Turn
+settled while it still showed the question, which can take no answer. The
+live path does not change: a card that is open when the live `run_settled`
+arrives stays open until the next snapshot (a reload or an SSE reconnect).
 Live canonical requests also populate the incumbent HITL message projection so
 the existing dedicated response composer can render the validated request.
 The projection preserves HITL `source` (`agent`, `supervisor` or `system`) as

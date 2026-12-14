@@ -17,6 +17,9 @@ import {
   hitlQuestionEntityId,
   hitlRequestKey,
 } from '@/lib/hitl/hitl-message-projection'
+import { selectComposerState } from '@/lib/selectors/select-composer-state'
+import { validateCanonicalSnapshotTurns } from '@/lib/turn-lifecycle/contract'
+import { validateProjectionClosure } from '@/lib/turn-lifecycle/fold'
 
 function frame(type: string, data: Record<string, unknown>, roomSeq?: number): AnySSEFrame {
   return {
@@ -911,3 +914,350 @@ describe('client_question frames', () => {
     expect(requestSnapshot).not.toHaveBeenCalled()
   })
 })
+
+// Snapshots written out by hand from the backend fold of the logs in
+// backend/tests/test_snapshot_late_events.py: a Run parked on a shown Agent
+// question (q1), then stopped, failed or completed with no response for it.
+describe('snapshot hydration of a settled Turn that still shows a question', () => {
+  const CALL = 'inv_agent_0001'
+  const MESSAGE = `orchestrator:run-1:${CALL}`
+  const T0 = '2030-01-01T00:00:00Z'
+  const T1 = '2030-01-01T00:00:01Z'
+  const ROW_TS = '2030-01-01T00:00:00+00:00'
+  const PROMPTS = ['Which island?', 'How many nights?']
+
+  type SnapshotRequest = Record<string, unknown>
+  const turnQuestion = (index: number, count: number, status: 'requested' | 'responded' = 'requested') => ({
+    request_id: `q${index + 1}`, message_id: MESSAGE, question_index: index, question_count: count,
+    prompt: PROMPTS[index], prompt_type: 'text', choices: [], source: 'agent',
+    agent_label: 'Travel Agent', status, answer_ref: null,
+  })
+  const roomRequest = (index: number, count: number, roomSeq: number): SnapshotRequest => ({
+    request_id: `q${index + 1}`, message_id: MESSAGE, prompt: PROMPTS[index], prompt_type: 'text',
+    source: 'agent', run_id: 'run-1', required: true, allow_other: false,
+    agent_label: 'Travel Agent', interaction_id: 'interaction-1', question_count: count,
+    question_index: index, related_user_message_id: 'user-1', client_request_id: 'client-1',
+    room_seq: roomSeq, ts: ROW_TS,
+  })
+  const agentTool = (status: 'canceled' | 'suspended' | 'completed', order: number) => ({
+    kind: 'tool' as const, id: CALL, internal_turn_id: 'turn-1', tool_call_id: CALL,
+    label: 'Travel Agent', input: {}, partial_result: '',
+    result: status === 'suspended' ? null : status === 'completed' ? 'Sunny' : '',
+    is_error: status === 'suspended' ? null : false,
+    duration_ms: status === 'suspended' ? null : 0,
+    status, update_index: 1, execution_kind: 'agent' as const,
+    target_name: 'Travel Agent', request_summary: '', detail_available: false, order,
+  })
+  const commentary = {
+    kind: 'assistant' as const, message_id: 'assistant-1', internal_turn_id: 'turn-1',
+    text: 'Asking the agent.', status: 'completed' as const, order: 4,
+  }
+  const base = {
+    hybro_turn_id: 'run-1', run_id: 'run-1', user_message_id: 'user-1',
+    client_request_id: 'client-1', started_at: T0, current_assistant: null,
+    agent_call_message_ids: [],
+  }
+
+  // B1 (canceled), B2 (failed), and B1 with a two-question questionnaire: L,
+  // then a canceled or failed run_settled.
+  function stoppedSnapshot(
+    state: 'canceled' | 'failed',
+    { count = 1, responded = false }: { count?: number, responded?: boolean } = {},
+  ) {
+    const requests = Array.from({ length: count }, (_, index) => roomRequest(index, count, 5 + index))
+    const resolved: SnapshotRequest[] = []
+    if (responded) {
+      Object.assign(requests[0], {
+        status: 'responded', interaction_status: null, interaction_version: null, application_status: null,
+      })
+      resolved.push({
+        request_id: 'q1', message_id: MESSAGE, source: 'agent', status: 'responded',
+        interaction_id: 'interaction-1', question_count: 1, question_index: 0, run_id: 'run-1',
+        related_user_message_id: 'user-1', client_request_id: 'client-1', room_seq: 7, ts: ROW_TS,
+      })
+    }
+    return {
+      ...emptySnapshot(9 + count),
+      turn_lifecycle_schema: 1 as const,
+      turns: [{
+        ...base, state,
+        settled_at: T1, duration_ms: 1000,
+        terminal_code: state === 'canceled' ? 'user_requested' : 'budget_exhausted',
+        terminal_summary: state === 'failed' ? 'The run used its budget.' : null,
+        internal_turns: [{
+          internal_turn_id: 'turn-1', attempt: 1, message_ids: [],
+          tool_call_ids: [CALL], status: 'aborted' as const,
+        }],
+        activity: [agentTool('canceled', 3)],
+        final_answer: null, final_committed: false,
+        hitl_interactions: [{
+          interaction_id: 'interaction-1', state: 'awaiting_input' as const,
+          request_ids: requests.map((request) => request.request_id as string),
+          requests: Array.from({ length: count }, (_, index) => (
+            turnQuestion(index, count, responded ? 'responded' : 'requested')
+          )),
+          requested_at: T0, resumed_at: null,
+        }],
+        active_interaction_id: null,
+      }],
+      hitl: { requests, resolved },
+    }
+  }
+
+  // P: the Run still waits on q1.
+  function awaitingSnapshot() {
+    return {
+      ...emptySnapshot(8),
+      turn_lifecycle_schema: 1 as const,
+      turns: [{
+        ...base, state: 'awaiting_input' as const,
+        settled_at: null, duration_ms: null, terminal_code: null, terminal_summary: null,
+        internal_turns: [{
+          internal_turn_id: 'turn-1', attempt: 1, message_ids: ['assistant-1'],
+          tool_call_ids: [CALL], status: 'active' as const,
+        }],
+        activity: [commentary, agentTool('suspended', 5)],
+        final_answer: null, final_committed: false,
+        hitl_interactions: [{
+          interaction_id: 'interaction-1', state: 'awaiting_input' as const,
+          request_ids: ['q1'], requests: [turnQuestion(0, 1)],
+          requested_at: T0, resumed_at: null,
+        }],
+        active_interaction_id: 'interaction-1',
+      }],
+      hitl: { requests: [roomRequest(0, 1, 7)], resolved: [] },
+    }
+  }
+
+  // P without run_waiting_input, then the tool's result, a final answer in
+  // t2, and a completed run_settled.
+  function completedSnapshot() {
+    return {
+      ...emptySnapshot(15),
+      turn_lifecycle_schema: 1 as const,
+      turns: [{
+        ...base, state: 'completed' as const,
+        settled_at: T1, duration_ms: 1000, terminal_code: null, terminal_summary: null,
+        internal_turns: [{
+          internal_turn_id: 'turn-1', attempt: 1, message_ids: ['assistant-1'],
+          tool_call_ids: [CALL], status: 'completed' as const,
+        }, {
+          internal_turn_id: 'turn-2', attempt: 1, message_ids: ['assistant-2'],
+          tool_call_ids: [], status: 'completed' as const,
+        }],
+        activity: [commentary, agentTool('completed', 5)],
+        final_answer: {
+          message_id: 'assistant-2', internal_turn_id: 'turn-2', text: 'Done',
+          status: 'completed' as const, order: 12,
+        },
+        final_committed: true,
+        hitl_interactions: [{
+          interaction_id: 'interaction-1', state: 'awaiting_input' as const,
+          request_ids: ['q1'], requests: [turnQuestion(0, 1)],
+          requested_at: ROW_TS, resumed_at: null,
+        }],
+        active_interaction_id: null,
+      }],
+      hitl: { requests: [roomRequest(0, 1, 7)], resolved: [] },
+    }
+  }
+
+  const cardId = (index = 0, count = 1) => hitlQuestionEntityId(MESSAGE, 'interaction-1', `q${index + 1}`, count)
+  const composerMode = () => {
+    const { entities, orderedIds } = useMessageStore.getState()
+    return selectComposerState('room-1', entities, orderedIds).mode
+  }
+
+  beforeEach(() => {
+    useMessageStore.getState().clearRoom()
+    useStreamingStore.getState().clearRoom('room-1')
+    useTurnStore.getState().clear()
+    useTurnPresentationStore.getState().clear()
+  })
+
+  it('the settled shape passes the snapshot checks', () => {
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', stoppedSnapshot('canceled'), index)).toBe(true)
+
+    const turn = useTurnStore.getState().rooms['room-1'].turns['run-1']
+    expect(turn).toMatchObject({ state: 'canceled', activeInteractionId: undefined })
+    expect(validateProjectionClosure(turn)).toBeNull()
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({
+      hitlRequestId: 'q1', hitlPrompt: 'Which island?',
+      clientRequestId: 'client-1', relatedMessageId: 'user-1',
+    })
+  })
+
+  it.each([
+    ['canceled', () => stoppedSnapshot('canceled'), 1],
+    ['failed', () => stoppedSnapshot('failed'), 1],
+    ['completed', () => completedSnapshot(), 1],
+    ['canceled questionnaire', () => stoppedSnapshot('canceled', { count: 2 }), 2],
+  ])('a settled Turn\'s unanswered card hydrates closed: %s', (_name, build, count) => {
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', build(), index)).toBe(true)
+
+    for (let question = 0; question < count; question++) {
+      expect(useMessageStore.getState().entities[cardId(question, count)]).toMatchObject({
+        hitlRequestId: `q${question + 1}`, hitlResolved: true,
+      })
+    }
+    expect(index.size).toBe(0)
+    expect(composerMode()).toBe('normal')
+  })
+
+  it('a card shown live before the reconnect hydrates closed', () => {
+    const index = new Map<string, string>()
+    expect(applySnapshotToStores('room-1', awaitingSnapshot(), index)).toBe(true)
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({ hitlResolved: false })
+
+    expect(applySnapshotToStores('room-1', stoppedSnapshot('canceled'), index)).toBe(true)
+
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({
+      hitlRequestId: 'q1', hitlResolved: true,
+    })
+    expect(index.size).toBe(0)
+    expect(composerMode()).toBe('normal')
+  })
+
+  it('a legacy-root row of a settled Turn keeps today\'s hydration', () => {
+    const snapshot = stoppedSnapshot('canceled')
+    const legacyMessage = 'orchestrator:run-1:legacy_private'
+    snapshot.hitl.requests.push({
+      request_id: 'legacy-q', message_id: legacyMessage, interaction_id: 'legacy-interaction',
+      related_message_id: 'user-1', client_request_id: 'client-1', question_index: 0,
+      question_count: 1, prompt: 'Legacy prompt?', prompt_type: 'text', source: 'agent', ts: ROW_TS,
+    })
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', snapshot, index)).toBe(true)
+
+    const legacyId = hitlQuestionEntityId(legacyMessage, 'legacy-interaction', 'legacy-q', 1)
+    expect(useMessageStore.getState().entities[legacyId]).toMatchObject({
+      hitlRequestId: 'legacy-q', hitlResolved: false,
+    })
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({ hitlResolved: true })
+    expect(index.get(hitlRequestKey('legacy-interaction', 'legacy-q'))).toBe(legacyId)
+  })
+
+  it('only the settled Turn\'s card closes when another Turn awaits input', () => {
+    const snapshot = stoppedSnapshot('canceled')
+    const awaiting = awaitingSnapshot()
+    const otherCall = 'inv_agent_0002'
+    const otherMessage = `orchestrator:run-2:${otherCall}`
+    const [turn] = awaiting.turns
+    const otherTool = { ...turn.activity[1], id: otherCall, tool_call_id: otherCall }
+    const otherQuestion = { ...turn.hitl_interactions[0].requests[0], request_id: 'r2', message_id: otherMessage }
+    const otherTurn = {
+      ...turn,
+      hybro_turn_id: 'run-2', run_id: 'run-2', user_message_id: 'user-2', client_request_id: 'client-2',
+      internal_turns: [{ ...turn.internal_turns[0], tool_call_ids: [otherCall] }],
+      activity: [turn.activity[0], otherTool],
+      hitl_interactions: [{
+        ...turn.hitl_interactions[0], interaction_id: 'interaction-2',
+        request_ids: ['r2'], requests: [otherQuestion],
+      }],
+      active_interaction_id: 'interaction-2',
+    }
+    const twoTurns = {
+      ...snapshot,
+      room_seq: 20,
+      turns: [...snapshot.turns, otherTurn],
+      hitl: {
+        requests: [...snapshot.hitl.requests, {
+          ...roomRequest(0, 1, 18), request_id: 'r2', message_id: otherMessage, run_id: 'run-2',
+          interaction_id: 'interaction-2', related_user_message_id: 'user-2', client_request_id: 'client-2',
+        }],
+        resolved: [],
+      },
+    } as typeof snapshot
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', twoTurns, index)).toBe(true)
+
+    const otherId = hitlQuestionEntityId(otherMessage, 'interaction-2', 'r2', 1)
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({ hitlRequestId: 'q1', hitlResolved: true })
+    expect(useMessageStore.getState().entities[otherId]).toMatchObject({ hitlRequestId: 'r2', hitlResolved: false })
+    expect(index).toEqual(new Map([[hitlRequestKey('interaction-2', 'r2'), otherId]]))
+    expect(composerMode()).toBe('hitl_responding')
+  })
+
+  it('a card of a Turn awaiting input stays pending', () => {
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', awaitingSnapshot(), index)).toBe(true)
+
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({
+      hitlRequestId: 'q1', hitlResolved: false,
+    })
+    expect(index).toEqual(new Map([[hitlRequestKey('interaction-1', 'q1'), cardId()]]))
+    expect(composerMode()).toBe('hitl_responding')
+  })
+
+  it('an answered card is unchanged', () => {
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', stoppedSnapshot('canceled', { responded: true }), index)).toBe(true)
+
+    // The entity today's hydration builds for this snapshot.
+    expect(useMessageStore.getState().entities[cardId()]).toEqual(TODAYS_ANSWERED_CARD)
+    expect(index.size).toBe(0)
+    expect(composerMode()).toBe('normal')
+  })
+
+  it('a snapshot without the canonical capability keeps today\'s hydration', () => {
+    const settled = validateCanonicalSnapshotTurns(stoppedSnapshot('canceled'))
+    expect(settled).not.toBeNull()
+    expect(useTurnStore.getState().replaceSnapshot('room-1', settled ?? [])).toEqual({ ok: true })
+    const legacy = {
+      room_seq: 10, messages: [], tasks: [], streaming: {},
+      hitl: { requests: [roomRequest(0, 1, 5)], resolved: [] },
+    }
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', legacy, index)).toBe(true)
+
+    expect(useMessageStore.getState().entities[cardId()]).toMatchObject({
+      hitlRequestId: 'q1', hitlResolved: false,
+    })
+    expect(index.get(hitlRequestKey('interaction-1', 'q1'))).toBe(cardId())
+    expect(composerMode()).toBe('hitl_responding')
+  })
+})
+
+// Captured from hydration before rule H; only updatedAt is the clock's.
+const TODAYS_ANSWERED_CARD = {
+  id: 'hitl-question:orchestrator%3Arun-1%3Ainv_agent_0001:interaction-1:q1',
+  conversationId: 'room-1',
+  messageType: 'agent',
+  content: 'Which island?',
+  senderName: 'Travel Agent',
+  timestamp: '2030-01-01T00:00:00.000Z',
+  taskStatus: 'input-required',
+  taskError: null,
+  relatedMessageId: 'user-1',
+  hitlRequestId: 'q1',
+  hitlMessageId: 'orchestrator:run-1:inv_agent_0001',
+  hitlSource: 'agent',
+  hitlPrompt: 'Which island?',
+  hitlPromptType: 'text',
+  hitlChoices: null,
+  hitlPresentation: { required: true, allowOther: false },
+  hitlResolved: true,
+  hitlInteractionId: 'interaction-1',
+  hitlInteractionStatus: 'open',
+  hitlApplicationStatus: 'open',
+  hitlGroupId: 'interaction-1',
+  hitlGroupTotal: 1,
+  hitlGroupIndex: 0,
+  hitlUserAnswer: '',
+  clientRequestId: 'client-1',
+  displayType: 'agent-bubble',
+  source: 'sse',
+  sourceVersion: 1,
+  updatedAt: expect.any(Number),
+  createdAt: 1893456000000,
+  isEphemeral: false,
+}

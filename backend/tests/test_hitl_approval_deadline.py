@@ -197,6 +197,46 @@ async def test_canceled_hitl_terminalization_tells_the_agents_to_stop():
     assert order == [
         "cancel_run:run-1:{'reason': 'canonical_hitl_canceled', 'notify_remote': True}",
     ]
+    runtime.session_host.reconcile_cancellation.assert_awaited_once_with(run)
+    runtime.session_host.signal_run_cancellation.assert_awaited_once_with(
+        run, "cancel:run-1:user_requested"
+    )
+
+
+async def test_canceled_hitl_terminalization_leaves_a_racing_cancel_to_recovery(
+    caplog,
+):
+    from container import terminalize_canonical_hitl_run
+    from execution.orchestrator.run_state import KernelCancellationPending
+
+    order: list[str] = []
+    runtime = _orchestrator_runtime(order, run_status="canceling")
+    run = await runtime.run_store.load("run-1")
+    run.cancellation_command_id = "cancel:run-1:user_requested"
+    # Recovery claimed the canceling Run first, so the kernel's checkpoint
+    # conflicts: recovery is the one finishing this cancel.
+    runtime.session_host = SimpleNamespace(
+        reconcile_cancellation=AsyncMock(side_effect=KernelCancellationPending),
+        signal_run_cancellation=AsyncMock(),
+    )
+
+    handled = await terminalize_canonical_hitl_run(
+        runtime,
+        SimpleNamespace(orchestration_run_id="run-1", request_id="request-1"),
+        terminal_status="canceled",
+        reason="The owner canceled the question",
+        session_listener=AsyncMock(),
+    )
+
+    assert handled is True
+    runtime.session_host.reconcile_cancellation.assert_awaited_once_with(run)
+    # Recovery sends the cancellation signal itself once it settles the Run.
+    runtime.session_host.signal_run_cancellation.assert_not_awaited()
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage() == "run_cancellation_reconciliation_deferred"
+    ] == ["run_cancellation_reconciliation_deferred"]
 
 
 async def test_failed_hitl_terminalization_defers_while_local_cancel_is_pending():
