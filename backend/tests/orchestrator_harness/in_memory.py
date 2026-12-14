@@ -20,7 +20,10 @@ from execution.orchestrator.models import (
     StoredStepResult,
 )
 from execution.orchestrator.persistence import (
+    MODEL_LOOP_PROFILE_IDS,
+    NON_TERMINAL_RUN_STATUSES,
     RECOVERY_ELIGIBLE_RUN_STATUSES,
+    OpenModelLoopRun,
     ended_run_change_allowed,
 )
 from execution.orchestrator.settlement import (
@@ -374,6 +377,16 @@ class InMemoryOrchestratorRunStore:
             )
         )
         return due[: max(limit, 0)]
+
+    async def list_open_model_loop_runs(self) -> list[OpenModelLoopRun]:
+        return [
+            OpenModelLoopRun(
+                run_id=run.run_id, room_id=run.conversation_id, status=run.status
+            )
+            for run in sorted(self.runs.values(), key=lambda run: run.conversation_id)
+            if run.status in NON_TERMINAL_RUN_STATUSES
+            and run.profile.profile_id in MODEL_LOOP_PROFILE_IDS
+        ]
 
     async def claim_projection_intent(
         self,

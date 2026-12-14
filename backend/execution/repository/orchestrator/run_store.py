@@ -23,7 +23,10 @@ from execution.orchestrator.models import (
     StoredStepResult,
 )
 from execution.orchestrator.persistence import (
+    MODEL_LOOP_PROFILE_IDS,
+    NON_TERMINAL_RUN_STATUSES,
     RECOVERY_ELIGIBLE_RUN_STATUSES,
+    OpenModelLoopRun,
     ended_run_change_allowed,
 )
 from execution.orchestrator.settlement import transition_projection_intent
@@ -36,6 +39,31 @@ from .stores import (
 )
 
 logger = get_logger(__name__)
+
+# One page of the open model-loop Runs the upgrade step reads.
+OPEN_MODEL_LOOP_RUNS_PAGE = 500
+
+
+def open_model_loop_runs_pipeline(after: str | None) -> list[dict[str, object]]:
+    """One page of open model-loop Runs, after the room id ``after``.
+
+    The match carries the exact partial filter of the index
+    ``orchestrator_active_room_model_loop_unique``, so the planner can use
+    that index, whose key is ``room_id`` and which holds exactly these Runs.
+    Its room ids are unique, so paging by ``room_id`` misses none.
+    """
+    match: dict[str, object] = {
+        "status": {"$in": list(NON_TERMINAL_RUN_STATUSES)},
+        "profile.profile_id": {"$in": list(MODEL_LOOP_PROFILE_IDS)},
+    }
+    if after is not None:
+        match["room_id"] = {"$gt": after}
+    return [
+        {"$match": match},
+        {"$sort": {"room_id": 1}},
+        {"$limit": OPEN_MODEL_LOOP_RUNS_PAGE},
+        {"$project": {"_id": 0, "run_id": 1, "room_id": 1, "status": 1}},
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -866,6 +894,27 @@ class MongoOrchestratorRunStore:
             )
         )
         return due[:limit]
+
+    async def list_open_model_loop_runs(self) -> list[OpenModelLoopRun]:
+        """Every open Run of a model-loop profile, whatever its lease."""
+        found: list[OpenModelLoopRun] = []
+        after: str | None = None
+        while True:
+            page = await _to_list(
+                self.collection.aggregate(open_model_loop_runs_pipeline(after)),
+                length=OPEN_MODEL_LOOP_RUNS_PAGE,
+            )
+            found.extend(
+                OpenModelLoopRun(
+                    run_id=str(value["run_id"]),
+                    room_id=str(value["room_id"]),
+                    status=str(value["status"]),
+                )
+                for value in page
+            )
+            if len(page) < OPEN_MODEL_LOOP_RUNS_PAGE:
+                return found
+            after = str(page[-1]["room_id"])
 
     async def claim_projection_intent(
         self,

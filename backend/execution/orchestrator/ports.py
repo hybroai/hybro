@@ -26,6 +26,7 @@ from .models import (
     ToolInvocation,
     ToolResult,
 )
+from .persistence import OpenModelLoopRun
 
 if TYPE_CHECKING:
     # Annotation only: ``run_state`` and ``kernel`` import this module.
@@ -388,6 +389,10 @@ class OrchestratorRunStore(Protocol):
     async def list_due_runs(
         self, *, due_at: datetime, limit: int
     ) -> list[OrchestratorRunState]: ...
+
+    async def list_open_model_loop_runs(self) -> list[OpenModelLoopRun]:
+        """Every open Run of a model-loop profile, whatever its lease."""
+        ...
 
     async def claim_projection_intent(
         self,

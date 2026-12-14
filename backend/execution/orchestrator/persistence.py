@@ -36,6 +36,15 @@ NON_TERMINAL_RUN_STATUSES = (
 MODEL_LOOP_PROFILE_IDS = ("fast", "ultimate")
 
 
+@dataclass(frozen=True, slots=True)
+class OpenModelLoopRun:
+    """An open Run of a model-loop profile, as the upgrade step lists it."""
+
+    run_id: str
+    room_id: str
+    status: str
+
+
 # An ended Run takes writes only to its bookkeeping: projection settlement,
 # projection intents, the recovery claim and the CAS fields. A late Agent
 # outcome or a pass that kept running after the end must not change it.
