@@ -687,7 +687,7 @@ the current one on use; a call with over 25 MiB of files fails
 The switch (B7) adds: the room list and `active-runs` show a turn whose card
 is shown as `awaiting_input`. Stop on a message whose turn has ended answers
 `already_terminal` with the turn's status, a turn that is writing its
-outcome included. An answer to a chat card whose body names another
+outcome included (a turn ended `canceled` answers `canceled`). An answer to a chat card whose body names another
 `client_request_id` than the card's turn is refused with 409, and a chat
 `request_user_input` card's answer says `accepted` where it said `applied`.
 At the upgrade, a chat Run that was `finalizing` ends failed, or completes

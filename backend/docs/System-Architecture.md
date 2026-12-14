@@ -3786,14 +3786,15 @@ starts, `execution.model_loop_upgrade.end_model_loop_runs` reads each open
 filter, paged by `room_id` 500 at a time) and asks each queued, running,
 `waiting_external` or `awaiting_user` one to cancel through Stop's durable
 CAS (`request_run_cancellation`, cause `user_requested`, no network call).
-A `canceling` or quarantined Run and a `finalizing` one are left; recovery
+A `canceling` Run (quarantined or not) and a `finalizing` one are left; recovery
 then ends them as a restart does. A Run whose load or CAS fails is logged
 (`model_loop_run_upgrade_skipped`, warning) and skipped; the step logs
 `model_loop_runs_ended_at_upgrade` with the counts `requested`,
 `already_canceling`, `left_finalizing` and `skipped`. A failure of the read
-fails the startup. Cancellation recovery closes what Stop closes: the Run's
-calls (a remote cancel for one with a task), its `approval` rows, and the
-call's parked question. `RoomAgentSession` is an
+fails the startup. Cancellation recovery closes the Run's calls (a remote
+cancel for one with a task), its `approval` rows, and the call's parked
+question; unlike Stop, it leaves open an interaction outside a call's pending
+one. `RoomAgentSession` is an
 exactly-once lifecycle facade; `ContextCompiler` and `BudgetPolicy` bound each
 turn. `GatewayModelRuntime` owns bounded retries,
 hard-deadline handling, typed provider failures, and per-attempt usage and retry
