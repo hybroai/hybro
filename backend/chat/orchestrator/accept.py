@@ -1,9 +1,8 @@
 """``accept``: a chat send into a turn (plan section 4).
 
-It follows ``ExecutionFacade.execute`` with one order change: the active-Run
-refusal runs before the turn's insert, so a refused send never inserts a
-turn. The turn's insert replaces the facade's in-memory room claim: the
-partial unique index lets one open turn per room, and one turn per
+The active-Run refusal runs before the turn's insert, so a refused send
+never inserts a turn. The turn's insert is the room's claim: the partial
+unique index lets one open turn per room, and one turn per
 ``client_request_id``.
 """
 
@@ -66,7 +65,6 @@ CLIENT_REQUEST_ID_TOO_LONG = (
     f"client_request_id exceeds maximum length of {MAX_CLIENT_REQUEST_ID_LENGTH} "
     "characters"
 )
-# ExecutionFacade's texts (execution/facade.py).
 ROOM_BUSY = "Room is already processing another message."
 ROOM_STATE_UNAVAILABLE = "Could not check whether the room is free. Please try again."
 ROOM_WAITING = "Room is waiting for your input before it can process another message."
@@ -285,8 +283,8 @@ async def _after_lost_claim(
 
 def _room_request(send: _Send) -> RoomCenterUserMessageRequest:
     request = send.request
-    # Validated from a dict, as the facade's keyword call coerces the
-    # request's JSON message and attachments.
+    # Validated from a dict, which coerces the request's JSON message and
+    # attachments.
     return RoomCenterUserMessageRequest.model_validate(
         {
             "conversation_id": request.conversation_id,
@@ -311,8 +309,7 @@ def room_request_extend_info(request: ExecutionRequest) -> dict[str, Any]:
 
 
 def scope_routing(request: ExecutionRequest) -> tuple[str, list[str] | None]:
-    """``ExecutionFacade._scope_routing``, re-implemented: the target group
-    and the mentioned agents of the stored message."""
+    """The target group and the mentioned agents of the stored message."""
 
     scope = request.agent_scope
     if scope.source == "mention":

@@ -53,7 +53,7 @@ new version's guarantees.
 - `main.py`: FastAPI application and lifespan entry point.
 - `container.py`: runtime composition root.
 - `api_gateway/`: the only HTTP route package.
-- `agent/`, `room/`, `execution/`, `context_memory/`, `delivery/`: domain modules.
+- `agent/`, `room/`, `execution/`, `delivery/`: domain modules.
 - `a2a_adapter/`: A2A SDK boundary.
 - `llm_gateway/`: LLM provider boundary.
 - `local_agents/`: Docker-host A2A Agent discovery and lifecycle coordination.

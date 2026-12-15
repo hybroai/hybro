@@ -20,6 +20,7 @@ from execution.facade import (
     HITLServicePort,
     RoomCenterPort,
 )
+from execution.orchestrator_routing import UnsupportedEnvelopeError
 from execution.shutdown import GRACEFUL_SHUTDOWN_CANCEL_REASON
 from execution.translators import room_response_to_execution_ack
 from models.response import RoomCenterUserMessageResponse
@@ -89,6 +90,17 @@ def _make_facade(**overrides):
     facade.bind_active_run_reader(run_reader)
     deps["run_reader"] = run_reader
     return facade, deps
+
+
+def _step(**values) -> ExecutionRequest:
+    """A Session step's request: the only send Execution takes."""
+    return ExecutionRequest(
+        **{
+            "mode": "passthrough",
+            "agent_scope": {"source": "mention", "agent_ids": ["agent-1"]},
+            **values,
+        }
+    )
 
 
 def _assert_processing_status_event(
@@ -162,7 +174,7 @@ async def test_execute_persists_ack_without_starting_orchestration():
         user_name="User",
         success=True,
     )
-    request = ExecutionRequest(
+    request = _step(
         conversation_id="room-1",
         sender_id="user-1",
         sender_name="User",
@@ -172,7 +184,6 @@ async def test_execute_persists_ack_without_starting_orchestration():
             "message_type": "user",
             "message_content": {"message_text": "hello"},
         },
-        agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
     )
 
     ack = await facade.execute(request)
@@ -189,64 +200,45 @@ async def test_execute_persists_ack_without_starting_orchestration():
 
 
 @pytest.mark.asyncio
-async def test_execute_rejects_pending_hitl_before_room_persist():
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"mode": "direct"}, id="direct"),
+        pytest.param({"mode": "supervisor"}, id="supervisor"),
+        pytest.param({"agent_scope": {"source": "room_default"}}, id="room-default"),
+        pytest.param({"agent_scope": {"source": "all_agents"}}, id="all-agents"),
+        pytest.param(
+            {"agent_scope": {"source": "saved_group", "group_id": "group-1"}},
+            id="saved-group",
+        ),
+    ],
+)
+async def test_execute_refuses_what_is_not_a_step_before_any_store(values):
+    """A chat mode reaching Execution is a bug in the caller, not a state a
+    user can cause: it raises, and nothing is read, claimed or written."""
     facade, deps = _make_facade()
-    deps["hitl_manager"].get_pending_requests.return_value = [SimpleNamespace()]
-    deps["room_center"].persist_user_message.side_effect = AssertionError(
-        "room persist should not be called"
-    )
 
-    ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
+    with pytest.raises(UnsupportedEnvelopeError):
+        await facade.execute(
+            _step(
+                conversation_id="room-1",
+                sender_id="user-1",
+                client_request_id="cr-1",
+                message=_user_message_payload("hello"),
+                **values,
+            )
         )
-    )
 
-    assert ack.success is False
-    assert ack.conversation_id == "room-1"
-    assert ack.status_code == 409
-    assert ack.should_start_orchestration is False
-    assert "waiting for your input" in ack.error
-    deps["hitl_manager"].get_pending_requests.assert_awaited_once_with("room-1")
-    deps["room_center"].persist_user_message.assert_not_awaited()
+    deps["room_center"].get_idempotent_user_message.assert_not_awaited()
+    deps["room_center"].persist_message_to_room.assert_not_awaited()
+    deps["hitl_manager"].get_pending_requests.assert_not_awaited()
     deps["run_reader"].get_runs_for_room.assert_not_awaited()
     deps["event_publisher"].emit.assert_not_awaited()
+    assert facade._room_claims == {}
 
 
 @pytest.mark.asyncio
-async def test_execute_rejects_active_run_before_room_persist():
-    facade, deps = _make_facade()
-    deps["room_center"].persist_user_message.side_effect = AssertionError(
-        "room persist should not be called"
-    )
-    deps["run_reader"].get_runs_for_room.return_value = [
-        RunInfo(
-            run_id="run-1",
-            conversation_id="room-1",
-            state="processing",
-            trigger_message_id="msg-active",
-        )
-    ]
-
-    ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
-    )
-
-    assert ack.success is False
-    assert ack.conversation_id == "room-1"
-    assert ack.status_code == 409
-    assert ack.should_start_orchestration is False
-    assert "already processing" in ack.error
-    deps["hitl_manager"].get_pending_requests.assert_awaited_once_with("room-1")
-    deps["run_reader"].get_runs_for_room.assert_awaited_once_with("room-1")
-    deps["room_center"].persist_user_message.assert_not_awaited()
-    deps["event_publisher"].emit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_execute_replay_lookup_precedes_busy_guards_and_bypasses_them():
+async def test_execute_replays_a_stored_request_before_anything_else():
     facade, deps = _make_facade()
     order: list[str] = []
 
@@ -278,7 +270,7 @@ async def test_execute_replay_lookup_precedes_busy_guards_and_bypasses_them():
     deps["run_reader"].get_runs_for_room.side_effect = active
 
     ack = await facade.execute(
-        ExecutionRequest(
+        _step(
             conversation_id="room-1",
             sender_id="user-1",
             client_request_id="request-1",
@@ -298,49 +290,7 @@ async def test_execute_replay_lookup_precedes_busy_guards_and_bypasses_them():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("busy_guard", ["hitl", "active_run"])
-async def test_execute_rechecks_idempotency_when_winner_appears_during_busy_guard(
-    busy_guard: str,
-):
-    facade, deps = _make_facade()
-    winner = RoomCenterUserMessageResponse(
-        conversation_id="room-1",
-        message_id="winner-message",
-        success=True,
-        status_code=200,
-    )
-    deps["room_center"].get_idempotent_user_message.side_effect = [None, winner]
-    if busy_guard == "hitl":
-        deps["hitl_manager"].get_pending_requests.return_value = [SimpleNamespace()]
-    else:
-        deps["run_reader"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="run-1",
-                conversation_id="room-1",
-                state="processing",
-            )
-        ]
-
-    ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1",
-            sender_id="user-1",
-            client_request_id="request-1",
-            message=_user_message_payload("hello"),
-        )
-    )
-
-    assert ack.success is True
-    assert ack.message_id == "winner-message"
-    assert ack.should_start_orchestration is False
-    assert deps["room_center"].get_idempotent_user_message.await_count == 2
-    deps["room_center"].persist_message_to_room.assert_not_awaited()
-    deps["room_center"].run_message_preflight_to_room.assert_not_awaited()
-    deps["event_publisher"].emit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_execute_idempotency_conflict_returns_body_level_409_before_busy_guards():
+async def test_execute_idempotency_conflict_returns_body_level_409():
     facade, deps = _make_facade()
     deps[
         "room_center"
@@ -352,7 +302,7 @@ async def test_execute_idempotency_conflict_returns_body_level_409_before_busy_g
     )
 
     ack = await facade.execute(
-        ExecutionRequest(
+        _step(
             conversation_id="room-1",
             sender_id="user-1",
             client_request_id="request-1",
@@ -377,7 +327,7 @@ async def test_execute_does_not_fail_open_when_idempotency_lookup_fails():
 
     with pytest.raises(RuntimeError, match="mongo unavailable"):
         await facade.execute(
-            ExecutionRequest(
+            _step(
                 conversation_id="room-1",
                 sender_id="user-1",
                 client_request_id="request-1",
@@ -411,7 +361,7 @@ async def test_execute_concurrent_insert_loser_skips_preflight_and_all_sse():
     facade, deps = _make_facade(room_center=room_center)
 
     ack = await facade.execute(
-        ExecutionRequest(
+        _step(
             conversation_id="room-1",
             sender_id="user-1",
             client_request_id="request-1",
@@ -427,77 +377,14 @@ async def test_execute_concurrent_insert_loser_skips_preflight_and_all_sse():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing_lookup", ["hitl", "active_runs"])
-async def test_execute_refuses_the_send_when_a_room_state_lookup_fails(
-    failing_lookup,
-):
-    """A database error must not admit a send past a pending question or an
-    active Run; the claim is released so a later send can go through."""
-    facade, deps = _make_facade()
-    order: list[str] = []
-
-    async def get_pending_requests(_conversation_id):
-        order.append("hitl")
-        if failing_lookup == "hitl":
-            raise RuntimeError("hitl down")
-        return []
-
-    async def get_runs_for_room(_conversation_id):
-        order.append("active_runs")
-        if failing_lookup == "active_runs":
-            raise RuntimeError("runs down")
-        return []
-
-    deps["hitl_manager"].get_pending_requests.side_effect = get_pending_requests
-    deps["run_reader"].get_runs_for_room.side_effect = get_runs_for_room
-    deps["room_center"].persist_user_message.side_effect = AssertionError(
-        "room persist should not be called"
-    )
-    request = ExecutionRequest(
-        conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-    )
-
-    ack = await facade.execute(request)
-
-    assert ack.success is False
-    assert ack.conversation_id == "room-1"
-    assert ack.status_code == 503
-    assert ack.should_start_orchestration is False
-    assert "try again" in ack.error
-    expected = ["hitl"] if failing_lookup == "hitl" else ["hitl", "active_runs"]
-    assert order == expected
-    deps["room_center"].persist_user_message.assert_not_awaited()
-    deps["event_publisher"].emit.assert_not_awaited()
-
-    deps["hitl_manager"].get_pending_requests.side_effect = None
-    deps["run_reader"].get_runs_for_room.side_effect = None
-    deps["room_center"].persist_user_message.side_effect = None
-    deps[
-        "room_center"
-    ].persist_user_message.return_value = _room_response_with_preflight(
-        conversation_id="room-1",
-        message_id="msg-1",
-        dispatch_root_message_id="msg-1",
-        success=True,
-        preflight_outcome="ready",
-    )
-
-    retry = await facade.execute(request)
-
-    assert retry.success is True
-    assert retry.message_id == "msg-1"
-
-
-@pytest.mark.asyncio
 async def test_schedule_orchestration_carries_live_mode_and_scope():
     facade, _deps = _make_facade()
     facade._route_orchestration = AsyncMock()
-    request = ExecutionRequest(
+    request = _step(
         conversation_id="room-1",
         sender_id="user-1",
         client_request_id="cr-1",
-        mode="supervisor",
-        agent_scope={"source": "all_agents"},
+        agent_scope={"source": "mention", "agent_ids": ["agent-2"]},
     )
     ack = ExecutionAck(
         conversation_id="room-1",
@@ -525,7 +412,7 @@ async def test_scheduled_orchestration_is_pending_until_its_task_ends(caplog):
         raise RuntimeError("routing failed")
 
     facade._route_orchestration = route
-    request = ExecutionRequest(
+    request = _step(
         conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
     )
     ack = ExecutionAck(
@@ -559,26 +446,6 @@ async def test_scheduled_orchestration_is_pending_until_its_task_ends(caplog):
     assert record.message_id == "msg-1"
     assert record.error_type == "RuntimeError"
     assert "routing failed" not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_bound_canonical_active_run_reader_rejects_before_message_persistence():
-    facade, deps = _make_facade()
-    canonical_reader = SimpleNamespace(
-        get_runs_for_room=AsyncMock(return_value=[{"run_id": "run-1"}])
-    )
-    facade.bind_active_run_reader(canonical_reader)
-
-    ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
-    )
-
-    assert ack.success is False
-    assert ack.status_code == 409
-    deps["room_center"].persist_message_to_room.assert_not_awaited()
-    canonical_reader.get_runs_for_room.assert_awaited_once_with("room-1")
 
 
 @pytest.mark.asyncio
@@ -636,9 +503,7 @@ async def test_execute_emits_processing_for_ready_room_preflight():
     deps["event_publisher"].emit.side_effect = emit_event
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.should_start_orchestration is True
@@ -700,9 +565,7 @@ async def test_execute_emits_processing_before_room_preflight_continuation():
     room_center.run_message_preflight_to_room.side_effect = continue_preflight
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.success is True
@@ -734,9 +597,7 @@ async def test_execute_cancellation_during_preflight_processing_status_discards_
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await facade.execute(
-            ExecutionRequest(conversation_id="room-1", sender_id="user-1")
-        )
+        await facade.execute(_step(conversation_id="room-1", sender_id="user-1"))
 
     deps["room_center"].discard_message_preflight.assert_called_once_with(
         preflight_context
@@ -770,9 +631,7 @@ async def test_real_room_adapter_preserves_processing_cancellation_and_discards_
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await facade.execute(
-            ExecutionRequest(conversation_id="room-1", sender_id="user-1")
-        )
+        await facade.execute(_step(conversation_id="room-1", sender_id="user-1"))
 
     assert not inspect.iscoroutinefunction(
         ConversationRuntime.discard_message_preflight
@@ -807,9 +666,7 @@ async def test_cleanup_failure_does_not_mask_original_processing_cancellation(ca
     )
 
     with pytest.raises(asyncio.CancelledError, match="original cancellation"):
-        await facade.execute(
-            ExecutionRequest(conversation_id="room-1", sender_id="user-1")
-        )
+        await facade.execute(_step(conversation_id="room-1", sender_id="user-1"))
 
     runtime.discard_message_preflight.assert_called_once_with(preflight_context)
     [record] = [
@@ -849,9 +706,7 @@ async def test_execute_cancellation_after_ready_preflight_discards_token():
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await facade.execute(
-            ExecutionRequest(conversation_id="room-1", sender_id="user-1")
-        )
+        await facade.execute(_step(conversation_id="room-1", sender_id="user-1"))
 
     deps["room_center"].discard_message_preflight.assert_called_once_with(
         preflight_context
@@ -883,9 +738,7 @@ async def test_execute_normal_ready_preflight_does_not_discard_twice():
         preflight_outcome="ready",
     )
 
-    ack = await facade.execute(
-        ExecutionRequest(conversation_id="room-1", sender_id="user-1")
-    )
+    ack = await facade.execute(_step(conversation_id="room-1", sender_id="user-1"))
 
     assert ack.should_start_orchestration is True
     deps["room_center"].discard_message_preflight.assert_not_called()
@@ -904,9 +757,7 @@ async def test_execute_does_not_emit_completed_for_success_without_preflight_out
     )
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.success is True
@@ -929,9 +780,7 @@ async def test_execute_emits_completed_for_completed_room_preflight():
     )
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.success is True
@@ -960,9 +809,7 @@ async def test_execute_returns_ack_when_post_persist_status_emit_fails():
     deps["event_publisher"].emit.side_effect = RuntimeError("sse down")
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.message_id == "msg-1"
@@ -993,9 +840,7 @@ async def test_execute_emits_processing_then_failed_for_persisted_preflight_fail
     deps["event_publisher"].emit.side_effect = emit_event
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.success is False
@@ -1042,9 +887,7 @@ async def test_execute_emits_canceled_for_canceled_room_preflight():
     deps["event_publisher"].emit.side_effect = emit_event
 
     ack = await facade.execute(
-        ExecutionRequest(
-            conversation_id="room-1", sender_id="user-1", client_request_id="cr-1"
-        )
+        _step(conversation_id="room-1", sender_id="user-1", client_request_id="cr-1")
     )
 
     assert ack.success is True
@@ -1076,7 +919,7 @@ async def test_start_orchestration_tracks_and_awaits_background_task():
     facade, deps = _make_facade(
         task_factory=task_factory, orchestrator_router=orchestrator_router
     )
-    request = ExecutionRequest(
+    request = _step(
         conversation_id="room-1",
         sender_id="user-1",
         client_request_id="cr-1",
@@ -1096,7 +939,7 @@ async def test_start_orchestration_tracks_and_awaits_background_task():
 @pytest.mark.asyncio
 async def test_start_orchestration_skips_when_ack_disables_dispatch():
     facade, _ = _make_facade()
-    request = ExecutionRequest(conversation_id="room-1", sender_id="user-1")
+    request = _step(conversation_id="room-1", sender_id="user-1")
     ack = ExecutionAck(
         success=True,
         message_id="msg-1",
@@ -1208,7 +1051,7 @@ async def test_cancel_inflight_tasks_interrupts_without_public_cancellation():
 
     facade._route_orchestration = route
     facade.schedule_orchestration(
-        ExecutionRequest(conversation_id="room-1", sender_id="user-1"),
+        _step(conversation_id="room-1", sender_id="user-1"),
         ExecutionAck(success=True, message_id="msg-test"),
     )
     (task,) = facade._inflight

@@ -52,10 +52,6 @@ def _owners():
         MongoRoomSessionLinkStore,
     )
     from client.repository import MongoClientRepository
-    from context_memory.repository import (
-        ContentStorageMongoRepository,
-        MemoryMongoRepository,
-    )
     from conversation.repository import (
         MessageMongoRepository,
         RoomMongoRepository,
@@ -68,8 +64,6 @@ def _owners():
         AgentMongoRepository,
         AgentRuntimeStore,
         AgentCapabilityIssueMongoRepository,
-        ContentStorageMongoRepository,
-        MemoryMongoRepository,
         RoomQuoteMongoRepository,
         RoomMongoRepository,
         MessageMongoRepository,
@@ -120,6 +114,6 @@ def test_container_only_calls_the_owners():
     source = inspect.getsource(container.ensure_runtime_indexes)
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 15
+    assert source.count("ensure_indexes()") == 13
     assert "ensure_orchestrator_indexes(" in source
     assert "ensure_room_file_indexes(" in source

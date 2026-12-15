@@ -14,7 +14,6 @@ PRODUCTION_LLM_CONSUMER_ROOTS = [
     Path("api_gateway"),
     Path("agent"),
     Path("common"),
-    Path("context_memory"),
     Path("delivery"),
     Path("execution"),
     Path("hub_runtime_bridge"),
@@ -179,7 +178,6 @@ def test_llm_settings_are_not_read_by_feature_runtime_modules():
         Path("agent"),
         Path("chat"),
         Path("conversation"),
-        Path("context_memory"),
         Path("llm_gateway/services"),
     ]
     violations: list[str] = []

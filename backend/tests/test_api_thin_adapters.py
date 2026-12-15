@@ -21,7 +21,6 @@ FORBIDDEN_API_IMPORT_PREFIXES = (
     "hub_runtime_bridge",
     "agent.repository",
     "conversation.repository",
-    "context_memory.repository",
 )
 
 

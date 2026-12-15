@@ -504,9 +504,6 @@ TASK_ARTIFACT_MERGED = define(
 TASK_ARTIFACT_APPEND_TARGET_NOT_FOUND = define(
     "task_artifact_append_target_not_found", WARNING, required={"artifact_id"}
 )
-TOKEN_ESTIMATION_FALLBACK_SELECTED = define(
-    "token_estimation_fallback_selected", DEBUG, required={"reason"}
-)
 INDEX_CREATION_FAILED = define(
     "index_creation_failed",
     WARNING,
@@ -607,19 +604,6 @@ ORCHESTRATOR_CANARY_THRESHOLD_BREACHED = define(
 HITL_RECONCILIATION_SKIPPED = define(
     "hitl_reconciliation_skipped", WARNING, required={"reason"}
 )
-ROOM_COMPACTED = define(
-    "room_compacted",
-    INFO,
-    required={"conversation_id", "compacted_turns", "tokens_saved"},
-)
-ROOM_COMPACTION_FAILED = define(
-    "room_compaction_failed", WARNING, required={"conversation_id"}
-)
-COMPACTION_SWEEP_COMPLETED = define(
-    "compaction_sweep_completed",
-    INFO,
-    required={"scanned_rooms", "compacted_rooms", "skipped_rooms", "failed_rooms"},
-)
 ORPHANED_UPLOADS_CLEANED = define(
     "orphaned_uploads_cleaned", INFO, required={"deleted_uploads"}
 )
@@ -662,21 +646,6 @@ REDIS_LOCK_OPERATION_FAILED = define(
     system=True,
 )
 
-# context_memory
-
-CONTEXT_MEMORY_PROJECTION_FAILED = define(
-    "context_memory_projection_failed",
-    ERROR,
-    required={"conversation_id", "message_id"},
-)
-CONTEXT_MEMORY_CONTENT_CLEANUP_FAILED = define(
-    "context_memory_content_cleanup_failed", ERROR, required={"conversation_id"}
-)
-TURN_COMPACTION_WRITE_FAILED = define(
-    "turn_compaction_write_failed",
-    ERROR,
-    required={"conversation_id", "compacted_turn_count"},
-)
 OBSOLETE_INDEX_DROP_FAILED = define(
     "obsolete_index_drop_failed",
     WARNING,
@@ -970,9 +939,6 @@ HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
     "hitl_wake_observation_processing_failed",
     WARNING,
     required={"call_record_id", "observation_id"},
-)
-EARLIER_TURN_RUN_LOAD_FAILED = define(
-    "earlier_turn_run_load_failed", WARNING, required={"turn_id"}
 )
 RULE_ASK_CREATION_FAILED = define(
     "rule_ask_creation_failed",

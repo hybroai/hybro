@@ -340,22 +340,6 @@ def test_module_protocol_methods_match_inventory(module_name):
 # Ports a module declares beside its single consumer rather than in its
 # ``protocols`` module.
 CONSUMER_PORT_METHODS = {
-    ("context_memory.ports", "ContentStorageRepository"): {
-        "delete_content_by_room_id",
-        "delete_content_by_turn_id",
-        "get_content_by_turn_id",
-        "upsert_full_content",
-    },
-    ("context_memory.ports", "MemoryRepository"): {
-        "compact_turns_bulk",
-        "create_room_memory",
-        "delete_room_memory",
-        "ensure_room_memory",
-        "get_room_memory",
-        "list_room_ids_with_memory",
-        "push_and_trim_conversation_turn_if_absent",
-        "upsert_room_memory",
-    },
     ("agent.facade", "AgentRepository"): {
         "activate_agents",
         "delete",
@@ -399,7 +383,6 @@ CONSUMER_PORT_METHODS = {
         "get",
     },
     ("conversation.attachments", "AttachmentMetadataReader"): {"get_for_room_file"},
-    ("conversation.deletion", "RoomMemoryCleanupPort"): {"delete_room_memory"},
     ("conversation.deletion", "RoomEventLogCleanupPort"): {"delete_room"},
     ("conversation.facade", "CanonicalAgentCallReader"): {"agent_call_exists"},
     ("conversation.facade", "MessageRepository"): {

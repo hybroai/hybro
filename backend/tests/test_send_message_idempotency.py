@@ -107,20 +107,6 @@ class _RoomFiles:
         self.releases.append(message_id)
 
 
-class _InternalEventPublisher:
-    def __init__(self) -> None:
-        self.internal_events = []
-
-    async def publish(
-        self,
-        event,
-        *,
-        wait_for_handlers: bool = False,
-        fanout: bool = True,
-    ) -> None:
-        self.internal_events.append(event)
-
-
 class _DeliveryEventPublisher:
     def __init__(self) -> None:
         self.public_events = []
@@ -143,8 +129,8 @@ def _execution_request(message_text: str = "hello") -> ExecutionRequest:
             "message_content": {"message_text": message_text},
         },
         attachments=[{"file_id": "file-1"}],
-        mode="direct",
-        agent_scope={"source": "all_agents"},
+        mode="passthrough",
+        agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
     )
 
 
@@ -175,7 +161,16 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
                     room_agent_set={},
                     extend_info={},
                 )
-            )
+            ),
+            get_agent_by_agent_id=AsyncMock(
+                return_value=SimpleNamespace(
+                    agent_id="agent-1",
+                    agent_card=SimpleNamespace(name="Agent One"),
+                    agent_status="active",
+                    is_public=True,
+                    user_id=None,
+                )
+            ),
         )
     )
     room_files = _RoomFiles()
@@ -195,13 +190,11 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
             )
         )
     )
-    internal_publisher = _InternalEventPublisher()
     delivery_publisher = _DeliveryEventPublisher()
     room_services.bind_user_message_commit(
         UserMessageCommitService(
             writer=room_facade,
             files=room_files,
-            internal_event_publisher=internal_publisher,
         )
     )
     preflight_count = 0
@@ -258,7 +251,6 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
     assert preflight_count == 1
     assert room_services.run_message_preflight_to_room.await_count == 1
     assert orchestrator_router.process_room_user_message.await_count == 1
-    assert len(internal_publisher.internal_events) == 1
     assert len(delivery_publisher.public_events) == 1
     assert len(room_files.claims) == 2
     assert len(set(room_files.claims)) == 2
@@ -270,7 +262,6 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
     side_effect_counts = (
         len(user_messages.docs),
         preflight_count,
-        len(internal_publisher.internal_events),
         orchestrator_router.process_room_user_message.await_count,
         len(room_files.claims),
         len(room_files.commits),
@@ -284,7 +275,6 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
     assert (
         len(user_messages.docs),
         preflight_count,
-        len(internal_publisher.internal_events),
         orchestrator_router.process_room_user_message.await_count,
         len(room_files.claims),
         len(room_files.commits),

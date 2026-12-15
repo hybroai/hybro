@@ -12,9 +12,6 @@ from common.dto.agent import (
     LocalAgentUpsertResult,
 )
 from common.dto.base import FrozenDTO
-from common.dto.context_memory import (
-    CompactionResult,
-)
 from common.dto.delivery import (
     AgentMessageFinal,
     AgentMessagePartial,
@@ -65,7 +62,6 @@ from common.dto.hitl import (
 )
 from common.dto.internal_events import (
     InternalDomainEvent,
-    MessageCommitted,
     RunStateChanged,
 )
 from common.dto.llm import (
@@ -128,7 +124,6 @@ __all__ = [
     "CanonicalRunEventPayload",
     "CancellationAck",
     "CancellationEvent",
-    "CompactionResult",
     "CreateRoomRequest",
     "DeliveryEmitStatus",
     "DeliveryEvent",
@@ -168,7 +163,6 @@ __all__ = [
     "LLMUsage",
     "MembershipSeed",
     "MembershipUpdateRequest",
-    "MessageCommitted",
     "MessageEndPayload",
     "MessageRecord",
     "MessageStartPayload",

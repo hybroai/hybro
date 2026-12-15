@@ -426,9 +426,8 @@ async def _attachment_blocks(
     reader: Callable[[AttachmentEnvelope], Awaitable[str | None]] | None,
     attachments: list[AttachmentEnvelope],
 ) -> list[str]:
-    """Each attachment's text as the router's block
-    (``RoomMessageEnvelopeResolver._resolve_attachment_texts``). A reader
-    that raises fails the turn's start, as the router's preflight does."""
+    """Each attachment's text as one block of the first user message. A reader
+    that raises fails the turn's start."""
 
     if reader is None:
         return []

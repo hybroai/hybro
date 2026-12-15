@@ -15,7 +15,7 @@ from agent.capability_issue import AgentCapabilityIssueService
 from agent.repository.capability_issue_mongo import (
     AgentCapabilityIssueMongoRepository,
 )
-from common.dto import MessageCommitted, RunStateChanged, UserMessageInput
+from common.dto import RunStateChanged, UserMessageInput
 from conversation.repository import MessageMongoRepository, RoomMongoRepository
 from conversation.repository.quote_mongo import RoomQuoteMongoRepository
 from conversation.translators import create_room_doc, user_message_doc_from_input
@@ -235,17 +235,6 @@ def test_wire_and_stored_models_load_room_id_documents() -> None:
 
 
 def test_internal_events_emit_room_id_and_accept_both_keys() -> None:
-    committed = MessageCommitted(
-        timestamp=NOW,
-        conversation_id="room-1",
-        message_id="message-1",
-        message_type="user",
-    )
-    payload = committed.model_dump(mode="json")
-    assert payload["room_id"] == "room-1"
-    assert "conversation_id" not in payload
-    assert MessageCommitted.model_validate(payload) == committed
-
     changed = {
         "timestamp": NOW.isoformat(),
         "run_id": "run-1",
@@ -255,3 +244,6 @@ def test_internal_events_emit_room_id_and_accept_both_keys() -> None:
     for key in ("room_id", "conversation_id"):
         event = RunStateChanged.model_validate({**changed, key: "room-1"})
         assert event.conversation_id == "room-1"
+        payload = event.model_dump(mode="json")
+        assert payload["room_id"] == "room-1"
+        assert "conversation_id" not in payload

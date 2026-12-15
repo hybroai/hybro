@@ -36,6 +36,7 @@ from execution.idempotency import (
 from execution.orchestrator_routing import (
     OrchestratorHITLNotOwnedError,
     OrchestratorRoutingError,
+    UnsupportedEnvelopeError,
     is_retriable_pass_on_failure,
     step_result_from_stored,
 )
@@ -51,9 +52,6 @@ from models.request import RoomCenterUserMessageRequest
 logger = get_logger(__name__)
 
 _ROOM_BUSY_ERROR = "Room is already processing another message."
-_ROOM_STATE_UNAVAILABLE_ERROR = (
-    "Could not check whether the room is free. Please try again."
-)
 
 
 @dataclass(frozen=True)
@@ -65,7 +63,7 @@ class _RequestIdempotency:
 
 @dataclass
 class _RoomClaim:
-    """This process admitted a send to the Room and its Run may not exist yet.
+    """This process admitted a send and its Run may not exist yet.
 
     Concurrent sends that share the claim's ``client_request_id`` are the same
     request; persistence deduplicates them, so they join the claim instead of
@@ -80,9 +78,8 @@ class _RoomClaim:
     admitted_at: float | None = None
 
 
-# A chat send claims its Room; a ``passthrough`` send (a Session step) claims
-# only its request, since several steps of one Session run at once.
-_ClaimKey = str | tuple[str, str | None]
+# A Session runs several steps at once, so a step claims only its request.
+_ClaimKey = tuple[str, str | None]
 
 
 @dataclass
@@ -187,7 +184,7 @@ class ExecutionFacade:
         self._orchestrator_router = router
 
     def bind_active_run_reader(self, run_reader: Any) -> None:
-        """Use the canonical aggregate for public and send-time active Runs."""
+        """Use the canonical aggregate for public active Runs."""
         self._active_run_reader = run_reader
 
     def bind_run_store(self, run_store: Any) -> None:
@@ -235,79 +232,6 @@ class ExecutionFacade:
             room_response_to_execution_ack(response) if response is not None else None
         )
 
-    async def _replay_or_rejection(
-        self,
-        *,
-        request: ExecutionRequest,
-        idempotency: _RequestIdempotency,
-        rejection: ExecutionAck,
-    ) -> ExecutionAck:
-        replay_ack = await self._lookup_idempotent_ack(
-            request=request,
-            idempotency=idempotency,
-        )
-        return replay_ack or rejection
-
-    async def _reject_if_hitl_pending(
-        self,
-        request: ExecutionRequest,
-    ) -> ExecutionAck | None:
-        try:
-            pending_requests = await self._hitl_manager.get_pending_requests(
-                request.conversation_id
-            )
-        except Exception as exc:
-            logger.emit(
-                E.PENDING_HITL_LOOKUP_FAILED,
-                exc=exc,
-                conversation_id=request.conversation_id,
-                client_request_id=request.client_request_id,
-            )
-            return self._room_state_unavailable_rejection(request)
-        if not pending_requests:
-            return None
-        return ExecutionAck(
-            conversation_id=request.conversation_id,
-            success=False,
-            error="Room is waiting for your input before it can process another message.",
-            status_code=409,
-            should_start_orchestration=False,
-        )
-
-    async def _reject_if_room_has_active_run(
-        self,
-        request: ExecutionRequest,
-    ) -> ExecutionAck | None:
-        try:
-            active_runs = await self._require_active_run_reader().get_runs_for_room(
-                request.conversation_id
-            )
-        except Exception as exc:
-            logger.emit(
-                E.ACTIVE_RUN_LOOKUP_FAILED,
-                exc=exc,
-                conversation_id=request.conversation_id,
-                client_request_id=request.client_request_id,
-            )
-            return self._room_state_unavailable_rejection(request)
-        if not active_runs:
-            return None
-        return self._room_busy_rejection(request)
-
-    @staticmethod
-    def _room_state_unavailable_rejection(request: ExecutionRequest) -> ExecutionAck:
-        """Refuse a send whose pending-HITL or active-Run check could not run.
-
-        Admitting it could start a second Run or answer past a pending question.
-        """
-        return ExecutionAck(
-            conversation_id=request.conversation_id,
-            success=False,
-            error=_ROOM_STATE_UNAVAILABLE_ERROR,
-            status_code=503,
-            should_start_orchestration=False,
-        )
-
     @staticmethod
     def _room_busy_rejection(request: ExecutionRequest) -> ExecutionAck:
         return ExecutionAck(
@@ -319,19 +243,7 @@ class ExecutionFacade:
         )
 
     @staticmethod
-    def _runs_one_at_a_time(request: ExecutionRequest) -> bool:
-        """Whether this send waits for the Room's other sends and Runs.
-
-        A chat send (``direct``, ``supervisor``) does. A ``passthrough`` send
-        is a Session step, and the steps of one Session run at once; only
-        Sessions send ``passthrough``.
-        """
-        return request.mode != "passthrough"
-
-    @classmethod
-    def _claim_key(cls, request: ExecutionRequest) -> _ClaimKey:
-        if cls._runs_one_at_a_time(request):
-            return request.conversation_id
+    def _claim_key(request: ExecutionRequest) -> _ClaimKey:
         # The same key from execute and from the scheduled task's release,
         # whichever form of the request id each was handed.
         request_id = request.client_request_id
@@ -340,24 +252,22 @@ class ExecutionFacade:
         return (request.conversation_id, request_id)
 
     def _claim_room(self, request: ExecutionRequest) -> _RoomClaim | None:
-        """Claim the Room, or for ``passthrough`` the request, for this send.
+        """Claim the request for this send.
 
         Returns None when it is busy. Runs without awaiting, so two sends
         cannot both find it free.
         """
         key = self._claim_key(request)
-        if isinstance(key, tuple):
-            # No later send reuses a step's request id, so a step's abandoned
-            # claim is dropped by the next step of its Room instead.
-            for other in [
-                k
-                for k, held in self._room_claims.items()
-                if isinstance(k, tuple)
-                and k != key
-                and k[0] == request.conversation_id
-                and self._claim_is_abandoned(held)
-            ]:
-                self._drop_abandoned_claim(other, request.conversation_id)
+        # No later send reuses a step's request id, so a step's abandoned
+        # claim is dropped by the next step of its Room instead.
+        for other in [
+            k
+            for k, held in self._room_claims.items()
+            if k != key
+            and k[0] == request.conversation_id
+            and self._claim_is_abandoned(held)
+        ]:
+            self._drop_abandoned_claim(other, request.conversation_id)
         claim = self._room_claims.get(key)
         if claim is not None and self._claim_is_abandoned(claim):
             self._drop_abandoned_claim(key, request.conversation_id)
@@ -483,18 +393,18 @@ class ExecutionFacade:
             "agent_scope": request.agent_scope.model_dump(mode="json"),
         }
 
-    @staticmethod
-    def _scope_routing(request: ExecutionRequest) -> tuple[str, list[str] | None]:
-        scope = request.agent_scope
-        if scope.source == "mention":
-            return "room_team", list(scope.agent_ids)
-        if scope.source == "all_agents":
-            return "all_agents", None
-        if scope.source == "saved_group":
-            return scope.group_id, None
-        return "room_team", None
-
     async def execute(self, request: ExecutionRequest) -> ExecutionAck:
+        """Admit one Session step: a ``passthrough`` send to the agents it names.
+
+        Anything else is a broken internal call, refused before it stores a
+        message.
+        """
+        scope = request.agent_scope
+        if request.mode != "passthrough" or scope.source != "mention":
+            raise UnsupportedEnvelopeError(
+                f"execution cannot serve mode {request.mode!r} "
+                f"with agent scope {scope.source!r}"
+            )
         request, idempotency = self._prepare_request_idempotency(request)
         room_request = RoomCenterUserMessageRequest(
             conversation_id=request.conversation_id,
@@ -513,26 +423,14 @@ class ExecutionFacade:
         if replay_ack is not None:
             return replay_ack
 
-        if self._runs_one_at_a_time(request):
-            hitl_rejection = await self._reject_if_hitl_pending(request)
-            if hitl_rejection is not None:
-                return await self._replay_or_rejection(
-                    request=request,
-                    idempotency=idempotency,
-                    rejection=hitl_rejection,
-                )
-
         claim = self._claim_room(request)
         if claim is None:
-            return await self._replay_or_rejection(
-                request=request,
-                idempotency=idempotency,
-                rejection=self._room_busy_rejection(request),
-            )
+            return self._room_busy_rejection(request)
         ack: ExecutionAck | None = None
         try:
             ack = await self._admit_claimed_send(
                 request,
+                mentioned_agent_ids=list(scope.agent_ids),
                 room_request=room_request,
                 idempotency=idempotency,
             )
@@ -544,25 +442,16 @@ class ExecutionFacade:
         self,
         request: ExecutionRequest,
         *,
+        mentioned_agent_ids: list[str],
         room_request: RoomCenterUserMessageRequest,
         idempotency: _RequestIdempotency,
     ) -> ExecutionAck:
-        if self._runs_one_at_a_time(request):
-            active_run_rejection = await self._reject_if_room_has_active_run(request)
-            if active_run_rejection is not None:
-                return await self._replay_or_rejection(
-                    request=request,
-                    idempotency=idempotency,
-                    rejection=active_run_rejection,
-                )
-
-        target_group, mentioned_agent_ids = self._scope_routing(request)
         (
             persisted_response,
             preflight_context,
         ) = await self._room_center.persist_message_to_room(
             room_request,
-            target_group,
+            "room_team",
             mentioned_agent_ids,
             idempotency_fingerprint=idempotency.fingerprint,
             idempotency_fingerprint_version=idempotency.fingerprint_version,

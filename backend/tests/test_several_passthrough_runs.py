@@ -1,8 +1,8 @@
 """Several ``passthrough`` Runs in one Room; model-loop Runs stay one per Room.
 
 A Session step runs as a ``passthrough`` Run, and several steps of one
-Session run at once. Chat rooms send ``direct`` and ``supervisor`` only, and
-keep one active Run per Room.
+Session run at once. The stored ``fast`` and ``ultimate`` Runs of a chat room
+keep their one-active-Run index.
 """
 
 from __future__ import annotations
@@ -108,12 +108,13 @@ async def test_the_index_accepts_several_active_passthrough_runs():
 # -- Admission in the execution facade ----------------------------------------
 
 
-def _request(request_id: str, *, mode: str = "passthrough") -> ExecutionRequest:
+def _request(request_id: str) -> ExecutionRequest:
     return ExecutionRequest(
         conversation_id="room-1",
         sender_id="user-1",
         client_request_id=request_id,
-        mode=mode,
+        mode="passthrough",
+        agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
     )
 
 
@@ -145,7 +146,7 @@ def _busy_room(deps) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_passthrough_send_skips_the_question_and_active_run_refusals():
+async def test_a_send_reads_neither_the_open_questions_nor_the_active_runs():
     facade, deps = _make_facade()
     _busy_room(deps)
     _persist_as(deps, {"cr-b": "msg-b"})
@@ -157,30 +158,6 @@ async def test_a_passthrough_send_skips_the_question_and_active_run_refusals():
     assert ack.should_start_orchestration is True
     deps["hitl_manager"].get_pending_requests.assert_not_awaited()
     deps["run_reader"].get_runs_for_room.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["direct", "supervisor"])
-@pytest.mark.parametrize("guard", ["hitl", "active_run"])
-async def test_a_chat_send_keeps_both_refusals(mode, guard):
-    facade, deps = _make_facade()
-    if guard == "hitl":
-        deps["hitl_manager"].get_pending_requests.return_value = [SimpleNamespace()]
-    else:
-        deps["run_reader"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="run-active",
-                conversation_id="room-1",
-                state="processing",
-                trigger_message_id="msg-active",
-            )
-        ]
-
-    ack = await facade.execute(_request("cr-1", mode=mode))
-
-    assert ack.success is False
-    assert ack.status_code == 409
-    deps["room_center"].persist_user_message.assert_not_awaited()
 
 
 async def _admit_and_drive(facade, request: ExecutionRequest, release):
@@ -284,47 +261,6 @@ async def test_concurrent_passthrough_sends_of_one_request_join_its_claim():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["direct", "supervisor"])
-async def test_a_chat_send_waits_for_the_room_claim(mode):
-    facade, deps = _make_facade()
-    _persist_as(deps, {"cr-a": "msg-a", "cr-b": "msg-b"})
-    release = asyncio.Event()
-    _blocking_router(facade, {"msg-a": release})
-
-    await _admit_and_drive(facade, _request("cr-a", mode=mode), release)
-    ack_b = await facade.execute(_request("cr-b", mode=mode))
-
-    assert ack_b.success is False
-    assert ack_b.status_code == 409
-    assert list(facade._room_claims) == ["room-1"]
-    release.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert facade._room_claims == {}
-
-
-@pytest.mark.asyncio
-async def test_a_passthrough_send_ignores_a_chat_claim_of_its_room():
-    """The keys differ, so neither kind of send waits on the other's claim.
-
-    Harmless because a room is a chat room or a Session container, never
-    both: chat sends refuse a container and only Sessions send passthrough.
-    """
-    facade, deps = _make_facade()
-    _persist_as(deps, {"cr-a": "msg-a", "cr-b": "msg-b"})
-    release = asyncio.Event()
-    _blocking_router(facade, {"msg-a": release})
-
-    await _admit_and_drive(facade, _request("cr-a", mode="direct"), release)
-    ack_b = await facade.execute(_request("cr-b"))
-
-    assert ack_b.success is True
-    release.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-
-
-@pytest.mark.asyncio
 async def test_a_passthrough_replay_returns_the_stored_ack():
     facade, deps = _make_facade()
     stored = RoomCenterUserMessageResponse(
@@ -355,7 +291,6 @@ async def test_an_abandoned_step_claim_is_dropped_by_the_next_step_of_its_room(
             "cr-b": "msg-b",
             "cr-c": "msg-c",
             "cr-d": "msg-d",
-            "cr-chat": "msg-chat",
         },
     )
     clock = {"now": 100.0}
@@ -366,8 +301,6 @@ async def test_an_abandoned_step_claim_is_dropped_by_the_next_step_of_its_room(
     await facade.execute(_request("cr-a"))
     other_room = _request("cr-c").model_copy(update={"conversation_id": "room-2"})
     await facade.execute(other_room)
-    # A chat claim under the room's own key, also never scheduled.
-    await facade.execute(_request("cr-chat", mode="direct"))
     assert ("room-1", "cr-a") in facade._room_claims
 
     # Within the 30 seconds the claim stays.
@@ -382,9 +315,8 @@ async def test_an_abandoned_step_claim_is_dropped_by_the_next_step_of_its_room(
     assert ("room-1", "cr-a") not in facade._room_claims
     # Admitted exactly 30 seconds ago: not past the limit yet.
     assert ("room-1", "cr-b") in facade._room_claims
-    # Another room's claim, and the chat claim, are left to their own sends.
+    # Another room's claim is left to its own sends.
     assert ("room-2", "cr-c") in facade._room_claims
-    assert "room-1" in facade._room_claims
     dropped = [r for r in caplog.records if r.getMessage() == "room_claim_dropped"]
     assert [(r.conversation_id, r.user_message_id) for r in dropped] == [
         ("room-1", "msg-a")

@@ -306,51 +306,6 @@ async def test_final_message_projector_delivers_on_insert_and_replay():
     ]
 
 
-async def test_final_message_projector_projects_assistant_into_room_memory():
-    store, run = await _stored_terminal_run()
-    stored = await store.load(run.run_id)
-    intent = next(
-        item
-        for item in stored.projection_outbox
-        if item.kind == "deliver_final_message"
-    )
-    projected: list[tuple[str, str]] = []
-
-    async def project_memory(conversation_id: str, message_id: str):
-        projected.append((conversation_id, message_id))
-        return {"projected": True}
-
-    projector = MongoFinalMessageProjector(
-        _message_writer(_FakeMessageCollection()), memory_projection=project_memory
-    )
-    assert await projector.project(intent, stored) == "accepted"
-    assert projected == [(stored.conversation_id, intent.payload["message_id"])]
-
-
-async def test_final_message_projector_retries_until_room_memory_exists():
-    store, run = await _stored_terminal_run()
-    stored = await store.load(run.run_id)
-    intent = next(
-        item
-        for item in stored.projection_outbox
-        if item.kind == "deliver_final_message"
-    )
-    attempts = 0
-
-    async def project_memory(_conversation_id: str, _message_id: str):
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            return {"projected": False, "reason": "missing_room_memory"}
-        return {"projected": True}
-
-    projector = MongoFinalMessageProjector(
-        _message_writer(_FakeMessageCollection()), memory_projection=project_memory
-    )
-    assert await projector.project(intent, stored) == "error"
-    assert await projector.project(intent, stored) == "replayed"
-
-
 async def test_final_message_projector_retries_failed_room_delivery():
     store, run = await _stored_terminal_run()
     stored = await store.load(run.run_id)
@@ -779,14 +734,9 @@ async def test_final_message_projector_keeps_files_before_delivery():
         order.append("deliver")
         return True
 
-    async def project_memory(_conversation_id, _message_id):
-        order.append("memory")
-        return {"projected": True}
-
     projector = MongoFinalMessageProjector(
         _message_writer(_FakeMessageCollection()),
         deliver,
-        project_memory,
         returned_files=_RecordingKeeper(order),
     )
 
@@ -794,7 +744,6 @@ async def test_final_message_projector_keeps_files_before_delivery():
     assert [step if isinstance(step, str) else step[0] for step in order] == [
         "keep",
         "deliver",
-        "memory",
     ]
 
 

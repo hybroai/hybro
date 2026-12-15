@@ -125,14 +125,14 @@ class _RoomFiles:
         yield
 
 
-async def _owner_and_a_step(*, pass_end=False, session_key=None):
+async def _owner_and_a_step(*, pass_end=False, live_session=False):
     """A Step whose one call the rule holds; ``world.start`` runs its first pass."""
     room = RoomLog()
     runtime = AskingAgentRuntime({AGENT: "rule_ask_echo"})
     runtime.answers[AGENT] = [answer("Done.")]
     kernel, store, _, _history, _run_id = await make_passthrough_kernel(runtime=runtime)
     return await _owner_around(
-        kernel, store, runtime, room, pass_end=pass_end, session_key=session_key
+        kernel, store, runtime, room, pass_end=pass_end, live_session=live_session
     )
 
 
@@ -142,9 +142,8 @@ async def _owner_and_a_held_step(**kwargs):
     return world
 
 
-def _live_session_host(kernel, store, room, hooks, session_key):
+def _live_session_host(kernel, store, room, hooks):
     run_id = next(iter(store.runs))
-    assert session_key in {run_id, store.runs[run_id].conversation_id}
     host = RoomSessionHost(
         kernel_factory=lambda _catalog: kernel,
         run_store=store,
@@ -155,19 +154,16 @@ def _live_session_host(kernel, store, room, hooks, session_key):
     session = RoomAgentSession(config=config, kernel=kernel, run_store=store)
     session._run_id = run_id
     session._emit_kernel_event = lambda *event: room.lifecycle(*event)
-    host._sessions[session_key] = session
-    if session_key == run_id:
-        host._one_pass_keys.add(run_id)
+    host._sessions[run_id] = session
     return host
 
 
-async def _owner_around(kernel, store, tools, room, *, pass_end, session_key):
+async def _owner_around(kernel, store, tools, room, *, pass_end, live_session):
     """The production answer path around one Run and its kernel.
 
     ``pass_end`` applies parked answers when a pass ends, as the container
-    wires it. ``session_key`` registers a live session under that key: the Run
-    id, as a Step's, which goes with its last pass, or the Room id, which
-    stays. With None, every pass and answer is run-addressed.
+    wires it. ``live_session`` registers the Step's live session, which goes
+    with its last pass. Without it, every pass and answer is run-addressed.
     """
     run_id = next(iter(store.runs))
     reconcilers: list[HITLLifecycleReconciler] = []
@@ -178,8 +174,8 @@ async def _owner_around(kernel, store, tools, room, *, pass_end, session_key):
     hooks = RunPassEndHooks(apply_parked if pass_end else None)
     # With no live session on the Run, answers go through the sink.
     session_host = SimpleNamespace(get_session=lambda _session_key: None)
-    if session_key is not None:
-        session_host = _live_session_host(kernel, store, room, hooks, session_key)
+    if live_session:
+        session_host = _live_session_host(kernel, store, room, hooks)
     runtime = SimpleNamespace(
         run_store=store,
         session_host=session_host,
@@ -282,8 +278,8 @@ async def _owner_around(kernel, store, tools, room, *, pass_end, session_key):
     await room.lifecycle("run_started", store.runs[run_id], {"mode": mode})
 
     async def start():
-        if session_key is not None:
-            return await session_host.continue_run(session_key)
+        if live_session:
+            return await session_host.continue_run(run_id)
         with hooks.after_pass(lambda: run_id, conversation_id="room-1"):
             return await kernel.run(
                 run_id, signal=NeverCancelled(), lifecycle=room.lifecycle
@@ -479,13 +475,13 @@ async def test_an_answer_before_the_step_suspends_is_applied_by_the_reconciler()
 
 
 @pytest.mark.parametrize("late_park", [False, True], ids=["parked", "parked-late"])
-@pytest.mark.parametrize("session_key", [None, "run-1", "room-1"])
+@pytest.mark.parametrize("live_session", [False, True], ids=["run-addressed", "live"])
 async def test_an_answer_before_the_step_suspends_is_applied_when_its_pass_ends(
-    session_key, late_park
+    live_session, late_park
 ):
     # A Step's own session ends with its pass, so the hook's delivery is
-    # run-addressed; a session that stays has released its lease by then.
-    world = await _owner_and_a_step(pass_end=True, session_key=session_key)
+    # run-addressed.
+    world = await _owner_and_a_step(pass_end=True, live_session=live_session)
 
     question, status = await _answered_before_the_step_suspends(
         world, park_after_the_pass=late_park
@@ -493,39 +489,9 @@ async def test_an_answer_before_the_step_suspends_is_applied_when_its_pass_ends(
 
     assert status == "accepted"
     await _step_applied(world, question)
-    kept = world.session_host.get_session(session_key) is not None
-    assert kept is (session_key == "room-1")
+    assert world.session_host.get_session(world.run_id) is None
     counts = await world.reconciler.reconcile_lifecycle()
     assert counts["applications"] == 0
-
-
-async def test_shutdown_interrupts_a_steps_pass_that_a_hook_drives():
-    world = await _owner_and_a_step(pass_end=True, session_key="room-1")
-    running = asyncio.Event()
-    interrupted: list[str] = []
-
-    async def execute(invocation, _acceptance, *, signal):
-        del signal
-        running.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            interrupted.append(invocation.invocation_id)
-            raise
-
-    world.tools.execute = execute
-    answering = asyncio.create_task(_answered_before_the_step_suspends(world))
-    await asyncio.wait_for(running.wait(), 5)
-
-    world.hooks.close()
-    await world.session_host.shutdown()
-    await asyncio.wait_for(answering, 5)
-
-    ended = await world.store.load(world.run_id)
-    (entry,) = ended.tool_batches[0].entries
-    assert interrupted == [entry.call_id]
-    assert ended.status == "failed"
-    assert ended.terminal_reason == "interrupted"
 
 
 async def test_a_steps_open_question_is_closed_when_the_step_fails():

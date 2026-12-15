@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
-from common.eventing import InternalEventPublisher
-from common.message_commit_events import publish_message_committed
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
@@ -63,7 +60,6 @@ class UserMessageFileLifecycle(Protocol):
 @dataclass(frozen=True, slots=True)
 class UserMessageCommitCommand:
     message: RoomUserMessage
-    room_agent_set: Mapping[str, str]
     idempotency_fingerprint: str | None = None
     idempotency_fingerprint_version: int | None = None
 
@@ -76,11 +72,9 @@ class UserMessageCommitService:
         *,
         writer: UserMessageWriter,
         files: UserMessageFileLifecycle | None,
-        internal_event_publisher: InternalEventPublisher | None,
     ) -> None:
         self._writer = writer
         self._files = files
-        self._internal_event_publisher = internal_event_publisher
 
     @asynccontextmanager
     async def _hold_room_write(self, conversation_id: str):
@@ -132,7 +126,6 @@ class UserMessageCommitService:
             return persistence
 
         await self._commit_file_references(message, file_ids)
-        await self._publish_message_committed(command)
         return persistence
 
     @staticmethod
@@ -213,24 +206,6 @@ class UserMessageCommitService:
                 exc=exc,
                 **_file_log_fields(message, file_ids),
             )
-
-    async def _publish_message_committed(
-        self,
-        command: UserMessageCommitCommand,
-    ) -> None:
-        if self._internal_event_publisher is None:
-            raise RuntimeError(
-                "UserMessageCommitService internal event publisher is required"
-            )
-        # Wait for local projection before preflight can process agent messages.
-        await publish_message_committed(
-            self._internal_event_publisher,
-            conversation_id=command.message.conversation_id,
-            message_id=command.message.message_id,
-            message_type="user",
-            room_agent_set=dict(command.room_agent_set),
-            wait_for_handlers=True,
-        )
 
     def _require_files(self) -> UserMessageFileLifecycle:
         if self._files is None:

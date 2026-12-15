@@ -14,7 +14,6 @@ The backend is a FastAPI monolith that coordinates:
   push-notification config with Agents that advertise `pushNotifications`.
 - A durable orchestrator (the canonical Run) that turns a room message into
   model turns and Agent tool calls.
-- Context memory projection and compaction.
 - Cross-instance SSE delivery, Execution-owned cancellation, and background
   recovery jobs.
 
@@ -49,10 +48,7 @@ flowchart TD
     Kernel --> Delivery[delivery facade / SSE]
 
     Conversation --> Mongo
-    Conversation --> InternalEventing[common.eventing MessageCommitted]
-    InternalEventing --> ContextMemory[context_memory facade]
     Conversation --> RoomFiles[room_files / local filesystem]
-    ContextMemory --> Mongo
     Delivery --> Redis[(Redis, optional)]
 ```
 
@@ -65,7 +61,7 @@ flowchart TD
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | The engine: the orchestrator kernel, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
 | Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
-| Support | `agent`, `local_agents`, `delivery`, `context_memory`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, room memory, files, and model access. |
+| Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
 | Support | `client` | The clients that send work through the Client API: their names, token hashes, rotation and revocation, the token check, and the owner's grant to answer permission questions. |
 | Support | `policy` | The owner's check rules: an ordered list that answers allow, deny or ask for an agent. Asked before each new Agent call. |
@@ -1091,25 +1087,6 @@ The image defaults `log_format` to `json`; a checkout keeps `auto` (logfmt
 when `app_env` is `development`, JSON otherwise). A `log_format` in
 `config.json` wins.
 
-### `context_memory`
-
-The only runtime owner of room-memory projection, canonical conversation history,
-compaction, and room-memory deletion (see
-[Context memory workflow](#context-memory-workflow)). `container.py` builds one
-`ContextMemoryFacade` over `MemoryMongoRepository`,
-`ContentStorageMongoRepository`, and the Conversation-owned `RoomHistoryReader`,
-and registers `ContextMemoryEventHandler` on the internal event
-bus.
-
-- Writes: `room_memories` (`context_memory.repository.MemoryMongoRepository`)
-  and `conversation_content`
-  (`context_memory.repository.ContentStorageMongoRepository`).
-- Exposes: implements `RoomMemoryCleanupPort` (`conversation.deletion`),
-  `CompactionPort` (`jobs.compaction_sweep`), and `RoomStateOwner`
-  (`room_files.service`); declares `MemoryRepository` and
-  `ContentStorageRepository` in `context_memory.ports`.
-- Consumes: `RoomHistoryReader`, `MongoDAL`, and `MongoCollection`.
-
 ### `conversation`
 
 The conversation container: room and message persistence, membership,
@@ -1134,21 +1111,20 @@ preflight, quotes, deletion, and candidate scope.
   and `target_scope.TargetScopeResolver` (routing-target sanitizing, candidate
   scope, canonical mentions, explicit target groups).
 - `user_message_persistence.UserMessageCommitService`: the write lease,
-  attachment claims, atomic insert, winner/loser file-reference effects, and
-  synchronous `message_committed` publication.
+  attachment claims, atomic insert, and winner/loser file-reference effects.
 - `mentions`: parses `<@agent_id|name>` mentions of room members, rejecting
   invalid or unauthorized targets with an `unauthorized_mention` scope error.
 - `timeline_projection.RoomTimelineProjector`: projects queried timeline pages
   into safe public messages through room-scoped file-metadata and HITL readers,
   without mutating repository models.
 - `deletion.RoomDeletionService`: owner validation, file-write draining, phased
-  cleanup, Context Memory cleanup, orchestrator epoch deactivation and cleanup,
+  cleanup, orchestrator epoch deactivation and cleanup,
   the room event log (`RoomEventLogCleanupPort`, after the owned data), and
   final deletion. `finish_stale_deletion` implements `room_files`'s
   `StaleRoomDeletionFinisher` over the same fenced sequence — draining file
   writes, deactivating the room's epoch row if still active (replaying the
   existing tombstone when already deactivated under `deletion_id`), running
-  Context Memory, file, room-state owner, orchestrator epoch (including HITL
+  file, room-state owner, orchestrator epoch (including HITL
   interactions and recovery leases), and event-log cleanup, then removing the
   `deleting` room document through `delete_room_in_deletion` while preserving
   the epoch tombstone row. `delete_container` is the Session's port
@@ -1178,11 +1154,9 @@ preflight, quotes, deletion, and candidate scope.
   agent-message writes: task state, HITL request id, pending-HITL projection,
   user answer, interaction metadata, and the orchestrator's final message) and
   `ClientRequestIdResolver`.
-- Consumes: `InternalEventPublisher`, `AgentRegistry`, `MongoDAL`,
-  `MongoCollection`, and the deletion ports it declares
-  (`RoomMemoryCleanupPort`, `RoomEpochDeactivationPort`,
-  `OrchestratorEpochCleanupPort`) implemented by `context_memory` and
-  `execution`.
+- Consumes: `AgentRegistry`, `MongoDAL`, `MongoCollection`, and the deletion
+  ports it declares (`RoomEpochDeactivationPort`,
+  `OrchestratorEpochCleanupPort`) implemented by `execution`.
 
 ### `dal`
 
@@ -1425,8 +1399,7 @@ Leader-gated background workers, started after infrastructure and multi-worker
 safety checks pass (see [Background jobs](#background-jobs)). Jobs write only
 through the ports they are given. Each declares its own `LeaderGate`
 (implemented by `dal.redis.lock.LeaderElectorImpl`), except
-`session_close_sweep`, which uses `compaction_sweep`'s; `compaction_sweep`
-declares `CompactionPort` (implemented by `ContextMemoryFacade`).
+`session_close_sweep`, which uses `jobs.leader_gate`'s.
 
 ### `llm_gateway`
 
@@ -1494,8 +1467,7 @@ the `room_files` deletion lifecycle through a narrow port.
   `get_for_room_files`, the ready files of a room among the ids given, in one
   read); declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (the chat
-  orchestrator's owner first, then Approval, Context Memory, and
-  Conversation stores), `StaleRoomDeletionFinisher`
+  orchestrator's owner first, then Approval and Conversation stores), `StaleRoomDeletionFinisher`
   (`RoomFiles.bind_stale_room_deletion`, implemented by
   `RoomDeletionService`), and `RoomLifecycleStore` (`room_files.ports`),
   implemented by Conversation's `RoomMongoRepository`.
@@ -1964,9 +1936,6 @@ Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
   archive.
 - `migrate_room_timeline_sort_keys`: audits and backfills `timeline_sort_us`
   (see [Stable Room timeline pagination](#stable-room-timeline-pagination)).
-- `migrate_conversation_history`: audits room-memory documents and moves their
-  history to the top-level canonical `conversation_history` field. Read-only
-  unless `--apply`; malformed documents block the whole apply pass.
 - `check_no_legacy_imports`: fails when Python files import any of the root
   packages passed as arguments.
 - `report_orphan_modules`: lists production modules no entry point reaches.
@@ -2027,10 +1996,10 @@ cleanup.
 
 Each repository declares the indexes for the collections it owns in an
 `ensure_indexes` method (`AgentMongoRepository`, `AgentRuntimeStore`,
-`AgentCapabilityIssueMongoRepository`, `ContentStorageMongoRepository`,
-`MemoryMongoRepository`, `RoomQuoteMongoRepository`, `RoomMongoRepository`,
-`MessageMongoRepository`, and the two `approval.repository` HITL stores); the
-orchestrator and room-file collections use
+`AgentCapabilityIssueMongoRepository`, `RoomQuoteMongoRepository`,
+`RoomMongoRepository`, `MessageMongoRepository`, and the two
+`approval.repository` HITL stores); the orchestrator and room-file collections
+use
 `execution.repository.orchestrator.indexes.ensure_orchestrator_indexes` and
 `room_files.ensure_room_file_indexes`. `create_index` (critical indexes abort
 startup) and `ensure_text_index` live in `common.utils.mongo_indexes`.
@@ -2052,8 +2021,6 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `room_user_messages`, `room_agent_messages` | `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.messages.ConversationMessageStore` |
 | `room_quotes` | `conversation.repository.quote_mongo.RoomQuoteMongoRepository` |
 | `migration_markers` | `conversation.repository.indexes` (timeline marker), `session.repository.mongo.MongoSessionRepository` (session step copy marker) |
-| `room_memories` | `context_memory.repository.MemoryMongoRepository` |
-| `conversation_content` | `context_memory.repository.ContentStorageMongoRepository` |
 | `room_files` | `room_files.service.RoomFiles` |
 | `hitl_requests` | `approval.repository.HITLRequestStore` |
 | `hitl_interactions`, `hitl_resume_commands` | `approval.repository.HITLLifecycleStore` |
@@ -2072,8 +2039,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
-`MessageMongoRepository`, `RoomQuoteMongoRepository`,
-`MemoryMongoRepository`, `ContentStorageMongoRepository`, `HITLRequestStore`,
+`MessageMongoRepository`, `RoomQuoteMongoRepository`, `HITLRequestStore`,
 `HITLLifecycleStore`) and succeeds only if all report that no rows remain.
 `orchestrator_runs`, `orchestrator_run_events`,
 `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`,
@@ -2194,8 +2160,8 @@ port, or facade port, update the exact method inventory in
 | `AgentRegistry` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway`; composition root; `conversation`; `execution` |
 | `LeaderElector` | `common.protocols.dal_protocols` | `dal.redis.lock.LeaderElectorImpl` | crosses to `agent`; composition root; `dal` |
 | `MongoChangeStream` | `common.protocols.dal_protocols` | the Motor change stream returned by `dal.mongo.client.MongoCollectionAdapter.watch` (third-party) | crosses to `dal` |
-| `MongoCollection` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoCollectionAdapter` | crosses to composition root; `context_memory`; `conversation`; `dal` |
-| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `context_memory`; `conversation`; `dal`; `execution`; `room_files`; `session` |
+| `MongoCollection` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoCollectionAdapter` | crosses to composition root; `conversation`; `dal` |
+| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `conversation`; `dal`; `execution`; `room_files`; `session` |
 | `RedisKV` | `common.protocols.dal_protocols` | `dal.redis.kv.RedisKVImpl` | crosses to composition root; `dal`; `delivery` |
 | `RedisPubSub` | `common.protocols.dal_protocols` | `dal.redis.pubsub.RedisPubSubImpl` | crosses to composition root; `dal`; `delivery` |
 | `DeliveryEventPublisher` | `common.protocols.delivery_protocols` | `delivery.event_publisher.EventPublisherImpl` | crosses to composition root; `delivery`; `execution` |
@@ -2213,21 +2179,15 @@ port, or facade port, update the exact method inventory in
 | `HealthCheck` | `common.protocols.platform_protocols` | `common.health_check.RuntimeHealthCheck` | crosses to composition root |
 | `PreparedFileStream` | `common.protocols.platform_protocols` | `room_files.content_store._LocalPreparedStream` | crosses to `api_gateway`; `room_files` |
 | `RoomRepository` | `common.protocols.repository_protocols` | `conversation.repository.mongo.RoomMongoRepository` | crosses to `chat`; `conversation` |
-| `RoomHistoryReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `context_memory`; `conversation`; `session` |
+| `RoomHistoryReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation`; `session` |
 | `RoomOwnershipReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to `api_gateway`; composition root; `conversation`; `execution` |
 | `A2AArtifactFiles` | `common.utils.a2a_helpers` | the `a2a_adapter.artifact_storage` module | crosses to `a2a_adapter` |
-| `MemoryContentLike` | `common.utils.context_utils` | attribute shape (records read by attribute) | internal to `common` |
-| `RoomMemoryLike` | `common.utils.context_utils` | attribute shape (records read by attribute) | internal to `common` |
-| `ProjectionPort` | `context_memory.events` | `context_memory.facade.ContextMemoryFacade` | internal to `context_memory` |
-| `ContentStorageRepository` | `context_memory.ports` | `context_memory.repository.mongo.ContentStorageMongoRepository` | crosses to composition root |
-| `MemoryRepository` | `context_memory.ports` | `context_memory.repository.mongo.MemoryMongoRepository` | crosses to composition root |
 | `AttachmentMetadataReader` | `conversation.attachments` | SimpleNamespace port in `container` | crosses to composition root |
 | `OrchestratorEpochCleanupPort` | `conversation.deletion` | `execution.repository.orchestrator.epoch_bindings.EpochScopedOrchestratorCleanup` | crosses to `execution` |
 | `RoomDeletionLifecycle` | `conversation.deletion` | SimpleNamespace port in `container` | crosses to composition root |
 | `RoomEventLogCleanupPort` | `conversation.deletion` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `RoomEpochDeactivationPort` | `conversation.deletion` | `execution.repository.orchestrator.stores.MongoRoomEpochStore` | crosses to `execution` |
 | `RoomFileDeletionLifecycle` | `conversation.deletion` | SimpleNamespace port in `container` | crosses to composition root |
-| `RoomMemoryCleanupPort` | `conversation.deletion` | `context_memory.facade.ContextMemoryFacade` | crosses to `context_memory` |
 | `CanonicalAgentCallReader` | `conversation.facade` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | internal to `conversation` |
 | `MessageRepository` | `conversation.facade` | `conversation.repository.mongo.MessageMongoRepository` | internal to `conversation` |
 | `RoomMembershipSeedSource` | `conversation.membership` | `conversation.membership_source.RepositoryRoomMembershipSeedSource` | crosses to composition root |
@@ -2290,8 +2250,7 @@ port, or facade port, update the exact method inventory in
 | `UserMessageRuns` | `execution.unstarted_sends` | `execution.repository.user_message_runs.UserMessageRunReader` | internal to `execution` |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `LeaderGate` | `jobs.cleanup_orphaned_uploads` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
-| `CompactionPort` | `jobs.compaction_sweep` | `context_memory.facade.ContextMemoryFacade` | crosses to `context_memory` |
-| `LeaderGate` | `jobs.compaction_sweep` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
+| `LeaderGate` | `jobs.leader_gate` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
 | `LeaderGate` | `jobs.orchestrator_workers` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
 | `LeaderGate` | `jobs.stale_task_checker` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
 | `_AgentLLMProxyPort` | `llm_gateway.agent_proxy` | `llm_gateway.agent_proxy.AgentLLMProxy` | crosses to `api_gateway` |
@@ -2302,7 +2261,7 @@ port, or facade port, update the exact method inventory in
 | `LocalAgentWriter` | `local_agents.protocols` | `agent.facade.AgentFacade` | crosses to `agent` |
 | `FileContentStore` | `room_files.content_store` | `room_files.content_store.LocalFileContentStore` | internal to `room_files` |
 | `RoomLifecycleStore` | `room_files.ports` | `conversation.repository.mongo.RoomMongoRepository` | crosses to composition root; `conversation` |
-| `RoomStateOwner` | `room_files.service` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore`, `approval.repository.hitl_store.HITLRequestStore`, `context_memory.repository.mongo.ContentStorageMongoRepository`, `context_memory.repository.mongo.MemoryMongoRepository`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `approval`; `context_memory`; `conversation` |
+| `RoomStateOwner` | `room_files.service` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore`, `approval.repository.hitl_store.HITLRequestStore`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `approval`; `conversation` |
 | `StaleRoomDeletionFinisher` | `room_files.service` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
 | `ConversationEventsPort` | `session.protocols` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `ConversationWakeups` | `session.protocols` | `delivery.sse.manager.SSETransportImpl` | crosses to `delivery` |
@@ -3411,33 +3370,26 @@ from the root.
    send, refuses one while a card is pending or the room has an open Run or
    turn, stores the user message and starts the turn, which plans through the
    Client API as a client of `/sessions`. The steps below are the path a
-   Session send takes there (`POST /sessions/messages`), and the one a room
-   message took before the switch; `cancel_inflight_tasks` interrupts its
+   Session send takes there (`POST /sessions/messages`), the only sender of an
+   `ExecutionRequest`; `cancel_inflight_tasks` interrupts its
    in-process tasks at graceful shutdown without terminalizing their durable
    Runs.
 4. `ExecutionFacade.execute`:
+   - raises `UnsupportedEnvelopeError`, before any read or write, unless the
+     mode is `passthrough` and the scope is `mention`: a chat mode here is a
+     broken internal call, not an answer to a client;
    - computes the versioned request fingerprint and looks up the normalized
-     `(conversation_id, client_request_id)` key before any pending-HITL or active-Run
-     rejection;
+     `(conversation_id, client_request_id)` key;
    - returns the existing `message_id` without dispatch metadata for a valid
      replay, or a body-level `409` for a fingerprint conflict;
-   - for a new key, rejects the send while a HITL request is pending; otherwise
-     claims the room in process (without awaiting) and rejects with
-     `409 Room is already processing another message.` when another send holds
-     the claim, then also when the room has a non-terminal Run. If the
-     pending-HITL or active-Run lookup itself fails, the send is refused with a
-     body-level `503` asking the user to try again, never admitted unchecked. The durable check
-     cannot see a Run the background task has not created yet, so the claim
-     closes that window. A concurrent send with the same `client_request_id`
-     joins the claim and is deduplicated by persistence. The claim is dropped
-     when the send does not start orchestration, and otherwise when its
-     orchestration task ends; a claim whose orchestration was never scheduled
-     is dropped by the next send after 30 seconds. A `passthrough` send (a
-     Session step; only `/sessions` sends that mode) skips the pending-HITL
-     and active-Run refusals and claims only its `(conversation_id,
-     client_request_id)`, so several steps of one Session run at once and a
-     same-request send still joins its claim; an abandoned step claim is
-     dropped by the next step sent to that room after 30 seconds;
+   - for a new key, claims `(conversation_id, client_request_id)` in process
+     (without awaiting), so several steps of one Session run at once and a
+     concurrent send of the same request joins the claim and is deduplicated by
+     persistence. Neither a pending question nor an active Run of the room
+     refuses the send. The claim is dropped when the send does not start
+     orchestration, and otherwise when its orchestration task ends; a claim
+     whose orchestration was never scheduled is dropped after 30 seconds by the
+     next step sent to that room;
    - persists through `RoomCenterPort.persist_message_to_room`, emits preflight
      `processing` only when this request won the insert, runs
      `run_message_preflight_to_room`, and emits a terminal preflight status when
@@ -3453,16 +3405,12 @@ from the root.
 6. `start_orchestration` (awaited) or `schedule_orchestration` (background)
    passes the request and the persisted user message id to
    `DualRuntimeRouter.process_room_user_message`, which freezes the candidate
-   scope, resource manifest (including up to 20 earlier attachments and Agent
-   artifacts from the current Room epoch), and Agent tool catalog, loads up to
-   ten recent canonical history turns from `room_memories` (4,000 characters
-   each), creates the canonical Run, and prompts the room's `RoomSessionHost`.
-   A `passthrough` Run (a Session step) loads neither the history, the
-   earlier files nor its attachments' text, since it makes no model turn and
-   sends its text and its message's files only; its manifest holds the
-   message's own attachments. Its hosted session is keyed
-   by its Run id, not the Room: the router neither reads nor replaces the
-   Room's session, and the host drops the Run's session when the last pass on
+   scope (the mentioned Agents), resource manifest (the message's text and its
+   own attachments), and Agent tool catalog, creates the canonical Run, and
+   prompts it through `RoomSessionHost`. A step makes no model turn, so it
+   loads no history, no earlier files and no attachment text. Its hosted
+   session is keyed by its Run id, not the Room: several steps of one Room
+   each have one, and the host drops it when the last pass on
    it ends, settled, suspended or raised; an answer pass that starts while the
    first pass still emits its end keeps it registered until that pass ends (a
    suspended `passthrough` Run then resumes through the run-addressed
@@ -3487,9 +3435,9 @@ from the root.
      before the answer's checkpoint (`KernelConflict`), or that turns
      canceling before that checkpoint (`KernelCancellationPending`).
    `signal_run_cancellation`, `interrupt_run` and the run-level answer
-   delivery look a hosted session up by Run id, then by Room, so an answer
-   during a live pass is still refused as currently executing. Model-loop
-   Runs keep one session per Room. The lease owner stays
+   delivery look a hosted session up by Run id, so an answer
+   during a live pass is still refused as currently executing. The lease owner
+   is
    `room:{conversation_id}:epoch:{epoch}`; leases are filtered per Run.
    Right before the Run is created it asks the facade's `before_run_start`
    gate, which refuses when the message was canceled first; the router then
@@ -3519,15 +3467,13 @@ from the root.
    is how a later sweep skips the message. A retry with the same
    `client_request_id` then replays the failed message and does not start it;
    the client sends a new id.
-7. `OrchestratorKernel` runs the bounded model/tool loop; the final assistant
+7. `OrchestratorKernel` makes the one Agent call; the final
    message reaches the room through the projection outbox (see
    [Orchestrator](#orchestrator)).
 
 `MessageMongoRepository` is the authority for unique-index arbitration, and
 `ConversationFacade` is the serializer and writer; the commit service owns only
-effect ordering and compensation. Event publication follows the insert and is not
-a transactional outbox: a publisher failure propagates without rolling back the
-message or committed file references.
+effect ordering and compensation.
 
 ### Execution contract
 
@@ -3550,10 +3496,11 @@ define the candidate scope, and naming an Agent also reaches the orchestrator as
 a platform-authored note on the user turn (`[Explicitly addressed by the user:
 <names>]`); the stored `<@agent-id|AgentName>` token is never given to the model.
 
-`ExecutionRequest.mode` accepts `direct`, `supervisor`, and `passthrough`, mapped
-by `MODE_PROFILE_MAP` to the `fast`, `ultimate`, and `passthrough` profiles. The
-chat route accepts only `direct` and `supervisor`; only Session produces
-`passthrough`. The resolved mode is persisted on the user message. Before handing
+`ExecutionRequest.mode` accepts `direct`, `supervisor`, and `passthrough`. The
+chat route accepts only `direct` and `supervisor`, which the bundled
+orchestrator maps to its `fast` and `ultimate` profiles; only Session produces
+`passthrough`, the one mode Execution serves (`MODE_PROFILE_MAP`, see
+[the send path](#core-workflow-frontend-room-message)). The resolved mode is persisted on the user message. Before handing
 a valid, authorized send to Execution, the gateway compares its mode with
 `room.extend_info.use_supervisor` and, when they differ, atomically sets only
 that flag; a missing flag means `supervisor`. The most recent send attempt that
@@ -3617,8 +3564,8 @@ A replay with the same fingerprint returns the original `message_id` with no
 schedule orchestration. A different fingerprint returns body-level `409`; a
 stored row with the key but no fingerprint takes the same path. This is
 persistent uniqueness plus retry-side-effect control, not crash-point
-exactly-once: a process failure after insertion but before commit-event
-publication, preflight, or Run creation can leave work for existing recovery or
+exactly-once: a process failure after insertion but before
+preflight or Run creation can leave work for existing recovery or
 operator repair, and replay does not repeat those effects.
 
 ### Room history
@@ -4559,7 +4506,7 @@ The terminal outbox step `deliver_final_message` is complete only after the fina
 `room_events`. The projector writes through
 `ConversationMessageWriter.persist_final_agent_message`, which returns
 `accepted`, `replayed` (same room), or `conflict` (another room). Right after
-that write, before the room delivery and the memory projection, it keeps the
+that write, before the room delivery, it keeps the
 completed Run's returned files: the file ids of the owned content URLs
 (`/api/v1/files/<file_id>/content`) in every call result's `artifact_refs`,
 across every tool batch, in order and without repeats, go to
@@ -5015,10 +4962,7 @@ requests per worker; a full pool is 429 with `Retry-After: 1` and no message
 recorded (the token check before admission still records a token client's
 last use). A request without a valid client token is refused before it takes a
 slot (see [`client`](#client)). A send returns the receipt without waiting for
-the run, but it waits for
-the `message_committed` handlers, which run one message at a time for the
-instance; each send waits its turn there while holding its slot, so hold
-times stack when sends arrive together. `POST /sessions`
+the run. `POST /sessions`
 is limited to 64 KiB bodies; it holds no request open, so it has no
 concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
@@ -5896,111 +5840,6 @@ room file (`/api/v1/files/…`), the model transcript adds a platform note that
 Hybro has not read the file's contents, so the model describes it only from what
 the Agent reported.
 
-## Context Memory Workflow
-
-```text
-frontend POST /api/v1/rooms/{conversation_id}/messages
-  -> Execution / Conversation persist the user message
-  -> common.eventing publishes local-only MessageCommitted after persistence
-  -> ContextMemoryEventHandler reloads the authoritative message
-  -> ContextMemoryFacade projects one idempotent canonical turn
-  -> ContextMemory compacts only after a successful new projection
-  -> DualRuntimeRouter seeds the next Run with recent canonical turns
-```
-
-Agent-message commits enter the same path after their write. User commits wait
-for the local handler before preflight continues; agent commits use asynchronous
-local handling. The wait provides local ordering, not transactional coupling:
-handler failures go to the eventing dead-letter path and do not roll back a
-persisted message. User events carry `room_agent_set` for mention cleanup and
-attachment descriptions; agent events carry `agent_name` and `was_successful`.
-Projection reloads by `message_id`, verifies room lineage and non-empty content,
-and dedupes with `turn_id == "message:{message_id}"`.
-
-When a Run is created, `DualRuntimeRouter` reads `room_memories` and passes up to
-the ten most recent user and HYBRO (`system:hybro` or supervisor) turns, each
-truncated to 4,000 characters and using `brief_summary` for compact turns, as the
-Run's conversation history; the current message is skipped and the history
-starts with a user turn. Room memory holds only each turn's message and final
-answer, so for each earlier user turn the router loads that turn's Run by user
-message id and, when the user answered Agent questions or `request_user_input`
-during it, appends a platform record of those question-and-answer pairs to the
-turn's answer. A follow-up therefore keeps facts the user supplied mid-turn.
-
-The same earlier Runs supply files. The router scans up to 50 earlier user turns,
-newest first, and keeps the attachments and Agent artifacts from the resource
-manifests of Runs in the current Room epoch, regardless of uploader, up to the
-20 most recent. They are appended to the new Run's resource manifest with their
-original ids, MIME types, and digests, so the Agent Tool schemas offer them in
-`attachment_refs` and `artifact_refs` and materialization applies the usual Room
-and epoch ownership checks. Each turn's platform record lists its files with a
-short label (attachment, or Artifact and the producing Agent); files from turns
-outside the history window are listed in one record on the first history
-message.
-
-### Canonical persistence and append order
-
-`room_memories.conversation_history` is the single canonical, unwindowed history,
-and `MemoryMongoRepository` is its only runtime reader and writer, including
-room-state deletion:
-
-```text
-room_memories {
-  room_id,
-  memory_content: { summary, ... },
-  conversation_history: [
-    { turn_id, role, timestamp, representation: "full", content, ... },
-    { turn_id, role, timestamp, representation: "compact", content_ref, ... }
-  ]
-}
-```
-
-Full and compact entries share stable turn identity and ordering; a compact
-`content_ref` identifies the `conversation_content` document holding the full
-payload under the configured retention policy. `memory_content` may hold the
-bounded display summary but never a nested `conversation_history`. A projection
-append is one aggregation update:
-
-1. Append the new full turn to the top-level array; no display window removes
-   canonical history.
-2. If the pre-append length is already at least `max_turns`, the turn at
-   `len(history) - max_turns` has crossed the recent-display boundary; append
-   only its bounded preview to `memory_content.summary` (full turns use bounded
-   content, compact turns their persisted `brief_summary`). The turn stays in the
-   array.
-3. After the append is durably visible, evaluate compaction thresholds against
-   all canonical full turns.
-4. For eligible older full turns, store lossless content in
-   `conversation_content`, then atomically replace each array element with its
-   compact pointer. Compaction changes representation, not membership or order,
-   and recent turns stay full according to `preserve_recent_turns`.
-
-Event-driven projection calls `run_compaction` only when it reports a new turn;
-duplicate, missing, empty, or room-mismatched projections do not. The periodic
-`compaction_sweep` skips every room with a non-terminal canonical Run
-(`CanonicalActiveRunRoomReader` over the active-room index predicate), so a
-waiting room is not compacted while it waits; its lookup fails closed and its
-worker pool is reaped on success, failure, and cancellation. Compaction writes
-tolerate already-compacted stale targets, but there is no cross-worker
-single-flight compaction.
-
-### Facade operations
-
-`ContextMemoryFacade` exposes only the operations production calls:
-`project_message_for_event` (event handler and orchestrator final-message
-projection), `run_compaction` (event handler), `compact_if_needed` (compaction
-sweep), and `delete_room_memory` (room deletion). Projection makes no LLM calls
-and generates no turn notes. The orchestrator reads canonical history directly
-through `MemoryRepository.get_room_memory`. There is no context assembly, memory
-search, room-summary update, synthesis append, or compacted content expansion
-path; compacted content in `conversation_content` is written but not read back at
-runtime, and that collection has no text index; startup drops the retired
-`turn_notes_text` index if an older deployment still has it, logging a warning
-instead of failing when the drop does not succeed. Compaction configuration is
-validated when `CompactionConfig` is constructed at startup. The retired
-`context_*` token-budget and `memory_search_*` settings are in
-`loader.REMOVED_FIELDS`.
-
 ## Internal Eventing
 
 Internal domain events are independent of Delivery. `common.eventing` owns the
@@ -6009,8 +5848,8 @@ and transport protocols, and the bounded local handler bus. Each handler has its
 own bounded FIFO and one worker, preserving per-handler order while handlers run
 concurrently. Queue admission, handler, fan-out, and deserialization failures use
 the eventing dead-letter path. Trace context is captured in envelopes and
-restored for handler execution. Startup registers event models and ContextMemory
-handlers before starting the bus, which freezes the registry. Publication stays
+restored for handler execution. Startup registers the event models before
+starting the bus, which freezes the registry; no handler is registered. Publication stays
 closed until transport startup and health finish; already-received remote
 callbacks wait for that transition. Dead letters keep no event bodies, only an
 8-KiB-capped size/hash/key/allow-listed-identifier projection. Shutdown keeps
@@ -6100,7 +5939,6 @@ leader election prevents duplicate execution across workers.
   started only when `orchestrator_canary_enabled` is set.
 - `stale_task_checker`: the HITL lifecycle reconciliation passes, then the
   unstarted-send sweep; each pass runs even when the other fails.
-- `compaction_sweep`: context memory compaction for eligible rooms.
 - `session_close_sweep`: finishes Session closes, then Session deletes, left
   pending (`SessionFacade.finish_closes` and `finish_deletes`; the deletes run
   even when the close pass fails; see
@@ -6289,9 +6127,7 @@ carries an `authorization_basis` and every Agent tool binding its
 
 Non-canonical Runs are removed with
 `uv run python -m scripts.delete_legacy_orchestrator_runs` (dry run), then again
-with `--apply`. Room memories are moved to the canonical history field with
-`scripts.migrate_conversation_history` (audit, then `--apply`, with writers
-stopped and a verified `room_memories` backup), and timeline keys with
+with `--apply`. Timeline keys are backfilled with
 `scripts.migrate_room_timeline_sort_keys`.
 
 ## Error and Recovery Model
@@ -6334,7 +6170,6 @@ Focused tests are organized by module and workflow:
 - `tests/test_account_*`, `tests/test_api_auth.py`, `tests/test_api_machine.py`,
   `tests/test_cross_site_check.py` and `tests/test_trusted_host.py`: the owner
   account, its routes, the cross-site check and the trusted-host check.
-- `tests/test_context_memory_*`: projection, compaction, repository, events.
 - `tests/test_delivery_*`: SSE, event bus, delivery protocols.
 - `tests/test_module_boundaries.py`, `tests/test_module_protocol_inventory.py`,
   `tests/test_protocol_inventory_doc.py`, and `tests/test_sdk_confinement_*.py`:

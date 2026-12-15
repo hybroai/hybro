@@ -81,13 +81,6 @@ from common.protocols import (
     RoomOwnershipReader,
 )
 from common.utils.time import utcnow
-from context_memory import (
-    ContentStorageMongoRepository,
-    ContextMemoryFacade,
-    MemoryMongoRepository,
-)
-from context_memory.config import CompactionConfig
-from context_memory.ports import ContentStorageRepository, MemoryRepository
 from conversation import ConversationFacade, MessageMongoRepository, RoomMongoRepository
 from conversation.attachments import AttachmentMetadataReader
 from conversation.membership import RoomMembershipSeedSource
@@ -122,15 +115,11 @@ from execution.adapters.canary_metrics import (
 from execution.orchestrator.a2a_runtime.call_counting import AgentCallCounter
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
-from execution.repository.active_runs import (
-    CanonicalActiveRunRoomReader,
-    has_settling_run,
-)
+from execution.repository.active_runs import has_settling_run
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
 )
-from jobs.compaction_sweep import CompactionSweepDeps, compaction_sweep
 from jobs.constants import AGENT_HEALTH_CHECKER, ALL_JOB_NAMES
 from jobs.orchestrator_workers import (
     OrchestratorCanaryDeps,
@@ -259,7 +248,6 @@ def startup_summary(app_settings: Any) -> dict[str, Any]:
             app_settings.local_agent_discovery_enabled
         ),
         "agent_health_check_enabled": bool(app_settings.agent_health_check_enabled),
-        "compaction_enabled": bool(app_settings.compaction_enabled),
         "orchestrator_canary_enabled": bool(app_settings.orchestrator_canary_enabled),
         "orchestrator_worker_interval_seconds": (
             app_settings.orchestrator_worker_interval_seconds
@@ -1069,8 +1057,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     chat_room_state_owner,
                     _room_deps.message_repository,
                     RoomQuoteMongoRepository(mongo_dal),
-                    MemoryMongoRepository(mongo=mongo_dal),
-                    ContentStorageMongoRepository(mongo=mongo_dal),
                     hitl_store,
                     hitl_lifecycle_store,
                 )
@@ -1361,7 +1347,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                         commit_references=file_storage.commit_references,
                         release_references=file_storage.release_references,
                     ),
-                    internal_event_publisher=(_eventing_deps.internal_event_publisher),
                 )
             )
             conversation_runtime.bind_attachment_metadata_reader(file_storage)
@@ -1379,10 +1364,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             chat_service.bind_message_reader(
                 conversation_runtime.inquiry_room_messages_by_room_id
             )
-            context_memory_facade = create_context_memory_facade(
-                mongo=mongo_dal,
-                room_history_reader=_room_deps.room_history_reader,
-            )
             room_deletion = RoomDeletionService(
                 room_lifecycle=SimpleNamespace(
                     get_room_owner=_room_facade.get_room_owner,
@@ -1399,7 +1380,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     delete_for_room=file_storage.delete_for_room,
                     delete_room_state=file_storage.delete_room_state,
                 ),
-                memory_cleanup=context_memory_facade,
                 event_log=_room_event_store,
                 epoch_store=require_room_epoch_store(),
                 orchestrator_epoch_cleanup=EpochScopedOrchestratorCleanup(
@@ -1449,11 +1429,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
             app.state.execution_facade = execution_facade
             app.state.execution_deps = _execution_deps
-
-            register_context_memory_event_handlers(
-                event_bus=_eventing_deps.event_bus,
-                context_memory_facade=context_memory_facade,
-            )
 
             await _eventing_deps.event_bus.start()
             await _eventing_deps.event_bus.refresh_health()
@@ -1545,19 +1520,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     fail_unstarted_sends=unstarted_sends.sweep,
                 )
             )
-        compaction_sweep.set_leader_election(_leader)
-        canonical_active_run_rooms = CanonicalActiveRunRoomReader(mongo_dal)
-        compaction_sweep.set_sweep_deps(
-            CompactionSweepDeps(
-                list_room_ids_with_memory=(
-                    context_memory_facade.memory_repository.list_room_ids_with_memory
-                ),
-                get_room_ids_with_non_terminal_runs=(
-                    canonical_active_run_rooms.get_room_ids_with_non_terminal_runs
-                ),
-                context_compaction=context_memory_facade,
-            )
-        )
         orphaned_upload_cleaner.set_leader_election(_leader)
         orphaned_upload_cleaner.set_cleanup_deps(
             OrphanedUploadCleanerDeps(
@@ -1579,7 +1541,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         await stale_task_checker.start()
         await stale_task_checker.check_stale_tasks()
 
-        await compaction_sweep.start()
         await orphaned_upload_cleaner.start()
 
         # Sessions bind to the conversation container, Execution (engine and
@@ -1988,9 +1949,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     None if _delivery_deps is None else _delivery_deps.event_publisher
                 ),
                 final_message_delivery=_deliver_orchestrator_final_message,
-                final_message_memory_projection=(
-                    context_memory_facade.project_message_for_event
-                ),
                 canonical_event_reader=_read_canonical_run_events,
                 canonical_hitl_control=publish_orchestrator_hitl_control,
                 rule_question=rule_question_port(hitl_manager),
@@ -2052,21 +2010,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 RoomMessageEnvelopeResolver,
             )
 
-            async def _list_room_agent_ids(conversation_id: str) -> list[str]:
-                room = await room_store.get_room_by_room_id(conversation_id)
-                return list((room.room_agent_set or {}).keys()) if room else []
-
-            async def _list_group_agent_ids(group_id: str) -> list[str]:
-                group = await agent_runtime_store.get_agent_group_by_id(group_id)
-                return list(getattr(group, "agents", []) or [])
-
-            async def _list_all_active_agent_ids(
-                user_id: str | None = None,
-            ) -> list[str]:
-                # Same visibility-filtered listing the all_agents scope uses.
-                agents = await agent_runtime_store.get_all_active_agents(user_id)
-                return [agent.agent_id for agent in agents or []]
-
             # PDF projection reuses the attachment projection service;
             # text/* attachments are decoded directly. Bounded to keep the
             # kernel turn within its context window.
@@ -2103,18 +2046,11 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
             envelope_source = RoomMessageEnvelopeResolver(
                 get_user_message=message_store.get_room_user_message_by_message_id,
-                list_room_agent_ids=_list_room_agent_ids,
-                list_group_agent_ids=_list_group_agent_ids,
-                list_all_active_agent_ids=_list_all_active_agent_ids,
-                attachment_text_reader=_attachment_text,
             )
             orchestrator_router = DualRuntimeRouter(
                 runtime=_orchestrator_runtime,
                 envelope_source=envelope_source,
                 run_factory=DefaultRunFactory(),
-                room_memory_reader=(
-                    context_memory_facade.memory_repository.get_room_memory
-                ),
             )
             execution_facade.bind_orchestrator_router(orchestrator_router)
 
@@ -2360,7 +2296,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     ("orchestrator-projection", orchestrator_projection_job.stop),
                     ("orchestrator-recovery", orchestrator_recovery_job.stop),
                     ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
-                    ("compaction-sweep", compaction_sweep.stop),
                     ("stale-task-checker", stale_task_checker.stop),
                 ]
             )
@@ -2464,7 +2399,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ("orchestrator-projection", orchestrator_projection_job.stop),
                 ("orchestrator-recovery", stop_orchestrator_recovery),
                 ("stale-task-checker", stale_task_checker.stop),
-                ("compaction-sweep", compaction_sweep.stop),
                 ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
             ]
         )
@@ -2652,8 +2586,6 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
         agent_groups=mongo.collection("agent_groups"),
         agent_repository=agent_repository,
     ).ensure_indexes()
-    await ContentStorageMongoRepository(mongo=mongo).ensure_indexes()
-    await MemoryMongoRepository(mongo=mongo).ensure_indexes()
     await create_agent_capability_issue_repository(mongo).ensure_indexes()
     await ensure_orchestrator_indexes(mongo)
     await RoomQuoteMongoRepository(mongo).ensure_indexes()
@@ -2961,14 +2893,10 @@ async def deliver_client_question_action(runtime: Any, run: Any, observation: An
 
 
 async def _deliver_run_level_answer(runtime: Any, run: Any, observation: Any):
-    """Deliver through the Run's live session, or the run-addressed sink.
-
-    A ``passthrough`` Run's session is keyed by the Run, any other by its Room.
-    """
-    for key in (run.run_id, run.conversation_id):
-        session = runtime.session_host.get_session(key)
-        if session is not None and session.owns_run(run.run_id):
-            return await runtime.session_host.observe_tool(key, observation)
+    """Deliver through the Run's live session, or the run-addressed sink."""
+    session = runtime.session_host.get_session(run.run_id)
+    if session is not None and session.owns_run(run.run_id):
+        return await runtime.session_host.observe_tool(run.run_id, observation)
     # Suspended Runs may outlive their process-local session (restart or
     # recovery). The run-addressed sink re-enters the same kernel observation
     # path with a fresh lifecycle emitter.
@@ -3339,9 +3267,8 @@ def create_internal_event_bus(
 
 
 def register_internal_event_models(registry: EventModelRegistry) -> None:
-    from common.dto import MessageCommitted, RunStateChanged
+    from common.dto import RunStateChanged
 
-    registry.register("message_committed", MessageCommitted)
     registry.register("run_state_changed", RunStateChanged)
 
 
@@ -3530,48 +3457,3 @@ def create_room_deps(
         chat_facade=ChatFacade(conversation=facade, repository=repository),
         room_quote_repository=quote_repository,
     )
-
-
-def create_context_memory_facade(
-    *,
-    mongo: MongoDAL,
-    room_history_reader: RoomHistoryReader,
-    memory_repository: MemoryRepository | None = None,
-    content_repository: ContentStorageRepository | None = None,
-    compaction_config: CompactionConfig | None = None,
-) -> ContextMemoryFacade:
-    memory_repository = memory_repository or MemoryMongoRepository(mongo=mongo)
-    content_repository = content_repository or ContentStorageMongoRepository(
-        mongo=mongo
-    )
-    compaction_config = compaction_config or CompactionConfig(
-        enabled=settings.compaction_enabled,
-        max_full_turns=settings.compaction_max_full_turns,
-        max_total_tokens=settings.compaction_max_total_tokens,
-        preserve_recent_turns=settings.compaction_preserve_recent,
-        content_ttl_days=settings.compaction_content_ttl_days,
-        concurrency=settings.compaction_concurrency,
-    )
-    return ContextMemoryFacade(
-        memory_repository=memory_repository,
-        content_repository=content_repository,
-        room_history_reader=room_history_reader,
-        id_factory=lambda: str(uuid4()),
-        now=utcnow,
-        compaction_config=compaction_config,
-    )
-
-
-def register_context_memory_event_handlers(
-    *,
-    event_bus: InternalEventBus,
-    context_memory_facade: ContextMemoryFacade,
-):
-    from context_memory.events import ContextMemoryEventHandler
-
-    handler = ContextMemoryEventHandler(projection=context_memory_facade)
-    event_bus.register_handler(
-        "message_committed",
-        handler.handle_message_committed,
-    )
-    return handler

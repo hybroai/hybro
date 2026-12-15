@@ -698,7 +698,6 @@ Each module in today's code has one of three statuses:
 | `delivery` | Changing | `events` |
 | `llm_gateway` | Changing | `llm`, the helper |
 | `execution`: Run lifecycle, cancellation, recovery, the `passthrough` profile | Changing | `execution`, which runs one agent call |
-| `context_memory` | Frozen | Moves out with the orchestrator |
 
 Where each of today's modules goes:
 
@@ -718,7 +717,6 @@ flowchart LR
         t_agent["agent and local_agents"]
         t_a2a["a2a_adapter"]
         t_chat["chat"]
-        t_ctx["context_memory"]
     end
 
     subgraph target["Target core"]
@@ -754,7 +752,6 @@ flowchart LR
     t_agent --> n_agent
     t_a2a --> n_adapter
     t_chat --> o_orch
-    t_ctx --> o_orch
 ```
 
 Nothing is deleted before its replacement has shipped.

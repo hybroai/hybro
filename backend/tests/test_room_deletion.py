@@ -38,19 +38,14 @@ def _file_lifecycle(*, deletion_id: str | None = "deletion-1", drained=True):
     )
 
 
-def _memory_cleanup(*, result=True):
-    return SimpleNamespace(delete_room_memory=AsyncMock(return_value=result))
-
-
 def _event_log(*, error: Exception | None = None):
     return SimpleNamespace(delete_room=AsyncMock(return_value=3, side_effect=error))
 
 
-def _service(*, room=None, files=None, memory=None, event_log=None):
+def _service(*, room=None, files=None, event_log=None):
     return RoomDeletionService(
         room_lifecycle=room or _room_lifecycle(),
         file_lifecycle=files or _file_lifecycle(),
-        memory_cleanup=memory if memory is not None else _memory_cleanup(),
         event_log=event_log or _event_log(),
     )
 
@@ -110,7 +105,6 @@ async def test_production_deletion_preserves_strict_phase_and_cleanup_order():
 
     room = _room_lifecycle()
     files = _file_lifecycle()
-    memory = _memory_cleanup()
     room.get_room_owner.side_effect = record("owner", "owner")
     files.begin_room_deletion.side_effect = record("begin", "deletion-1")
     files.wait_for_room_writes.side_effect = record("drain", True)
@@ -120,7 +114,6 @@ async def test_production_deletion_preserves_strict_phase_and_cleanup_order():
         return True
 
     files.set_deletion_phase.side_effect = record_phase
-    memory.delete_room_memory.side_effect = record("memory", True)
     files.delete_for_room.side_effect = record("files", 0)
     files.delete_room_state.side_effect = record("room-state", True)
     room.cleanup_room_owned_data.side_effect = record("owned-data", {})
@@ -129,7 +122,7 @@ async def test_production_deletion_preserves_strict_phase_and_cleanup_order():
     event_log.delete_room.side_effect = record("event-log", 3)
 
     response = await _service(
-        room=room, files=files, memory=memory, event_log=event_log
+        room=room, files=files, event_log=event_log
     ).delete_room_by_room_id("room-1", requesting_user_id="owner")
 
     assert response.success is True
@@ -139,7 +132,6 @@ async def test_production_deletion_preserves_strict_phase_and_cleanup_order():
         "begin",
         "drain",
         "phase:cleaning",
-        "memory",
         "files",
         "room-state",
         "owned-data",
@@ -159,7 +151,6 @@ async def test_deletion_deactivates_epoch_tombstone_survives_and_recreation_incr
     service = RoomDeletionService(
         room_lifecycle=room,
         file_lifecycle=files,
-        memory_cleanup=_memory_cleanup(),
         epoch_store=epoch_store,
         orchestrator_epoch_cleanup=epoch_cleanup,
         event_log=_event_log(),
@@ -201,7 +192,6 @@ async def test_deletion_epoch_conflict_returns_409_before_cleanup():
     service = RoomDeletionService(
         room_lifecycle=room,
         file_lifecycle=files,
-        memory_cleanup=_memory_cleanup(),
         epoch_store=epoch_store,
         event_log=_event_log(),
     )
@@ -217,23 +207,20 @@ async def test_deletion_epoch_conflict_returns_409_before_cleanup():
     room.delete_room.assert_not_awaited()
 
 
-@pytest.mark.parametrize("failure", ["memory", "files", "owned", "event_log"])
+@pytest.mark.parametrize("failure", ["files", "owned", "event_log"])
 async def test_cleanup_failure_stops_before_finalizing(failure):
     room = _room_lifecycle()
     files = _file_lifecycle()
-    memory = _memory_cleanup()
     event_log = _event_log()
     if failure == "event_log":
         event_log.delete_room.side_effect = RuntimeError("event log down")
-    elif failure == "memory":
-        memory.delete_room_memory.return_value = False
     elif failure == "files":
         files.delete_for_room.side_effect = RuntimeError("file cleanup failed")
     else:
         room.cleanup_room_owned_data.side_effect = RuntimeError("owned cleanup failed")
 
     response = await _service(
-        room=room, files=files, memory=memory, event_log=event_log
+        room=room, files=files, event_log=event_log
     ).delete_room_by_room_id("room-1", requesting_user_id="owner")
 
     assert response.success is False
@@ -372,7 +359,6 @@ def _container_service(*, owner: str | None, epoch_store, files=None, room=None)
     service = RoomDeletionService(
         room_lifecycle=room or _room_lifecycle(owner=owner),
         file_lifecycle=files or _file_lifecycle(),
-        memory_cleanup=_memory_cleanup(),
         epoch_store=epoch_store,
         orchestrator_epoch_cleanup=epoch_cleanup,
         event_log=event_log,
@@ -622,8 +608,6 @@ def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "room_memories",
-        "conversation_content",
         "hitl_requests",
         "hitl_interactions",
         "hitl_resume_commands",
@@ -699,10 +683,6 @@ def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
 
 def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
     from approval.repository import HITLLifecycleStore, HITLRequestStore
-    from context_memory.repository import (
-        ContentStorageMongoRepository,
-        MemoryMongoRepository,
-    )
     from conversation.repository import (
         MessageMongoRepository,
         RoomMongoRepository,
@@ -728,8 +708,6 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
     room_repo = RoomMongoRepository(mongo)
     msg_repo = MessageMongoRepository(mongo)
     quote_repo = RoomQuoteMongoRepository(mongo)
-    mem_repo = MemoryMongoRepository(mongo=mongo)
-    content_repo = ContentStorageMongoRepository(mongo=mongo)
     hitl_store = HITLRequestStore(
         hitl_requests=mongo.collection("hitl_requests"), message_writer=object()
     )
@@ -748,9 +726,7 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
     )
     real_wait = files._leases.wait_until_drained
     files._leases.wait_until_drained = lambda cid: real_wait(cid, timeout_seconds=0.05)
-    files.bind_room_state_owners(
-        (msg_repo, quote_repo, mem_repo, content_repo, hitl_store, hitl_lifecycle)
-    )
+    files.bind_room_state_owners((msg_repo, quote_repo, hitl_store, hitl_lifecycle))
     epoch_store = InMemoryRoomEpochStore()
     orchestrator_cleanup = EpochScopedOrchestratorCleanup(
         bindings=MongoAgentToolBindingStore(
@@ -809,7 +785,6 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
             delete_for_room=files.delete_for_room,
             delete_room_state=files.delete_room_state,
         ),
-        memory_cleanup=SimpleNamespace(delete_room_memory=mem_repo.delete_room_state),
         event_log=event_log,
         epoch_store=epoch_store,
         orchestrator_epoch_cleanup=orchestrator_cleanup,
@@ -892,8 +867,6 @@ async def test_stale_chat_room_deletion_recovery_cleans_all_data_and_keeps_epoch
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "room_memories",
-        "conversation_content",
         "hitl_requests",
         "hitl_interactions",
         "hitl_resume_commands",

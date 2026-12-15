@@ -27,7 +27,6 @@ DOMAIN_MODULES = frozenset(
         "agent",
         "approval",
         "chat",
-        "context_memory",
         "conversation",
         "delivery",
         "diagnostics",
@@ -49,7 +48,6 @@ DAL_ROOT = "dal"
 # package root or protocols.
 DOMAIN_IMPORT_DEBT = frozenset(
     {
-        ("execution/orchestrator_routing.py", "context_memory.translators"),
         ("jobs/orchestrator_workers.py", "execution.adapters.canary_metrics"),
         ("local_agents/card_probe.py", "agent.url_utils"),
     }

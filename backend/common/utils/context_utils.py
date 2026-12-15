@@ -1,72 +1,8 @@
-"""
-Context utilities for room conversation memory management.
-
-See docs/System-Architecture.md for design details.
-"""
+"""Render or remove the editor's agent mentions in a stored message."""
 
 from __future__ import annotations
 
 import re
-from typing import Any, Protocol
-
-from common.observability import events as E
-from common.utils.logger import get_logger
-
-logger = get_logger(__name__)
-
-
-class MemoryContentLike(Protocol):
-    summary: str | None
-    conversation_history: list[Any]
-
-
-class RoomMemoryLike(Protocol):
-    memory_content: MemoryContentLike | None
-    conversation_history: list[Any]
-
-
-# Configuration
-MAX_HISTORY_TURNS = 20  # Keep last N turns in full detail
-MAX_SUMMARY_CHARS = 4000  # Cap for MemoryContent.summary to prevent unbounded growth
-
-# Token estimation constants
-CHARS_PER_TOKEN_ESTIMATE = 4  # Approximate chars per token for English text
-
-
-def estimate_tokens(text: str | None, model: str = "gpt-4") -> int:
-    """
-    Estimate token count for text.
-
-    Uses tiktoken for accuracy if available. Falls back to char/4 heuristic.
-
-    See docs/System-Architecture.md for the current architecture.
-
-    Args:
-        text: The text to estimate tokens for
-        model: The model to use for tokenization (default: gpt-4)
-
-    Returns:
-        Estimated token count
-    """
-    if not text:
-        return 0
-
-    try:
-        import tiktoken
-
-        encoding = tiktoken.encoding_for_model(model)
-        return len(encoding.encode(text))
-    except ImportError:
-        logger.emit(E.TOKEN_ESTIMATION_FALLBACK_SELECTED, reason="tiktoken_unavailable")
-    except Exception as exc:
-        logger.emit(
-            E.TOKEN_ESTIMATION_FALLBACK_SELECTED,
-            reason="encoding_failed",
-            error_type=type(exc).__name__,
-        )
-
-    # Fallback: ~4 chars per token for English
-    return len(text) // CHARS_PER_TOKEN_ESTIMATE
 
 
 def clean_mention_format(
@@ -131,53 +67,3 @@ def split_agent_mentions(text: str) -> tuple[str, list[tuple[str, str]]]:
         # A message that is nothing but mentions still needs a turn body.
         cleaned = " ".join(f"@{name}" for _, name in mentions)
     return cleaned, mentions
-
-
-def _value(value: Any) -> Any:
-    return getattr(value, "value", value)
-
-
-def _representation_value(value: Any) -> str:
-    return str(_value(value))
-
-
-def get_context_stats(room_memory: RoomMemoryLike) -> dict:
-    """Get monitoring statistics from canonical room-memory fields."""
-    total_chars = 0
-    total_tokens = 0
-    full_turns = 0
-    compact_turns = 0
-    memory_content = room_memory.memory_content
-    summary = memory_content.summary if memory_content else None
-
-    if summary:
-        total_chars += len(summary)
-
-    for turn in room_memory.conversation_history:
-        # Check representation if available (new ConversationTurn)
-        if hasattr(turn, "representation"):
-            if _representation_value(turn.representation) == "full":
-                full_turns += 1
-                if turn.content:
-                    total_chars += len(turn.content)
-            else:
-                compact_turns += 1
-        else:
-            # Turn without a representation counts as full.
-            full_turns += 1
-            if turn.content:
-                total_chars += len(turn.content)
-
-        # Sum token estimates if available
-        if hasattr(turn, "estimated_tokens_full"):
-            total_tokens += turn.estimated_tokens_full
-
-    return {
-        "history_turns": len(room_memory.conversation_history),
-        "full_turns": full_turns,
-        "compact_turns": compact_turns,
-        "has_summary": bool(summary),
-        "summary_length": len(summary) if summary else 0,
-        "total_chars": total_chars,
-        "total_tokens": total_tokens,
-    }

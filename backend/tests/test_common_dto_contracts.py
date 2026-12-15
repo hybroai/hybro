@@ -10,7 +10,6 @@ from common.dto import (
     AgentMessagePartial,
     ArtifactUpdateEvent,
     CancellationEvent,
-    CompactionResult,
     CreateRoomRequest,
     ErrorEvent,
     ExecutionAck,
@@ -90,7 +89,6 @@ def test_common_dtos_can_be_instantiated():
         source="agent",
     )
     HITLResponse(request_id="hitl1", response_text="yes", responder_id="u1")
-    CompactionResult(conversation_id="r1", compacted_count=1, tokens_saved=10)
     ProcessingStatusEvent(conversation_id="r1", message_id="m1", status="processing")
     RunEventNotification(
         conversation_id="r1",

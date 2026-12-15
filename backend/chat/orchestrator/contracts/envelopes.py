@@ -1,6 +1,7 @@
 """A room message as a turn's first input.
 
-Copied from ``execution/orchestrator_routing.py``; the package may not import it.
+The resource manifest, the candidate scope and the addressed-agents note are
+copied from ``execution/orchestrator_routing.py``; the package may not import it.
 """
 
 from __future__ import annotations

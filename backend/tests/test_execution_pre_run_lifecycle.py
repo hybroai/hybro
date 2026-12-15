@@ -1,8 +1,8 @@
 """Send admission and cancellation before an orchestration Run exists.
 
 The orchestration task creates the Run some time after the send is
-acknowledged. These tests pin what happens inside that window: a second send
-to the same Room is rejected, a task that fails before its Run still ends the
+acknowledged. These tests pin what happens inside that window: the send holds
+a claim on its request, a task that fails before its Run still ends the
 message, and a cancel stops the Run from starting.
 """
 
@@ -33,6 +33,8 @@ def _request(client_request_id: str, *, room: str = "room-1") -> ExecutionReques
             "message_type": "user",
             "message_content": {"message_text": client_request_id},
         },
+        mode="passthrough",
+        agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
     )
 
 
@@ -107,61 +109,7 @@ class _GatedRouter:
 # -- H1: send admission ------------------------------------------------------
 
 
-async def test_concurrent_sends_to_one_room_admit_only_one():
-    facade, deps = _make_facade()
-    persist_started = asyncio.Event()
-    release_persist = asyncio.Event()
-    persisted: list[str] = []
-
-    async def persist(request, *_args, **_kwargs):
-        persisted.append(request.client_request_id)
-        persist_started.set()
-        await release_persist.wait()
-        return _accepted("msg-1")
-
-    deps["room_center"].persist_user_message.side_effect = persist
-
-    first = asyncio.create_task(facade.execute(_request("cr-1")))
-    await _wait(persist_started)
-    # Before the fix the second send also waited inside persistence.
-    second = await asyncio.wait_for(facade.execute(_request("cr-2")), timeout=1.0)
-    release_persist.set()
-    first_ack = await first
-
-    assert first_ack.success is True
-    assert first_ack.should_start_orchestration is True
-    assert second.success is False
-    assert second.status_code == 409
-    assert second.error == "Room is already processing another message."
-    assert second.should_start_orchestration is False
-    assert persisted == ["cr-1"]
-
-
-async def test_send_is_rejected_while_the_room_orchestration_task_runs():
-    router = _GatedRouter()
-    facade, deps = _make_facade(orchestrator_router=router)
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
-
-    first_ack = await facade.execute(_request("cr-1"))
-    facade.schedule_orchestration(_request("cr-1"), first_ack)
-    await _wait(router.reached)
-
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-2")
-    second = await facade.execute(_request("cr-2"))
-
-    assert second.status_code == 409
-    assert second.should_start_orchestration is False
-    assert deps["room_center"].persist_user_message.await_count == 1
-
-    router.release.set()
-    await _drain()
-
-    third = await facade.execute(_request("cr-3"))
-    assert third.success is True
-    assert third.should_start_orchestration is True
-
-
-async def test_send_that_does_not_start_orchestration_releases_the_room():
+async def test_send_that_does_not_start_orchestration_releases_its_claim():
     facade, deps = _make_facade()
     deps[
         "room_center"
@@ -174,23 +122,22 @@ async def test_send_that_does_not_start_orchestration_releases_the_room():
 
     first = await facade.execute(_request("cr-1"))
     assert first.should_start_orchestration is False
-
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-2")
-    second = await facade.execute(_request("cr-2"))
-    assert second.should_start_orchestration is True
+    assert facade._room_claims == {}
 
 
-async def test_send_that_raises_releases_the_room():
+async def test_send_that_raises_releases_its_claim():
     facade, deps = _make_facade()
     deps["room_center"].persist_user_message.side_effect = RuntimeError("db down")
 
     with pytest.raises(RuntimeError):
         await facade.execute(_request("cr-1"))
+    assert facade._room_claims == {}
 
+    # The caller's retry of the same request is admitted.
     deps["room_center"].persist_user_message.side_effect = None
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-2")
-    second = await facade.execute(_request("cr-2"))
-    assert second.should_start_orchestration is True
+    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
+    retry = await facade.execute(_request("cr-1"))
+    assert retry.should_start_orchestration is True
 
 
 async def test_rooms_are_admitted_independently():
@@ -394,18 +341,15 @@ async def test_router_does_not_start_the_run_when_the_gate_refuses(monkeypatch):
     envelope = SimpleNamespace(
         requesting_subject_id="user-1",
         candidate_agent_ids=["agent-1"],
-        scope_source="room_team",
-        group_id=None,
         message_text="hi",
         attachments=[],
         addressed_agents=[],
         model_text=None,
-        attachment_texts=[],
     )
     monkeypatch.setattr(
         router,
         "_resolve_envelope_and_profile",
-        AsyncMock(return_value=(envelope, SimpleNamespace(profile_id="fast"))),
+        AsyncMock(return_value=(envelope, SimpleNamespace(profile_id="passthrough"))),
     )
     monkeypatch.setattr(
         orchestrator_routing,
@@ -421,7 +365,8 @@ async def test_router_does_not_start_the_run_when_the_gate_refuses(monkeypatch):
     )
 
     session_host.prompt.assert_not_awaited()
-    assert dropped == ["room-1"]
+    run_id = session_host.create_session.await_args.kwargs["session_key"]
+    assert dropped == [run_id]
     assert response.success is False
 
 
@@ -523,42 +468,6 @@ async def test_cancel_while_starting_reports_a_run_creation_failure():
         status="failed", cancellation_applied=False, reconciled=True
     )
     assert _statuses(deps) == [("failed", "msg-1", "cr-1")]
-
-
-async def test_admitted_send_that_is_never_scheduled_blocks_the_room_briefly():
-    facade, deps = _make_facade()
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
-    first = await facade.execute(_request("cr-1"))
-    assert first.should_start_orchestration is True
-
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-2")
-    assert (await facade.execute(_request("cr-2"))).status_code == 409
-
-    # The caller never scheduled msg-1; once that is clearly abandoned, the
-    # room accepts sends again instead of staying blocked until restart.
-    facade.UNSCHEDULED_CLAIM_SECONDS = 0.0
-    third = await facade.execute(_request("cr-3"))
-    assert third.success is True
-    assert third.should_start_orchestration is True
-
-
-async def test_room_stays_claimed_until_a_canceled_task_reaches_its_gate():
-    # Releasing earlier would let the canceled task, still preparing, drop or
-    # replace the session of the next send.
-    router = _GatedRouter()
-    facade, deps = _make_facade(orchestrator_router=router)
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
-    first = await facade.execute(_request("cr-1"))
-    facade.schedule_orchestration(_request("cr-1"), first)
-    await _wait(router.reached)
-    await facade.cancel("room-1", "msg-1", requested_by_user_id="user-1")
-
-    deps["room_center"].persist_user_message.return_value = _accepted("msg-2")
-    assert (await facade.execute(_request("cr-2"))).status_code == 409
-
-    router.release.set()
-    await _drain()
-    assert (await facade.execute(_request("cr-3"))).should_start_orchestration
 
 
 # -- Logging ------------------------------------------------------------------

@@ -1,7 +1,4 @@
-"""A stored message as text.
-
-Copied from ``context_memory/projection.py``; the package may not import it.
-"""
+"""A stored message as text."""
 
 from __future__ import annotations
 

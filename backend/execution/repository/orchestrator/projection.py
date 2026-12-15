@@ -30,8 +30,6 @@ from models.room import CoordinatorAgentId
 FinalMessageDelivery = Callable[
     [OrchestratorRunState, AssistantMessage, str], Awaitable[bool]
 ]
-FinalMessageMemoryProjection = Callable[[str, str], Awaitable[dict[str, Any] | None]]
-
 logger = get_logger(__name__)
 
 
@@ -67,13 +65,11 @@ class MongoFinalMessageProjector:
         self,
         message_writer: ConversationMessageWriter,
         delivery: FinalMessageDelivery | None = None,
-        memory_projection: FinalMessageMemoryProjection | None = None,
         *,
         returned_files: ReturnedFilesKeeper | None = None,
     ) -> None:
         self.message_writer = message_writer
         self.delivery = delivery
-        self.memory_projection = memory_projection
         self.returned_files = returned_files
 
     async def project(
@@ -99,8 +95,6 @@ class MongoFinalMessageProjector:
             delivered = await self.delivery(run, final, _assistant_text(final))
             if not delivered:
                 return "error"
-        if not await self._project_memory(run.conversation_id, final.message_id):
-            return "error"
         return outcome
 
     async def _keep_returned_files(
@@ -122,14 +116,6 @@ class MongoFinalMessageProjector:
             )
         except Exception as exc:
             logger.emit(E.RUN_FILES_KEEP_FAILED, exc=exc, run_id=log_id(run.run_id))
-
-    async def _project_memory(self, conversation_id: str, message_id: str) -> bool:
-        if self.memory_projection is None:
-            return True
-        projected = await self.memory_projection(conversation_id, message_id)
-        return not isinstance(projected, dict) or bool(
-            projected.get("projected") or projected.get("reason") == "duplicate"
-        )
 
 
 def _final_assistant_message(

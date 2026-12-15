@@ -20,7 +20,6 @@ from .models import (
     BudgetState,
     CandidateScopeSnapshot,
     FrozenToolCatalogSnapshot,
-    ModelMessage,
     OrchestratorProfile,
     OrchestratorRunState,
     RecoveryClaim,
@@ -92,7 +91,6 @@ class RoomAgentSessionConfig:
     tool_catalog: ToolCatalog
     frozen_tool_catalog: FrozenToolCatalogSnapshot | None = None
     resource_manifest: RunResourceManifestSnapshot | None = None
-    conversation_history: tuple[ModelMessage, ...] = ()
     # The question kinds this Session's client receives on this Step's Run.
     client_question_kinds: tuple[ClientQuestionKind, ...] = ()
     # The skill a passthrough Step names; None calls the Agent's first tool.
@@ -153,7 +151,6 @@ class DefaultRunFactory:
             candidate_scope=config.candidate_scope,
             status="running",
             transcript=[message],
-            background_context=list(config.conversation_history),
             tool_catalog=config.frozen_tool_catalog,
             resource_manifest=config.resource_manifest,
             tool_batches=[],

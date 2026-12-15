@@ -1,18 +1,17 @@
 """A turn's memory of the room (old 5.6 "Memory", D27).
 
-The turn record keeps what today's room memory keeps: the user's text as
-memory renders it (``memory_user_text``) and the stored answer
+The turn record keeps the user's text with its mentions and attachments
+rendered (``memory_user_text``) and the stored answer
 (``memory_answer_text``). At turn start the room's earlier turns of the
-same epoch become the model's background context, through today's window
-rules (``execution/orchestrator_routing.py``: the last 10 messages, each cut
-to 4,000 characters, starting with a user message), with each kept turn's
-record of user answers attached.
+same epoch become the model's background context, through the window rules
+of ``contracts/history.py`` (the last 10 messages, each cut to 4,000
+characters, starting with a user message), with each kept turn's record of
+user answers attached.
 
 The same read gives the earlier files (B6 3.4): the files each turn offered
-and the files its calls returned, as today's ``_run_resources`` labels a
-Run's, selected as ``_earlier_resources`` selects them (newest turn first,
-each ref once, at most 20 of the last 50 turns), without a returned file of
-another Session than the current one.
+and the files its calls returned, newest turn first, each ref once, at most
+20 of the last 50 turns, without a returned file of another Session than the
+current one.
 """
 
 from __future__ import annotations
@@ -87,8 +86,8 @@ def resource_ref(file: TurnFile) -> PreparedResourceRef:
 
 
 def memory_user_text(message: MessageRecord, room_agent_set: dict[str, str]) -> str:
-    """The user's text as room memory renders it
-    (``context_memory.projection.project_message_from_history``)."""
+    """The user's text as the history shows it: mentions as names, then the
+    attachments."""
 
     content = message.content
     clean = clean_mention_format(extract_raw_message_text(content), room_agent_set)
@@ -97,7 +96,7 @@ def memory_user_text(message: MessageRecord, room_agent_set: dict[str, str]) -> 
 
 @dataclass(frozen=True, slots=True)
 class _HistoryItem:
-    """One message, shaped as room memory's turns for ``_history_entries``."""
+    """One message, in the shape ``_history_entries`` reads."""
 
     turn_id: str
     role: str
@@ -116,8 +115,8 @@ def _user_key(user_message_id: str | None, turn_id: str) -> str:
 
 
 def _turn_resources(memory: TurnMemory) -> list[tuple[TurnFile, str]]:
-    """A turn's files with their labels, as ``_run_resources`` gives a Run's:
-    the files it offered, then each call's returned files, each ref once."""
+    """A turn's files with their labels: the files it offered, then each
+    call's returned files, each ref once."""
 
     producers: dict[str, str] = {}
     targets = {target.tool_name: target for target in memory.tool_targets}

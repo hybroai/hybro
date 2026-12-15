@@ -13,6 +13,7 @@ from common.dto.execution import ExecutionRequest
 from common.utils.context_utils import split_agent_mentions
 from execution.orchestrator_routing import (
     RoomMessageEnvelopeResolver,
+    UnsupportedEnvelopeError,
     _addressed_agents_note,
 )
 
@@ -29,7 +30,7 @@ def _message(text: str, extend_info: dict | None = None):
     )
 
 
-def _request(*, scope: dict, mode: str = "supervisor") -> ExecutionRequest:
+def _request(*, scope: dict, mode: str = "passthrough") -> ExecutionRequest:
     return ExecutionRequest(
         conversation_id="room-1",
         sender_id="user-1",
@@ -39,17 +40,11 @@ def _request(*, scope: dict, mode: str = "supervisor") -> ExecutionRequest:
     )
 
 
-def _resolver(message, *, room_agents: list[str] | None = None):
+def _resolver(message):
     async def get_user_message(message_id):
         return message
 
-    async def list_room_agent_ids(conversation_id):
-        return room_agents or []
-
-    return RoomMessageEnvelopeResolver(
-        get_user_message=get_user_message,
-        list_room_agent_ids=list_room_agent_ids,
-    )
+    return RoomMessageEnvelopeResolver(get_user_message=get_user_message)
 
 
 # ---------------------------------------------------------------------------
@@ -116,14 +111,25 @@ async def test_mention_outside_the_candidate_scope_is_not_reported_as_addressed(
 @pytest.mark.asyncio
 async def test_message_without_mentions_is_passed_through():
     envelope = await _resolver(_message("just a question")).load_envelope(
-        _request(scope={"source": "room_default"}), message_id="msg-1"
+        _request(scope={"source": "mention", "agent_ids": [OPENQFR_ID]}),
+        message_id="msg-1",
     )
 
     assert envelope.model_text == "just a question"
     assert envelope.addressed_agents == ()
 
-    # A room-scoped turn still reports a mention of a room member.
-    room = await _resolver(
-        _message(f"<@{OPENQFR_ID}|OpenQFR> hi"), room_agents=[OPENQFR_ID]
-    ).load_envelope(_request(scope={"source": "room_default"}), message_id="msg-1")
-    assert room.addressed_agents == ("OpenQFR",)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope",
+    [
+        {"source": "room_default"},
+        {"source": "all_agents"},
+        {"source": "saved_group", "group_id": "group-1"},
+    ],
+)
+async def test_a_scope_that_names_no_agent_is_refused(scope):
+    with pytest.raises(UnsupportedEnvelopeError, match="cannot serve agent scope"):
+        await _resolver(_message("hi")).load_envelope(
+            _request(scope=scope), message_id="msg-1"
+        )

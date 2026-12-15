@@ -202,6 +202,24 @@ async def test_the_history_reads_only_the_turns_epoch_and_earlier_turns():
     assert [message.content[0].text for message in history] == ["this epoch", "y"]
 
 
+async def test_a_turn_of_an_earlier_epoch_offers_no_files():
+    turns = [
+        {**turn, "room_epoch": epoch}
+        for turn, epoch in zip(_file_turns(8), [1, 2, 2, 2, 2, 2, 2, 2], strict=True)
+    ]
+    store = await _store_with([_store_turn(i, t) for i, t in enumerate(turns)])
+
+    _, earlier = await turn_history(store, _current(8, room_epoch=2), SESSION)
+
+    # Turn 0 offered two attachments and returned files before the Room was
+    # reset; only turns 5 and 7 are of this epoch.
+    assert [item.file_id for item in earlier] == [
+        _file_id(7, 1),
+        _file_id(7, 0),
+        "r5-0",
+    ]
+
+
 def test_the_history_read_takes_fifty_turns():
     assert HISTORY_TURNS == 50
 

@@ -515,7 +515,6 @@ def create_orchestrator_runtime(  # noqa: C901
     user_message_text_reader: Callable[[str], Any] | None = None,
     hitl_delivery: Any | None = None,
     final_message_delivery: Callable[..., Any] | None = None,
-    final_message_memory_projection: Callable[[str, str], Any] | None = None,
     canonical_event_reader: Callable[[str, str], Any] | None = None,
     agent_call_counter: Any | None = None,
     canonical_hitl_control: Callable[[str, str, str, list[str]], Any] | None = None,
@@ -710,7 +709,6 @@ def create_orchestrator_runtime(  # noqa: C901
         "deliver_final_message": MongoFinalMessageProjector(
             message_writer,
             final_message_delivery,
-            final_message_memory_projection,
             returned_files=room_files,
         ).project,
         "project_terminal_run_status": project_terminal_run_status,

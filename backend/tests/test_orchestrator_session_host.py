@@ -91,7 +91,7 @@ def _step_host(
     )
 
 
-async def test_session_requires_active_epoch_and_rejects_duplicate_rooms(catalog):
+async def test_session_requires_active_epoch_and_rejects_a_duplicate_key(catalog):
     run_store = InMemoryOrchestratorRunStore()
     epoch_store = InMemoryRoomEpochStore()
     host = _step_host(run_store=run_store, epoch_store=epoch_store)
@@ -103,6 +103,7 @@ async def test_session_requires_active_epoch_and_rejects_duplicate_rooms(catalog
             candidate_scope=make_passthrough_run().candidate_scope,
             requesting_subject_id="user-1",
             frozen_catalog=catalog,
+            session_key="run-1",
         )
 
     await epoch_store.activate("room-1", "create-1", activated_at=NOW)
@@ -112,8 +113,9 @@ async def test_session_requires_active_epoch_and_rejects_duplicate_rooms(catalog
         candidate_scope=make_passthrough_run().candidate_scope,
         requesting_subject_id="user-1",
         frozen_catalog=catalog,
+        session_key="run-1",
     )
-    assert host.get_session("room-1") is first
+    assert host.get_session("run-1") is first
     with pytest.raises(SessionConflict, match="already active"):
         await host.create_session(
             conversation_id="room-1",
@@ -121,11 +123,12 @@ async def test_session_requires_active_epoch_and_rejects_duplicate_rooms(catalog
             candidate_scope=make_passthrough_run().candidate_scope,
             requesting_subject_id="user-1",
             frozen_catalog=catalog,
+            session_key="run-1",
         )
-    host.drop_session("room-1")
-    assert host.get_session("room-1") is None
+    host.drop_session("run-1")
+    assert host.get_session("run-1") is None
     with pytest.raises(SessionConflict, match="no active session"):
-        await host.continue_run("room-1")
+        await host.continue_run("run-1")
 
 
 async def test_observation_sink_reenters_without_a_session_object(catalog):

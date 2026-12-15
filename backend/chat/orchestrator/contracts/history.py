@@ -1,7 +1,4 @@
-"""Earlier turns as model messages.
-
-Copied from ``execution/orchestrator_routing.py``; the package may not import it.
-"""
+"""Earlier turns as model messages."""
 
 from __future__ import annotations
 
