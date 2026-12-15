@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 from common.dto.hitl import held_for_client
 from common.observability import events as E
 from common.observability import get_logger, log_id, log_ids
+from llm_gateway import provider_unavailable_message
 
 from .budget import BudgetExceeded, BudgetPolicy, apply_suspension_clock
 from .control import ClientCancellationRequested
@@ -46,6 +47,8 @@ from .ports import (
     CancellationSignal,
     ContextCompactor,
     InvalidParkedInteractionTarget,
+    ModelLoop,
+    ModelLoopHost,
     ModelRuntime,
     OrchestratorRunStore,
     ParkedInteractionCloseout,
@@ -232,6 +235,9 @@ def _rule_ask_argument_name(name: str, secrets: Iterable[str]) -> str:
     return plain[:RULE_ASK_ARGUMENT_NAME_LIMIT] or "_"
 
 
+ModelLoopFactory = Callable[[ModelLoopHost], ModelLoop]
+
+
 class OrchestratorKernel:
     def __init__(
         self,
@@ -257,6 +263,7 @@ class OrchestratorKernel:
         | None = None,
         run_call_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
+        model_loop: ModelLoopFactory | None = None,
     ) -> None:
         self.run_store = run_store
         self.model_runtime = model_runtime
@@ -278,6 +285,9 @@ class OrchestratorKernel:
         self.run_question_closeout = run_question_closeout
         # Cancels the Agent calls still open when the Run ends.
         self.run_call_closeout = run_call_closeout
+        # Builds the model loop of a ``fast`` or ``ultimate`` Run. With none,
+        # such a Run ends ``failed`` ``interrupted`` when the kernel reaches it.
+        self.model_loop_factory = model_loop
         self._lifecycle_context: ContextVar[KernelLifecycle | None] = ContextVar(
             f"kernel-lifecycle-{id(self)}", default=None
         )
@@ -321,10 +331,8 @@ class OrchestratorKernel:
         signal: CancellationSignal,
         lifecycle: KernelLifecycle | None = None,
     ) -> KernelRunResult:
-        from execution.model_loop import model_loop_for
-
         self._lifecycle_context.set(lifecycle)
-        model_loop = model_loop_for(self)
+        model_loop = self._model_loop()
         recover_initial_state = True
         while True:
             run = await self._load(run_id)
@@ -340,6 +348,12 @@ class OrchestratorKernel:
                     reason=pending.reason,
                     cancellation_cause=pending.cancellation_cause,
                 )
+            if (
+                model_loop is None
+                and run.profile.profile_id != "passthrough"
+                and run.status != "finalizing"
+            ):
+                return await self._end_without_model_loop(run, lifecycle)
             overflow = next(
                 (
                     message
@@ -351,7 +365,7 @@ class OrchestratorKernel:
                 ),
                 None,
             )
-            if overflow is not None:
+            if overflow is not None and model_loop is not None:
                 recovered = await model_loop.resume_overflow(
                     run, overflow, signal=signal, lifecycle=lifecycle
                 )
@@ -508,9 +522,34 @@ class OrchestratorKernel:
                     return outcome
                 continue
 
+            assert model_loop is not None  # The guard above ended the Run.
             outcome = await model_loop.step(run, signal=signal, lifecycle=lifecycle)
             if outcome is not None:
                 return outcome
+
+    def _model_loop(self) -> ModelLoop | None:
+        factory = self.model_loop_factory
+        return None if factory is None else factory(self)
+
+    async def _end_without_model_loop(
+        self, run: OrchestratorRunState, lifecycle: KernelLifecycle | None
+    ) -> KernelRunResult:
+        """End a model-loop Run on a kernel that has no model loop.
+
+        The Run was started by the old chat path. A call whose terminal is
+        checkpointed but not yet published gets its frame first; then the Run
+        ends ``failed`` ``interrupted`` with no model turn and no tool call.
+        """
+        for batch_index, batch in enumerate(list(run.tool_batches)):
+            run = await self._publish_checkpointed_tool_terminals(
+                run,
+                batch_index,
+                lifecycle=lifecycle,
+                internal_turn_id=_batch_internal_turn_id(batch),
+            )
+        return await self._terminate(
+            run, status="failed", reason="interrupted", cancellation_cause=None
+        )
 
     async def terminalize(
         self,
@@ -4571,7 +4610,8 @@ class OrchestratorKernel:
                     cancellation_cause=cancellation_cause,
                 ),
                 disposition="aborted" if status == "canceled" else "error",
-                error_summary=(
+                error_summary=provider_unavailable_message(reason)
+                or (
                     "The response exceeded its safe public output limit."
                     if reason == "public_text_oversized"
                     else "The request could not be completed."

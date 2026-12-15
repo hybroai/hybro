@@ -29,6 +29,7 @@ from approval.exceptions import (
 from common.dto import HITLCancelCommand
 from common.dto import HITLRequest as CommonHITLRequest
 from models.hitl import HITLBatchResponseRequest
+from tests.conftest import FakeChatOrchestrator
 
 
 def _room_ownership(owner_id):
@@ -59,6 +60,7 @@ async def test_batch_inventory_conflict_returns_safe_409(mock_user, sample_room)
             body,
             mock_user,
             manager=manager,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -91,6 +93,7 @@ async def test_unexpected_batch_error_returns_fixed_500_and_logs(
             body,
             mock_user,
             manager=manager,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -122,6 +125,7 @@ async def test_unexpected_cancel_error_returns_fixed_500(mock_user, sample_room)
             body,
             mock_user,
             manager=manager,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -168,6 +172,7 @@ async def test_routing_and_delivery_errors_return_fixed_text_and_log(
             body,
             mock_user,
             manager=manager,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -212,6 +217,7 @@ class TestGetPendingHitlRequests:
             sample_room.conversation_id,
             mock_user,
             manager=mock_hitl_service,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -245,6 +251,7 @@ class TestGetPendingHitlRequests:
             sample_room.conversation_id,
             mock_user,
             manager=mock_hitl_service,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -295,6 +302,7 @@ class TestGetPendingHitlRequests:
             sample_room.conversation_id,
             mock_user,
             manager=mock_hitl_service,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -348,6 +356,7 @@ class TestGetPendingHitlRequests:
             sample_room.conversation_id,
             mock_user,
             manager=mock_hitl_service,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -382,6 +391,7 @@ class TestCancelHitlInteraction:
             body,
             mock_user,
             manager=mock_hitl_service,
+            orchestrator=FakeChatOrchestrator(),
             room_ownership=_room_ownership(mock_user.user_id),
         )
 
@@ -420,6 +430,7 @@ class TestCancelHitlInteraction:
                 body,
                 mock_user_2,
                 manager=MagicMock(),
+                orchestrator=FakeChatOrchestrator(),
                 room_ownership=room_ownership_reader,
             )
 
@@ -444,6 +455,7 @@ class TestCancelHitlInteraction:
                 body,
                 mock_user,
                 manager=mock_hitl_service,
+                orchestrator=FakeChatOrchestrator(),
                 room_ownership=_room_ownership(mock_user.user_id),
             )
 

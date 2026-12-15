@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+from execution.model_loop import model_loop_for
 from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import OrchestratorKernel
@@ -170,6 +171,7 @@ async def make_kernel(
     runtime = ScriptedModelRuntime(scripts)
     tools = tool_runtime or RecordingFakeToolRuntime()
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=runtime,
         tool_runtime=tools,

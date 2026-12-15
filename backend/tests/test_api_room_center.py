@@ -48,6 +48,7 @@ from models.response import (
     RoomCenterRoomSettingResponse,
 )
 from models.room import MessageContent, RoomAgentMessage, RoomUserMessage
+from tests.conftest import FakeChatOrchestrator
 
 # =============================================================================
 # Room Ownership Verification Tests
@@ -268,6 +269,7 @@ class TestInquiryRoomSetting:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
 
@@ -308,6 +310,7 @@ class TestInquiryRoomSetting:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
 
@@ -346,6 +349,7 @@ class TestInquiryRoomSetting:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
 
@@ -388,6 +392,7 @@ class TestInquiryRoomSetting:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
 
@@ -412,6 +417,7 @@ class TestInquiryRoomSetting:
                 mock_user_2,
                 store=mock_db_service,
                 engine=MagicMock(),
+                orchestrator=FakeChatOrchestrator(),
                 rooms=MagicMock(),
             )
 
@@ -452,6 +458,7 @@ class TestInquiryActiveRuns:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
         )
 
         assert response.active_runs is not None
@@ -489,6 +496,7 @@ class TestInquiryActiveRuns:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
         )
 
         assert response.success is True
@@ -516,6 +524,7 @@ class TestInquiryActiveRuns:
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
             engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
         )
 
         assert response.success is True
@@ -534,6 +543,7 @@ class TestInquiryActiveRuns:
                 mock_user_2,
                 store=mock_db_service,
                 engine=MagicMock(),
+                orchestrator=FakeChatOrchestrator(),
             )
 
         assert exc_info.value.status_code == 403

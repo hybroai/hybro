@@ -191,3 +191,38 @@ def test_named_providers_are_fastapi_dependency_providers(provider_name, _field_
 
     assert isinstance(parameter.default, DependsParam)
     assert parameter.default.dependency is gateway_deps.get_api_gateway_deps
+
+
+def test_get_chat_orchestrator_reads_app_state():
+    from api_gateway.dependencies import get_chat_orchestrator
+
+    orchestrator = object()
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(chat_orchestrator=orchestrator))
+    )
+
+    assert get_chat_orchestrator(request) is orchestrator
+
+
+@pytest.mark.parametrize(
+    "state", [SimpleNamespace(), SimpleNamespace(chat_orchestrator=None)]
+)
+def test_get_chat_orchestrator_is_503_before_startup(state):
+    from fastapi import HTTPException
+
+    from api_gateway.dependencies import get_chat_orchestrator
+
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+
+    with pytest.raises(HTTPException) as caught:
+        get_chat_orchestrator(request)
+
+    assert caught.value.status_code == 503
+    assert caught.value.detail == "Room chat is unavailable"
+
+
+def test_the_test_apps_fake_chat_orchestrator_is_the_port():
+    from chat.protocols import ChatOrchestratorPort
+    from tests.conftest import FakeChatOrchestrator
+
+    assert isinstance(FakeChatOrchestrator(), ChatOrchestratorPort)

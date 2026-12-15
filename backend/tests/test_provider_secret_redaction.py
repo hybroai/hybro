@@ -30,6 +30,7 @@ from common.dto.hitl import (
     HITLInteractionKind,
     HITLQuestionSpec,
 )
+from execution.model_loop import model_loop_for
 from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.a2a_runtime.interaction_outcome import (
     emit_hitl_request_events,
@@ -232,6 +233,7 @@ async def test_live_and_replaced_provider_keys_are_redacted_in_streamed_replies(
     run_store = InMemoryOrchestratorRunStore()
     await run_store.create(run, command_id="create-stream")
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=run_store,
         model_runtime=ScriptedModelRuntime([stream_events]),
         tool_runtime=RecordingFakeToolRuntime(),

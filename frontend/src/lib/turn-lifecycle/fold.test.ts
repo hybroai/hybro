@@ -932,6 +932,14 @@ describe('a non-success settlement after a completed internal Turn', () => {
       code: 'budget_exhausted',
     },
     {
+      status: 'failed' as const,
+      payload: {
+        failure_code: 'provider_error',
+        error_summary: 'No model provider is configured; open Settings, Model provider.',
+      },
+      code: 'provider_error',
+    },
+    {
       status: 'canceled' as const,
       payload: { cancellation_code: 'user_requested' },
       code: 'user_requested',
@@ -949,6 +957,9 @@ describe('a non-success settlement after a completed internal Turn', () => {
     const turn = result.turns['run-1']
     expect(turn.state).toBe(status)
     expect(turn.terminalCode).toBe(code)
+    expect(turn.terminalSummary).toBe(
+      status === 'failed' ? (payload as { error_summary: string }).error_summary : undefined,
+    )
     expect(turn.internalTurns.map((item) => item.status)).toEqual(['completed'])
     expect(validateProjectionClosure(turn)).toBeNull()
   })

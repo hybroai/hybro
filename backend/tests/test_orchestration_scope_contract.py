@@ -4,7 +4,8 @@ import pytest
 from fastapi import HTTPException
 
 from api_gateway.routes.room_routes import send_message
-from common.dto import ExecutionAck, ExecutionRequest
+from common.dto import ExecutionRequest
+from tests.conftest import FakeChatOrchestrator
 
 
 def test_execution_request_accepts_only_canonical_scope() -> None:
@@ -45,39 +46,37 @@ async def test_send_message_persists_changed_mode_before_execution_and_ack(
         call_order.append("persist_mode")
         return True
 
-    async def execute(_request):
-        call_order.append("execute")
-        return ExecutionAck(
-            success=True,
-            message_id="message-1",
-            should_start_orchestration=False,
-        )
+    orchestrator = FakeChatOrchestrator()
+    accept = orchestrator.accept
+
+    async def accept_in_order(request):
+        call_order.append("accept")
+        return await accept(request)
+
+    orchestrator.accept = accept_in_order
 
     patch_chat_rooms_deps[
         "chat_rooms"
     ].update_room_default_mode.side_effect = update_mode
-    patch_chat_rooms_deps["execution_engine"].execute.side_effect = execute
 
     response = await send_message(
         sample_room.conversation_id,
         request,
         mock_user,
         store=patch_chat_rooms_deps["db_service"],
-        engine=patch_chat_rooms_deps["execution_engine"],
+        orchestrator=orchestrator,
         rooms=patch_chat_rooms_deps["chat_rooms"],
     )
 
     assert response.success is True
-    assert call_order == ["persist_mode", "execute"]
+    assert call_order == ["persist_mode", "accept"]
     patch_chat_rooms_deps[
         "chat_rooms"
     ].update_room_default_mode.assert_awaited_once_with(
         sample_room.conversation_id,
         use_supervisor=True,
     )
-    execution_request = patch_chat_rooms_deps[
-        "execution_engine"
-    ].execute.await_args.args[0]
+    (execution_request,) = orchestrator.accepted
     assert execution_request.mode == "supervisor"
     assert execution_request.agent_scope.model_dump() == {
         "source": "mention",
@@ -111,12 +110,12 @@ async def test_send_message_stops_before_execution_when_mode_write_fails(
             request,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
+            orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
 
     assert exc_info.value.status_code == 500
-    patch_chat_rooms_deps["execution_engine"].execute.assert_not_awaited()
+    assert patch_chat_rooms_deps["chat_orchestrator"].accepted == []
 
 
 @pytest.mark.asyncio
@@ -141,9 +140,9 @@ async def test_send_message_rejects_debate_mode(
         request,
         mock_user,
         store=patch_chat_rooms_deps["db_service"],
-        engine=patch_chat_rooms_deps["execution_engine"],
+        orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
     )
 
     assert response.status_code == 400
     assert "direct, supervisor" in (response.error or "")
-    patch_chat_rooms_deps["execution_engine"].execute.assert_not_awaited()
+    assert patch_chat_rooms_deps["chat_orchestrator"].accepted == []

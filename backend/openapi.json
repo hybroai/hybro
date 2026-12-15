@@ -766,7 +766,7 @@
           "sse"
         ],
         "summary": "Cancel Message",
-        "description": "Cancel an ongoing message processing workflow.\n\nThis marks the message as cancelled, which will be detected at the next\ncheckpoint in the workflow, causing it to stop gracefully.\n\nArgs:\n    message_id: The ID of the message to cancel\n    user: Authenticated user\n\nReturns:\n    dict: Success status and message",
+        "description": "Cancel an ongoing message processing workflow.\n\nA message with a chat turn is canceled by the bundled orchestrator; a\nmessage with none (one sent before it) by today's execution engine.\n\nThis marks the message as cancelled, which will be detected at the next\ncheckpoint in the workflow, causing it to stop gracefully.\n\nArgs:\n    message_id: The ID of the message to cancel\n    user: Authenticated user\n\nReturns:\n    dict: Success status and message",
         "operationId": "cancel_message_api_v1_sse_message__message_id__cancel_post",
         "parameters": [
           {
@@ -2236,7 +2236,7 @@
           "room"
         ],
         "summary": "Inquiry Active Runs",
-        "description": "List non-terminal orchestration runs for a room \u2014 same auth as room settings.",
+        "description": "List a room's open chat turn and non-terminal orchestration runs \u2014 same\nauth as room settings.",
         "operationId": "inquiry_active_runs_api_v1_rooms__conversation_id__active_runs_get",
         "parameters": [
           {
@@ -2407,7 +2407,7 @@
           "room"
         ],
         "summary": "Send Message",
-        "description": "Send message to room - PROTECTED (requires room ownership)\n\nThis endpoint:\n1. Creates the user message and generates agent messages\n2. Persists a changed request mode as the room's next-message default\n3. Automatically queues background processing of agent messages\n\nThe mode write completes before a successful acknowledgement is returned.\nThe frontend no longer needs to call processRoomUserMessage separately.\nProcessing happens atomically to prevent orphaned messages on page refresh.",
+        "description": "Send message to room - PROTECTED (requires room ownership)\n\nThis endpoint:\n1. Checks the body and the room, as before the bundled orchestrator\n2. Persists a changed request mode as the room's next-message default\n3. Hands the send to the bundled orchestrator's ``accept``, which stores\n   the user message and starts its turn, or refuses it\n\nThe mode write completes before a successful acknowledgement is returned.",
         "operationId": "send_message_api_v1_rooms__conversation_id__messages_post",
         "parameters": [
           {

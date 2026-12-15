@@ -154,7 +154,10 @@ export function useRoomActions(
     // MessageStore and the lifecycle may now belong to a different room.
     if (useMessageStore.getState().conversationId !== conversationId) return
 
-    const applied = response.status === 'applied' || response.status === 'responded'
+    // The bundled orchestrator answers `accepted` once it took the answer.
+    const applied = response.status === 'applied'
+      || response.status === 'responded'
+      || response.status === 'accepted'
     for (const entity of entities) {
       const requestId = entity.hitlRequestId
       if (!requestId) continue

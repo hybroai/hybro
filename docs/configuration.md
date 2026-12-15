@@ -231,7 +231,7 @@ Hybro runs as one process: the backend refuses to start under gunicorn,
 because the bundled orchestrator's client token is made for this process on
 each start. The bundled orchestrator calls the backend at
 `http://127.0.0.1:8000`, so a checkout started on another port fails its chat
-turns once chat moves to the orchestrator (B1 PR 7).
+turns.
 
 ## Behind a reverse proxy
 

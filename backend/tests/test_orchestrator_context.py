@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from execution.model_loop import model_loop_for
 from execution.model_loop.compaction import (
     DeterministicFakeCompactor,
     ModelBackedCompactor,
@@ -122,6 +123,7 @@ async def test_mandatory_context_unfit_never_calls_model_runtime():
     runtime = ScriptedModelRuntime([final_events()])
     catalog = StaticFakeToolCatalog()
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=runtime,
         tool_runtime=RecordingFakeToolRuntime(),
@@ -148,6 +150,7 @@ async def test_kernel_preflight_compaction_consumes_budget_before_model_turn():
     await store.create(run, command_id="create")
     runtime = ScriptedModelRuntime([final_events()])
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=runtime,
         tool_runtime=RecordingFakeToolRuntime(),
@@ -184,6 +187,7 @@ async def test_restart_reuses_durable_compaction_without_second_compactor_call()
     await store.create(run, command_id="create")
     runtime = ScriptedModelRuntime([final_events()])
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=runtime,
         tool_runtime=RecordingFakeToolRuntime(),
@@ -242,6 +246,7 @@ async def test_model_backed_compaction_checkpoints_attempts_and_usage():
         ]
     )
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=model_runtime,
         tool_runtime=RecordingFakeToolRuntime(),

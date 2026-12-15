@@ -466,9 +466,10 @@ flowchart TB
 
 **Status.** Now (tracking issue #289). The work has three stages, one for
 each item below. Each change of stage A merges on its own. No release ships
-until Phase 4 is finished. Stage B builds the new path in several changes,
-not reachable from chat; its switch change wires chat to it, and the next
-change removes the old path. Stage C is part of stage B.
+until Phase 4 is finished. Stage B built the new path in several changes,
+and its switch change (B7) wired chat to it: room chat runs on the bundled
+orchestrator. The next change removes the old path. Stage C is part of
+stage B.
 
 **Work.**
 
@@ -546,11 +547,19 @@ change removes the old path. Stage C is part of stage B.
      resumes a turn that waits on its steps and ends every other open turn
      as its stored state says; a Session closed under a room moves the
      room's next turn to a new Session; and deleting a room deletes its
-     turns and Sessions. Chat does not reach it until the switch.
+     turns and Sessions.
+   - Questions: done (B5). An agent's question reaches the chat as a card,
+     or the model answers it, drops it or asks the person itself; a rule's
+     ask shows as a card; a card is answered or canceled in the chat or the
+     Inbox.
+   - Files: done (B6). A chat message's attachments and an agent's returned
+     files reach later calls as files of the room's Session.
+   - The switch: done (B7). Room chat runs on the orchestrator; chat turns
+     open at the upgrade are canceled.
 3. **Stage C: Room chat switches over** in stage B's last two changes: one
-   wires chat to the orchestrator and ends chat Runs open at the upgrade, one
-   removes the old path. The check's caller then moves into `session`, a
-   change of its own.
+   wires chat to the orchestrator and ends chat Runs open at the upgrade
+   (done, B7), one removes the old path. The check's caller then moves into
+   `session`, a change of its own.
 
 **Where this phase departs from the design.** `design.md` is updated by the
 change that builds each of these:
@@ -601,6 +610,9 @@ change that builds each of these:
   that wires the modules together. A boundary test holds it.
 - The old Room chat path is gone.
 - The check rules of phase 3 cover every call through the one path.
+
+Since the switch (B7), every agent call that Room chat makes is a Step sent
+through the Client API. The other items wait for the old path's removal.
 
 **Carried from phase 1.** Settled when the model loop moves out:
 
@@ -654,7 +666,41 @@ time past its deadline; a call behind an acknowledged task starts later in
 a batch over the limit; a denied call shows as a failed card; a rule's ask
 canceled in the Inbox reads as Reject; the oldest history entry is sent in
 full where compaction showed a summary; sibling calls can finish in another
-order; and an acknowledged task sends no `suspended` update.
+order; and an acknowledged task sends no `suspended` update. An agent's
+data parts reach the model and the detail card as text. The core's reply
+limits (two replies per question, 100 per call) apply beside the
+orchestrator's four joins in a row. A question held for the orchestrator
+never expires in the core. After an answer whose delivery was unclear, a
+different answer is refused until a read decides, and a card restored by
+recovery whose earlier answer may have landed closes answered with no answer
+text. An answer while the turn has no running task gets a plain 503 "try
+again", and the card stays answerable. A step whose question mixes kinds,
+or an information question the orchestrator does not hold, is canceled and
+the model gets `agent_question_unsupported`; an agent that asks again a
+question already answered ends its step failed with
+`agent_question_repeated`. An agent gets a copied file's id as its name;
+returned files of a closed Session are not offered, and a call that names
+one fails `file_not_found`; attachments of earlier Sessions are copied into
+the current one on use; a call with over 25 MiB of files fails
+`files_too_large`; and a message of attachments only runs.
+
+The switch (B7) adds: the room list and `active-runs` show a turn whose card
+is shown as `awaiting_input`. Stop on a message whose turn has ended answers
+`already_terminal` with the turn's status, a turn that is writing its
+outcome included (a turn ended `canceled` answers `canceled`). An answer to
+a chat card whose body names another
+`client_request_id` than the card's turn is refused with 409, and a chat
+`request_user_input` card's answer says `accepted` where it said `applied`.
+At the upgrade, a chat Run that was `finalizing` ends failed, or completes
+when a recovery owner held its claim, as after any restart; a chat Run that
+a background pass resumes before the upgrade step ends failed `interrupted`;
+a `canceling` Run whose recovery is quarantined keeps its room busy until
+Stop, and a dormant Run whose cancel was skipped until Stop or the next
+start; an
+interaction outside a call's pending one stays open and may keep the room
+refused until its card is canceled; and an old-path message stored with no
+Run is failed by the unstarted-send sweep after ten minutes, and a resend of
+it no longer starts it.
 
 **The main risk.** This is the largest change in the roadmap. The scenario
 tests, the functional tests on the switch, and a smoke run on the dev

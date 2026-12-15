@@ -13,6 +13,7 @@ import pytest
 from common.dto import CancellationAck
 from delivery.snapshot import SnapshotService
 from execution.adapters.session_host import RoomSessionHost
+from execution.model_loop import model_loop_for
 from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.a2a_runtime.observations import (
     RunAddressedToolObservationSink,
@@ -65,6 +66,7 @@ def _host(
 ):
     def kernel_for_catalog(_snapshot) -> OrchestratorKernel:
         return OrchestratorKernel(
+            model_loop=model_loop_for,
             run_store=run_store,
             model_runtime=runtime,
             tool_runtime=RecordingFakeToolRuntime(),

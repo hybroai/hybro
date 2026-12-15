@@ -1058,6 +1058,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
       "get_execution_engine"
@@ -1077,7 +1078,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.ExecutionEngine"
+      "common.protocols.ExecutionEngine",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1165,6 +1167,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
       "get_execution_engine",
@@ -1187,7 +1190,8 @@
     "streaming_response": null,
     "supporting_protocols": [
       "common.protocols.ExecutionEngine",
-      "common.protocols.RoomRouteReader"
+      "common.protocols.RoomRouteReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1223,6 +1227,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_execution_engine",
       "get_room_store"
@@ -1243,7 +1248,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomRouteReader"
+      "common.protocols.RoomRouteReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1276,6 +1282,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1296,7 +1303,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader"
+      "common.protocols.RoomOwnershipReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1304,6 +1312,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1324,7 +1333,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader"
+      "common.protocols.RoomOwnershipReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1332,6 +1342,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1352,7 +1363,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader"
+      "common.protocols.RoomOwnershipReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1388,9 +1400,9 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
-      "get_execution_engine",
       "get_room_store"
     ],
     "methods": [
@@ -1402,7 +1414,7 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.ExecutionEngine",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/messages",
     "response_class": null,
     "response_model": "RoomCenterUserMessageResponse",
@@ -2482,6 +2494,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_execution_engine",
       "get_sse_store"
@@ -2502,7 +2515,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.SSEStateReader"
+      "common.protocols.SSEStateReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {

@@ -552,6 +552,65 @@ def create_mock_response(success: bool = True, data: Any = None, error: str = No
     return response
 
 
+class FakeChatOrchestrator:
+    """The test apps' ``ChatOrchestratorPort``: empty reads, no card, no turn.
+
+    A route test that is not about room chat keeps today's path through it.
+    ``accept`` records the request and answers an accepted send.
+    """
+
+    def __init__(self) -> None:
+        self.accepted: list[Any] = []
+        self.active_turn_calls: list[list[str]] = []
+
+    async def accept(self, request):
+        from common.dto import ExecutionAck
+
+        self.accepted.append(request)
+        return ExecutionAck(success=True, message_id="new-message-id")
+
+    async def cancel(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        requested_by_user_id: str,
+        cause: str = "user_requested",
+    ):
+        return None
+
+    async def active_turns(self, room_ids: list[str]):
+        self.active_turn_calls.append(list(room_ids))
+        return []
+
+    async def holds_question(self, room_id: str, interaction_id: str) -> bool:
+        return False
+
+    async def pending_questions(self, room_id: str):
+        return []
+
+    async def answer_question(
+        self, room_id, interaction_id, answers, client_request_id
+    ):
+        raise AssertionError("no chat card in this test")
+
+    async def cancel_question(
+        self,
+        room_id,
+        interaction_id,
+        expected_interaction_version,
+        client_request_id,
+        *,
+        requested_by_user_id,
+    ):
+        raise AssertionError("no chat card in this test")
+
+
+@pytest.fixture
+def fake_chat_orchestrator() -> FakeChatOrchestrator:
+    return FakeChatOrchestrator()
+
+
 # =============================================================================
 # Composite Patch Fixtures (flatten deeply nested patches)
 # =============================================================================
@@ -641,6 +700,7 @@ def patch_sse_deps(
         "mongodb": mock_mongodb,
         "hitl_service": mock_hitl_service,
         "execution_engine": execution_engine,
+        "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             sse_store=mock_db_service,
             sse_transport=mock_sse_transport,
@@ -666,6 +726,7 @@ def patch_chat_rooms_deps(mock_db_service, mock_chat_rooms, make_api_gateway_dep
         "db_service": mock_db_service,
         "chat_rooms": mock_chat_rooms,
         "execution_engine": execution_engine,
+        "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             room_store=mock_db_service,
             chat_rooms=mock_chat_rooms,

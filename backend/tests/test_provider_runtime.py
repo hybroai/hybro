@@ -536,11 +536,35 @@ def _terminal_failure(code: str) -> list[ModelStreamEvent]:
 
 @pytest.mark.parametrize("code", CODES)
 async def test_run_fails_at_once_with_the_reason(code):
+    from execution.orchestrator.public_projection import (
+        canonical_settlement_payload,
+    )
+
     kernel, store, model_runtime, _ = await make_kernel([_terminal_failure(code)])
-    result = await kernel.run(next(iter(store.runs)), signal=NeverCancelled())
+    events: list[tuple[str, dict]] = []
+
+    async def lifecycle(event_type, _run, payload):
+        events.append((event_type, payload))
+
+    result = await kernel.run(
+        next(iter(store.runs)), signal=NeverCancelled(), lifecycle=lifecycle
+    )
     assert (result.run.status, result.run.terminal_reason) == ("failed", code)
     assert len(model_runtime.requests) == 1
     assert result.run.budget.provider_retries_used == 0
+    # The closing message and the settlement carry the gateway's text.
+    text = str(ProviderNotConfigured(code))
+    (closing,) = [
+        payload
+        for event_type, payload in events
+        if event_type == "message_completed" and payload.get("disposition") == "error"
+    ]
+    assert closing["error_summary"] == text
+    settled = canonical_settlement_payload(result.run)
+    assert (settled["failure_code"], settled["error_summary"]) == (
+        "provider_error",
+        text,
+    )
 
 
 async def test_other_provider_errors_keep_the_kernel_retry():

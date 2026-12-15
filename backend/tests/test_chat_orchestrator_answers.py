@@ -879,3 +879,116 @@ async def test_a_recovered_cards_answer_stores_the_text_its_frames_show():
     assert card(wired, "q-1").answer is None
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
+
+
+# -- the rooms routes' reads and the switch's changes (B7 3.6) -----------------------
+
+
+async def test_holds_question_finds_only_this_rooms_card():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+
+    assert await answers.holds_question(deps(wired), ROOM, RULE) is True
+    assert await answers.holds_question(deps(wired), "room-2", RULE) is False
+    assert await answers.holds_question(deps(wired), ROOM, "nope") is False
+
+    await answers.cancel_question(
+        deps(wired), ROOM, RULE, 1, None, requested_by_user_id="owner"
+    )
+    await runner
+    assert (await wired.stored()).status == "canceled"
+    # An ended turn keeps its card: the port answers it, 409 resolved.
+    assert await answers.holds_question(deps(wired), ROOM, RULE) is True
+
+
+async def test_pending_entries_carry_the_cards_shown_time():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    shown = card(wired)
+
+    (pending,) = await answers.pending_questions(deps(wired), ROOM)
+
+    assert shown.shown_at is not None
+    assert pending["created_at"] == shown.shown_at.isoformat()
+    assert pending["expires_at"] is None
+    assert pending["related_message_id"] == wired.turn.user_message_id
+    runner.cancel()
+
+
+async def test_a_card_cancel_ignores_the_bodys_client_request_id():
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+
+    result = await answers.cancel_question(
+        deps(wired), ROOM, RULE, 1, "a-random-id", requested_by_user_id="owner"
+    )
+    await runner
+
+    assert result["status"] == "canceled"
+    assert (await wired.stored()).status == "canceled"
+
+
+@pytest.mark.parametrize(
+    ("read_state", "accepted"),
+    [
+        (rule_state("with_owner"), False),
+        (rule_state("answered", decision="approve", answered_by="client"), True),
+    ],
+)
+async def test_a_5xx_persisting_past_the_bound_is_decided_by_the_read(
+    monkeypatch, read_state, accepted
+):
+    monkeypatch.setattr(answers, "ANSWER_BOUND_SECONDS", 0.05)
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    core.answer_outcomes = [CallOutcome(status=500, code="answer_failed")]
+    core.statuses[step_id] = [read(step_id, "working", states=[read_state])]
+
+    if accepted:
+        result = await answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+        assert result["status"] == "accepted"
+    else:
+        result = await refused(
+            answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+        )
+        assert (result.status, result.detail) == (503, answers.DELIVERY_UNCERTAIN)
+        assert card(wired).status == "shown"
+    assert len(core.answers) > 1
+    runner.cancel()
+
+
+@pytest.mark.parametrize(
+    ("read_state", "expected"),
+    [
+        (rule_state("answered", decision="approve", answered_by="client"), 200),
+        (rule_state("passed_on"), 503),
+        (rule_state("with_owner"), 503),
+        (rule_state("answered", decision="reject", answered_by="owner"), 409),
+    ],
+)
+async def test_a_5xx_then_not_pending_is_decided_by_the_step_read(read_state, expected):
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    core.answer_outcomes = [
+        CallOutcome(status=500, code="answer_failed"),
+        CallOutcome(status=409, code="question_not_pending"),
+    ]
+    core.statuses[step_id] = [read(step_id, "working", states=[read_state])]
+
+    if expected == 200:
+        result = await answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+        assert result["status"] == "accepted"
+    else:
+        result = await refused(
+            answers.answer_question(deps(wired), ROOM, RULE, approve(), None)
+        )
+        assert result.status == expected
+        if expected == 503:
+            assert result.detail == answers.DELIVERY_UNCERTAIN
+    assert core.reads[-1] == step_id
+    runner.cancel()

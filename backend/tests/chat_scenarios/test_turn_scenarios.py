@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
     finished,
     marker,
@@ -420,6 +421,17 @@ async def test_no_model_provider_fails_the_turn(rig):
     assert done.turn["reason"] == "provider_not_configured"
     assert done.statuses()[-1] == "failed"
     assert done.answer() is None
+    # The room shows the gateway's text, which points to Settings.
+    text = str(ProviderNotConfigured("provider_not_configured"))
+    (closing,) = [
+        end for end in done.of_type("message_end") if end["disposition"] == "error"
+    ]
+    assert closing["error_summary"] == text
+    (settled,) = done.of_type("run_settled")
+    assert (settled["failure_code"], settled["error_summary"]) == (
+        "provider_error",
+        text,
+    )
 
 
 # -- scopes -------------------------------------------------------------------------
@@ -520,7 +532,7 @@ async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     session_room = response.json()["conversation_id"]
 
     response = await rig.owner.post(
-        f"{rig.api_url}/test/chat/rooms/{session_room}/messages",
+        f"{rig.api_url}/rooms/{session_room}/messages",
         json={
             "message": {
                 "room_id": session_room,
@@ -535,6 +547,9 @@ async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     )
 
     assert response.status_code == 409, response.text
+    from api_gateway.errors import SESSION_CONVERSATION_READ_ONLY
+
+    assert response.json() == {"detail": SESSION_CONVERSATION_READ_ONLY}
 
 
 # -- history and quotes ----------------------------------------------------------------

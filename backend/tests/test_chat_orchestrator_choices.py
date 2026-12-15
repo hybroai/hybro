@@ -443,6 +443,24 @@ async def test_a_request_user_input_card_expires():
     assert stored.questions[0].status == "expired"
 
 
+async def test_a_request_user_input_cards_pending_entry_carries_its_times():
+    from chat.orchestrator import answers
+
+    core = FakeCore()
+    wired = await wire([tool_events(ask_call())], core=core)
+    wired.deps = dataclasses.replace(wired.deps, ask_deadline_hours=1.0)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
+    shown = wired.turn.questions[0]
+    assert shown.shown_at is not None and shown.expires_at is not None
+
+    (pending,) = await answers.pending_questions(deps(wired), ROOM)
+
+    assert pending["created_at"] == shown.shown_at.isoformat()
+    assert pending["expires_at"] == shown.expires_at.isoformat()
+    runner.cancel()
+
+
 # -- more of 4.4, 4.5 and 4.10 -------------------------------------------------------
 
 

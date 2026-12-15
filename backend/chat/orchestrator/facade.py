@@ -60,6 +60,7 @@ from common.dto import (
     RunState,
 )
 from common.dto.execution import OwnerCancelCause
+from common.json_types import JsonMap
 from common.observability import events as E
 from common.observability import log_id, traced_create_task
 from common.protocols import EventPublisher, MongoDAL
@@ -236,16 +237,19 @@ class ChatOrchestrator:
                 )
                 return
 
-    async def pending_questions(self, room_id: str) -> list[dict[str, Any]]:
+    async def holds_question(self, room_id: str, interaction_id: str) -> bool:
+        return await answer_port.holds_question(self._answers, room_id, interaction_id)
+
+    async def pending_questions(self, room_id: str) -> list[JsonMap]:
         return await answer_port.pending_questions(self._answers, room_id)
 
     async def answer_question(
         self,
         room_id: str,
         interaction_id: str,
-        answers: list[dict[str, Any]],
+        answers: list[JsonMap],
         client_request_id: str | None,
-    ) -> dict[str, Any]:
+    ) -> JsonMap:
         return await answer_port.answer_question(
             self._answers, room_id, interaction_id, answers, client_request_id
         )
@@ -258,7 +262,7 @@ class ChatOrchestrator:
         client_request_id: str | None,
         *,
         requested_by_user_id: str,
-    ) -> dict[str, Any]:
+    ) -> JsonMap:
         return await answer_port.cancel_question(
             self._answers,
             room_id,

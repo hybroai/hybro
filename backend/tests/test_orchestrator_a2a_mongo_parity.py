@@ -277,6 +277,8 @@ def _matches(document, query):  # noqa: C901
                 return False
             if "$nin" in expected and actual in expected["$nin"]:
                 return False
+            if "$gt" in expected and (actual is None or actual <= expected["$gt"]):
+                return False
             if "$lte" in expected and actual is not None:
                 boundary = expected["$lte"]
                 # Mirror Mongo's BSON type order: a string date is never

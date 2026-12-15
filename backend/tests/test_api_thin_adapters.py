@@ -544,11 +544,15 @@ def test_room_center_route_inventory_records_live_protocol_owners():
     expected = {
         "inquiry_active_runs": {
             "owner": "common.protocols.ExecutionEngine",
-            "supporting": {"common.protocols.RoomRouteReader"},
+            "supporting": {
+                "chat.protocols.ChatOrchestratorPort",
+                "common.protocols.RoomRouteReader",
+            },
         },
         "inquiry_room_setting": {
             "owner": "chat.protocols.ChatRooms",
             "supporting": {
+                "chat.protocols.ChatOrchestratorPort",
                 "common.protocols.ExecutionEngine",
                 "common.protocols.RoomRouteReader",
             },
@@ -558,7 +562,7 @@ def test_room_center_route_inventory_records_live_protocol_owners():
             "supporting": {"common.protocols.RoomRouteReader"},
         },
         "send_message": {
-            "owner": "common.protocols.ExecutionEngine",
+            "owner": "chat.protocols.ChatOrchestratorPort",
             "supporting": {
                 "common.protocols.RoomRouteReader",
                 "chat.protocols.ChatRooms",
@@ -596,11 +600,11 @@ def test_room_center_protocol_inventory_matches_handler_calls():
     expectations = {
         "inquiry_active_runs": (
             "common.protocols.ExecutionEngine",
-            ["_active_run_refs_for_room(conversation_id, engine)"],
+            ["_active_run_refs_for_room(", "conversation_id, engine, orchestrator"],
         ),
         "send_message": (
-            "common.protocols.ExecutionEngine",
-            ["execute(", "start_orchestration"],
+            "chat.protocols.ChatOrchestratorPort",
+            ["orchestrator.accept(execution_request)"],
         ),
         "suggest_agents": (
             "agent.protocols.AgentSuggestionService",
@@ -652,9 +656,10 @@ def test_room_active_runs_inventory_records_execution_support():
 
     assert "_require_execution_engine" not in route_source
     assert "runs = await engine.get_runs_for_room(conversation_id)" in route_source
-    assert "active_runs=await _active_run_refs_for_room(conversation_id, engine)" in (
+    assert "turns = await orchestrator.active_turns([conversation_id])" in (
         route_source
     )
+    assert "conversation_id, engine, orchestrator" in route_source
     assert "_read_active_runs_for_room" not in room_runtime_source
     assert "common.protocols.ExecutionEngine" in set(
         room_setting_route.get("supporting_protocols") or []
@@ -897,6 +902,7 @@ def test_sse_cancel_route_inventory_records_execution_owner():
     assert route["module"] == "api_gateway.routes.sse_routes"
     assert route["owning_protocol"] == "common.protocols.ExecutionEngine"
     assert set(route.get("supporting_protocols") or []) == {
+        "chat.protocols.ChatOrchestratorPort",
         "common.protocols.SSEStateReader",
     }
 

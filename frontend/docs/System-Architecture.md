@@ -1839,12 +1839,19 @@ without a manual "Check status" click; that button remains only for
 `delivery_uncertain`. When both an applying recovery and a new open prompt exist,
 the composer prefers the open prompt. The client submits the complete answer
 inventory to `POST /rooms/{conversation_id}/hitl/respond-batch`, preserving
-`client_request_id` for run correlation. A successful answer acknowledgement
-confirms the submitted answers, but resumes processing only if the current exact
+`client_request_id` for run correlation. An acknowledgement whose `status` is
+`applied`, `responded` or `accepted` (the bundled orchestrator's answer for a
+chat card, and the router's for an agent's question) confirms the submitted
+answers, but resumes processing only if the current exact
 User/client root and interaction still permit it. Terminal canonical state, a
 subsequent waiting interaction, pending cancellation, or a newer processing root
 cannot be overwritten by a late HTTP acknowledgement; an acknowledgement for a
-room already left cannot mutate the newly selected room. Roots without a canonical Turn resume through the message-store path, subject to
+room already left cannot mutate the newly selected room. A failed answer reads
+as `delivery_uncertain` ("Do not submit the answers again yet", with "Check
+status") when its detail carries `lifecycle_state: "delivery_uncertain"`, for a
+503 with no body or a non-JSON body (a proxy's), and for an aborted request. A
+503 whose `detail` is a string sent nothing on: the bar shows that text and the
+card stays answerable. The Sessions page uses the same bar and the same rule. Roots without a canonical Turn resume through the message-store path, subject to
 current-root and terminal-state checks.
 When several questions share one A2A
 Agent `message_id`, each question receives a deterministic interaction-and-request-scoped

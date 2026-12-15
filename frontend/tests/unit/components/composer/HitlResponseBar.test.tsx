@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { HitlResponseBar, type HitlPromptView } from '@/components/composer/HitlResponseBar'
+import { ApiError } from '@/lib/api-client'
 import { resetUnsentHitlDrafts } from '@/lib/hitl/interaction-controller'
 
 const baseHitl: HitlPromptView = {
@@ -572,5 +573,98 @@ describe('HitlResponseBar server lifecycle reconciliation', () => {
       [{ requestId: 'hitl-1', answer: 'Tokyo' }],
       undefined,
     ))
+  })
+})
+
+describe('HitlResponseBar 503 on an answer', () => {
+  const UNCERTAIN_TITLE = 'Checking whether your answers were received'
+
+  async function answerWith(error: unknown) {
+    const onSubmit = vi.fn().mockRejectedValue(error)
+    renderBar([{ ...baseHitl, prompt: 'Where are you going?', promptType: 'text' }], onSubmit)
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Rome' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    return onSubmit
+  }
+
+  function http503(details: unknown, body = JSON.stringify(details)) {
+    return new ApiError(503, `HTTP error! status: 503, message: ${body}`, details)
+  }
+
+  it('shows the server text of a plain 503 and keeps the card answerable', async () => {
+    const onSubmit = await answerWith(
+      http503({ detail: 'The question cannot be answered right now; try again.' }),
+    )
+
+    expect(await screen.findByText('The question cannot be answered right now; try again.')).toBeDefined()
+    expect(screen.queryByText(UNCERTAIN_TITLE)).toBeNull()
+    expect(screen.queryByText(/HTTP error!/)).toBeNull()
+    // Still answerable: the answer can be sent again.
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
+  })
+
+  it('reads a 503 whose detail says delivery_uncertain as uncertain', async () => {
+    await answerWith(http503({
+      detail: {
+        message: 'HITL answer delivery could not be confirmed.',
+        code: 'HITL_DELIVERY_UNCERTAIN',
+        lifecycle_state: 'delivery_uncertain',
+      },
+    }))
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
+  it('reads a 503 with no body as uncertain', async () => {
+    await answerWith(new ApiError(503, 'HTTP error! status: 503, message: ', undefined))
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+  })
+
+  it('shows a padded plain 503 text trimmed and keeps the card answerable', async () => {
+    await answerWith(http503({ detail: '  Try again.  ' }))
+
+    // The default matcher trims too; the identity normalizer pins the shown text.
+    expect(await screen.findByText('Try again.', { normalizer: text => text })).toBeDefined()
+    expect(screen.queryByText(UNCERTAIN_TITLE)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDefined()
+  })
+
+  it.each(['', '   '])('reads a 503 whose detail is the blank string %j as uncertain', async detail => {
+    await answerWith(http503({ detail }))
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
+  it('reads a 503 with a proxy page as uncertain', async () => {
+    await answerWith(new ApiError(503, 'HTTP error! status: 503, message: <html>busy</html>', undefined))
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+  })
+
+  it('keeps the Sessions page answer uncertain on the manager 503', async () => {
+    // The Sessions page answers a Step question through the HITL manager,
+    // whose only 503 is HITLDeliveryUncertainError, with this body.
+    await answerWith(http503({
+      detail: {
+        message: 'The answer may not have reached the agent.',
+        code: 'HITL_DELIVERY_UNCERTAIN',
+        lifecycle_state: 'delivery_uncertain',
+      },
+    }))
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+  })
+
+  it('keeps an aborted answer uncertain', async () => {
+    const aborted = new Error('aborted')
+    aborted.name = 'AbortError'
+    await answerWith(aborted)
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
   })
 })

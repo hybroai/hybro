@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from delivery.snapshot import RoomEventFold
+from execution.model_loop import model_loop_for
 from execution.model_loop.model_runtime import GatewayModelRuntime
 from execution.orchestrator.kernel import OrchestratorKernel, UUIDFactory
 from execution.orchestrator.lifecycle import SessionEvent
@@ -55,6 +56,7 @@ def _run_with_retries(count):
 
 def _restart(kernel):
     return OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=kernel.run_store,
         model_runtime=kernel.model_runtime,
         tool_runtime=kernel.tool_runtime,
@@ -1802,7 +1804,7 @@ async def test_host_schedules_partial_publication_and_drivers_apply_queued_answe
     constructed = []
 
     def create_kernel(**kwargs):
-        result = real_kernel(**kwargs, clock=clock)
+        result = real_kernel(**kwargs, clock=clock, model_loop=model_loop_for)
         constructed.append(result)
         return result
 

@@ -2240,6 +2240,13 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             execution_facade.bind_run_store(_orchestrator_runtime.run_store)
             logger.emit(E.ORCHESTRATOR_INGRESS_ADAPTER_BOUND)
 
+            # Room chat runs on the bundled orchestrator. A chat Run that the
+            # old path left open is asked to cancel, as Stop asks, before the
+            # recovery and projection jobs start; recovery then ends it.
+            from execution.model_loop_upgrade import end_model_loop_runs
+
+            await end_model_loop_runs(_orchestrator_runtime.run_store)
+
             # ── The bundled orchestrator (room chat's planner) ──
             # Its managed client and a new token; the token goes only into the
             # orchestrator's client. No HTTP call is made at startup.

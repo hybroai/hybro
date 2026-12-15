@@ -36,6 +36,7 @@ from common.dto import (
 from conversation.repository.mongo import RoomMongoRepository
 from conversation.translators import create_room_doc, room_info_from_doc
 from models.room import MessageContent, Room, RoomUserMessage
+from tests.conftest import FakeChatOrchestrator
 from tests.test_room_facade import NOW, _facade
 
 OWNER = "owner-1"
@@ -156,8 +157,7 @@ async def test_chat_history_query_excludes_session_containers():
 
 @pytest.mark.asyncio
 async def test_send_message_refuses_session_container():
-    engine = MagicMock()
-    engine.execute = AsyncMock()
+    orchestrator = FakeChatOrchestrator()
     with pytest.raises(HTTPException) as exc_info:
         await send_message(
             "room-1",
@@ -171,12 +171,12 @@ async def test_send_message_refuses_session_container():
             ),
             user=_user(),
             store=_store(_room()),
-            engine=engine,
+            orchestrator=orchestrator,
             rooms=MagicMock(),
         )
 
     _assert_session_refused(exc_info)
-    engine.execute.assert_not_called()
+    assert orchestrator.accepted == []
 
 
 @pytest.mark.asyncio
@@ -247,11 +247,16 @@ async def test_sse_cancel_refuses_session_container():
     db.get_room_by_room_id = AsyncMock(return_value=_room())
     engine = MagicMock()
     engine.cancel = AsyncMock()
+    orchestrator = MagicMock()
+    orchestrator.cancel = AsyncMock()
     with pytest.raises(HTTPException) as exc_info:
-        await cancel_message("msg-1", _user(), db=db, engine=engine)
+        await cancel_message(
+            "msg-1", _user(), db=db, engine=engine, orchestrator=orchestrator
+        )
 
     _assert_session_refused(exc_info)
     engine.cancel.assert_not_called()
+    orchestrator.cancel.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -295,6 +300,7 @@ async def test_read_routes_serve_session_containers():
         user=_user(),
         store=store,
         engine=engine,
+        orchestrator=FakeChatOrchestrator(),
         rooms=rooms,
     )
     messages = await inquiry_room_messages(

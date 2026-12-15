@@ -1065,6 +1065,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
       "get_execution_engine"
@@ -1152,6 +1153,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
       "get_execution_engine",
@@ -1197,6 +1199,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_execution_engine",
       "get_room_store"
@@ -1241,6 +1244,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1264,6 +1268,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1287,6 +1292,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1331,9 +1337,9 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
-      "get_execution_engine",
       "get_room_store"
     ],
     "auth_dependencies": [
@@ -1959,6 +1965,7 @@
     ],
     "status_code": null,
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_execution_engine",
       "get_sse_store"

@@ -820,6 +820,7 @@ def test_protocols_are_narrow_and_explicit():
             "renew_recovery",
             "release_recovery",
             "list_due_runs",
+            "list_open_model_loop_runs",
             "claim_projection_intent",
             "complete_projection_intent",
             "block_projection_intent",

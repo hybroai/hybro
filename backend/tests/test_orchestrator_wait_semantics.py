@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from execution.model_loop import model_loop_for
 from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.a2a_runtime.ledger import transition_call
 from execution.orchestrator.budget import BudgetPolicy, resumed_deadline_at
@@ -140,6 +141,7 @@ async def _kernel(scripts, *, clock: MutableClock):
     assert (await store.create(run, command_id="create")).outcome == "accepted"
     model = ScriptedModelRuntime(scripts)
     kernel = OrchestratorKernel(
+        model_loop=model_loop_for,
         run_store=store,
         model_runtime=model,
         tool_runtime=RecordingFakeToolRuntime(),
@@ -333,7 +335,7 @@ async def _composed(monkeypatch, model, **composition_kwargs):
     constructed: list[OrchestratorKernel] = []
 
     def create_kernel(**kwargs):
-        kernel = OrchestratorKernel(**kwargs, clock=clock)
+        kernel = OrchestratorKernel(**kwargs, clock=clock, model_loop=model_loop_for)
         constructed.append(kernel)
         return kernel
 

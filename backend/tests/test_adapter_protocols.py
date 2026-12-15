@@ -27,15 +27,24 @@ def test_adapter_top_level_exports_are_explicit():
     import a2a_adapter
     import llm_gateway
     from a2a_adapter import AgentCardResolverImpl
-    from llm_gateway import LLMGatewayImpl, ModelRegistryImpl
+    from llm_gateway import (
+        LLMGatewayImpl,
+        ModelRegistryImpl,
+        provider_unavailable_message,
+    )
+    from llm_gateway.errors import (
+        provider_unavailable_message as gateway_provider_unavailable_message,
+    )
 
     assert AgentCardResolverImpl is a2a_adapter.AgentCardResolverImpl
     assert LLMGatewayImpl is llm_gateway.LLMGatewayImpl
     assert ModelRegistryImpl is llm_gateway.ModelRegistryImpl
+    assert provider_unavailable_message is gateway_provider_unavailable_message
     assert set(a2a_adapter.__all__) == {"AgentCardResolverImpl"}
     assert set(llm_gateway.__all__) == {
         "LLMGatewayImpl",
         "ModelRegistryImpl",
+        "provider_unavailable_message",
     }
 
 

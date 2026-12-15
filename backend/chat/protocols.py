@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from common.dto import CancellationAck, ExecutionAck, ExecutionRequest, RunInfo
 from common.dto.execution import OwnerCancelCause
-from common.json_types import JsonValue
+from common.json_types import JsonMap, JsonValue
 from models.response import (
     RoomCenterRoomMessageResponse,
     RoomCenterRoomSettingResponse,
@@ -74,11 +74,10 @@ class ChatQuestionRefused(Exception):  # noqa: N818
 class ChatOrchestratorPort(Protocol):
     """Room chat's entry into the bundled orchestrator.
 
-    The rooms routes reach it on ``app.state``; the composition root sets it
-    from PR 3. Methods are added by the PR that first needs them; PR 7 calls
-    ``cancel`` and ``active_turns``, and wires the rooms' HITL routes to
-    ``pending_questions``, ``answer_question`` and ``cancel_question``
-    (until then only the scenario rig's test routes reach them).
+    The rooms routes reach it on ``app.state``: the send calls ``accept``,
+    the cancel by message ``cancel``, the active reads ``active_turns``, and
+    the rooms' HITL routes ``pending_questions``, then ``answer_question`` and
+    ``cancel_question`` for a card that ``holds_question`` finds in the room.
     """
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
@@ -101,7 +100,11 @@ class ChatOrchestratorPort(Protocol):
         """The open turns of the rooms, mapped as the canonical Runs are."""
         ...
 
-    async def pending_questions(self, room_id: str) -> list[dict[str, Any]]:
+    async def holds_question(self, room_id: str, interaction_id: str) -> bool:
+        """Whether a turn of ``room_id`` holds a card with ``interaction_id``."""
+        ...
+
+    async def pending_questions(self, room_id: str) -> list[JsonMap]:
         """The room's shown cards, one entry per request, in the pending
         HITL list's fields."""
         ...
@@ -110,9 +113,9 @@ class ChatOrchestratorPort(Protocol):
         self,
         room_id: str,
         interaction_id: str,
-        answers: list[dict[str, Any]],
+        answers: list[JsonMap],
         client_request_id: str | None,
-    ) -> dict[str, Any]:
+    ) -> JsonMap:
         """Answer a shown card; raises ``ChatQuestionRefused``."""
         ...
 
@@ -124,8 +127,9 @@ class ChatOrchestratorPort(Protocol):
         client_request_id: str | None,
         *,
         requested_by_user_id: str,
-    ) -> dict[str, Any]:
-        """Cancel a shown card and its turn; raises ``ChatQuestionRefused``."""
+    ) -> JsonMap:
+        """Cancel a shown card and its turn; raises ``ChatQuestionRefused``.
+        The body's ``client_request_id`` is ignored, as the route's today."""
         ...
 
 

@@ -195,13 +195,11 @@ GATEWAY_SEND_MESSAGE_COMPLETED = define(
     INFO,
     required={"conversation_id", "message_id", "client_request_id", "outcome"},
 )
-GATEWAY_SEND_MESSAGE_BACKGROUND_SCHEDULED = define(
-    "gateway_send_message_background_scheduled",
-    INFO,
-    required={"conversation_id", "message_id", "client_request_id"},
-)
 ACTIVE_RUN_LOOKUP_FAILED = define(
     "active_run_lookup_failed", WARNING, required={"conversation_id"}
+)
+ACTIVE_TURNS_LOOKUP_FAILED = define(
+    "active_turns_lookup_failed", WARNING, required={"error_class", "room_count"}
 )
 HITL_ROUTE_FAILED = define(
     "hitl_route_failed", ERROR, required={"conversation_id", "operation"}
@@ -930,6 +928,16 @@ UNSTARTED_SEND_CHECK_FAILED = define(
     "unstarted_send_check_failed",
     WARNING,
     required={"conversation_id", "user_message_id"},
+)
+# The startup step that cancels the chat Runs a model loop still holds open
+# could not cancel one Run; the step goes on with the others.
+MODEL_LOOP_RUN_UPGRADE_SKIPPED = define(
+    "model_loop_run_upgrade_skipped", WARNING, required={"run_id", "error_class"}
+)
+MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
+    "model_loop_runs_ended_at_upgrade",
+    INFO,
+    required={"requested", "already_canceling", "left_finalizing", "skipped"},
 )
 ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
     "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}

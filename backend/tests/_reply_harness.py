@@ -9,6 +9,7 @@ of the kernel.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -709,6 +710,7 @@ def _later() -> datetime:
 
 __all__ = [
     "OWNER",
+    "ModelLoopWorld",
     "REPLY_TEXT",
     "Agent",
     "AmbiguousRemoteEffectError",
@@ -719,3 +721,440 @@ __all__ = [
     "question_receipt",
     "question_spec",
 ]
+
+
+# -- A model-loop Run on the production runtime --------------------------------
+
+
+class _ApprovalPersistence:
+    """The container's HITL persistence: the request store and room reads."""
+
+    _REQUEST_STORE_METHODS = frozenset(
+        {
+            "cas_update_hitl_request",
+            "cas_update_hitl_request_strict",
+            "claim_hitl_open_projection",
+            "claim_hitl_request",
+            "complete_hitl_open_projection",
+            "count_hitl_requests_for_message",
+            "create_hitl_request",
+            "create_or_reuse_pending_hitl_request",
+            "fenced_update_hitl_request",
+            "find_pending_hitl_request_for_agent_message",
+            "get_hitl_request",
+            "get_pending_hitl_requests",
+            "get_pending_hitl_requests_for_message",
+            "get_pending_hitl_requests_for_message_strict",
+            "get_pending_hitl_requests_strict",
+            "persist_hitl_interaction_metadata",
+            "persist_hitl_request_id_on_message",
+            "persist_hitl_user_answer",
+            "persist_pending_hitl_on_agent_message",
+            "release_hitl_open_projection",
+            "update_agent_message_task_state",
+            "update_hitl_request",
+        }
+    )
+
+    def __init__(self, requests, world: ModelLoopWorld) -> None:
+        self._requests = requests
+        self._world = world
+
+    def __getattr__(self, name: str):
+        if name not in self._REQUEST_STORE_METHODS:
+            raise AttributeError(name)
+        return getattr(self._requests, name)
+
+    async def get_room_user_message_by_message_id(self, message_id):
+        run = self._world.only_run()
+        return SimpleNamespace(
+            message_id=message_id,
+            room_id=run.conversation_id,
+            client_request_id=run.client_request_id,
+        )
+
+    async def resolve_client_request_id_for_message_id(self, _message_id):
+        return self._world.only_run().client_request_id
+
+    async def reset_last_notified_state(self, *_args, **_kwargs):
+        return True
+
+    async def get_room_agent_message_by_message_id(self, *_args, **_kwargs):
+        return None
+
+
+class _MessageWriter:
+    """Any awaited call is recorded and succeeds."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __getattr__(self, name: str):
+        async def record(*_args, **_kwargs):
+            self.calls.append(name)
+            return True
+
+        return record
+
+
+class _RoomFiles:
+    @asynccontextmanager
+    async def write_lease(self, *_args, **_kwargs):
+        yield
+
+
+class _RealClock:
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+
+class ModelLoopWorld:
+    """One ``fast`` or ``ultimate`` chat Run on the production runtime.
+
+    ``create_orchestrator_runtime`` builds the runtime the container builds:
+    the session host, the kernels of ``kernel_for_catalog``, generic-Run
+    recovery (whose canceling branch ends a canceled Run), the cancellation
+    coordinator and the projection outbox worker. Its stores are in memory;
+    the Agent's transport is ``Agent``; the model is ``ScriptedModelRuntime``;
+    the kernel's tools are ``InteractionRuntime``, which parks a call on the
+    Agent's question that the real A2A runtime publishes. The approval
+    service is the production one on in-memory Mongo, so a
+    ``request_user_input`` card's row and its canceled ``hitl_response`` come
+    from the production writer. Every frame goes through the real publisher
+    into ``RoomLog``, whose snapshot is the real room fold.
+    """
+
+    @classmethod
+    async def start(
+        cls,
+        monkeypatch,
+        *,
+        profile_id: str,
+        scripts,
+        suspension=None,
+        call=None,
+        interaction=None,
+        kernel_wrapper=None,
+    ) -> ModelLoopWorld:
+        world = cls()
+        await world._build(
+            monkeypatch,
+            profile_id=profile_id,
+            scripts=scripts,
+            suspension=suspension,
+            call=call,
+            interaction=interaction,
+            kernel_wrapper=kernel_wrapper,
+        )
+        return world
+
+    async def _build(  # noqa: C901
+        self,
+        monkeypatch,
+        *,
+        profile_id,
+        scripts,
+        suspension,
+        call,
+        interaction,
+        kernel_wrapper,
+    ) -> None:
+        import container
+        import orchestrator_composition as composition
+        from approval.adapters import HITLDeliveryAdapter
+        from approval.application import HITLApplicationCoordinator
+        from approval.factory import create_hitl_service
+        from approval.repository import HITLLifecycleStore, HITLRequestStore
+        from common.dto.hitl import (
+            HITLApplicationRoute,
+            HITLEvidenceOrigin,
+            HITLPublicSource,
+            HITLRouteSnapshot,
+        )
+        from execution.adapters.hitl import DurableHITLApplicationPort
+        from execution.orchestrator.models import TERMINAL_RUN_STATUSES
+        from execution.orchestrator.session import DefaultRunFactory
+        from tests._orchestrator_helpers import make_run, user_message
+        from tests._rule_ask_helpers import RoomLog
+        from tests.orchestrator_harness.a2a_in_memory import (
+            InMemoryHITLApplicationStore,
+        )
+        from tests.orchestrator_harness.fake_tools import StaticFakeToolCatalog
+        from tests.orchestrator_harness.in_memory import (
+            InMemoryOrchestratorEventStore,
+            InMemoryOrchestratorRunStore,
+        )
+        from tests.test_orchestrator_composition import _deps
+        from tests.test_orchestrator_model_first_kernel import InteractionRuntime
+
+        self.room = RoomLog()
+        self.agent = Agent()
+        self.store = InMemoryOrchestratorRunStore()
+        self.owner = DurableHITLApplicationPort(
+            hitl_store=InMemoryHITLApplicationStore()
+        )
+        a2a, ledger, _authorization, _dispatch, ingress = await setup(
+            dispatch=self.agent, hitl=self.owner, run_store=self.store
+        )
+        self.a2a = a2a
+        self.ledger = ledger
+        self.ingress = ingress
+        self.call = call
+        if call is not None:
+            assert await ledger.insert(call) == "accepted"
+        if interaction is not None:
+            await self.owner.create_or_replay(
+                call=call,
+                interaction=interaction,
+                interaction_fingerprint=call.interaction_fingerprint,
+            )
+        self.tools = InteractionRuntime()
+        if suspension is not None:
+            self.tools.suspensions[suspension.invocation_id] = suspension
+        self.tools.publish_parked_interaction = a2a.publish_parked_interaction
+        self.model = ScriptedModelRuntime(scripts)
+
+        # The approval service, as the container builds it.
+        requests_collection = collection("hitl_requests")
+        lifecycle = HITLLifecycleStore(
+            interactions=collection("hitl_interactions"),
+            resume_commands=collection("hitl_resume_commands"),
+            hitl_requests=requests_collection,
+        )
+        requests = HITLRequestStore(
+            hitl_requests=requests_collection, message_writer=_MessageWriter()
+        )
+        await lifecycle.ensure_indexes()
+        await requests.ensure_indexes()
+        application = HITLApplicationCoordinator(lifecycle=lifecycle)
+
+        async def project_run_answer(hitl_result, response):
+            del hitl_result, response
+
+        application.bind_run_answer_projector(project_run_answer)
+        store = self.store
+
+        async def run_state(requested_run_id):
+            run = await store.load(requested_run_id)
+            return run.status if run is not None else "missing"
+
+        room = self.room
+
+        async def publish_control(kind, interaction, request_ids):
+            """``container.publish_canonical_hitl_control``, into the Room."""
+            run = await store.load(interaction["orchestration_run_id"])
+            if kind == "run_resumed" and run.status in {
+                "canceling",
+                *TERMINAL_RUN_STATUSES,
+            }:
+                return
+            interaction_id = interaction["interaction_id"]
+            payload = (
+                {
+                    "interaction_id": interaction_id,
+                    "request_ids": request_ids,
+                    "requested_at": datetime.now(UTC),
+                }
+                if kind == "run_waiting_input"
+                else {
+                    "interaction_id": interaction_id,
+                    "resolved_request_ids": request_ids,
+                    "resumed_at": datetime.now(UTC),
+                }
+            )
+            await room.publisher.emit_checked_identified(
+                RunEventNotification(
+                    conversation_id=run.conversation_id,
+                    event_id=f"public:{run.run_id}:{kind}:{interaction_id}",
+                    run_id=run.run_id,
+                    seq=run.state_version,
+                    run_event_type=kind,
+                    payload=payload,
+                    correlation_id=run.client_request_id,
+                )
+            )
+
+        async def control(kind, run_id, interaction_id, request_ids):
+            await publish_control(
+                kind,
+                {"orchestration_run_id": run_id, "interaction_id": interaction_id},
+                request_ids,
+            )
+
+        runtime_ref: list[Any] = []
+        self.service = create_hitl_service(
+            persistence=_ApprovalPersistence(requests, self),
+            delivery=HITLDeliveryAdapter(room.publisher),
+            lifecycle=lifecycle,
+            application=application,
+            room_files=_RoomFiles(),
+            canonical_control_publisher=publish_control,
+            canonical_run_state_reader=run_state,
+            supervisor_resume=container.supervisor_resume_port(
+                lambda: runtime_ref[0] if runtime_ref else None
+            ),
+            public_text_sanitizer=lambda text, *_args, **_kwargs: text,
+        )
+        service = self.service
+
+        async def supervisor_hitl(*, run, interaction_id, call_id, question, choices):
+            """``container.request_supervisor_input_port``."""
+            snapshot = HITLRouteSnapshot(
+                route=HITLApplicationRoute.SUPERVISOR_RUN,
+                orchestration_run_id=run.run_id,
+            )
+            created = await service.request_interaction(
+                conversation_id=run.conversation_id,
+                user_message_id=run.request.user_message_id,
+                interaction_id=interaction_id,
+                application_route=HITLApplicationRoute.SUPERVISOR_RUN,
+                public_source=HITLPublicSource.SUPERVISOR,
+                evidence_origin=HITLEvidenceOrigin.SUPERVISOR,
+                route_snapshot=snapshot,
+                questions=[
+                    {
+                        "prompt": question,
+                        "prompt_type": "single_choice" if choices else "text",
+                        "choices": list(choices),
+                        "source_step_id": call_id,
+                    }
+                ],
+                orchestration_run_id=run.run_id,
+            )
+            if not created:
+                raise RuntimeError("supervisor input interaction was not materialized")
+
+        self.question_cancellations: list[str] = []
+
+        async def cancel_questions(user_message_id, **kwargs):
+            self.question_cancellations.append(user_message_id)
+            await service.cancel_requests_for_message(user_message_id, **kwargs)
+
+        async def listener(event):
+            await room.lifecycle(
+                event.event_type, await store.load(event.run_id), event.payload
+            )
+
+        async def projection_listener(run, intent):
+            """``container.publish_orchestrator_projection_status``."""
+            del intent
+            await room.settle(run)
+
+        deps = _deps()
+        for name, instance in {
+            "MongoOrchestratorRunStore": store,
+            "MongoOrchestratorEventStore": InMemoryOrchestratorEventStore(),
+            "MongoAgentCallLedgerStore": ledger,
+            "MongoObservationInboxStore": ingress.inbox,
+            "MongoObservationConflictStore": ingress.conflicts,
+            "DurableHITLApplicationPort": self.owner,
+            "DirectA2ADispatchAdapter": self.agent,
+            "GatewayModelRuntime": self.model,
+            "A2AAgentToolRuntime": self.tools,
+        }.items():
+            monkeypatch.setattr(
+                composition, name, lambda *a, _instance=instance, **k: _instance
+            )
+        monkeypatch.setattr(
+            composition,
+            "DefaultRunFactory",
+            lambda: DefaultRunFactory(clock=_RealClock(), id_factory=FixedIDs()),
+        )
+        real_kernel = composition.OrchestratorKernel
+
+        def with_model_loop(kernel_type):
+            # Production kernels have no model loop; this Run is made by the
+            # old chat path, which had one.
+            from execution.model_loop import model_loop_for
+
+            def create_kernel(**kwargs):
+                return kernel_type(**kwargs, model_loop=model_loop_for)
+
+            return create_kernel
+
+        wrap = kernel_wrapper or with_model_loop
+        monkeypatch.setattr(composition, "OrchestratorKernel", wrap(real_kernel))
+        self.runtime = composition.create_orchestrator_runtime(
+            mongo=deps.mongo,
+            settings_obj=deps.settings,
+            llm_gateway=deps.llm_gateway,
+            model_registry=deps.model_registry,
+            agent_registry=deps.agent_registry,
+            exclusion_reader=deps.exclusion_reader,
+            room_ownership_reader=deps.room_ownership_reader,
+            epoch_store=a2a.room_epochs,
+            room_files=deps.room_files,
+            message_writer=_MessageWriter(),
+            session_listener=listener,
+            projection_listener=projection_listener,
+            canonical_event_reader=room.read,
+            hitl_delivery=room.publisher,
+            canonical_hitl_control=control,
+            supervisor_hitl=supervisor_hitl,
+            supervisor_hitl_cancellation=cancel_questions,
+        )
+        runtime_ref.append(self.runtime)
+        a2a.hitl_delivery = room.publisher
+        a2a.canonical_hitl_control = control
+
+        seed = make_run()
+        seed = seed.model_copy(
+            update={
+                "profile": seed.profile.model_copy(update={"profile_id": profile_id})
+            }
+        )
+        tool = StaticFakeToolCatalog().resolve(seed, "fake_agent_pause")
+        snapshot = FrozenToolCatalogSnapshot(
+            catalog_id="catalog-1",
+            created_at=datetime.now(UTC),
+            entries=[
+                FrozenToolCatalogEntry(
+                    definition=tool.definition,
+                    binding=tool.binding,
+                    agent_display_name="Agent",
+                )
+            ],
+        )
+        host = self.runtime.session_host
+        await host.create_session(
+            conversation_id=seed.conversation_id,
+            profile=seed.profile,
+            candidate_scope=seed.candidate_scope,
+            requesting_subject_id="user-1",
+            frozen_catalog=snapshot,
+        )
+        self.outcome = await host.prompt(
+            seed.conversation_id,
+            user_message().model_copy(update={"created_at": datetime.now(UTC)}),
+            client_request_id=seed.client_request_id,
+        )
+        self.run_id = self.outcome.run.run_id
+        self.room_id = seed.conversation_id
+
+    async def run(self):
+        loaded = await self.store.load(self.run_id)
+        assert loaded is not None
+        return loaded
+
+    def only_run(self):
+        (run,) = self.store.runs.values()
+        return run
+
+    async def pending_approval_rows(self) -> list[dict[str, Any]]:
+        return await self.service.persistence.get_pending_hitl_requests_strict(
+            self.room_id
+        )
+
+    async def records(self) -> list[dict[str, Any]]:
+        return await self.room.store.read_range(
+            self.room_id, after=-1, limit=10_000, include_skipped=False
+        )
+
+    async def snapshot(self) -> dict[str, Any]:
+        from delivery.snapshot import SnapshotService
+
+        return await SnapshotService(store=self.room.store).snapshot(self.room_id)
+
+    def drop_session(self) -> None:
+        """The old process is gone: no live session owns the Run."""
+        self.runtime.session_host.drop_session(self.room_id)

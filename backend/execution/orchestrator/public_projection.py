@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from common.dto.turn_lifecycle import CANONICAL_RUN_EVENT_KINDS
+from llm_gateway import provider_unavailable_message
 
 from .lifecycle import SessionEvent
 from .models import FrozenToolCatalogSnapshot, OrchestratorRunState
@@ -69,15 +70,16 @@ def canonical_settlement_payload(run: OrchestratorRunState) -> dict[str, Any]:
         payload["cancellation_code"] = run.cancellation_cause
         if run.cancellation_cause == "policy" and run.denied_rule_id:
             payload["rule_id"] = run.denied_rule_id
+    elif run.status == "budget_exhausted":
+        payload["failure_code"] = "budget_exhausted"
+        payload["error_summary"] = "The run exhausted its execution budget."
+    elif provider_text := provider_unavailable_message(run.terminal_reason):
+        # No usable model Provider: the gateway's text points to Settings.
+        payload["failure_code"] = "provider_error"
+        payload["error_summary"] = provider_text
     else:
-        payload["failure_code"] = (
-            "budget_exhausted" if run.status == "budget_exhausted" else "internal_error"
-        )
-        payload["error_summary"] = (
-            "The run exhausted its execution budget."
-            if run.status == "budget_exhausted"
-            else "The run could not be completed."
-        )
+        payload["failure_code"] = "internal_error"
+        payload["error_summary"] = "The run could not be completed."
     return payload
 
 
