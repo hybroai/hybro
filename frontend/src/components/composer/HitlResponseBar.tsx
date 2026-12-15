@@ -477,10 +477,11 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
         : undefined
       const uncertainDetail = typeof apiDetail === 'object' && apiDetail !== null
         && (apiDetail as { lifecycle_state?: unknown }).lifecycle_state === 'delivery_uncertain'
-      if (error instanceof ApiError && error.status === 503 && typeof apiDetail === 'string') {
+      const serverText = typeof apiDetail === 'string' ? apiDetail.trim() : ''
+      if (error instanceof ApiError && error.status === 503 && serverText) {
         // A 503 with the server's text sent nothing on: the card stays
         // answerable. One with no text (a proxy's) may have reached the core.
-        dispatch({ type: 'submit_failed', message: apiDetail })
+        dispatch({ type: 'submit_failed', message: serverText })
       } else if (error instanceof ApiError && (error.status === 503 || uncertainDetail)) {
         dispatch({
           type: 'submit_failed',

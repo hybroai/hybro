@@ -624,6 +624,22 @@ describe('HitlResponseBar 503 on an answer', () => {
     expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
   })
 
+  it('shows a padded plain 503 text trimmed and keeps the card answerable', async () => {
+    await answerWith(http503({ detail: '  Try again.  ' }))
+
+    // The default matcher trims too; the identity normalizer pins the shown text.
+    expect(await screen.findByText('Try again.', { normalizer: text => text })).toBeDefined()
+    expect(screen.queryByText(UNCERTAIN_TITLE)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDefined()
+  })
+
+  it.each(['', '   '])('reads a 503 whose detail is the blank string %j as uncertain', async detail => {
+    await answerWith(http503({ detail }))
+
+    expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
   it('reads a 503 with a proxy page as uncertain', async () => {
     await answerWith(new ApiError(503, 'HTTP error! status: 503, message: <html>busy</html>', undefined))
 
