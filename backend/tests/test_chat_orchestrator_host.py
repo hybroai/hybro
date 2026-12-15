@@ -313,6 +313,39 @@ async def test_terminate_writes_in_order():
     assert stored.reason == "client_api_unauthorized"
 
 
+@pytest.mark.parametrize("code", ["provider_not_configured", "credential_invalid"])
+async def test_an_unusable_provider_ends_the_turn_with_the_gateways_text(code):
+    from llm_gateway.errors import ProviderNotConfigured
+
+    failure = ModelStreamEvent(
+        kind="error", error_class="unknown", retryable=False, error_code=code
+    )
+    wired = await wire([[failure]])
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", code)
+    text = str(ProviderNotConfigured(code))
+    payloads = [
+        row["payload_public"]["payload"]
+        for row in await wired.rows()
+        if row["kind"] == "run_event"
+    ]
+    (closing,) = [p for p in payloads if p.get("disposition") == "error"]
+    assert closing["error_summary"] == text
+    (settled,) = [p for p in payloads if "settled_at" in p]
+    assert (settled["failure_code"], settled["error_summary"]) == (
+        "provider_error",
+        text,
+    )
+    (turn,) = (await wired.snapshot())["turns"]
+    assert (turn["terminal_code"], turn["terminal_summary"]) == (
+        "provider_error",
+        text,
+    )
+
+
 async def test_a_crash_after_the_settling_write_leaves_the_turn_settling(caplog):
     core = FakeCore()
     core.auto_end = None
@@ -553,6 +586,32 @@ async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
     stored = await wired.stored()
     assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
     assert stored.loop_state.cancellation_cause == "room_closed"
+
+
+async def test_a_stored_provider_decision_keeps_its_text_over_a_later_reason():
+    from execution.orchestrator.models import PendingTermination
+    from llm_gateway.errors import ProviderNotConfigured
+
+    wired, host = await _waiting_host()
+    await host._commit(
+        host.turn.loop_state,
+        updates={
+            "pending_termination": PendingTermination(
+                status="failed", reason="credential_invalid"
+            )
+        },
+        command_id="test-intent",
+    )
+
+    await host._terminate(host.turn.loop_state, status="failed", reason="interrupted")
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "credential_invalid")
+    (turn,) = (await wired.snapshot())["turns"]
+    assert (turn["terminal_code"], turn["terminal_summary"]) == (
+        "provider_error",
+        str(ProviderNotConfigured("credential_invalid")),
+    )
 
 
 async def test_the_settling_write_begins_the_cancel():

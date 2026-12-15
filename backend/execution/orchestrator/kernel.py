@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 from common.dto.hitl import held_for_client
 from common.observability import events as E
 from common.observability import get_logger, log_id, log_ids
+from llm_gateway import provider_unavailable_message
 
 from .budget import BudgetExceeded, BudgetPolicy, apply_suspension_clock
 from .control import ClientCancellationRequested
@@ -4609,7 +4610,8 @@ class OrchestratorKernel:
                     cancellation_cause=cancellation_cause,
                 ),
                 disposition="aborted" if status == "canceled" else "error",
-                error_summary=(
+                error_summary=provider_unavailable_message(reason)
+                or (
                     "The response exceeded its safe public output limit."
                     if reason == "public_text_oversized"
                     else "The request could not be completed."

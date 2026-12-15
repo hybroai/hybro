@@ -3816,7 +3816,13 @@ allowance before closing the failed Turn; zero provider retries still permits
 compaction. Exhausted provider retries fail the Run without waiting for its
 deadline or exposing parked HITL. A `provider_not_configured` or
 `credential_invalid` model failure fails the Run immediately with that code as
-its reason, without retries. An interrupted admitted invocation counts as
+its reason, without retries. Such a Run's closing `message_end` and its
+`run_settled` carry the gateway's text for the code
+(`llm_gateway.provider_unavailable_message`, which directs the owner to "open
+Settings, Model provider") as their `error_summary`, and `run_settled` gives
+`failure_code` `provider_error`; any other failed Run publishes
+`internal_error` with a generic summary, and a `budget_exhausted` one
+`budget_exhausted`. An interrupted admitted invocation counts as
 unsuccessful.
 
 An Assistant response with tool calls is commentary and executes its declared

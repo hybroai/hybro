@@ -109,6 +109,7 @@ from execution.orchestrator.settlement import (
     commit_terminal_status,
 )
 from execution.orchestrator.transcript import unresolved_call_ids
+from llm_gateway import provider_unavailable_message
 
 logger = get_logger(__name__)
 
@@ -1297,7 +1298,8 @@ class ChatTurnHost:
                 status=status, reason=reason, cancellation_cause=cancellation_cause
             ),
             disposition="aborted" if status == "canceled" else "error",
-            error_summary=(
+            error_summary=provider_unavailable_message(reason)
+            or (
                 "The response exceeded its safe public output limit."
                 if reason == "public_text_oversized"
                 else "The request could not be completed."

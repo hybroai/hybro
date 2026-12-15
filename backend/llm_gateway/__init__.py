@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .errors import provider_unavailable_message
+
 if TYPE_CHECKING:
     from .gateway import LLMGatewayImpl
     from .model_registry import ModelRegistryImpl
 
-__all__ = ["LLMGatewayImpl", "ModelRegistryImpl"]
+__all__ = ["LLMGatewayImpl", "ModelRegistryImpl", "provider_unavailable_message"]
 
 
 def __getattr__(

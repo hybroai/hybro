@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
     finished,
     marker,
@@ -420,6 +421,17 @@ async def test_no_model_provider_fails_the_turn(rig):
     assert done.turn["reason"] == "provider_not_configured"
     assert done.statuses()[-1] == "failed"
     assert done.answer() is None
+    # The room shows the gateway's text, which points to Settings.
+    text = str(ProviderNotConfigured("provider_not_configured"))
+    (closing,) = [
+        end for end in done.of_type("message_end") if end["disposition"] == "error"
+    ]
+    assert closing["error_summary"] == text
+    (settled,) = done.of_type("run_settled")
+    assert (settled["failure_code"], settled["error_summary"]) == (
+        "provider_error",
+        text,
+    )
 
 
 # -- scopes -------------------------------------------------------------------------
