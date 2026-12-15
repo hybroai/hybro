@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from chat.orchestrator.client import CallOutcome
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import (
     five_second_limit,  # noqa: F401
     until,
@@ -20,7 +21,6 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_choices import (
     _decided,
     ask_call,

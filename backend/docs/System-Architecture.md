@@ -63,7 +63,7 @@ flowchart TD
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
 | Product | `session` | A client's conversation with the owner's agents, opened through `POST /sessions`, `POST /sessions/messages` or MCP. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
-| Core | `execution` | The engine: the orchestrator kernel, the model loop, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
+| Core | `execution` | The engine: the orchestrator kernel, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
 | Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
 | Support | `agent`, `local_agents`, `delivery`, `context_memory`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, room memory, files, and model access. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
@@ -628,7 +628,7 @@ parts so far:
   status and the turn `failed` `start_failed`), writes `run_started`, opens
   the room's Session once (`chat-room:{room_id}:1`, linked in
   `chat_room_sessions`), reads discovery and freezes the catalog, then runs
-  the model loop (`execution.model_loop`) over `host.ChatTurnHost`. The send's
+  the model loop (`chat.orchestrator.loop`) over `host.ChatTurnHost`. The send's
   scope is read from preflight's envelope on the stored message
   (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
   `candidate_scope_group_id` for `saved_group`), since preflight replaces the
@@ -805,10 +805,22 @@ parts so far:
   a run event takes the loop's number or one past the turn's last frame,
   whichever is higher. So a turn's run-event `seq` values rise. The publisher,
   the room-event reader and the processing-status builder are injected, so
-  nothing under `chat/` imports `delivery`. Its imports of
-  `execution.orchestrator` are listed debt
-  (`tests/test_module_boundaries.py`), removed by B1 PR 8.
-
+  nothing under `chat/` imports `delivery`.
+- `loop`: the model loop, one package with one entry point, `model_loop_for`:
+  the model turn (`loop.py`), `GatewayModelRuntime`, model stream assembly,
+  `ContextCompiler`, and profile resolution. `resolve_chat_profiles` resolves
+  `fast` and `ultimate` once at startup, before the step that ends the old
+  path's open Runs, and returns the lookup a new turn uses, which resolves
+  again and so follows the live Provider (see
+  [Runs and profiles](#runs-and-profiles)). A bad model route, prompt or limit
+  stops the start as `OrchestratorCompositionError`.
+- `contracts`: the package's own copies of the core's types and rules, one
+  file per core file, each naming its origin, with only the names the package
+  uses. A stored type keeps every field, default and limit of the core's, so a
+  `chat_turns` document of an earlier release loads;
+  `tests/test_shared_copies.py` compares the schemas and runs the shared case
+  lists (the request fingerprint, the request summary, the tool name) on both
+  copies, and `tests/test_public_text_sanitizer.py` the redaction's.
 - `repository.mongo`: the turn store (`chat_turns`) and the room's Session
   link (`chat_room_sessions`). Besides the turn's status, calls and memory
   text, a turn record holds the model loop's state (`loop_state`), the
@@ -829,8 +841,8 @@ expiry, a `request_user_input` card's expiry (`.../expire-ask`) and one
 HITL reconciler pass. Only the rig's `serve.py` mounts them.
 
 The package imports only `chat`, `common`, `conversation`, `dal`,
-`llm_gateway`, `models` and `room_files`, plus that debt, and only the
-composition root imports it (`tests/test_chat_orchestrator_boundary.py`).
+`llm_gateway`, `models` and `room_files`, and only `container.py` imports it
+(`tests/test_chat_orchestrator_boundary.py`).
 
 ### `common`
 
@@ -1349,16 +1361,12 @@ Owns orchestration after a user message is accepted.
   cancellation, HITL answers, and observations.
 - `orchestrator/`: the provider-neutral Run lifecycle (`OrchestratorKernel`,
   `RoomAgentSession`, `BudgetPolicy`, settlement, projection, and public
-  text/summary policies). It holds no model-loop implementation; it keeps the
-  provider-neutral model contracts (`models.py`, `ports.py`, `profiles.py`)
-  that both sides share.
-- `model_loop/`: the model loop, one package with one entry point. It owns the
-  model turn (`loop.py`), `GatewayModelRuntime`, model stream assembly,
-  `ContextCompiler`, compaction, and profile resolution
-  (`OrchestratorProfileResolver`). Its one user is `chat/orchestrator/`. The
-  rest of `execution` imports nothing from it; `orchestrator_composition.py`
-  imports only the three names of the package root that build the resolver.
-  `tests/test_module_boundaries.py` enforces both rules.
+  text/summary policies). It holds no model loop and no model-turn type;
+  `models.py` keeps the message types of `background_context`, which a stored
+  Run holds. `profiles.py` resolves `passthrough`, the one profile a new Run
+  has.
+- `resource_catalog.py`: the resources (message text, attachments, artifacts)
+  a Run's manifest lists.
 - `orchestrator/a2a_runtime/`: the A2A tool runtime (`A2AAgentToolRuntime`),
   frozen catalog, call ledger, observation ingress, HITL continuation,
   cancellation, recovery, and resource materialization.
@@ -2160,11 +2168,17 @@ port, or facade port, update the exact method inventory in
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
 | `ChatFileReader` | `chat.orchestrator.files` | `room_files.service.RoomFiles`, injected by the composition root | a call's attachments: the room's ready file and its bytes, copied into the Session |
 | `CoreAgentCallReader` | `chat.orchestrator.readers` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | the core's side of `readers.DispatchingAgentCallReader` |
-| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`execution.events.emit_room_processing_status`) |
+| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`contracts.status_events.emit_room_processing_status`) |
 | `PendingQuestionReader` | `chat.orchestrator.core_reads` | `approval.service.HITLService`, injected by the composition root | `accept`'s pending-question refusal |
 | `ActiveRunReader` | `chat.orchestrator.core_reads` | `container._CanonicalActiveRunReader`, injected by the composition root | `accept`'s active-Run refusal |
 | `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
 | `MessageStatusReader` | `chat.orchestrator.core_reads` | `delivery.room_events.MongoRoomEventStore`, injected by the composition root | the recovery's check for a terminal `processing_status` of an unstarted turn's message |
+| `CancellationSignal` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.task.TurnCancelSignal` | internal to `chat`; the package's copy of the core's |
+| `IDFactory` | `chat.orchestrator.contracts.run_state` | `chat.orchestrator.contracts.run_state.UUIDFactory` | internal to `chat`; the package's copy of the core's |
+| `ModelLoop` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.loop.loop._HostModelLoop`, built by `chat.orchestrator.loop.model_loop_for` | internal to `chat` |
+| `ModelLoopHost` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.host.ChatTurnHost` | internal to `chat` |
+| `ModelRuntime` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.loop.model_runtime.GatewayModelRuntime` | internal to `chat` |
+| `ToolCatalog` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.catalog.ChatToolCatalog` | internal to `chat`; the package's copy of the core's |
 | `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
 | `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
 | `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |
@@ -2256,11 +2270,7 @@ port, or facade port, update the exact method inventory in
 | `AcceptedCallRecoveryRuntime` | `execution.orchestrator.a2a_runtime.preparation` | `execution.orchestrator.a2a_runtime.runtime.A2AAgentToolRuntime` | internal to `execution` |
 | `IDFactory` | `execution.orchestrator.kernel` | `execution.orchestrator.run_state.UUIDFactory` | internal to `execution` |
 | `CancellationSignal` | `execution.orchestrator.ports` | `execution.orchestrator.a2a_runtime.runtime._RecoveryCancellationSignal`, `execution.orchestrator.session.EventCancellationSignal` | internal to `execution` |
-| `ContextCompactor` | `execution.orchestrator.ports` | none wired; the model loop runs without a compactor | internal to `execution` |
 | `InvocationCheckpointReader` | `execution.orchestrator.ports` | `execution.orchestrator.a2a_runtime.in_memory.RunCheckpointReader` | internal to `execution` |
-| `ModelLoop` | `execution.orchestrator.ports` | `execution.model_loop.loop._HostModelLoop`, built by `execution.model_loop.model_loop_for` | internal to `execution` |
-| `ModelLoopHost` | `execution.orchestrator.ports` | `execution.orchestrator.kernel.OrchestratorKernel` | internal to `execution` |
-| `ModelRuntime` | `execution.orchestrator.ports` | `execution.model_loop.model_runtime.GatewayModelRuntime` | internal to `execution` |
 | `OrchestratorRunStore` | `execution.orchestrator.ports` | `execution.repository.orchestrator.run_store.MongoOrchestratorRunStore` | internal to `execution` |
 | `ProjectionDriver` | `execution.orchestrator.ports` | `execution.orchestrator.projection.SettlingProjectionDriver` | internal to `execution` |
 | `RunStoreResult` | `execution.orchestrator.ports` | `execution.repository.orchestrator.run_store.MongoRunStoreResult` | internal to `execution` |
@@ -3688,12 +3698,15 @@ container may hold several. Startup drops the earlier
 `orchestrator_active_room_unique` and `orchestrator_active_room_unique_canceling`
 indexes before it creates this one.
 
-`OrchestratorProfileResolver` resolves three profiles:
+There are three profiles. The bundled orchestrator resolves the first two for
+its turns (`chat.orchestrator.loop.resolve_chat_profiles`); the core resolves
+`passthrough` (`execution.orchestrator.profiles.resolve_passthrough_profile`)
+for every Run it starts, at startup and from the startup settings:
 
 - `fast` and `ultimate`: model-driven profiles whose model routes must resolve
-  at startup and are resolved again for each Run, so a live Provider change
-  applies to the next Run. Both use the orchestrator system prompt in
-  `execution/model_loop/profiles.py` (prompt version `5`), with a fast strategy
+  at startup and are resolved again for each turn, so a live Provider change
+  applies to the next turn. Both use the orchestrator system prompt in
+  `chat/orchestrator/loop/profiles.py` (prompt version `5`), with a fast strategy
   (shortest sufficient path, smallest set of calls) or an ultimate strategy
   (evidence-ordered dependencies and a bounded review-and-revision cycle). The
   prompt treats the listed tools as the closed Agent scope, calls each explicitly
@@ -3786,26 +3799,31 @@ waits for Stop (its CAS writes a fresh cancellation claim). A Run whose load or 
 fails the startup. Cancellation recovery closes the Run's calls (a remote
 cancel for one with a task), its `approval` rows, and the call's parked
 question; unlike Stop, it leaves open an interaction outside a call's pending
-one. `RoomAgentSession` is an
-exactly-once lifecycle facade; `ContextCompiler` and `BudgetPolicy` bound each
-turn. `GatewayModelRuntime` owns bounded retries,
-hard-deadline handling, typed provider failures, and per-attempt usage and retry
-accounting over the gateway's `LLMTurnGateway`. OpenAI uses native streamed tool
-calls; DeepSeek uses the locally validated structured-action route. No
-`ContextCompactor` is wired. The kernel, session,
-context, and budget layer import none of A2A, Room, persistence, SSE, or provider
+one. `RoomAgentSession` is an exactly-once lifecycle facade. The kernel,
+session and budget layer import none of A2A, Room, persistence, SSE, or provider
 SDK concerns.
+
+### Model loop
+
+The chat turn's model loop (`chat.orchestrator.loop`) runs on the host's
+checkpoints (`ChatTurnHost`), not on the kernel. `ContextCompiler` and the
+package's `BudgetPolicy` bound each turn. `GatewayModelRuntime` owns bounded
+retries, hard-deadline handling, typed provider failures, and per-attempt usage
+and retry accounting over the gateway's `LLMTurnGateway`. OpenAI uses native
+streamed tool calls; DeepSeek uses the locally validated structured-action
+route.
 
 Canonical Assistant IDs and internal-turn IDs are checkpointed before provider
 I/O. The first attempt identity is checkpointed before provider I/O; a
 reschedule reserves one idempotent `provider_attempt_keys` entry keyed by the
-preceding unsuccessful invocation, and Kernel reschedules and gateway-internal
+preceding unsuccessful invocation, and loop reschedules and gateway-internal
 attempts share the persisted `BudgetState` provider retry budget. A committed
-Assistant marks a successful invocation. Context overflow records an
-attempt-correlated private notice and reserves one independent compaction
-allowance before closing the failed Turn; zero provider retries still permits
-compaction. Exhausted provider retries fail the Run without waiting for its
-deadline or exposing parked HITL. A `provider_not_configured` or
+Assistant marks a successful invocation. There is no compaction: a transcript
+that no longer fits the model's context window, or a Provider's own overflow
+error, ends the turn `budget_exhausted` ("context overflow"); a prompt, tool
+list and earlier history that alone exceed it end it `failed`
+(`context_unfit`). Exhausted provider retries fail
+the turn without waiting for its deadline or exposing parked HITL. A `provider_not_configured` or
 `credential_invalid` model failure fails the Run immediately with that code as
 its reason, without retries. Such a Run's closing `message_end` and its
 `run_settled` carry the gateway's text for the code

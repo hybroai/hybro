@@ -24,16 +24,16 @@ from chat.orchestrator.catalog import (
     build_catalog,
     scope_agent_ids,
 )
-from execution.adapters.agent_candidates import AgentServiceCandidateSource
-from execution.orchestrator.a2a_runtime.catalog_assembler import (
-    AgentToolCatalogAssembler,
-)
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     AuthorizationBasis,
     CandidateScopeSnapshot,
     RunResourceManifestSnapshot,
 )
-from execution.orchestrator.tools import deterministic_tool_name
+from chat.orchestrator.contracts.tools import deterministic_tool_name
+from execution.adapters.agent_candidates import AgentServiceCandidateSource
+from execution.orchestrator.a2a_runtime.catalog_assembler import (
+    AgentToolCatalogAssembler,
+)
 from models.agent_network import DiscoveredAgent, DiscoveredSkill
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryAgentToolBindingStore,
@@ -214,7 +214,7 @@ def test_an_unknown_scope_is_refused():
 
 
 def _run(catalog):
-    from tests._orchestrator_helpers import make_run
+    from tests._chat_model_helpers import make_run
 
     return make_run(profile_id="fast").model_copy(
         update={"run_id": TURN, "tool_catalog": catalog}
@@ -249,7 +249,7 @@ def _modes_agent(agent_id, modes):
 
 
 def _manifest(*refs):
-    from execution.orchestrator.models import PreparedResourceRef
+    from chat.orchestrator.contracts.models import PreparedResourceRef
 
     return RunResourceManifestSnapshot(
         manifest_id="manifest-1",
@@ -380,7 +380,7 @@ def test_an_artifact_of_another_session_is_left_out_on_every_call():
     [["text"], ["TEXT/PLAIN"], ["file"], ["*/*"], ["image/*"], [], ["text/*"]],
 )
 def test_accepts_text_is_the_context_refs_rule(modes):
-    from execution.orchestrator.a2a_runtime.resources import resource_is_compatible
+    from chat.orchestrator.contracts.resources import resource_is_compatible
 
     assert accepts_text(modes) is resource_is_compatible(
         kind="context", mime_type="text/plain", input_modes=modes

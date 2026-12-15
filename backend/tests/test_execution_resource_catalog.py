@@ -1,13 +1,11 @@
-"""Focused tests for the context & memory-owned resource catalog (#1)."""
+"""The resource catalog of a Run, and the package's copy of it."""
 
 from __future__ import annotations
 
-from context_memory.resources import (
-    AttachmentResource,
-    ResourceCatalogSource,
-    assemble_resource_catalog,
-    user_text_ref_id,
-)
+import importlib
+
+import pytest
+
 from execution.orchestrator.a2a_runtime.resources import (
     ResourceSelectionError,
     freeze_call_manifest,
@@ -20,11 +18,18 @@ from execution.orchestrator.models import (
 from ._orchestrator_a2a_helpers import binding
 
 
-def test_user_text_becomes_a_context_ref():
-    source = ResourceCatalogSource(
+@pytest.fixture(
+    params=["execution.resource_catalog", "chat.orchestrator.contracts.resources"]
+)
+def catalog(request):
+    return importlib.import_module(request.param)
+
+
+def test_user_text_becomes_a_context_ref(catalog):
+    source = catalog.ResourceCatalogSource(
         user_message_id="msg-1", user_text="Buy cyber insurance for Acme."
     )
-    entries = assemble_resource_catalog(source)
+    entries = catalog.assemble_resource_catalog(source)
     assert entries == [
         type(entries[0])(
             ref_id="ctx:message:msg-1",
@@ -35,23 +40,25 @@ def test_user_text_becomes_a_context_ref():
             content_digest=entries[0].content_digest,
         )
     ]
-    assert entries[0].ref_id == user_text_ref_id("msg-1")
+    assert entries[0].ref_id == catalog.user_text_ref_id("msg-1")
     assert entries[0].content_digest
 
 
-def test_blank_user_text_is_not_registered():
-    source = ResourceCatalogSource(user_message_id="msg-1", user_text="   ")
-    assert assemble_resource_catalog(source) == []
+def test_blank_user_text_is_not_registered(catalog):
+    source = catalog.ResourceCatalogSource(user_message_id="msg-1", user_text="   ")
+    assert catalog.assemble_resource_catalog(source) == []
 
 
-def test_attachments_and_artifacts_are_registered_and_deduplicated():
-    source = ResourceCatalogSource(
+def test_attachments_and_artifacts_are_registered_and_deduplicated(catalog):
+    source = catalog.ResourceCatalogSource(
         user_message_id="msg-1",
         user_text="task",
-        attachments=[AttachmentResource("file-1", "application/pdf", 100, "digest-a")],
+        attachments=[
+            catalog.AttachmentResource("file-1", "application/pdf", 100, "digest-a")
+        ],
         artifact_refs=["https://host/file-9/content", "https://host/file-9/content"],
     )
-    entries = assemble_resource_catalog(source)
+    entries = catalog.assemble_resource_catalog(source)
     kinds = [(entry.kind, entry.ref_id) for entry in entries]
     assert kinds == [
         ("context", "ctx:message:msg-1"),
@@ -108,8 +115,6 @@ def test_dynamic_authorization_denies_incompatible_ref():
     )
     # input_modes only accepts text, so the PDF attachment is not compatible.
     bound = binding().model_copy(update={"input_modes": ["text"]})
-    import pytest
-
     with pytest.raises(ResourceSelectionError, match="not allowed"):
         freeze_call_manifest(
             arguments={"task": "review", "attachment_refs": ["attachment-1"]},

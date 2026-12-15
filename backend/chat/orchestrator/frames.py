@@ -5,9 +5,6 @@ fields and parents today's kernel writers use, so the room's snapshot fold
 and the frontend read a bundled-orchestrator turn as they read a kernel
 Run. The publisher, the room-event reader and the processing-status
 builder are injected: no file under ``chat/`` imports ``delivery``.
-
-The imports from ``execution.orchestrator`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -19,6 +16,20 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from chat.orchestrator.contracts.lifecycle import SessionEvent
+from chat.orchestrator.contracts.models import (
+    FrozenToolCatalogSnapshot,
+    OrchestratorRunState,
+)
+from chat.orchestrator.contracts.public_projection import (
+    PublicProjectionTranslator,
+    canonical_settlement_payload,
+)
+from chat.orchestrator.contracts.public_summaries import PublicSummaryRegistry
+from chat.orchestrator.contracts.public_text import (
+    SecretValuesSource,
+    sanitize_public_text,
+)
 from chat.orchestrator.turns import ChatTurn
 from common.dto import (
     AgentMessageFinal,
@@ -36,20 +47,6 @@ from common.observability import log_id
 from common.run_status import TERMINAL_RUN_STATUSES
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
-from execution.orchestrator.lifecycle import SessionEvent
-from execution.orchestrator.models import (
-    FrozenToolCatalogSnapshot,
-    OrchestratorRunState,
-)
-from execution.orchestrator.public_projection import (
-    PublicProjectionTranslator,
-    canonical_settlement_payload,
-)
-from execution.orchestrator.public_summaries import PublicSummaryRegistry
-from execution.orchestrator.public_text import (
-    SecretValuesSource,
-    sanitize_public_text,
-)
 
 logger = get_logger(__name__)
 

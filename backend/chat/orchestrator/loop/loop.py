@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
-from execution.orchestrator.budget import BudgetExceeded
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.budget import BudgetExceeded
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     ModelStreamEvent,
     OrchestratorRunState,
@@ -20,13 +20,17 @@ from execution.orchestrator.models import (
     ToolInteractionMessage,
     UsageRecord,
 )
-from execution.orchestrator.ports import CancellationSignal, ModelLoop, ModelLoopHost
-from execution.orchestrator.public_text import (
+from chat.orchestrator.contracts.ports import (
+    CancellationSignal,
+    ModelLoop,
+    ModelLoopHost,
+)
+from chat.orchestrator.contracts.public_text import (
     DEFAULT_COALESCE_INTERVAL_MS,
     PublicTextCoalescer,
     PublicTextSanitizer,
 )
-from execution.orchestrator.run_state import (
+from chat.orchestrator.contracts.run_state import (
     REQUEST_USER_INPUT_TOOL_DEFINITION,
     KernelConflict,
     KernelLifecycle,
@@ -246,33 +250,9 @@ class _HostModelLoop:
                 run, status="failed", reason="context_unfit"
             )
         if compiled.kind == "needs_compaction":
-            compacted = await self._compact(
-                run,
-                compiled.messages,
-                baseline=compiled.estimated_input_tokens,
-                signal=signal,
-            )
-            if isinstance(compacted, KernelRunResult):
-                return compacted
-            return None
-        if (
-            run.compaction_baseline_tokens is not None
-            and compiled.estimated_input_tokens >= run.compaction_baseline_tokens
-        ):
             return await self._host._terminate(
-                run,
-                status="budget_exhausted",
-                reason="compaction did not reduce context",
+                run, status="budget_exhausted", reason="context overflow"
             )
-        if run.compaction_baseline_tokens is not None:
-            run = await self._host._checkpoint(
-                run,
-                updates={"compaction_baseline_tokens": None},
-                command_id=(
-                    f"compaction-validated:{run.run_id}:{run.budget.compactions_used}"
-                ),
-            )
-
         retry_reserved = await self._host._reserve_model_retry(run)
         if isinstance(retry_reserved, KernelRunResult):
             return retry_reserved
@@ -516,39 +496,9 @@ class _HostModelLoop:
                 "model cancellation observed without durable cancellation"
             )
         if model_outcome.kind == "context_overflow":
-            if (
-                self._host.context_compactor is None
-                or run.budget.compactions_used >= run.profile.max_compactions
-            ):
-                return await self._host._terminate(
-                    run, status="budget_exhausted", reason="context overflow"
-                )
-            # Persist classification and reserve only the independent
-            # compaction budget before closure can clear attempt identity.
-            number = run.budget.compactions_used + 1
-            notice = SessionNotice(
-                notice_id=(
-                    f"context-overflow:{request.turn_id}:"
-                    f"{assistant_message_id}:{number}"
-                ),
-                code="context_overflow",
-                content=(
-                    "The model context limit was exceeded; compact before continuing."
-                ),
-                created_at=self._host.clock.now(),
+            return await self._host._terminate(
+                run, status="budget_exhausted", reason="context overflow"
             )
-            await self._host._checkpoint(
-                run,
-                updates={
-                    "transcript": [*run.transcript, notice],
-                    "budget": self._host.budget_policy.record_compaction(
-                        run.budget, run.profile
-                    ),
-                    "compaction_baseline_tokens": compiled.estimated_input_tokens,
-                },
-                command_id=notice.notice_id,
-            )
-            return None
         if model_outcome.kind == "provider_error":
             if model_outcome.error_code in _PROVIDER_UNAVAILABLE_CODES:
                 # Only a setup save changes this state, so a retry would
@@ -716,153 +666,6 @@ class _HostModelLoop:
         )
         return None
 
-    async def resume_overflow(
-        self,
-        run: OrchestratorRunState,
-        notice: SessionNotice,
-        *,
-        signal: CancellationSignal,
-        lifecycle: KernelLifecycle | None,
-    ) -> OrchestratorRunState | KernelRunResult:
-        """Finish the existing overflow closure/compaction after a lost ack."""
-        turn_id = notice.notice_id.split(":", 2)[1]
-        if run.active_internal_turn_id is not None:
-            run, _ = await self._host._close_active_attempt(
-                run,
-                disposition="error",
-                error_summary="The model context limit was exceeded.",
-            )
-        command = f"compaction:{run.run_id}:{run.budget.compactions_used}"
-        if command not in run.processed_command_ids:
-            compiled = self._host.context_compiler.compile(
-                run,
-                tools=self._host.tool_catalog.list_tools(run),
-                summary=run.compaction_summary,
-                **(
-                    {"background": run.background_context}
-                    if run.background_context
-                    else {}
-                ),
-            )
-            assert run.compaction_baseline_tokens is not None
-            compacted = await self._compact(
-                run,
-                list(compiled.messages),
-                baseline=run.compaction_baseline_tokens,
-                signal=signal,
-                reserved=True,
-            )
-            if isinstance(compacted, KernelRunResult):
-                return compacted
-            run = compacted
-        await self._host._emit(
-            lifecycle,
-            "model_retry_scheduled",
-            run,
-            {
-                "internal_turn_id": turn_id,
-                "attempt": 2,
-                "error_class": "context_overflow",
-                "retry_delay_ms": 0,
-            },
-        )
-        return await self._host._checkpoint(
-            run,
-            updates={
-                "processed_command_ids": [
-                    *run.processed_command_ids,
-                    f"resumed:{notice.notice_id}",
-                ]
-            },
-            command_id=f"resumed:{notice.notice_id}",
-        )
-
-    async def _compact(
-        self,
-        run: OrchestratorRunState,
-        messages: list[object],
-        *,
-        baseline: int,
-        signal: CancellationSignal,
-        reserved: bool = False,
-    ) -> OrchestratorRunState | KernelRunResult:
-        if self._host.context_compactor is None or (
-            not reserved and run.budget.compactions_used >= run.profile.max_compactions
-        ):
-            return await self._host._terminate(
-                run, status="budget_exhausted", reason="context overflow"
-            )
-        try:
-            self._host.budget_policy.before_model_turn(
-                run.budget.model_copy(
-                    update={"compactions_used": run.budget.compactions_used - 1}
-                )
-                if reserved
-                else run.budget,
-                run.profile,
-                now=self._host.clock.now(),
-                purpose="compaction",
-            )
-            turn_id = self._host._stable_id(
-                run, "compaction", run.budget.compactions_used + (0 if reserved else 1)
-            )
-
-            async def record_event(event) -> None:
-                nonlocal run
-                run = await self._host._record_model_event(run, turn_id, event)
-
-            compaction = await self._host.context_compactor.compact(
-                messages,
-                turn_id=turn_id,
-                remaining_provider_retries=(
-                    self._host.budget_policy.remaining_provider_retries(
-                        run.budget, run.profile
-                    )
-                ),
-                deadline_at=run.budget.deadline_at,
-                on_event=record_event,
-                signal=signal,
-            )
-            summary = compaction.summary
-            budget = (
-                run.budget
-                if reserved
-                else self._host.budget_policy.record_compaction(run.budget, run.profile)
-            )
-        except BudgetExceeded as exc:
-            return await self._host._terminate(
-                run, status="budget_exhausted", reason=exc.reason
-            )
-        except Exception:
-            summary = "Older completed turns omitted; preserve recent context."
-            budget = (
-                run.budget
-                if reserved
-                else self._host.budget_policy.record_compaction(run.budget, run.profile)
-            )
-        run = await self._host._checkpoint(
-            run,
-            updates={
-                "budget": budget,
-                "compaction_summary": summary,
-                "compaction_baseline_tokens": baseline,
-                **(
-                    {
-                        "processed_command_ids": [
-                            *run.processed_command_ids,
-                            f"compaction:{run.run_id}:{run.budget.compactions_used}",
-                        ]
-                    }
-                    if reserved
-                    else {}
-                ),
-            },
-            command_id=(
-                f"compaction:{run.run_id}:{run.budget.compactions_used + (0 if reserved else 1)}"
-            ),
-        )
-        return run
-
     async def _publish_public_text(
         self,
         lifecycle: KernelLifecycle | None,
@@ -947,7 +750,7 @@ class _HostModelLoop:
         *,
         turn_id: str | None = None,
     ):
-        from execution.orchestrator.models import (
+        from chat.orchestrator.contracts.models import (
             ModelMessage,
             ModelTurnRequest,
             ToolDefinition,

@@ -126,47 +126,6 @@ _JOIN_FAILURE_ERROR_CODES = frozenset(
         "invalid_tool_call",
     }
 )
-_REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR = (
-    "An Agent's typed questions are awaiting a decision. Forward them "
-    "unchanged with surface_agent_questions (one question at a time), or "
-    "answer them from available context by calling the Agent tool again."
-)
-REQUEST_USER_INPUT_TOOL_DEFINITION = ToolDefinition(
-    name=REQUEST_USER_INPUT_TOOL_NAME,
-    label="Ask the user",
-    description=(
-        "Ask the user a clarifying question when required information is "
-        "missing, the request is ambiguous, or confirmation is needed before "
-        "proceeding. Execution pauses until the user answers; include short "
-        "options when the answer space is small."
-    ),
-    input_schema={
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["question"],
-        "properties": {
-            "question": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 4_000,
-                "pattern": r"[\s\S]*\S[\s\S]*",
-            },
-            "choices": {
-                "type": "array",
-                "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 500,
-                    "pattern": r"[\s\S]*\S[\s\S]*",
-                },
-                "uniqueItems": True,
-                "maxItems": 12,
-            },
-        },
-    },
-    execution_mode="sequential",
-    side_effect_level="read",
-)
 
 SURFACE_AGENT_QUESTIONS_TOOL_DEFINITION = ToolDefinition(
     name=SURFACE_AGENT_QUESTIONS_TOOL_NAME,
@@ -1029,19 +988,6 @@ def _find_presented_entry_by_presentation(
         if target == presentation_id:
             return batch_index, entry_index, entry
     return None
-
-
-def _has_ellipsis_placeholder(text: str) -> bool:
-    return "..." in text or "…" in text
-
-
-def _request_user_input_choices(arguments: dict[str, object]) -> list[str]:
-    """Normalized (stripped, non-blank) choices for request_user_input."""
-    return [
-        str(choice).strip()
-        for choice in (arguments.get("choices") or [])
-        if str(choice).strip()
-    ]
 
 
 def _passthrough_refused(run: OrchestratorRunState) -> bool:

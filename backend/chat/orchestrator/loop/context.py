@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     ModelMessage,
     OrchestratorRunState,
@@ -14,7 +14,7 @@ from execution.orchestrator.models import (
     ToolResultMessage,
     UserMessage,
 )
-from execution.orchestrator.transcript import (
+from chat.orchestrator.contracts.transcript import (
     agent_messages_to_model,
     unresolved_call_ids,
 )

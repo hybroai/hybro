@@ -40,11 +40,6 @@ from execution.adapters.authorization import MembershipAuthorizationRefresh
 from execution.adapters.hitl import DurableHITLApplicationPort
 from execution.adapters.resources import RoomFilesResourceMaterializer
 from execution.adapters.session_host import RoomSessionHost
-from execution.model_loop import (
-    OrchestratorProfileResolutionError,
-    OrchestratorProfileResolver,
-    PromptAssetRegistry,
-)
 from execution.orchestrator.a2a_runtime.call_counting import (
     CountingAgentCallLedgerStore,
 )
@@ -113,7 +108,7 @@ from execution.orchestrator.persistence import (
     SUSPENDED_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
 )
-from execution.orchestrator.profiles import UnsupportedProviderCapabilities
+from execution.orchestrator.profiles import resolve_passthrough_profile
 from execution.orchestrator.projection import (
     ProjectionListener,
     ProjectionOutboxWorker,
@@ -223,7 +218,6 @@ class OrchestratorRuntime:
     observation_ingress: Any
     observation_processor: Any
     dispatch: Any
-    profile_resolver: Any
     profiles: Mapping[str, OrchestratorProfile]
     session_host: Any
     observation_sink: Any
@@ -238,31 +232,6 @@ class OrchestratorRuntime:
     pass_end_hooks: RunPassEndHooks
     continuation_follow_ups: ContinuationFollowUps
     reply_kicks: ReplyKick
-
-
-_PROFILE_IDS = ("fast", "ultimate", "passthrough")
-
-
-class _LiveProfiles(Mapping[str, OrchestratorProfile]):
-    """Profiles resolved per lookup, so a new Run sees the current Provider.
-
-    A profile's model route comes from the registry, which follows the live
-    Provider pair; a Run freezes the profile it was started with.
-    """
-
-    def __init__(self, resolver: Any) -> None:
-        self._resolver = resolver
-
-    def __getitem__(self, profile_id: str) -> OrchestratorProfile:
-        if profile_id not in _PROFILE_IDS:
-            raise KeyError(profile_id)
-        return self._resolver.resolve(profile_id)
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(_PROFILE_IDS)
-
-    def __len__(self) -> int:
-        return len(_PROFILE_IDS)
 
 
 _RUNTIME_BINDINGS = (
@@ -281,7 +250,6 @@ _RUNTIME_BINDINGS = (
     "observation_ingress",
     "observation_processor",
     "dispatch",
-    "profile_resolver",
     "profiles",
     "session_host",
     "observation_sink",
@@ -535,7 +503,6 @@ def create_orchestrator_runtime(  # noqa: C901
     mongo: Any,
     settings_obj: Any,
     llm_gateway: Any,
-    model_registry: Any,
     agent_registry: Any,
     exclusion_reader: Any,
     room_ownership_reader: Any,
@@ -594,23 +561,10 @@ def create_orchestrator_runtime(  # noqa: C901
         mongo.collection("orchestrator_hitl_interactions").raw_collection
     )
 
-    profile_resolver = OrchestratorProfileResolver(
-        model_registry=model_registry,
-        prompt_registry=PromptAssetRegistry(),
-        settings_obj=settings_obj,
-    )
     try:
-        # Resolve once to fail startup on a bad profile; Runs then resolve live.
-        for profile_id in _PROFILE_IDS:
-            profile_resolver.resolve(profile_id)
-        profiles = _LiveProfiles(profile_resolver)
-    except (
-        OrchestratorProfileResolutionError,
-        UnsupportedProviderCapabilities,
-        ValueError,
-    ) as exc:
-        # Narrow resolution boundary only (model route, prompt asset, digest,
-        # capability). Unexpected errors remain programming errors.
+        profiles = {"passthrough": resolve_passthrough_profile(settings_obj)}
+    except ValueError as exc:
+        # Only a bad setting; any other error is a programming error.
         raise OrchestratorCompositionError(
             f"orchestrator profile resolution failed: {exc}"
         ) from exc
@@ -1116,7 +1070,6 @@ def create_orchestrator_runtime(  # noqa: C901
         observation_ingress=observation_ingress,
         observation_processor=observation_processor,
         dispatch=dispatch,
-        profile_resolver=profile_resolver,
         profiles=profiles,
         session_host=session_host,
         observation_sink=observation_sink,

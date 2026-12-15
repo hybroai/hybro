@@ -15,6 +15,12 @@ from typing import Any
 
 import pytest
 
+from chat.orchestrator.contracts.models import (
+    ToolInteractionAnswer,
+    ToolInteractionAnswers,
+    ToolInteractionMessage,
+    ToolInteractionQuestion,
+)
 from chat.orchestrator.memory import (
     HISTORY_TURNS,
     memory_user_text,
@@ -22,14 +28,8 @@ from chat.orchestrator.memory import (
 )
 from chat.orchestrator.repository import MongoChatTurnStore
 from common.dto import MessageRecord
-from execution.orchestrator.models import (
-    ToolInteractionAnswer,
-    ToolInteractionAnswers,
-    ToolInteractionMessage,
-    ToolInteractionQuestion,
-)
+from tests._chat_model_helpers import make_run
 from tests._chat_orchestrator_helpers import NOW, make_turn
-from tests._orchestrator_helpers import make_run
 from tests.fakes.mongo_collection import FakeMongo
 
 ROOM = "room-1"

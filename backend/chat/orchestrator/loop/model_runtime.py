@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     ModelStreamEvent,
     ModelTextPart,
     ModelToolCallPart,
@@ -16,13 +16,9 @@ from execution.orchestrator.models import (
     ModelTurnRequest,
     UsageRecord,
 )
-from execution.orchestrator.ports import CancellationSignal
-from execution.orchestrator.profiles import ModelRouteConfiguration
-from llm_gateway.error_classification import classify_gateway_error
-from llm_gateway.gateway import LLMTurnGateway
-from llm_gateway.model_registry import ModelRouteInfo
-from llm_gateway.structured_generation import StructuredActionError
-from llm_gateway.turn_types import (
+from chat.orchestrator.contracts.ports import CancellationSignal
+from chat.orchestrator.contracts.profiles import ModelRouteConfiguration
+from llm_gateway import (
     GatewayTextPart,
     GatewayToolCallPart,
     GatewayToolDefinition,
@@ -30,6 +26,10 @@ from llm_gateway.turn_types import (
     GatewayTurnEvent,
     GatewayTurnMessage,
     GatewayTurnRequest,
+    LLMTurnGateway,
+    ModelRouteInfo,
+    StructuredActionError,
+    classify_gateway_error,
 )
 
 

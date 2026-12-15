@@ -5,9 +5,6 @@ refusal runs before the turn's insert, so a refused send never inserts a
 turn. The turn's insert replaces the facade's in-memory room claim: the
 partial unique index lets one open turn per room, and one turn per
 ``client_request_id``.
-
-The imports from ``execution`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -18,6 +15,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from chat.orchestrator.contracts.fingerprint import (
+    IDEMPOTENCY_FINGERPRINT_VERSION,
+    build_execution_request_fingerprint,
+)
+from chat.orchestrator.contracts.status_events import (
+    START_FAILED_DETAILS,
+    emit_room_processing_status,
+    room_response_to_execution_ack,
+)
 from chat.orchestrator.core_reads import (
     ActiveRunReader,
     ClientRequestIdResolver,
@@ -45,12 +51,6 @@ from common.protocols import EventPublisher
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
 from conversation import ConversationRuntime
-from execution.events import START_FAILED_DETAILS, emit_room_processing_status
-from execution.idempotency import (
-    IDEMPOTENCY_FINGERPRINT_VERSION,
-    build_execution_request_fingerprint,
-)
-from execution.translators import room_response_to_execution_ack
 from models.request import RoomCenterUserMessageRequest
 
 logger = get_logger(__name__)
@@ -71,7 +71,7 @@ ROOM_BUSY = "Room is already processing another message."
 ROOM_STATE_UNAVAILABLE = "Could not check whether the room is free. Please try again."
 ROOM_WAITING = "Room is waiting for your input before it can process another message."
 
-# The profile of each chat mode; a test holds it equal to MODE_PROFILE_MAP.
+# The profile of each chat mode.
 MODE_PROFILES = {"direct": "fast", "supervisor": "ultimate"}
 
 # A resend that meets its own claim, whose message is not stored yet, reads

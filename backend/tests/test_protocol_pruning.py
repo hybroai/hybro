@@ -167,8 +167,8 @@ def test_unconsumed_orchestrator_ports_are_gone():
 def test_other_unconsumed_protocols_are_gone():
     import common.observability as observability
     import common.observability.tracing as tracing
-    import context_memory.resources as resources
     import delivery.types as delivery_types
+    import execution.resource_catalog as resources
 
     assert not hasattr(tracing, "TracingProvider")
     assert "TracingProvider" not in observability.__all__

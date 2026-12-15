@@ -20,6 +20,13 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from api_gateway.errors import provider_not_configured_handler
+from chat.orchestrator.contracts.models import (
+    ModelMessage,
+    ModelTextPart,
+    ModelTurnRequest,
+)
+from chat.orchestrator.loop.model_runtime import GatewayModelRuntime
+from chat.orchestrator.loop.streaming import ModelStreamAssembler
 from common.config.loader import Settings
 from common.config.runtime_config import (
     ApiKeyCredential,
@@ -30,15 +37,13 @@ from common.config.runtime_config import (
 )
 from common.config.runtime_store import RuntimeConfigStore
 from common.dto import LLMResponse
-from execution.model_loop.model_runtime import GatewayModelRuntime
-from execution.model_loop.streaming import ModelStreamAssembler
-from execution.orchestrator.models import ModelMessage, ModelTextPart, ModelTurnRequest
 from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.gateway import LLMGatewayImpl
 from llm_gateway.image_types import GatewayImageRequest
 from llm_gateway.provider_runtime import ProviderRuntime
 from llm_gateway.turn_types import GatewayTurnRequest
-from tests._orchestrator_helpers import NOW, NeverCancelled, profile
+from tests._chat_model_helpers import profile
+from tests._orchestrator_helpers import NOW, NeverCancelled
 from tests.fakes.llm_runtime import oauth_config, oauth_credential
 
 MODELS = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
@@ -155,8 +160,8 @@ def test_application_boots_with_an_empty_config_directory(tmp_path):
         "import main\n"
         "from common.config.loader import get_settings\n"
         "from common.config.runtime_store import current_store\n"
-        "from execution.model_loop.profiles import (\n"
-        "    OrchestratorProfileResolver, PromptAssetRegistry)\n"
+        "from chat.orchestrator.loop import resolve_chat_profiles\n"
+        "from execution.orchestrator.profiles import resolve_passthrough_profile\n"
         "from llm_gateway import LLMGatewayImpl, ModelRegistryImpl\n"
         "from llm_gateway.config import LLMGatewayConfig\n"
         "from llm_gateway.provider_runtime import ProviderRuntime\n"
@@ -166,10 +171,10 @@ def test_application_boots_with_an_empty_config_directory(tmp_path):
         "LLMGatewayImpl(model_registry=registry,\n"
         "    config=LLMGatewayConfig.from_settings(settings),\n"
         "    settings_obj=settings, provider_runtime=runtime)\n"
-        "resolver = OrchestratorProfileResolver(model_registry=registry,\n"
-        "    prompt_registry=PromptAssetRegistry(), settings_obj=settings)\n"
-        "for profile_id in ('fast', 'ultimate', 'passthrough'):\n"
-        "    resolver.resolve(profile_id)\n"
+        "resolve_passthrough_profile(settings)\n"
+        "profiles = resolve_chat_profiles(registry, settings)\n"
+        "for profile_id in ('fast', 'ultimate'):\n"
+        "    profiles(profile_id)\n"
         "print(runtime.current.state)\n"
     )
     env = {

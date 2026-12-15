@@ -8,7 +8,7 @@ from execution.orchestrator.models import OrchestratorRunState
 
 ROOT = Path(__file__).parents[1]
 ORCHESTRATOR = ROOT / "execution" / "orchestrator"
-MODEL_LOOP = ROOT / "execution" / "model_loop"
+MODEL_LOOP = ROOT / "chat" / "orchestrator" / "loop"
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -27,6 +27,21 @@ def imported_modules(path: Path) -> set[str]:
             elif module:
                 modules.add(module)
     return modules
+
+
+def test_every_scanned_directory_holds_python_files():
+    """``glob`` gives nothing for a directory that does not exist."""
+    for directory in (
+        ORCHESTRATOR,
+        MODEL_LOOP,
+        ROOT / "llm_gateway",
+        ROOT / "a2a_adapter",
+        ROOT / "api_gateway",
+        ROOT / "jobs",
+        ROOT / "chat",
+        ROOT / "conversation",
+    ):
+        assert list(directory.glob("*.py")), directory
 
 
 def test_orchestrator_contracts_do_not_import_runtime_adapters_or_old_policies():
@@ -96,13 +111,13 @@ def test_generic_kernel_session_context_and_budget_have_no_plan3_or_product_depe
         ORCHESTRATOR / "budget.py",
     ):
         modules = imported_modules(path)
+        # The loop is part of the bundled orchestrator and imports its package.
+        roots = forbidden - {"chat"} if path.parent == MODEL_LOOP else forbidden
         assert not {
             module
             for module in modules
             if module.startswith("execution.orchestrator.a2a_runtime")
-            or any(
-                module == root or module.startswith(f"{root}.") for root in forbidden
-            )
+            or any(module == root or module.startswith(f"{root}.") for root in roots)
         }, path
 
 
@@ -175,9 +190,8 @@ def test_production_entry_points_reach_orchestrator_only_through_routing_seam():
     boundary cannot be bypassed. ``jobs`` and ``room`` stay orchestrator-free.
 
     The bundled orchestrator (``chat/orchestrator/``) is not scanned here: its
-    own boundary test (``tests/test_chat_orchestrator_boundary.py``) holds its
-    imports to the exact in-place entries of ``DOMAIN_IMPORT_DEBT``, which
-    PR 8 of Phase 4 removes.
+    own boundary test (``tests/test_chat_orchestrator_boundary.py``) lists
+    the modules it may import, and ``execution`` is not one of them.
     """
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
     packages = set(pyproject["tool"]["setuptools"]["packages"])

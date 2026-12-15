@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from execution.model_loop.context import ContextCompiler
+from chat.orchestrator.contracts.models import OrchestratorRunState
+from chat.orchestrator.loop.context import ContextCompiler
 from execution.orchestrator.models import ModelMessage, ModelTextPart
 from execution.orchestrator.session import DefaultRunFactory
 from execution.orchestrator_routing import DualRuntimeRouter
@@ -78,8 +79,10 @@ def test_new_run_freezes_room_history_before_current_message():
         message=current,
         client_request_id="request-1",
     )
+    # A turn's loop state has the same document, so its compiler reads it.
+    state = OrchestratorRunState.model_validate(run.model_dump())
     compiled = ContextCompiler().compile(
-        run, tools=[], background=run.background_context
+        state, tools=[], background=state.background_context
     )
 
     assert run.transcript == [current]

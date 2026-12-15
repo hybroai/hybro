@@ -6,9 +6,6 @@ model, which passes it on (``surface_agent_questions``: a card), replies
 person itself (``request_user_input``: a card of its own). The rules are
 those the core's kernel applied while the model loop ran on it, over the
 room's Session.
-
-The imports from ``execution.orchestrator`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -22,12 +19,7 @@ from jsonschema import Draft202012Validator
 
 from chat.orchestrator import questions
 from chat.orchestrator.client import CallOutcome, ClientApiError, ClientApiRefused
-from chat.orchestrator.stream import FAILING_LIMIT_SECONDS
-from chat.orchestrator.turns import QuestionDecision, TurnCall, TurnQuestion
-from common.observability import events as E
-from common.observability import log_id
-from common.utils.logger import get_logger
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     OrchestratorRunState,
     ToolBatchEntry,
@@ -36,7 +28,7 @@ from execution.orchestrator.models import (
     ToolInteractionMessage,
     ToolResult,
 )
-from execution.orchestrator.run_state import (
+from chat.orchestrator.contracts.run_state import (
     _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR,
     MAX_CONSECUTIVE_MODEL_JOINS,
     REQUEST_USER_INPUT_TOOL_DEFINITION,
@@ -57,11 +49,16 @@ from execution.orchestrator.run_state import (
     _tool_error,
     supervisor_answer_observation,
 )
+from chat.orchestrator.stream import FAILING_LIMIT_SECONDS
+from chat.orchestrator.turns import QuestionDecision, TurnCall, TurnQuestion
+from common.observability import events as E
+from common.observability import log_id
+from common.utils.logger import get_logger
 from models.session import SessionStepStatus
 
 if TYPE_CHECKING:
+    from chat.orchestrator.contracts.run_state import KernelLifecycle
     from chat.orchestrator.host import ChatTurnHost
-    from execution.orchestrator.run_state import KernelLifecycle
 
 logger = get_logger(__name__)
 
@@ -383,7 +380,7 @@ async def publish_ends(
     """The end frame of every ended entry of every batch not yet written:
     a Step's end closes entries in other batches (a join's parent)."""
 
-    from execution.orchestrator.run_state import _batch_internal_turn_id
+    from chat.orchestrator.contracts.run_state import _batch_internal_turn_id
 
     for batch_index in range(len(run.tool_batches)):
         run = await host._publish_checkpointed_tool_terminals(
@@ -835,7 +832,7 @@ def follow_up_result(entry: ToolBatchEntry) -> ToolResult:
     """A published question's Step asked again: its surface entry's result,
     the kernel's follow-up text (K:754-800)."""
 
-    from execution.orchestrator.models import TextPart
+    from chat.orchestrator.contracts.models import TextPart
 
     return ToolResult(
         call_id=entry.call_id,

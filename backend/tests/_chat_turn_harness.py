@@ -29,9 +29,11 @@ from chat.orchestrator.client import (
     StepStateItem,
     StreamEndItem,
 )
+from chat.orchestrator.contracts.tools import deterministic_tool_name
 from chat.orchestrator.driver import run_turn
 from chat.orchestrator.frames import FrameWriter
 from chat.orchestrator.host import ChatTurnHost, TurnDeps
+from chat.orchestrator.loop.context import ContextCompiler
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
     MongoQuestionDecisionStore,
@@ -43,8 +45,6 @@ from chat.orchestrator.turns import ChatTurn
 from common.dto import MessageRecord, RoomInfo
 from delivery.producer_policy import canonical_processing_status_adapter
 from delivery.snapshot import SnapshotService
-from execution.model_loop.context import ContextCompiler
-from execution.orchestrator.tools import deterministic_tool_name
 from models.agent_network import AgentDiscoveryResponse, DiscoveredAgent
 from models.session import (
     SessionFile,
@@ -55,8 +55,8 @@ from models.session import (
     SessionStepStatus,
 )
 from room_files import FileTooLargeError
+from tests._chat_model_helpers import ScriptedModelRuntime, profile
 from tests._chat_orchestrator_helpers import NOW, ManualClock, make_turn
-from tests._orchestrator_helpers import ScriptedModelRuntime, profile
 from tests.fakes.mongo_collection import FakeMongo
 from tests.fakes.room_events import InMemoryRoomEventStore
 from tests.test_delivery_event_publisher import FakeTransport, make_publisher

@@ -11,13 +11,14 @@ import pytest
 
 from chat.orchestrator import choices
 from chat.orchestrator.client import CallOutcome, ClientApiRefused
-from chat.orchestrator.turns import QuestionDecision
-from common.dto import RunState
-from execution.orchestrator.models import ModelStreamEvent, ToolInteractionMessage
-from execution.orchestrator.run_state import (
+from chat.orchestrator.contracts.models import ModelStreamEvent, ToolInteractionMessage
+from chat.orchestrator.contracts.run_state import (
     REQUEST_USER_INPUT_TOOL_NAME,
     SURFACE_AGENT_QUESTIONS_TOOL_NAME,
 )
+from chat.orchestrator.turns import QuestionDecision
+from common.dto import RunState
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import advance_until_done, until
 from tests._chat_turn_harness import (
     NOW,
@@ -28,7 +29,6 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_answers import deps
 from tests.test_chat_orchestrator_cards import _frames, _until_frame
 from tests.test_chat_orchestrator_questions import (

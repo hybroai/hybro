@@ -15,6 +15,7 @@ from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.turns import RoomSessionLink, ToolTarget, TurnCall
 from models.session import SessionFile, SessionStepError
 from room_files import FileOperationError
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import NOW, events, make_turn, until
 from tests._chat_turn_harness import (
     ROOM,
@@ -28,7 +29,6 @@ from tests._chat_turn_harness import (
     tool_name,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 
 FILE_A = "a" * 32
 FILE_B = "b" * 32

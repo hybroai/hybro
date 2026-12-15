@@ -18,10 +18,15 @@ from chat.orchestrator.client import (
     RequestConflict,
     SessionGone,
 )
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ModelStreamEvent,
+    TextPart,
+)
+from chat.orchestrator.contracts.status_events import START_FAILED_DETAILS
 from chat.orchestrator.driver import answer_text, final_message_document
 from chat.orchestrator.turns import RoomSessionLink
-from execution.events import START_FAILED_DETAILS
-from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, TextPart
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -38,7 +43,6 @@ from tests._chat_turn_harness import (
     tool_name,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 
 
 async def _run_events(wired) -> list[dict[str, Any]]:
@@ -702,10 +706,12 @@ def _assistant(*texts: str) -> AssistantMessage:
 
 
 def test_answer_text_matches_the_projection():
+    from execution.orchestrator.models import AssistantMessage as CoreAssistantMessage
+    from execution.orchestrator.models import OrchestratorRunState as CoreRunState
     from execution.repository.orchestrator.projection import (
         _final_message_document,
     )
-    from tests._orchestrator_helpers import make_run
+    from tests._chat_model_helpers import make_run
 
     run = make_run(profile_id="fast").model_copy(
         update={"terminal_reason": "completed"}
@@ -718,7 +724,10 @@ def test_answer_text_matches_the_projection():
                 "proposed_final_message_id": message.message_id,
             }
         )
-        expected = _final_message_document(run_with, message)
+        # The core reads its own types; the stored documents are the same.
+        core_run = CoreRunState.model_validate(run_with.model_dump())
+        core_message = CoreAssistantMessage.model_validate(message.model_dump())
+        expected = _final_message_document(core_run, core_message)
         assert answer_text(message) == expected["message_content"]["message_text"]
         assert final_message_document(run_with, message) == expected
 

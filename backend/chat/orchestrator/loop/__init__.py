@@ -7,6 +7,7 @@ from .profiles import (
     OrchestratorProfileResolutionError,
     OrchestratorProfileResolver,
     PromptAssetRegistry,
+    resolve_chat_profiles,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "OrchestratorProfileResolver",
     "PromptAssetRegistry",
     "model_loop_for",
+    "resolve_chat_profiles",
 ]

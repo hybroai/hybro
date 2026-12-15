@@ -1,8 +1,4 @@
-"""The bundled orchestrator's stored records and their ids.
-
-The ``loop_state`` field's type comes from ``execution.orchestrator.models``:
-B1 debt, listed in ``tests/test_module_boundaries.py`` and removed in PR 8.
-"""
+"""The bundled orchestrator's stored records and their ids."""
 
 from __future__ import annotations
 
@@ -20,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from execution.orchestrator.models import AgentMessage, OrchestratorRunState
+from chat.orchestrator.contracts.models import AgentMessage, OrchestratorRunState
 
 # An ordered tuple, so the partial index's options are the same in every
 # process (a frozenset's order changes with string hashing).

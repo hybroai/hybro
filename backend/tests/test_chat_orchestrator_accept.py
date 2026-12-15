@@ -18,12 +18,12 @@ from chat.orchestrator.accept import (
     AcceptDeps,
     accept,
 )
+from chat.orchestrator.contracts.status_events import START_FAILED_DETAILS
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import LiveTurns
 from chat.orchestrator.turns import TurnQuestion
 from common.dto import ExecutionAck, ExecutionRequest, MessageRecord, RoomInfo
 from common.dto.execution import MentionAgentScope
-from execution.events import START_FAILED_DETAILS
 from models.response import RoomCenterUserMessageResponse
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
@@ -1018,7 +1018,7 @@ def test_the_orchestrator_is_the_port():
 
 
 async def test_accept_runs_the_turn_to_its_answer():
-    from tests._orchestrator_helpers import final_events
+    from tests._chat_model_helpers import final_events
 
     orchestrator, wired = await _orchestrator([final_events("The answer.")])
 

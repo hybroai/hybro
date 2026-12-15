@@ -1002,7 +1002,6 @@ class ModelLoopWorld:
             mongo=deps.mongo,
             settings_obj=deps.settings,
             llm_gateway=deps.llm_gateway,
-            model_registry=deps.model_registry,
             agent_registry=deps.agent_registry,
             exclusion_reader=deps.exclusion_reader,
             room_ownership_reader=deps.room_ownership_reader,

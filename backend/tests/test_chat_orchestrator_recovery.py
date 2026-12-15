@@ -27,6 +27,7 @@ from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import TurnTask
 from chat.orchestrator.turns import ChatTurn
 from delivery.producer_policy import canonical_processing_status_adapter
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -44,7 +45,6 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 
 # -- crashes -------------------------------------------------------------------------
 
@@ -249,7 +249,7 @@ async def test_an_accepted_turn_adopts_its_found_message_then_fails_its_start():
 
 @pytest.mark.parametrize("logged", ["canceled", "completed", "failed"])
 async def test_an_accepted_turn_keeps_a_status_preflight_wrote(logged):
-    from execution.events import emit_room_processing_status
+    from chat.orchestrator.contracts.status_events import emit_room_processing_status
 
     wired = await wire([])
     await emit_room_processing_status(
@@ -605,7 +605,7 @@ async def test_a_stored_pending_termination_ends_with_it():
     wired = await wire([tool_events(task_call("c1"))], core=core)
     await crash_when(wired, lambda: wired.turn.status == "waiting" and bool(core.sends))
     stored = await wired.stored()
-    from execution.orchestrator.models import PendingTermination
+    from chat.orchestrator.contracts.models import PendingTermination
 
     await seed(
         wired,

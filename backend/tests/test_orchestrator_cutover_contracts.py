@@ -28,7 +28,7 @@ from ._orchestrator_helpers import make_run
 
 ROOT = Path(__file__).parents[1]
 ORCHESTRATOR = ROOT / "execution" / "orchestrator"
-MODEL_LOOP = ROOT / "execution" / "model_loop"
+MODEL_LOOP = ROOT / "chat" / "orchestrator" / "loop"
 
 
 def test_run_runtime_generation_is_persisted_and_immutable_by_schema():

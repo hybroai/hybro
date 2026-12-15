@@ -25,8 +25,8 @@ from conversation.message_sending import RoomMessageSender
 from conversation.preflight import MessagePreflight
 from conversation.runtime import ConversationRuntime
 from execution.facade import ExecutionFacade
-from execution.model_loop.profiles import OrchestratorProfileResolver
 from execution.orchestrator.models import TextPart
+from execution.orchestrator.profiles import resolve_passthrough_profile
 from execution.orchestrator_routing import (
     MODE_PROFILE_MAP,
     DualRuntimeRouter,
@@ -375,22 +375,15 @@ async def test_chat_route_still_rejects_passthrough_mode():
 # -- Profile resolution and configuration ------------------------------------
 
 
-def test_profile_resolver_builds_passthrough_without_model_or_prompt():
-    registry = MagicMock()
-    registry.get_route_configuration.side_effect = AssertionError(
-        "passthrough must not resolve a model route"
+def test_the_passthrough_profile_has_no_model_and_no_prompt():
+    profile = resolve_passthrough_profile(
+        Settings.model_validate(
+            {
+                "orchestrator_passthrough_deadline_seconds": 120.0,
+                "orchestrator_passthrough_max_transport_retries_per_call": 4,
+            }
+        )
     )
-    settings = Settings.model_validate(
-        {
-            "orchestrator_passthrough_deadline_seconds": 120.0,
-            "orchestrator_passthrough_max_transport_retries_per_call": 4,
-        }
-    )
-    resolver = OrchestratorProfileResolver(
-        model_registry=registry, settings_obj=settings
-    )
-
-    profile = resolver.resolve("passthrough")
 
     assert profile.profile_id == "passthrough"
     assert profile.model is None

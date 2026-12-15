@@ -694,11 +694,10 @@ Each module in today's code has one of three statuses:
 | `api_gateway` | Changing | Hosts the routes of the Client API and the Panel, and the checks on who may call them |
 | `session` | Changing | Its `/sessions` routes grow into the Client API |
 | `conversation` | Changing | The store behind `session` |
-| `chat` | Changing | Room chat, a bundled client |
+| `chat` | Changing | Room chat with the bundled orchestrator (`chat.orchestrator`, which holds the model loop), a bundled client |
 | `delivery` | Changing | `events` |
 | `llm_gateway` | Changing | `llm`, the helper |
 | `execution`: Run lifecycle, cancellation, recovery, the `passthrough` profile | Changing | `execution`, which runs one agent call |
-| `execution`: the model loop of the `fast` and `ultimate` profiles | Frozen | Moves out and becomes the bundled orchestrator, a client |
 | `context_memory` | Frozen | Moves out with the orchestrator |
 
 Where each of today's modules goes:
@@ -719,7 +718,6 @@ flowchart LR
         t_agent["agent and local_agents"]
         t_a2a["a2a_adapter"]
         t_chat["chat"]
-        t_loop["execution: model loop"]
         t_ctx["context_memory"]
     end
 
@@ -756,7 +754,6 @@ flowchart LR
     t_agent --> n_agent
     t_a2a --> n_adapter
     t_chat --> o_orch
-    t_loop --> o_orch
     t_ctx --> o_orch
 ```
 

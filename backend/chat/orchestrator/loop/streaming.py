@@ -8,7 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Literal, cast
 
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     FinishReason,
     ModelStreamEvent,

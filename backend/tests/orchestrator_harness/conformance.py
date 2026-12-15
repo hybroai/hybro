@@ -5,18 +5,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
-from execution.model_loop.streaming import (
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ContractModel,
+    ModelTurnRequest,
+)
+from chat.orchestrator.contracts.ports import CancellationSignal, ModelRuntime
+from chat.orchestrator.loop.streaming import (
     MalformedToolArgumentsError,
     ModelStreamAssembler,
     ModelStreamAssemblyError,
     TruncatedToolCallError,
 )
-from execution.orchestrator.models import (
-    AssistantMessage,
-    ContractModel,
-    ModelTurnRequest,
-)
-from execution.orchestrator.ports import CancellationSignal, ModelRuntime
 
 _EXPECTED_ASSEMBLY_ERRORS: dict[str, tuple[type[ModelStreamAssemblyError], str]] = {
     "malformed_arguments": (

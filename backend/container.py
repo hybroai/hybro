@@ -1972,7 +1972,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 mongo=mongo_dal,
                 settings_obj=runtime.settings,
                 llm_gateway=llm_provider,
-                model_registry=model_registry,
                 agent_registry=_agent_deps.agent_registry,
                 agent_call_counter=_agent_deps.agent_call_counter,
                 exclusion_reader=CapabilityIssueExclusionReader(
@@ -2013,6 +2012,17 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 raise OrchestratorCompositionError(
                     "Orchestrator runtime composition incomplete: " + ", ".join(missing)
                 )
+            # Before the upgrade step cancels a Run: a bad chat profile stops
+            # the start with nothing changed.
+            from chat.orchestrator.loop import resolve_chat_profiles
+
+            try:
+                chat_profiles = resolve_chat_profiles(model_registry, runtime.settings)
+            except ValueError as exc:
+                # Only a bad model route, prompt, capability or limit.
+                raise OrchestratorCompositionError(
+                    f"orchestrator profile resolution failed: {exc}"
+                ) from exc
             # Served by api_gateway.routes.a2a_push_routes.
             app.state.a2a_push_receiver = app.state.orchestrator_runtime.push_ingress
             from conversation.agent_call_detail import CanonicalAgentCallDetailService
@@ -2206,8 +2216,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             # ── The bundled orchestrator (room chat's planner) ──
             # Its managed client and a new token; the token goes only into the
             # orchestrator's client. No HTTP call is made at startup.
+            from chat.orchestrator.loop import ContextCompiler, GatewayModelRuntime
             from delivery.producer_policy import canonical_processing_status_adapter
-            from execution.model_loop import ContextCompiler, GatewayModelRuntime
 
             managed_client = await app.state.client_registry.ensure_managed_client()
             chat_orchestrator_token = (
@@ -2226,7 +2236,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 get_room=_room_facade.get_room,
                 get_messages=_room_facade.get_messages_by_ids,
                 message_writer=message_store,
-                profiles=_orchestrator_runtime.profiles.__getitem__,
+                profiles=chat_profiles,
                 model_runtime=GatewayModelRuntime(
                     app.state.llm_turn_gateway or llm_provider
                 ),

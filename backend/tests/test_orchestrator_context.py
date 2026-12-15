@@ -2,11 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from execution.model_loop.compaction import (
-    DeterministicFakeCompactor,
-)
-from execution.model_loop.context import ContextCompiler, UnresolvedToolBatchError
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     TextPart,
     ToolCall,
@@ -14,13 +10,15 @@ from execution.orchestrator.models import (
     ToolInteractionQuestion,
     ToolResultMessage,
 )
-from execution.orchestrator.profiles import (
+from chat.orchestrator.contracts.profiles import (
     ModelRouteConfiguration,
     ProfileConfiguration,
     PromptConfiguration,
     resolve_profile_snapshot,
 )
-from tests._orchestrator_helpers import NOW, NeverCancelled, make_run, user_message
+from chat.orchestrator.loop.context import ContextCompiler, UnresolvedToolBatchError
+from tests._chat_model_helpers import make_run, user_message
+from tests._orchestrator_helpers import NOW
 
 
 def make_chat_run(*, context_window=4096, max_output_tokens=256):
@@ -133,25 +131,6 @@ def test_context_rejects_unresolved_tool_calls():
     run = run.model_copy(update={"transcript": [user_message(), pair(1)[0]]})
     with pytest.raises(UnresolvedToolBatchError):
         ContextCompiler().compile(run, tools=[])
-
-
-@pytest.mark.asyncio
-async def test_deterministic_compactor_reduces_view_without_mutating_messages():
-    messages = [object(), object(), object()]
-
-    async def on_event(event):
-        raise AssertionError(f"unexpected event {event}")
-
-    result = await DeterministicFakeCompactor().compact(
-        messages,
-        turn_id="compaction-1",
-        remaining_provider_retries=0,
-        deadline_at=NOW,
-        on_event=on_event,
-        signal=NeverCancelled(),
-    )
-    assert result.summary == "Compacted 3 prior model messages."
-    assert len(messages) == 3
 
 
 def test_context_compaction_with_multi_round_interactions():

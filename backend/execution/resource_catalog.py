@@ -1,4 +1,4 @@
-"""Resource catalog owned by the context & memory module.
+"""The resources a Run may pass to an Agent.
 
 The orchestrator consumes this catalog once per turn via ``list_resources`` so
 the ref enum it exposes to the model reflects the *live* set of resources

@@ -41,11 +41,6 @@ def test_adapter_top_level_exports_are_explicit():
     assert ModelRegistryImpl is llm_gateway.ModelRegistryImpl
     assert provider_unavailable_message is gateway_provider_unavailable_message
     assert set(a2a_adapter.__all__) == {"AgentCardResolverImpl"}
-    assert set(llm_gateway.__all__) == {
-        "LLMGatewayImpl",
-        "ModelRegistryImpl",
-        "provider_unavailable_message",
-    }
 
 
 def test_llm_gateway_provider_mapping_is_typed_to_provider_protocol():

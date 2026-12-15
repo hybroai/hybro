@@ -5,15 +5,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from execution.orchestrator.public_text import (
-    REDACTION,
-    PublicTextCoalescer,
-)
+from chat.orchestrator.contracts.public_text import PublicTextCoalescer
+from execution.orchestrator.public_text import REDACTION
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
 
-@pytest.fixture(params=["execution.orchestrator.public_text"])
+@pytest.fixture(
+    params=[
+        "execution.orchestrator.public_text",
+        "chat.orchestrator.contracts.public_text",
+    ]
+)
 def public_text(request):
     """Every copy of the sanitizer; each must redact the same."""
     return importlib.import_module(request.param)

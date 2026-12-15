@@ -13,9 +13,6 @@ and the files its calls returned, as today's ``_run_resources`` labels a
 Run's, selected as ``_earlier_resources`` selects them (newest turn first,
 each ref once, at most 20 of the last 50 turns), without a returned file of
 another Session than the current one.
-
-The imports from ``execution`` and ``context_memory`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -23,28 +20,28 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.turns import ChatTurn, TurnFile, TurnMemory
-from common.dto import MessageRecord
-from common.utils.context_utils import clean_mention_format
-from context_memory.projection import (
-    build_turn_content,
-    extract_message_attachments,
-    extract_raw_message_text,
-)
-from execution.orchestrator.models import (
-    ModelMessage,
-    ModelTextPart,
-    PreparedResourceRef,
-)
-from execution.orchestrator.transcript import resolved_user_answers
-from execution.orchestrator_routing import (
+from chat.orchestrator.contracts.history import (
     _MAX_EARLIER_RESOURCE_TURNS,
     _MAX_EARLIER_RESOURCES,
     _attach_turn_records,
     _earlier_turn_record,
     _history_entries,
 )
+from chat.orchestrator.contracts.models import (
+    ModelMessage,
+    ModelTextPart,
+    PreparedResourceRef,
+)
+from chat.orchestrator.contracts.text import (
+    build_turn_content,
+    extract_message_attachments,
+    extract_raw_message_text,
+)
+from chat.orchestrator.contracts.transcript import resolved_user_answers
+from chat.orchestrator.repository import MongoChatTurnStore
+from chat.orchestrator.turns import ChatTurn, TurnFile, TurnMemory
+from common.dto import MessageRecord
+from common.utils.context_utils import clean_mention_format
 
 # The turns one history read takes; the window keeps 10 messages of them.
 HISTORY_TURNS = 50

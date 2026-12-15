@@ -45,11 +45,12 @@ from chat.orchestrator.client import (
     StepStateItem,
     StreamEndItem,
 )
+from chat.orchestrator.contracts.models import ToolResultMessage
 from chat.orchestrator.driver import _reason
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.turns import RoomSessionLink
-from execution.orchestrator.models import ToolResultMessage
 from models.session import SessionClosedEvent, SessionStepEvent
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import NOW, events, until
 from tests._chat_turn_harness import (
     ROOM,
@@ -62,7 +63,6 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_recovery import (
     Killed,
     crash_when,

@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from approval.validation import deterministic_request_id
 from chat.orchestrator import answers
 from chat.orchestrator.answers import AnswerDeps, map_answer
 from chat.orchestrator.client import (
@@ -18,6 +17,7 @@ from chat.orchestrator.client import (
     ClientApiUnauthorized,
     ClientApiUnavailable,
 )
+from chat.orchestrator.contracts.fingerprint import deterministic_request_id
 from chat.orchestrator.turns import QuestionRequest, TurnQuestion
 from chat.protocols import ChatQuestionRefused
 from models.session import SessionClientChoice, SessionClientItem

@@ -545,7 +545,7 @@ def _build_resource_manifest(
     attachments: list[AttachmentEnvelope] | None,
     earlier_refs: tuple[PreparedResourceRef, ...] = (),
 ) -> RunResourceManifestSnapshot:
-    from context_memory.resources import (
+    from execution.resource_catalog import (
         AttachmentResource,
         ResourceCatalogSource,
         assemble_resource_catalog,

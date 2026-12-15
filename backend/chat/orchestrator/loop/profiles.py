@@ -1,31 +1,29 @@
-"""Typed Fast/Ultimate/Passthrough orchestrator profile resolution.
+"""The chat profiles: ``fast`` and ``ultimate``.
 
-Fast and Ultimate share one Kernel and differ only in resolved parameters
-(system prompt, model route, token/tool/time budgets, tool-execution policy).
+Both run on one model loop and differ only in resolved parameters (system
+prompt, model route, token, tool and time budgets, tool-execution policy).
 This module reads those parameters from typed ``Settings`` fields
 (``orchestrator_fast_*`` / ``orchestrator_ultimate_*``) and resolves an
-immutable ``OrchestratorProfile`` snapshot through the orchestrator's pure
-``resolve_profile_snapshot`` function. Passthrough runs no model: it has no
-model route or prompt, zero model turns, and one Agent call.
+immutable ``OrchestratorProfile`` snapshot. The core resolves ``passthrough``
+itself.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Literal
 
-from execution.model_loop.model_runtime import route_configuration_from_gateway
-from execution.orchestrator.models import OrchestratorProfile
-from execution.orchestrator.profiles import (
+from chat.orchestrator.contracts.models import OrchestratorProfile
+from chat.orchestrator.contracts.profiles import (
     ModelRouteConfiguration,
     ProfileConfiguration,
     PromptConfiguration,
     resolve_profile_snapshot,
 )
-from llm_gateway.errors import LLMModelRoutingError
-from llm_gateway.model_registry import ModelRegistryImpl
+from chat.orchestrator.loop.model_runtime import route_configuration_from_gateway
+from llm_gateway import LLMModelRoutingError, ModelRegistryImpl
 
 ModelProfileId = Literal["fast", "ultimate"]
-ProfileId = Literal["fast", "ultimate", "passthrough"]
 
 _DEFAULT_OPENAI_THINKING_LEVEL: dict[ModelProfileId, str] = {
     "fast": "low",
@@ -280,9 +278,7 @@ class OrchestratorProfileResolver:
         self._prompt_registry = prompt_registry or PromptAssetRegistry()
         self._settings = settings_obj or settings
 
-    def resolve(self, profile_id: ProfileId) -> OrchestratorProfile:
-        if profile_id == "passthrough":
-            return resolve_profile_snapshot(self._passthrough_configuration())
+    def resolve(self, profile_id: ModelProfileId) -> OrchestratorProfile:
         model = self._model_configuration(profile_id)
         return resolve_profile_snapshot(
             self._profile_configuration(profile_id, model=model),
@@ -290,25 +286,8 @@ class OrchestratorProfileResolver:
             prompt=self._prompt_configuration(profile_id),
         )
 
-    def _setting(self, profile_id: ProfileId, name: str, default: Any) -> Any:
+    def _setting(self, profile_id: ModelProfileId, name: str, default: Any) -> Any:
         return getattr(self._settings, f"orchestrator_{profile_id}_{name}", default)
-
-    def _passthrough_configuration(self) -> ProfileConfiguration:
-        return ProfileConfiguration(
-            profile_id="passthrough",
-            max_model_turns=0,
-            grace_model_turns=0,
-            max_agent_calls=1,
-            max_parallel_calls=1,
-            max_transport_retries_per_call=self._setting(
-                "passthrough", "max_transport_retries_per_call", 2
-            ),
-            max_compactions=0,
-            deadline_seconds=self._setting("passthrough", "deadline_seconds", 300.0),
-            initial_routing="explicit_agent_first",
-            tool_execution="sequential",
-            finalization="pass_through",
-        )
 
     def _profile_configuration(
         self,
@@ -376,6 +355,34 @@ class OrchestratorProfileResolver:
         )
 
 
+_CHAT_PROFILE_IDS: tuple[ModelProfileId, ...] = ("fast", "ultimate")
+
+
+def resolve_chat_profiles(
+    model_registry: ModelRegistryImpl, settings: Any
+) -> Callable[[str], OrchestratorProfile]:
+    """Both chat profiles, resolved per lookup.
+
+    Each is resolved once here, so a bad model route, prompt or limit stops the
+    start. A lookup then resolves again: a profile's route comes from the
+    registry, which follows the live Provider, and a turn freezes the profile
+    it was started with.
+    """
+    resolver = OrchestratorProfileResolver(
+        model_registry=model_registry,
+        settings_obj=settings,
+    )
+    for profile_id in _CHAT_PROFILE_IDS:
+        resolver.resolve(profile_id)
+
+    def lookup(profile_id: str) -> OrchestratorProfile:
+        if profile_id not in _CHAT_PROFILE_IDS:
+            raise KeyError(profile_id)
+        return resolver.resolve(profile_id)
+
+    return lookup
+
+
 __all__ = [
     "BASE_ORCHESTRATOR_SYSTEM_PROMPT",
     "DEFAULT_ORCHESTRATOR_PROMPTS",
@@ -384,5 +391,5 @@ __all__ = [
     "OrchestratorProfileResolutionError",
     "OrchestratorProfileResolver",
     "PromptAssetRegistry",
-    "ProfileId",
+    "resolve_chat_profiles",
 ]

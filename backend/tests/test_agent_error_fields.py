@@ -20,6 +20,10 @@ from a2a_adapter.orchestrator_direct_client import (
     _agent_error,
     _task_to_observation_kwargs,
 )
+from chat.orchestrator.contracts.models import (
+    ToolResultMessage as ChatToolResultMessage,
+)
+from chat.orchestrator.contracts.transcript import agent_messages_to_model
 from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
 from common.types import Message, MessageRole, Task, TaskState, TextPart
 from execution.orchestrator.a2a_runtime.errors import AgentCardContractError
@@ -45,7 +49,6 @@ from execution.orchestrator.public_text import (
     MAX_AGENT_ERROR_MESSAGE_CHARS,
     public_agent_error_text,
 )
-from execution.orchestrator.transcript import agent_messages_to_model
 from orchestrator_composition import agent_error_text_policy
 from tests._a2a_task_builders import build_task_status
 from tests._orchestrator_a2a_helpers import invocation, ledger_record
@@ -414,7 +417,8 @@ def test_the_ledger_copies_the_agent_error_into_the_record_and_its_result():
 
 
 def _transcript_text(message: ToolResultMessage) -> str:
-    return agent_messages_to_model([assistant(), message])[1].content[0].content[0].text
+    result = ChatToolResultMessage.model_validate(message.model_dump())
+    return agent_messages_to_model([assistant(), result])[1].content[0].content[0].text
 
 
 def test_the_transcript_shows_the_agents_code_and_message():

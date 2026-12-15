@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 from chat.orchestrator import facade as facade_module
+from chat.orchestrator.contracts.models import ModelStreamEvent
 from chat.orchestrator.task import TurnCanceled
 from common.dto import CancellationAck, RunState
-from execution.orchestrator.models import ModelStreamEvent
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import NOW, events, until
 from tests._chat_turn_harness import (
     REQUEST,
@@ -26,7 +27,6 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_recovery import (
     _held_core,
     crash_when,

@@ -1,4 +1,7 @@
 import ast
+import importlib
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -352,3 +355,58 @@ def _is_settings_getattr(node: ast.AST) -> bool:
         and isinstance(node.args[1], ast.Constant)
         and node.args[1].value in LLM_SETTINGS_FIELDS
     )
+
+
+ROOT_EXPORTS = {
+    "GatewayTextPart": "llm_gateway.turn_types",
+    "GatewayToolCallPart": "llm_gateway.turn_types",
+    "GatewayToolDefinition": "llm_gateway.turn_types",
+    "GatewayToolResultPart": "llm_gateway.turn_types",
+    "GatewayTurnEvent": "llm_gateway.turn_types",
+    "GatewayTurnMessage": "llm_gateway.turn_types",
+    "GatewayTurnRequest": "llm_gateway.turn_types",
+    "LLMGatewayImpl": "llm_gateway.gateway",
+    "LLMModelRoutingError": "llm_gateway.errors",
+    "LLMTurnGateway": "llm_gateway.gateway",
+    "ModelRegistryImpl": "llm_gateway.model_registry",
+    "ModelRouteInfo": "llm_gateway.model_registry",
+    "StructuredActionError": "llm_gateway.structured_generation",
+    "classify_gateway_error": "llm_gateway.error_classification",
+    "provider_unavailable_message": "llm_gateway.errors",
+}
+
+
+def test_the_root_exports_exactly_its_list():
+    import llm_gateway
+
+    assert set(llm_gateway.__all__) == set(ROOT_EXPORTS)
+    for name, module in ROOT_EXPORTS.items():
+        defined = getattr(importlib.import_module(module), name)
+        assert getattr(llm_gateway, name) is defined, name
+
+
+def test_the_root_loads_no_submodule_but_the_errors():
+    """The host CLI imports the root without the application's settings."""
+    script = (
+        "import json, sys, llm_gateway\n"
+        "print(json.dumps(sorted("
+        "name for name in sys.modules if name.startswith('llm_gateway.'))))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert json.loads(result.stdout) == ["llm_gateway.errors"]
+
+
+def test_the_conversation_root_exports_the_agent_call_detail():
+    import conversation
+    from conversation import agent_call_detail
+
+    for name in ("CanonicalAgentCallDetail", "CanonicalAgentCallDetailService"):
+        assert name in conversation.__all__
+        assert getattr(conversation, name) is getattr(agent_call_detail, name)

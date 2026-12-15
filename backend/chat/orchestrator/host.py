@@ -1,15 +1,12 @@
 """The model loop's host on a chat turn.
 
 ``ChatTurnHost`` implements ``ModelLoopHost``
-(``execution/orchestrator/ports.py``) on the turn record: the loop's state is
+(``chat/orchestrator/contracts/ports.py``) on the turn record: the loop's state is
 ``turn.loop_state``, every checkpoint is one ``TurnTask.write``, and every
 loop event becomes a room frame through the frame writer. Each method keeps
 the contract of the kernel method of the same name
 (``execution/orchestrator/kernel.py``), without what a turn cannot reach
 before PR 4 and PR 5: recovery, questions and parked interactions.
-
-The imports from ``execution`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -25,6 +22,55 @@ from typing import Any, Literal
 from chat.orchestrator import choices, questions, steps
 from chat.orchestrator.catalog import ChatToolCatalog
 from chat.orchestrator.client import ClientApi, ClientApiError, SessionGone
+from chat.orchestrator.contracts.budget import (
+    BudgetExceeded,
+    BudgetPolicy,
+    apply_suspension_clock,
+)
+from chat.orchestrator.contracts.lifecycle import SessionEvent
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    OrchestratorProfile,
+    OrchestratorRunState,
+    PendingTermination,
+    PreparedResourceRef,
+    RecoveryClaim,
+    ResolvedTool,
+    SessionNotice,
+    ToolBatchEntry,
+    ToolDefinition,
+    ToolInteractionMessage,
+    ToolResult,
+)
+from chat.orchestrator.contracts.ports import CancellationSignal, ModelRuntime
+from chat.orchestrator.contracts.run_state import (
+    KernelConflict,
+    KernelLifecycle,
+    KernelRunEnded,
+    KernelRunResult,
+    SystemClock,
+    UUIDFactory,
+    _assistant_text,
+    _batch_internal_turn_id,
+    _canonical_final_turn_closure,
+    _canonical_turn_closure,
+    _finalization_candidate,
+    _flush_batch,
+    _new_tool_batch,
+    _outcome_for_status,
+    _result_text,
+    _terminal_closure_is_complete,
+    _terminal_closure_plan,
+    _TurnClosureFacts,
+)
+from chat.orchestrator.contracts.settlement import (
+    TerminalCommitRequest,
+    TerminalDecisionFacts,
+    TerminalStatusCommitRequest,
+    commit_terminal_decision,
+    commit_terminal_status,
+)
+from chat.orchestrator.contracts.transcript import unresolved_call_ids
 from chat.orchestrator.core_reads import ClientRequestIdResolver
 from chat.orchestrator.files import ChatFileReader
 from chat.orchestrator.frames import FrameWriter, RoomDeleting
@@ -60,55 +106,6 @@ from common.protocols import EventPublisher
 from common.run_status import TERMINAL_RUN_STATUSES
 from common.utils.logger import get_logger
 from conversation.protocols import ConversationMessageWriter
-from execution.orchestrator.budget import (
-    BudgetExceeded,
-    BudgetPolicy,
-    apply_suspension_clock,
-)
-from execution.orchestrator.lifecycle import SessionEvent
-from execution.orchestrator.models import (
-    AssistantMessage,
-    OrchestratorProfile,
-    OrchestratorRunState,
-    PendingTermination,
-    PreparedResourceRef,
-    RecoveryClaim,
-    ResolvedTool,
-    SessionNotice,
-    ToolBatchEntry,
-    ToolDefinition,
-    ToolInteractionMessage,
-    ToolResult,
-)
-from execution.orchestrator.ports import CancellationSignal, ModelRuntime
-from execution.orchestrator.run_state import (
-    KernelConflict,
-    KernelLifecycle,
-    KernelRunEnded,
-    KernelRunResult,
-    SystemClock,
-    UUIDFactory,
-    _assistant_text,
-    _batch_internal_turn_id,
-    _canonical_final_turn_closure,
-    _canonical_turn_closure,
-    _finalization_candidate,
-    _flush_batch,
-    _new_tool_batch,
-    _outcome_for_status,
-    _result_text,
-    _terminal_closure_is_complete,
-    _terminal_closure_plan,
-    _TurnClosureFacts,
-)
-from execution.orchestrator.settlement import (
-    TerminalCommitRequest,
-    TerminalDecisionFacts,
-    TerminalStatusCommitRequest,
-    commit_terminal_decision,
-    commit_terminal_status,
-)
-from execution.orchestrator.transcript import unresolved_call_ids
 from llm_gateway import provider_unavailable_message
 
 logger = get_logger(__name__)
@@ -217,7 +214,6 @@ class ChatTurnHost:
     # Set: the shared loop offers both question tools (B5 4.5); the batch
     # routes them itself.
     supervisor_hitl = choices.SUPERVISOR_HITL
-    context_compactor = None
 
     def __init__(self, task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
         self.task = task

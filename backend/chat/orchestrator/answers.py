@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from approval.exceptions import HITLConflictError
 from chat.orchestrator import questions
 from chat.orchestrator.client import (
     CallOutcome,
@@ -27,6 +26,8 @@ from chat.orchestrator.client import (
     ClientApiError,
     DirectWaits,
 )
+from chat.orchestrator.contracts.answers import AnswerNotAChoice, _answer_for_question
+from chat.orchestrator.contracts.envelopes import UnsupportedEnvelopeError
 from chat.orchestrator.frames import FrameWriter
 from chat.orchestrator.repository import MongoChatTurnStore, MongoQuestionDecisionStore
 from chat.orchestrator.stream import AnswerNote
@@ -55,10 +56,6 @@ from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
-from execution.orchestrator_routing import (
-    UnsupportedEnvelopeError,
-    _answer_for_question,
-)
 
 logger = get_logger(__name__)
 
@@ -289,7 +286,7 @@ def _decision(text: str) -> str:
     )
     try:
         typed = _answer_for_question(spec, text)
-    except HITLConflictError:
+    except AnswerNotAChoice:
         raise QuestionRefused(409, APPROVE_OR_REJECT) from None
     assert isinstance(typed, HITLPolicyDecisionAnswer)
     return APPROVE if typed.decision == HITLPolicyDecision.APPROVE else REFUSE
@@ -297,7 +294,7 @@ def _decision(text: str) -> str:
 
 def _item_value(request: QuestionRequest, text: str) -> Any:
     """The item value ``_typed_item_answer`` reads, from the card's text as
-    ``_answer_for_question`` maps it (``execution/orchestrator_routing.py``).
+    ``_answer_for_question`` maps it (``contracts/answers.py``).
 
     A shown choice is first turned back into its full value (the card shows
     redacted choices), and a card over the frame's bounds is matched by
@@ -322,7 +319,7 @@ def _item_value(request: QuestionRequest, text: str) -> Any:
     )
     try:
         typed = _answer_for_question(spec, text)
-    except (HITLConflictError, UnsupportedEnvelopeError, ValueError):
+    except (AnswerNotAChoice, UnsupportedEnvelopeError, ValueError):
         raise QuestionRefused(409, REQUEST_MISMATCH) from None
     return _value_of(request, typed)
 

@@ -6,9 +6,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from approval.validation import deterministic_request_id
 from chat.orchestrator import questions
-from execution.orchestrator.run_state import AGENT_CALL_REFUSED
+from chat.orchestrator.contracts.fingerprint import deterministic_request_id
+from chat.orchestrator.contracts.run_state import AGENT_CALL_REFUSED
 from models.session import (
     SessionClientChoice,
     SessionClientItem,
@@ -640,8 +640,8 @@ async def _until_done(wired: Wired, runner: asyncio.Task[Any]) -> None:
 
 
 async def test_a_partial_rejected_end_from_the_sixty_second_read_is_read_again():
+    from tests._chat_model_helpers import final_events, tool_events
     from tests._chat_turn_harness import wire
-    from tests._orchestrator_helpers import final_events, tool_events
 
     core = FakeCore()
     core.auto_end = None
@@ -661,8 +661,8 @@ async def test_a_partial_rejected_end_from_the_sixty_second_read_is_read_again()
 
 
 async def test_a_partial_rejected_end_from_the_receipts_read_is_read_again():
+    from tests._chat_model_helpers import final_events, tool_events
     from tests._chat_turn_harness import wire
-    from tests._orchestrator_helpers import final_events, tool_events
 
     core = FakeCore()
     core.auto_end = None
@@ -688,8 +688,8 @@ async def test_a_partial_rejected_end_from_the_receipts_read_is_read_again():
 
 
 async def test_a_partial_rejected_end_read_after_cursor_ahead_is_read_again():
+    from tests._chat_model_helpers import final_events, tool_events
     from tests._chat_turn_harness import wire
-    from tests._orchestrator_helpers import final_events, tool_events
     from tests.test_chat_orchestrator_close import AheadCore, _link
 
     core = AheadCore()

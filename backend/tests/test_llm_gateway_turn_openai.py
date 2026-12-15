@@ -5,12 +5,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from execution.model_loop.model_runtime import GatewayModelRuntime
-from execution.model_loop.streaming import (
+from chat.orchestrator.contracts.models import (
+    ModelMessage,
+    ModelTextPart,
+    ModelTurnRequest,
+)
+from chat.orchestrator.loop.model_runtime import GatewayModelRuntime
+from chat.orchestrator.loop.streaming import (
     ModelStreamAssembler,
     TruncatedToolCallError,
 )
-from execution.orchestrator.models import ModelMessage, ModelTextPart, ModelTurnRequest
 from llm_gateway.error_classification import classify_gateway_error
 from llm_gateway.providers.openai_provider import OpenAIProvider
 from llm_gateway.turn_types import (
@@ -21,7 +25,8 @@ from llm_gateway.turn_types import (
     GatewayTurnMessage,
     GatewayTurnRequest,
 )
-from tests._orchestrator_helpers import NOW, NeverCancelled, profile
+from tests._chat_model_helpers import profile
+from tests._orchestrator_helpers import NOW, NeverCancelled
 
 
 class Stream:

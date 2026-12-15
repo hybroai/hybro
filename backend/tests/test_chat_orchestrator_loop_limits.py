@@ -9,17 +9,21 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from execution.model_loop import ContextCompiler
-from execution.model_loop.model_runtime import GatewayModelRuntime
-from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, ToolCall
-from execution.orchestrator.run_state import SURFACE_AGENT_QUESTIONS_TOOL_NAME
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ModelStreamEvent,
+    ToolCall,
+)
+from chat.orchestrator.contracts.run_state import SURFACE_AGENT_QUESTIONS_TOOL_NAME
+from chat.orchestrator.loop import ContextCompiler
+from chat.orchestrator.loop.model_runtime import GatewayModelRuntime
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     five_second_limit,
     until,
 )
 from tests._chat_turn_harness import FakeCore, agent, profiles_for, task_call, wire
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_cards import _until_frame
 from tests.test_chat_orchestrator_choices import (
     _kill_at,

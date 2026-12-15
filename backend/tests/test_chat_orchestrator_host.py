@@ -12,14 +12,19 @@ import pytest
 
 from chat.orchestrator import host as host_module
 from chat.orchestrator.client import StreamEndItem
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ModelStreamEvent,
+    TextPart,
+)
+from chat.orchestrator.contracts.public_text import REDACTION
+from chat.orchestrator.contracts.run_state import KernelRunEnded
 from chat.orchestrator.task import TurnWriteConflict
 from common.config.loader import Settings
 from common.config.runtime_store import RuntimeConfigStore
-from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, TextPart
-from execution.orchestrator.public_text import REDACTION
-from execution.orchestrator.run_state import KernelRunEnded
 from llm_gateway.provider_runtime import ProviderRuntime
 from orchestrator_composition import public_secret_values_getter
+from tests._chat_model_helpers import final_events, make_run, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -32,11 +37,6 @@ from tests._chat_turn_harness import (
     profiles_for,
     task_call,
     wire,
-)
-from tests._orchestrator_helpers import (
-    final_events,
-    make_run,
-    tool_events,
 )
 from tests.test_provider_secret_redaction import _save_api_key
 
@@ -82,7 +82,7 @@ async def test_tool_label_and_stable_id_match_the_kernels():
 @pytest.mark.parametrize("with_tools", [False, True])
 async def test_append_assistant_stores_what_the_kernels_did(with_tools):
     """An answer becomes the proposed final; a call opens its batch."""
-    from execution.orchestrator.models import ToolCall
+    from chat.orchestrator.contracts.models import ToolCall
 
     run = make_run(profile_id="fast")
     assistant = AssistantMessage(
@@ -552,7 +552,7 @@ async def test_a_failed_terminate_of_a_canceling_turn_ends_canceled():
 
 
 async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
-    from execution.orchestrator.models import PendingTermination
+    from chat.orchestrator.contracts.models import PendingTermination
 
     wired, host = await _waiting_host()
     await host._commit(
@@ -574,7 +574,7 @@ async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
 
 
 async def test_a_stored_provider_decision_keeps_its_text_over_a_later_reason():
-    from execution.orchestrator.models import PendingTermination
+    from chat.orchestrator.contracts.models import PendingTermination
     from llm_gateway.errors import ProviderNotConfigured
 
     wired, host = await _waiting_host()

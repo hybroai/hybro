@@ -9,17 +9,22 @@ import json
 
 import pytest
 
-from chat.orchestrator.host import ChatTurnHost
-from common.config.loader import Settings
-from common.config.runtime_store import RuntimeConfigStore
-from execution.orchestrator.models import ModelStreamEvent, SessionNotice, UsageRecord
-from execution.orchestrator.public_text import REDACTION
-from execution.orchestrator.run_state import (
+from chat.orchestrator.contracts.models import (
+    ModelStreamEvent,
+    SessionNotice,
+    UsageRecord,
+)
+from chat.orchestrator.contracts.public_text import REDACTION
+from chat.orchestrator.contracts.run_state import (
     AGENT_CALL_DENIED,
     REQUEST_USER_INPUT_TOOL_DEFINITION,
 )
+from chat.orchestrator.host import ChatTurnHost
+from common.config.loader import Settings
+from common.config.runtime_store import RuntimeConfigStore
 from llm_gateway.provider_runtime import ProviderRuntime
 from orchestrator_composition import public_secret_values_getter
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import five_second_limit, until  # noqa: F401
 from tests._chat_turn_harness import (
     FakeCore,
@@ -30,7 +35,6 @@ from tests._chat_turn_harness import (
     tool_name,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_choices import ask_call
 from tests.test_chat_orchestrator_recovery import (
     crash_at_write,

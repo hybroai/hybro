@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from common.dto import ExecutionAck, ExecutionRequest, RunInfo
-from execution.model_loop.profiles import ModelProfileId
+from execution.orchestrator.models import OrchestratorProfile
 from execution.orchestrator.persistence import (
     MODEL_LOOP_PROFILE_IDS,
     NON_TERMINAL_RUN_STATUSES,
@@ -52,9 +52,10 @@ def test_the_active_room_index_covers_model_loop_profiles_only():
     }
 
 
-def test_the_model_loop_profiles_are_the_model_profile_ids():
-    assert set(MODEL_LOOP_PROFILE_IDS) == set(get_args(ModelProfileId))
-    assert "passthrough" not in MODEL_LOOP_PROFILE_IDS
+def test_the_model_loop_profiles_are_every_profile_but_passthrough():
+    profile_ids = get_args(OrchestratorProfile.model_fields["profile_id"].annotation)
+
+    assert set(MODEL_LOOP_PROFILE_IDS) == {*profile_ids} - {"passthrough"}
 
 
 async def _run_store() -> MongoOrchestratorRunStore:

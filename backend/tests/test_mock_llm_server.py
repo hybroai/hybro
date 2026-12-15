@@ -9,9 +9,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from execution.model_loop.model_runtime import _to_gateway_request
-from execution.orchestrator.kernel import _surface_agent_questions_tool_definition
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     ModelTurnRequest,
     TextPart,
@@ -24,9 +22,14 @@ from execution.orchestrator.models import (
     ToolResultMessage,
     ToolResultStatus,
 )
-from execution.orchestrator.transcript import agent_messages_to_model
+from chat.orchestrator.contracts.run_state import (
+    _surface_agent_questions_tool_definition,
+)
+from chat.orchestrator.contracts.transcript import agent_messages_to_model
+from chat.orchestrator.loop.model_runtime import _to_gateway_request
 from llm_gateway.providers.openai_provider import _gateway_messages, _gateway_tool
-from tests._orchestrator_helpers import NOW, make_run, user_message
+from tests._chat_model_helpers import make_run, user_message
+from tests._orchestrator_helpers import NOW
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "mock_llm_server.py"
 AGENT = "agent_travel_planner"

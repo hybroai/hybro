@@ -153,7 +153,6 @@ def _compose_runtime_with_store(
         mongo=mongo,
         settings_obj=settings,
         llm_gateway=gateway,
-        model_registry=model_registry,
         agent_registry=MagicMock(),
         exclusion_reader=MagicMock(),
         room_ownership_reader=MagicMock(),

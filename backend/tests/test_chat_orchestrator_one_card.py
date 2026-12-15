@@ -9,11 +9,11 @@ import json
 import pytest
 
 from chat.orchestrator.client import StreamEndItem
-from execution.orchestrator.models import ModelToolResultPart
-from execution.orchestrator.run_state import AGENT_CALL_DENIED, AGENT_CALL_REFUSED
+from chat.orchestrator.contracts.models import ModelToolResultPart
+from chat.orchestrator.contracts.run_state import AGENT_CALL_DENIED, AGENT_CALL_REFUSED
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import until
 from tests._chat_turn_harness import FakeCore, Wired, agent, task_call, tool_name, wire
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_cards import (
     _frames,
     _shown,
