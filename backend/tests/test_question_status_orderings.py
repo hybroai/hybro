@@ -29,8 +29,10 @@ from session.waiter import CorrelatedOutcome
 from tests._reply_harness import Flow
 from tests.test_rule_ask_reconciler import (
     _answer,
+    _owner_and_a_held_step,
     _owner_and_two_held_calls,
     _question_for,
+    _the_question,
 )
 from tests.test_session_client_questions import Grants
 
@@ -315,6 +317,54 @@ async def test_a_rule_s_ask_answer_is_logged_before_run_resumed(decision):
     assert shapes == [
         ("hitl_request",),
         ("run_event", "run_waiting_input"),
+        ("hitl_response",),
+        ("run_event", "run_resumed"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["Reject", "Approve"])
+async def test_a_steps_rule_answer_is_logged_before_run_resumed(decision):
+    world = await _owner_and_a_held_step()
+    question = await _the_question(world)
+    cuts: list[list[dict[str, Any]]] = []
+    emit = world.room.publisher.emit_checked_identified
+
+    async def log() -> list[dict[str, Any]]:
+        return await world.room.store.read_range(
+            "room-1", after=-1, limit=10_000, include_skipped=False
+        )
+
+    async def cut_at_resume(event):
+        if getattr(event, "run_event_type", None) == "run_resumed" and not cuts:
+            cuts.append(await log())
+        return await emit(event)
+
+    world.room.publisher.emit_checked_identified = cut_at_resume
+    client_request_id = world.store.runs[world.run_id].client_request_id
+
+    applied = await _answer(world, question, decision)
+
+    assert applied["status"] == "applied"
+    [before_resume] = cuts
+    waiting = [("hitl_request",), ("run_event", "run_waiting_input")]
+    assert _question_shapes(before_resume) == [*waiting, ("hitl_response",)]
+    [response] = [
+        record["payload_public"]
+        for record in before_resume
+        if record["kind"] == "hitl_response"
+    ]
+    assert (
+        response["interaction_id"],
+        response["status"],
+        response["answer_text"],
+        response["answered_by"],
+    ) == (question.interaction_id, "responded", decision, "owner")
+    # Before the Run resumes, the decision already reads.
+    states = await _states(before_resume, client_request_id)
+    assert states == [(question.interaction_id, "answered", 0, decision.lower(), True)]
+    assert _question_shapes(await log()) == [
+        *waiting,
         ("hitl_response",),
         ("run_event", "run_resumed"),
     ]

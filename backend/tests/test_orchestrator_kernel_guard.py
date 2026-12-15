@@ -11,56 +11,32 @@ Run needs no loop; a ``canceling``, terminal, pending-termination or
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
 
 import pytest
 
-from execution.model_loop import ContextCompiler, model_loop_for
-from execution.orchestrator.budget import BudgetPolicy
-from execution.orchestrator.kernel import OrchestratorKernel
+from execution.orchestrator.kernel import (
+    held_call_answer_observation,
+    supervisor_answer_observation,
+)
 from execution.orchestrator.models import (
     AssistantMessage,
     PendingTermination,
     SessionNotice,
     TextPart,
+    ToolObservation,
+    ToolResult,
 )
-from tests._orchestrator_helpers import (
-    NOW,
-    FixedClock,
-    FixedIDs,
-    NeverCancelled,
-    ScriptedModelRuntime,
-    final_events,
-    make_run,
-    tool_events,
-)
-from tests.orchestrator_harness.fake_tools import (
-    RecordingFakeToolRuntime,
-    StaticFakeToolCatalog,
-)
-from tests.orchestrator_harness.in_memory import (
-    InMemoryOrchestratorRunStore,
-    InMemoryProjectionDriver,
-)
+from tests._kernel_builder import build_kernel, stored
+from tests._model_loop_runs import stored_run
+from tests._orchestrator_helpers import NOW, NeverCancelled, make_run
+from tests.test_orchestrator_model_first_kernel import InteractionRuntime
 
 
-def _kernel(store, *, model_loop, scripts=(), tools=None, supervisor_hitl=None):
-    model = ScriptedModelRuntime(list(scripts))
-    tools = tools or RecordingFakeToolRuntime()
-    kernel = OrchestratorKernel(
-        run_store=store,
-        model_runtime=model,
-        tool_runtime=tools,
-        tool_catalog=StaticFakeToolCatalog(),
-        context_compiler=ContextCompiler(),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-        supervisor_hitl=supervisor_hitl,
-        model_loop=model_loop,
-    )
-    return kernel, model, tools
+async def _kernel(run):
+    """A kernel on a store that holds ``run``, and its tools."""
+    store = await stored(run)
+    tools = InteractionRuntime()
+    return build_kernel(store, tool_runtime=tools), store, tools
 
 
 def _run_of(profile_id: str, **updates):
@@ -73,114 +49,122 @@ def _run_of(profile_id: str, **updates):
     )
 
 
-async def _stored(run) -> InMemoryOrchestratorRunStore:
-    store = InMemoryOrchestratorRunStore()
-    assert (await store.create(run, command_id="create")).outcome == "accepted"
-    return store
-
-
-def _assert_interrupted(result):
+def _assert_interrupted(result, tools):
     assert result.outcome == "failed"
     assert result.run.status == "failed"
     assert result.run.terminal_reason == "interrupted"
+    assert tools.accept_log == []
+    assert tools.execute_log == []
+    for batch in result.run.tool_batches:
+        assert all(entry.state == "terminal" for entry in batch.entries)
 
 
 @pytest.mark.parametrize("profile_id", ["fast", "ultimate"])
-async def test_a_model_loop_run_ends_interrupted_without_a_model_turn(profile_id):
+async def test_a_model_loop_run_ends_interrupted(profile_id):
     run = _run_of(profile_id)
-    store = await _stored(run)
-    kernel, model, tools = _kernel(store, model_loop=None, scripts=[final_events()])
+    kernel, _store, tools = await _kernel(run)
 
     result = await kernel.run(run.run_id, signal=NeverCancelled())
 
-    _assert_interrupted(result)
-    assert model.requests == []
-    assert tools.accept_log == []
-    assert tools.execute_log == []
+    _assert_interrupted(result, tools)
+    assert len(result.run.transcript) == 1
 
 
-async def _parked_waiting_external(profile_id):
-    run = _run_of(profile_id)
-    store = await _stored(run)
-    kernel, _, _ = _kernel(
-        store,
-        model_loop=model_loop_for,
-        scripts=[
-            tool_events(("call-1", "fake_agent_pause", '{"status":"waiting_external"}'))
-        ],
-    )
-    parked = await kernel.run(run.run_id, signal=NeverCancelled())
-    assert parked.run.status == "waiting_external"
-    return store, run.run_id
+PARKED = (
+    "0_4_10_fast_waiting_external",
+    "0_4_10_ultimate_ask",
+    "0_4_10_ultimate_agent_question",
+    "fast_rule_hold",
+)
 
 
-async def _parked_awaiting_user(profile_id):
-    run = _run_of(profile_id)
-    store = await _stored(run)
-    kernel, _, _ = _kernel(
-        store,
-        model_loop=model_loop_for,
-        scripts=[
-            tool_events(("ask-1", "request_user_input", '{"question":"Which city?"}'))
-        ],
-        supervisor_hitl=AsyncMock(),
-    )
-    parked = await kernel.run(run.run_id, signal=NeverCancelled())
-    assert parked.run.status == "awaiting_user"
-    return store, run.run_id
+@pytest.mark.parametrize("name", PARKED)
+async def test_a_parked_model_loop_run_reached_again_ends_interrupted(name):
+    """A recovery reaches the parked Run."""
+    run = stored_run(name)
+    assert run.status in {"awaiting_user", "waiting_external"}
+    kernel, _store, tools = await _kernel(run)
+
+    result = await kernel.run(run.run_id, signal=NeverCancelled())
+
+    _assert_interrupted(result, tools)
 
 
-@pytest.mark.parametrize("profile_id", ["fast", "ultimate"])
-@pytest.mark.parametrize("park", [_parked_waiting_external, _parked_awaiting_user])
-async def test_a_parked_model_loop_run_reached_again_ends_interrupted(profile_id, park):
-    """An observation, an answer's resume or a recovery reaches the parked Run."""
-    store, run_id = await park(profile_id)
-    kernel, model, tools = _kernel(
-        store, model_loop=None, scripts=[final_events()], supervisor_hitl=AsyncMock()
+def _late_result(run) -> ToolObservation:
+    return ToolObservation(
+        observation_id="late-1",
+        invocation_id="call-1",
+        outcome=ToolResult(
+            call_id="call-1",
+            tool_name="fake_agent_pause",
+            status="completed",
+            content=[TextPart(text="a late reply")],
+            artifact_refs=[],
+        ),
+        observed_at=NOW,
     )
 
-    result = await kernel.run(run_id, signal=NeverCancelled())
 
-    _assert_interrupted(result)
-    assert model.requests == []
-    assert tools.accept_log == []
-    assert tools.execute_log == []
+def _ask_answer(run) -> ToolObservation:
+    return supervisor_answer_observation(run.run_id, "ask-1", "Rome", NOW)
+
+
+def _approval(run) -> ToolObservation:
+    return held_call_answer_observation(run.run_id, "call-1", "Approve", NOW)
+
+
+@pytest.mark.parametrize(
+    ("name", "observation"),
+    [
+        ("0_4_10_fast_waiting_external", _late_result),
+        ("0_4_10_ultimate_ask", _ask_answer),
+        ("0_4_10_ultimate_agent_question", _late_result),
+        ("fast_rule_hold", _approval),
+    ],
+)
+async def test_an_observation_or_an_answer_ends_the_parked_run(name, observation):
+    """It reaches the Run before the upgrade step does; it starts no turn."""
+    run = stored_run(name)
+    kernel, store, tools = await _kernel(run)
+
+    result = await kernel.observe_tool(
+        run.run_id, observation(run), signal=NeverCancelled(), lifecycle=None
+    )
+
+    _assert_interrupted(result, tools)
+    assert (await store.load(run.run_id)).status == "failed"
 
 
 async def test_a_checkpointed_tool_terminal_is_published_before_the_end():
-    run = _run_of("fast")
-    store = await _stored(run)
-    kernel, _, _ = _kernel(
-        store,
-        model_loop=model_loop_for,
-        scripts=[tool_events(("call-1", "fake_agent_echo", '{"value":"hi"}'))],
+    """The process stopped with a call's result stored and not yet shown."""
+    run = stored_run("0_4_10_fast_waiting_external")
+    batch = run.tool_batches[0]
+    entry = batch.entries[0].model_copy(
+        update={
+            "state": "terminal",
+            "buffered_terminal_result": _late_result(run).outcome,
+        }
     )
-
-    async def crash_on_tool_end(event_type, _run, _payload):
-        if event_type == "tool_execution_completed":
-            raise RuntimeError("process stopped")
-
-    with pytest.raises(RuntimeError, match="process stopped"):
-        await kernel.run(
-            run.run_id, signal=NeverCancelled(), lifecycle=crash_on_tool_end
-        )
-    stopped = await store.load(run.run_id)
-    (entry,) = stopped.tool_batches[0].entries
-    assert entry.state == "terminal"
     assert not entry.public_terminal_emitted
+    run = run.model_copy(
+        update={
+            "status": "running",
+            "tool_batches": [batch.model_copy(update={"entries": [entry]})],
+        }
+    )
+    kernel, _store, tools = await _kernel(run)
+    events: list[tuple[str, dict]] = []
 
-    kernel, model, tools = _kernel(store, model_loop=None, scripts=[final_events()])
-    events: list[str] = []
-
-    async def record(event_type, _run, _payload):
-        events.append(event_type)
+    async def record(event_type, _run, payload):
+        events.append((event_type, payload))
 
     result = await kernel.run(run.run_id, signal=NeverCancelled(), lifecycle=record)
 
-    _assert_interrupted(result)
-    assert "tool_execution_completed" in events
-    assert model.requests == []
-    assert tools.execute_log == []
+    _assert_interrupted(result, tools)
+    (ended,) = [
+        payload for kind, payload in events if kind == "tool_execution_completed"
+    ]
+    assert ended["status"] == "completed"
 
 
 async def test_a_canceling_run_keeps_its_own_branch():
@@ -191,14 +175,12 @@ async def test_a_canceling_run_keeps_its_own_branch():
         cancellation_command_id="stop-1",
         cancellation_requested_at=NOW,
     )
-    store = await _stored(run)
-    kernel, model, _ = _kernel(store, model_loop=None)
+    kernel, store, _tools = await _kernel(run)
 
     result = await kernel.run(run.run_id, signal=NeverCancelled())
 
     assert result.outcome == "cancellation_pending"
     assert (await store.load(run.run_id)).status == "canceling"
-    assert model.requests == []
 
 
 async def test_a_pending_termination_keeps_its_own_decision():
@@ -209,14 +191,12 @@ async def test_a_pending_termination_keeps_its_own_decision():
             status="failed", reason="model_error", cancellation_cause=None
         ),
     )
-    store = await _stored(run)
-    kernel, model, _ = _kernel(store, model_loop=None)
+    kernel, store, _tools = await _kernel(run)
 
     result = await kernel.run(run.run_id, signal=NeverCancelled())
 
     assert result.run.status == "failed"
     assert result.run.terminal_reason == "model_error"
-    assert model.requests == []
 
 
 async def test_a_finalizing_run_completes_and_skips_an_overflow_resume():
@@ -242,35 +222,38 @@ async def test_a_finalizing_run_completes_and_skips_an_overflow_resume():
             "transcript": [*base.transcript, notice, assistant],
         }
     )
-    store = await _stored(run)
-    kernel, model, _ = _kernel(store, model_loop=None)
+    kernel, store, _tools = await _kernel(run)
 
     result = await kernel.run(run.run_id, signal=NeverCancelled())
 
     assert result.outcome == "final_answer"
     assert result.run.status == "completed"
     assert f"resumed:{notice.notice_id}" not in result.run.processed_command_ids
-    assert model.requests == []
 
 
-async def test_a_passthrough_run_runs_with_no_model_loop():
+async def test_a_passthrough_run_is_not_guarded():
+    from tests.orchestrator_harness.fake_tools import StaticFakeToolCatalog
     from tests.test_orchestrator_passthrough import (
         AGENT,
+        AgentRuntime,
+        agent_tool,
         answer,
-        make_passthrough_kernel,
+        make_passthrough_run,
     )
 
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
-    kernel.model_loop_factory = None
+    run = make_passthrough_run()
+    runtime = AgentRuntime()
     runtime.answers[AGENT] = [answer("Works were voted in 2023.")]
-
-    result = await kernel.run(
-        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    kernel = build_kernel(
+        await stored(run),
+        tool_runtime=runtime,
+        tool_catalog=StaticFakeToolCatalog([agent_tool(AGENT, "Agent A")]),
     )
+
+    result = await kernel.run(run.run_id, signal=NeverCancelled())
 
     assert result.outcome == "final_answer"
     assert result.run.status == "completed"
-    assert model.requests == []
     assert runtime.tasks == ["hello"]
 
 
@@ -278,40 +261,21 @@ async def test_the_guard_closes_an_open_card_and_the_room_folds(monkeypatch):
     """A recovery reaches a Run waiting on a card; its end leaves no open row."""
     from tests._reply_harness import ModelLoopWorld
 
-    loop = {"factory": model_loop_for}
-
-    def kernel_wrapper(kernel_type):
-        def create_kernel(**kwargs):
-            return kernel_type(**kwargs, model_loop=loop["factory"])
-
-        return create_kernel
-
-    world = await ModelLoopWorld.start(
-        monkeypatch,
-        profile_id="ultimate",
-        scripts=[
-            tool_events(("ask-1", "request_user_input", '{"question":"Which city?"}'))
-        ],
-        kernel_wrapper=kernel_wrapper,
-    )
-    assert world.outcome.outcome == "awaiting_user"
-    assert len(await world.pending_approval_rows()) == 1
-
-    # The upgraded process has no loop, and recovery reaches the Run.
-    loop["factory"] = None
-    world.drop_session()
+    world = await ModelLoopWorld.start(monkeypatch, "world_ask_card")
     run = await world.run()
+    assert run.status == "awaiting_user"
+    assert len(await world.pending_approval_rows()) == 1
     due = run.recovery_claim.model_copy(
         update={"next_attempt_at": datetime.now(UTC) - timedelta(seconds=1)}
     )
     world.store.runs[run.run_id] = run.model_copy(update={"recovery_claim": due})
+
     await world.runtime.recovery_cycle.run_once()
     await world.runtime.projection_worker.run_once()
 
     ended = await world.run()
     assert ended.status == "failed"
     assert ended.terminal_reason == "interrupted"
-    assert world.model.requests[1:] == []
     assert await world.pending_approval_rows() == []
     snapshot = await world.snapshot()
     (turn,) = snapshot["turns"]

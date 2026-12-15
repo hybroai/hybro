@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from common.dto.hitl import HITLQuestionAnswer
 from execution.model_loop import model_loop_for
 from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
 from execution.orchestrator.kernel import (
@@ -21,6 +22,7 @@ from execution.orchestrator.kernel import (
 )
 from execution.orchestrator.models import (
     AssistantMessage,
+    PendingTermination,
     TextPart,
     ToolAcceptance,
     ToolBatchEntry,
@@ -34,6 +36,7 @@ from execution.orchestrator.ports import (
     InvalidParkedInteractionTarget,
     ParkedInteractionCloseout,
 )
+from tests._kernel_builder import build_kernel, stored
 from tests._orchestrator_a2a_helpers import invocation as _a2a_invocation
 from tests._orchestrator_helpers import (
     NOW,
@@ -43,7 +46,21 @@ from tests._orchestrator_helpers import (
     make_run,
     tool_events,
 )
+from tests._reply_harness import (
+    Flow,
+    completed_receipt,
+    question_receipt,
+    question_spec,
+)
+from tests._rule_ask_helpers import RoomLog
 from tests.orchestrator_harness.fake_tools import RecordingFakeToolRuntime
+from tests.test_orchestrator_passthrough import (
+    AGENT,
+    AgentRuntime,
+    _complete,
+    make_passthrough_kernel,
+    question,
+)
 
 
 def _interaction_suspension(
@@ -3806,3 +3823,676 @@ async def test_surface_publication_failure_leaves_no_open_tool_row():
     assert surface.state == "terminal"
     assert surface.buffered_terminal_result is not None
     assert surface.buffered_terminal_result.error_code == "surface_publication_failed"
+
+
+# -- A chat Run stored by an earlier version --------------------------------------
+
+
+def _chat_run():
+    """A stored Run of chat's old model loop."""
+    run = make_run()
+    profile = run.profile.model_copy(update={"profile_id": "ultimate"})
+    return run.model_copy(update={"profile": profile})
+
+
+def _parked_calls(run, count: int) -> list[ToolBatchEntry]:
+    """Calls of one model message, each parked on a question of its Agent."""
+    entries = []
+    for number in range(1, count + 1):
+        invocation = _a2a_invocation(run_id=run.run_id, call_id=f"call-{number}")
+        entries.append(
+            ToolBatchEntry(
+                call_id=f"call-{number}",
+                assistant_message_id="assistant-tools",
+                source_index=number - 1,
+                tool_name="fake_agent_pause",
+                state="input_required",
+                invocation=invocation,
+                acceptance=ToolAcceptance(
+                    acceptance_id=f"accepted-{number}",
+                    invocation_id=invocation.invocation_id,
+                    idempotency_key=invocation.idempotency_key,
+                    accepted_at=NOW,
+                ),
+                presented=True,
+                suspended_call_record_id=f"parent-{number}",
+                interaction_id=f"interaction-{number}",
+                interaction_fingerprint=f"fp-{number}",
+                opaque_public_call_id=f"inv_public_{number}",
+            )
+        )
+    return entries
+
+
+async def _chat_kernel(run, runtime):
+    """A kernel on the stored ``run``, and a Room that shows its open turn."""
+    (batch,) = run.tool_batches
+    turn = {"internal_turn_id": "turn-1"}
+    room = RoomLog()
+    await room.lifecycle("run_started", run, {"mode": run.profile.profile_id})
+    await room.lifecycle("turn_started", run, {**turn, "attempt": 1})
+    message = {**turn, "message_id": "assistant-tools"}
+    await room.lifecycle("message_started", run, message)
+    await room.lifecycle(
+        "message_completed",
+        run,
+        {**message, "stop_reason": "tool_use", "disposition": "commentary", "text": ""},
+    )
+    for entry in batch.entries:
+        if entry.opaque_public_call_id is not None:
+            await room.lifecycle(
+                "tool_execution_started",
+                run,
+                {
+                    **turn,
+                    "call_id": entry.call_id,
+                    "public_call_id": entry.opaque_public_call_id,
+                    "tool_name": entry.tool_name,
+                    "agent_label": None,
+                    "arguments": {},
+                },
+            )
+    if run.active_assistant_message_id == "assistant-final":
+        final = {**turn, "message_id": "assistant-final"}
+        await room.lifecycle("message_started", run, final)
+    room.emitted.clear()
+    store = await stored(run)
+    kernel = build_kernel(store, tool_runtime=runtime)
+    kernel.canonical_event_reader = room.read
+    return kernel, store, room
+
+
+async def _with_a_final_answer(runtime, *, parked: int = 1):
+    """A chat Run whose final answer was stored, with ``parked`` calls open."""
+    run = _chat_run()
+    final = AssistantMessage(
+        message_id="assistant-final",
+        content=[TextPart(text="done")],
+        tool_calls=[],
+        finish_reason="stop",
+        usage=None,
+        created_at=NOW,
+    )
+    run = run.model_copy(
+        update={
+            "status": "finalizing",
+            "transcript": [*run.transcript, final],
+            "proposed_final_message_id": final.message_id,
+            "active_internal_turn_id": "turn-1",
+            "active_assistant_message_id": final.message_id,
+            "active_attempt": 1,
+            "active_public_text": "",
+            "tool_batches": [
+                ToolCallBatch(
+                    assistant_message_id="assistant-tools",
+                    internal_turn_id="turn-1",
+                    entries=_parked_calls(run, parked),
+                )
+            ],
+        }
+    )
+    kernel, store, room = await _chat_kernel(run, runtime)
+
+    async def drive():
+        return await kernel.run(
+            run.run_id, signal=NeverCancelled(), lifecycle=room.lifecycle
+        )
+
+    return store, room, run.run_id, drive
+
+
+def _positions(emitted, event_type, **fields) -> list[int]:
+    return [
+        index
+        for index, (kind, payload) in enumerate(emitted)
+        if kind == event_type
+        and all(payload.get(key) == value for key, value in fields.items())
+    ]
+
+
+@pytest.mark.parametrize("parked", [1, 2])
+async def test_a_stored_answer_closes_its_parked_calls_before_it_is_published(parked):
+    runtime = InteractionRuntime()
+    _store, room, _run_id, drive = await _with_a_final_answer(runtime, parked=parked)
+
+    result = await drive()
+
+    assert result.outcome == "final_answer"
+    assert result.run.status == "completed"
+    assert runtime.published == []
+    assert runtime.abandoned == [
+        (f"parent-{n}", f"interaction-{n}") for n in range(1, parked + 1)
+    ]
+    entries = result.run.tool_batches[0].entries
+    for entry in entries:
+        assert entry.state == "terminal"
+        assert entry.result_flushed
+        assert entry.public_terminal_emitted
+        assert entry.buffered_terminal_result.error_code == "interaction_abandoned"
+    ends = _positions(room.emitted, "tool_execution_completed")
+    (answer_at,) = _positions(room.emitted, "message_completed", disposition="final")
+    (turn_at,) = _positions(room.emitted, "turn_completed")
+    assert len(ends) == parked
+    assert max(ends) < answer_at < turn_at
+    public_ids = [entry.opaque_public_call_id for entry in entries]
+    assert room.emitted[turn_at][1]["tool_call_ids"] == public_ids
+    assert not {"hitl_request", "run_waiting_input"} & set(await room.public_types())
+    await room.settle(result.run)
+    turn = await room.snapshot_turn(result.run)
+    assert turn["state"] == "completed"
+    assert turn["internal_turns"][0]["tool_call_ids"] == public_ids
+
+
+async def test_a_stored_answers_closeout_keeps_a_result_that_came_first():
+    runtime = InteractionRuntime()
+    runtime.closeout_winners["parent-1"] = ParkedInteractionCloseout(
+        result=ToolResult(
+            call_id="call-1",
+            tool_name="fake_agent_pause",
+            status="completed",
+            content=[TextPart(text="completed concurrently")],
+            artifact_refs=[],
+        ),
+        local_cancellation_won=False,
+    )
+    _store, room, _run_id, drive = await _with_a_final_answer(runtime)
+
+    result = await drive()
+
+    assert result.outcome == "final_answer"
+    kept = result.run.tool_batches[0].entries[0].buffered_terminal_result
+    assert kept.status == "completed"
+    assert kept.content == [TextPart(text="completed concurrently")]
+    assert kept.error_code is None
+    (end_at,) = _positions(room.emitted, "tool_execution_completed")
+    assert room.emitted[end_at][1]["call_id"] == "call-1"
+    assert room.emitted[end_at][1]["result_status"] == "completed"
+
+
+async def test_a_stored_answer_waits_while_a_parked_call_cannot_be_closed():
+    class FailsSecond(InteractionRuntime):
+        attempts = 0
+
+        async def abandon_parked_interaction(self, **kwargs):
+            self.attempts += 1
+            if self.attempts == 2:
+                raise RecoverableCheckpointError("second HITL closeout failed")
+            return await super().abandon_parked_interaction(**kwargs)
+
+    store, room, run_id, drive = await _with_a_final_answer(FailsSecond(), parked=3)
+
+    with pytest.raises(RecoverableCheckpointError, match="second HITL closeout"):
+        await drive()
+
+    waiting = await store.load(run_id)
+    assert waiting.status == "finalizing"
+    assert waiting.projection_state != "settled"
+    assert not _positions(room.emitted, "message_completed", disposition="final")
+    assert not _positions(room.emitted, "turn_completed", status="completed")
+
+    # The next pass closes all three and publishes the answer.
+    result = await drive()
+    assert result.run.status == "completed"
+    assert len(_positions(room.emitted, "tool_execution_completed")) == 3
+
+
+class Restarted(RuntimeError):
+    """The process ended between two writes."""
+
+
+def _crash(lifecycle, *points: tuple[str, str]):
+    """``lifecycle`` that ends the process at each of ``points`` in turn.
+
+    A point is ``before`` or ``after`` the event of that type is stored.
+    """
+    left = list(points)
+
+    async def crashing(event_type, run, payload):
+        at = (
+            "final_message"
+            if event_type == "message_completed"
+            and payload.get("disposition") == "final"
+            else event_type
+        )
+        if left and left[0] == ("before", at):
+            left.pop(0)
+            raise Restarted
+        await lifecycle(event_type, run, payload)
+        if left and left[0] == ("after", at):
+            left.pop(0)
+            raise Restarted
+
+    return crashing
+
+
+@pytest.mark.parametrize(
+    ("crash_at", "ends_sent"), [("tool_execution_completed", 2), ("final_message", 1)]
+)
+async def test_a_stored_answers_closeout_restarts_without_a_second_row(
+    crash_at, ends_sent
+):
+    store, room, run_id, drive = await _with_a_final_answer(InteractionRuntime())
+    room.lifecycle = _crash(room.lifecycle, ("after", crash_at))
+
+    with pytest.raises(Restarted):
+        await drive()
+    crashed = await store.load(run_id)
+    assert crashed.status == "finalizing"
+    assert crashed.proposed_final_message_id is not None
+    result = await drive()
+
+    assert result.outcome == "final_answer"
+    assert result.run.status == "completed"
+    # The end is sent again only when its own checkpoint was lost, under the
+    # same id, so the Room keeps one.
+    assert len(_positions(room.emitted, "tool_execution_completed")) == ends_sent
+    kinds = await room.public_types()
+    assert kinds.count("tool_execution_end") == 1
+    assert kinds.count("message_end") == 2
+    assert kinds.count("turn_end") == 1
+    assert not {"hitl_request", "run_waiting_input"} & set(kinds)
+    await room.settle(result.run)
+    turn = await room.snapshot_turn(result.run)
+    assert turn["state"] == "completed"
+    assert turn["internal_turns"][0]["tool_call_ids"] == ["inv_public_1"]
+
+
+async def test_a_stored_failure_closes_the_parked_call_beside_a_refused_one():
+    runtime = InteractionRuntime()
+    run = _chat_run()
+    (parked,) = _parked_calls(run, 1)
+    # The sibling's acceptance failed, so it never had a row in the Room.
+    refused = ToolBatchEntry(
+        call_id="call-2",
+        assistant_message_id="assistant-tools",
+        source_index=1,
+        tool_name="fake_agent_pause",
+        state="terminal",
+        buffered_terminal_result=ToolResult(
+            call_id="call-2",
+            tool_name="fake_agent_pause",
+            status="failed",
+            content=[],
+            artifact_refs=[],
+            error_code="acceptance_failed",
+        ),
+    )
+    run = run.model_copy(
+        update={
+            "status": "running",
+            "pending_termination": PendingTermination(
+                status="failed", reason="tool_acceptance_failed"
+            ),
+            "active_internal_turn_id": "turn-1",
+            "tool_batches": [
+                ToolCallBatch(
+                    assistant_message_id="assistant-tools",
+                    internal_turn_id="turn-1",
+                    entries=[parked, refused],
+                )
+            ],
+        }
+    )
+    kernel, _store, room = await _chat_kernel(run, runtime)
+
+    result = await kernel.run(
+        run.run_id, signal=NeverCancelled(), lifecycle=room.lifecycle
+    )
+
+    assert result.outcome == "failed"
+    assert runtime.abandoned == [("parent-1", "interaction-1")]
+    first, second = result.run.tool_batches[0].entries
+    assert (first.state, second.state) == ("terminal", "terminal")
+    assert first.buffered_terminal_result.error_code == "interaction_abandoned"
+    assert second.buffered_terminal_result.error_code == "acceptance_failed"
+    (turn_at,) = _positions(room.emitted, "turn_completed")
+    assert room.emitted[turn_at][1]["tool_call_ids"] == ["inv_public_1"]
+    await room.settle(result.run)
+    assert (await room.snapshot_turn(result.run))["state"] == "failed"
+
+
+# -- A Step whose Agent's question its owner sees -----------------------------------
+
+
+async def _asked_step(emitted: list | None = None):
+    """A Step that waits on its Agent's published question."""
+    runtime = AgentRuntime()
+    runtime.answers[AGENT] = [question()]
+    kernel, store, _, _, history, run_id = await make_passthrough_kernel(
+        runtime=runtime
+    )
+
+    async def lifecycle(event_type, run, payload):
+        if emitted is not None:
+            emitted.append((event_type, payload))
+        await history.lifecycle(event_type, run, payload)
+
+    waiting = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=lifecycle)
+    assert waiting.outcome == "awaiting_user"
+    return kernel, store, runtime, history, waiting.run
+
+
+async def _store(store, run, **updates) -> None:
+    saved = await store.cas_mutate(
+        run.model_copy(update={**updates, "state_version": run.state_version + 1}),
+        expected_state_version=run.state_version,
+        command_id="stored-by-the-test",
+    )
+    assert saved.outcome == "accepted"
+
+
+def _public_call_ids(run) -> list[str]:
+    return [
+        entry.opaque_public_call_id
+        for batch in run.tool_batches
+        for entry in batch.entries
+    ]
+
+
+async def test_a_surfaced_question_tells_the_room_no_private_id():
+    emitted: list = []
+    _, _, runtime, history, run = await _asked_step(emitted)
+
+    assert runtime.published == [("parent-1", "interaction-1")]
+    (surface,) = run.tool_batches[1].entries
+    assert surface.state == "input_required"
+    assert surface.presented is False
+    assert surface.surface_for_call_record_id == "parent-1"
+    assert surface.interaction_id == "interaction-1"
+    decisions = [
+        record["payload_public"]["payload"]
+        for record in history.records.values()
+        if record["payload_public"]["type"] == "model_decision"
+    ]
+    (forwarded,) = [d for d in decisions if d["decision"] == "forwarded_to_user"]
+    assert forwarded["question_summary"] == question().questions[0].prompt
+    shown = repr([emitted, list(history.records.values())])
+    assert "prs_" not in shown
+    assert "interaction-1" not in shown
+    assert "parent-1" not in shown
+
+
+@pytest.mark.parametrize("clear_active_turn", [False, True])
+async def test_an_expired_question_closes_a_steps_calls_once(clear_active_turn):
+    """A suspended Run does not end at its deadline; the question's expiry ends it."""
+    kernel, store, runtime, history, run = await _asked_step()
+    turn_id = run.active_internal_turn_id
+    assert turn_id is not None
+    if clear_active_turn:
+        await _store(
+            store,
+            run,
+            active_internal_turn_id=None,
+            active_assistant_message_id=None,
+            active_attempt=None,
+            active_public_text="",
+            greatest_public_text_offset=0,
+        )
+
+    ended = await kernel.terminalize(
+        run.run_id,
+        status="failed",
+        reason="Human input deadline expired",
+        lifecycle=history.lifecycle,
+    )
+
+    assert ended.outcome == "failed"
+    assert ended.run.status == "failed"
+    assert ended.run.projection_state == "settled"
+    assert all(item.status == "completed" for item in ended.run.projection_outbox)
+    assert runtime.abandoned == [("parent-1", "interaction-1")]
+    for batch in ended.run.tool_batches:
+        assert batch.results_flushed
+        for entry in batch.entries:
+            assert entry.state == "terminal"
+            assert entry.acceptance is None or entry.public_terminal_emitted
+    public = [record["payload_public"] for record in history.records.values()]
+    ends = [event["payload"] for event in public if event["type"].endswith("_end")]
+    tool_ends = [end for end in ends if "outcome" in end]
+    assert [end["internal_turn_id"] for end in tool_ends] == [turn_id, turn_id]
+    (turn_end,) = [event["payload"] for event in public if event["type"] == "turn_end"]
+    assert turn_end["internal_turn_id"] == turn_id
+    assert turn_end["message_id"] == run.tool_batches[-1].assistant_message_id
+    assert turn_end["tool_call_ids"] == _public_call_ids(run)
+
+    sent = len(history.events)
+    again = await kernel.run(
+        run.run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    assert again.run.state_version == ended.run.state_version
+    assert len(history.events) == sent
+    assert runtime.abandoned == [("parent-1", "interaction-1")]
+    turn = history.fold(ended.run)
+    assert turn["state"] == "failed"
+    assert turn["internal_turns"][0]["status"] == "error"
+
+
+async def test_an_expired_step_does_not_repeat_a_tool_end_its_room_has():
+    """The tool end was stored, and the process died before its checkpoint."""
+    kernel, store, _, history, run = await _asked_step()
+    (parent,) = run.tool_batches[0].entries
+    result = ToolResult(
+        call_id=parent.call_id,
+        tool_name=parent.tool_name,
+        status="failed",
+        content=[],
+        artifact_refs=[],
+        error_code="run_failed",
+    )
+    await history.lifecycle(
+        "tool_execution_completed",
+        run,
+        {
+            "public_event_id": f"public:{run.run_id}:{parent.opaque_public_call_id}:end",
+            "call_id": parent.call_id,
+            "public_call_id": parent.opaque_public_call_id,
+            "internal_turn_id": run.active_internal_turn_id,
+            "status": "failed",
+            "result_status": "failed",
+            "tool_name": parent.tool_name,
+            "agent_label": kernel._tool_label(run, parent.tool_name),
+            "duration_ms": 0,
+            "result_text": "",
+        },
+    )
+    ended_parent = parent.model_copy(
+        update={"state": "terminal", "buffered_terminal_result": result}
+    )
+    first = run.tool_batches[0].model_copy(update={"entries": [ended_parent]})
+    await _store(store, run, tool_batches=[first, *run.tool_batches[1:]])
+    emitted = []
+
+    async def lifecycle(event_type, current, payload):
+        emitted.append((event_type, payload))
+        await history.lifecycle(event_type, current, payload)
+
+    ended = await kernel.terminalize(
+        run.run_id,
+        status="failed",
+        reason="Human input deadline expired",
+        lifecycle=lifecycle,
+    )
+
+    assert ended.outcome == "failed"
+    (recovered,) = ended.run.tool_batches[0].entries
+    assert recovered.state == "terminal"
+    assert recovered.public_terminal_emitted is True
+    assert not _positions(
+        emitted,
+        "tool_execution_completed",
+        public_call_id=parent.opaque_public_call_id,
+    )
+    turn = history.fold(ended.run)
+    assert turn["state"] == "failed"
+    assert turn["internal_turns"][0]["status"] == "error"
+
+
+def _record_the_owners_answer(history, run) -> None:
+    """The rows the approval service writes as the owner is asked and answers."""
+    shared = {
+        "interaction_id": "shown-question",
+        "run_id": run.run_id,
+        "client_request_id": run.client_request_id,
+    }
+    request = {
+        **shared,
+        "request_id": "q1",
+        "message_id": f"orchestrator:{run.run_id}:inv_parent",
+        "source": "agent",
+        "question_index": 0,
+        "question_count": 1,
+        "related_user_message_id": run.request.user_message_id,
+    }
+    asked = {**request, "prompt": "May I ask?", "prompt_type": "text"}
+    answered = {**request, "status": "responded", "answer_ref": "answer-q1"}
+    for kind, payload in (
+        ("hitl_request", asked),
+        ("run_waiting_input", {"request_ids": ["q1"], "requested_at": NOW.isoformat()}),
+        ("hitl_response", answered),
+        (
+            "run_resumed",
+            {"resolved_request_ids": ["q1"], "resumed_at": NOW.isoformat()},
+        ),
+    ):
+        is_hitl = kind.startswith("hitl")
+        history.records[kind] = {
+            "room_id": run.conversation_id,
+            "room_seq": len(history.records) + 1,
+            "kind": kind if is_hitl else "run_event",
+            "ts": NOW.isoformat(),
+            "payload_public": payload
+            if is_hitl
+            else {
+                "event_id": kind,
+                "run_id": run.run_id,
+                "seq": len(history.records) + 1,
+                "type": kind,
+                "payload": {"interaction_id": "shown-question", **payload},
+                "correlation_id": run.client_request_id,
+            },
+        }
+
+
+async def test_a_step_restarted_after_its_owners_answer_writes_each_end_once():
+    kernel, store, runtime, history, run = await _asked_step()
+    turn_id = run.active_internal_turn_id
+    (parent,) = run.tool_batches[0].entries
+    _record_the_owners_answer(history, run)
+    # The process dies after the answer's checkpoint, after the first tool end
+    # and after the turn end, each time before the next checkpoint.
+    lifecycle = _crash(
+        history.lifecycle,
+        ("before", "tool_execution_completed"),
+        ("after", "tool_execution_completed"),
+        ("after", "turn_completed"),
+    )
+
+    with pytest.raises(Restarted):
+        await kernel.observe_tool(
+            run.run_id,
+            _complete(parent, "draft revision 2", observation_id="typed-answer"),
+            signal=NeverCancelled(),
+            lifecycle=lifecycle,
+        )
+    answered = await store.load(run.run_id)
+    assert all(
+        entry.state == "terminal"
+        for batch in answered.tool_batches
+        for entry in batch.entries
+    )
+
+    async def restart():
+        restarted = build_kernel(
+            store, tool_runtime=runtime, tool_catalog=kernel.tool_catalog
+        )
+        restarted.canonical_event_reader = history.read
+        return await restarted.run(
+            run.run_id, signal=NeverCancelled(), lifecycle=lifecycle
+        )
+
+    for _ in range(2):
+        with pytest.raises(Restarted):
+            await restart()
+    done = await restart()
+
+    assert done.outcome == "final_answer"
+    assert runtime.tasks == ["hello"]
+    public = [
+        record["payload_public"]
+        for record in history.records.values()
+        if record["kind"] == "run_event"
+        and record["payload_public"]["payload"].get("internal_turn_id") == turn_id
+    ]
+    (turn_end,) = [event["payload"] for event in public if event["type"] == "turn_end"]
+    assert turn_end["message_id"] == run.tool_batches[1].assistant_message_id
+    assert turn_end["tool_call_ids"] == _public_call_ids(run)
+    assert [event["type"] for event in public].count("tool_execution_end") == 2
+    # Tried three times for two calls: the lost checkpoint sends the first
+    # end again under the id the Room already has.
+    assert history.events.count("tool_execution_completed") == 3
+    turn = history.fold(done.run)
+    assert turn["state"] == "completed"
+    assert turn["active_interaction_id"] is None
+    (shown,) = turn["hitl_interactions"]
+    assert shown["state"] == "resumed"
+    assert [item["status"] for item in shown["requests"]] == ["responded"]
+
+
+async def test_the_owners_answer_and_the_agents_next_question_reach_a_step():
+    flow = await Flow.start(kinds=())
+    asked = await flow.run()
+    assert asked.status == "awaiting_user"
+
+    async def answer(interaction_id: str) -> str:
+        _interaction, route, _fingerprint = flow.hitl.read_interaction_for_test(
+            interaction_id
+        )
+        return await flow.continuation.resume(
+            call_record_id=(await flow.call()).call_record_id,
+            interaction_id=interaction_id,
+            interaction_revision=1,
+            route_fingerprint=route.fingerprint,
+            answers=[
+                HITLQuestionAnswer.model_validate(
+                    {"question_id": "q1", "answer": {"kind": "text", "text": "Rome"}}
+                )
+            ],
+            authenticated_answerer_id="user-1",
+        )
+
+    async def shown() -> list[str]:
+        return [
+            interaction.interaction_id
+            for interaction, *_ in await flow.hitl.get_published_interactions("room-1")
+        ]
+
+    second = question_spec("interaction-2", prompt="Which date?")
+    flow.agent.continuations = [
+        question_receipt(second, observation_id="second-ask"),
+        completed_receipt(),
+    ]
+
+    assert await answer("interaction-1") == "input_required"
+    assert (await flow.call()).pending_interaction_id == "interaction-2"
+    assert await shown() == []
+    await flow.observations_phase()
+
+    run = await flow.run()
+    assert run.status == "awaiting_user"
+    parent = run.tool_batches[0].entries[0]
+    assert parent.interaction_id == "interaction-2"
+    # A new question gets a presentation of its own.
+    first_presentation = asked.tool_batches[0].entries[0].presentation_id
+    assert parent.presentation_id not in {None, first_presentation}
+    surfaces = [batch.entries[0] for batch in run.tool_batches[1:]]
+    assert [surface.state for surface in surfaces] == ["terminal", "input_required"]
+    assert await shown() == ["interaction-2"]
+
+    await answer("interaction-2")
+    await flow.observations_phase()
+
+    first_send, second_send = flow.agent.messages
+    assert first_send.command_id != second_send.command_id
+    assert first_send.task_id == second_send.task_id == "task-1"
+    assert first_send.context_id == second_send.context_id == "context-1"
+    assert (await flow.run()).status == "completed"

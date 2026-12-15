@@ -19,10 +19,25 @@ from types import SimpleNamespace
 import pytest
 
 import container
+from execution.orchestrator.a2a_runtime.observations import (
+    RunAddressedToolObservationSink,
+)
 from execution.orchestrator.control import ClientCancellationRequested
-from execution.orchestrator.kernel import held_call_answer_observation
-from execution.orchestrator.models import RecoveryClaim, TextPart, ToolResult
+from execution.orchestrator.kernel import (
+    KernelConflict,
+    held_call_answer_observation,
+    supervisor_answer_observation,
+)
+from execution.orchestrator.models import (
+    RecoveryClaim,
+    TextPart,
+    ToolBatchEntry,
+    ToolCallBatch,
+    ToolResult,
+)
 from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
+from tests._kernel_builder import build_kernel, stored
+from tests._orchestrator_a2a_helpers import invocation
 from tests._orchestrator_helpers import (
     NOW,
     NeverCancelled,
@@ -524,7 +539,29 @@ async def test_a_refused_write_on_an_ended_run_ends_the_pass_quietly(write, bump
     assert store.runs[run_id] == ended_run
 
 
-def _end_run(store, run_id):
+@pytest.mark.parametrize("bump", [1, 0], ids=["version_moved", "same_version"])
+@pytest.mark.parametrize(
+    "write", ["", "complete:"], ids=["first_checkpoint", "terminal_commit"]
+)
+async def test_a_refused_write_on_an_ended_step_ends_the_pass_quietly(write, bump):
+    kernel, store, room, run_id, blocking, start, _ = await _passthrough("result")
+    blocking.release.set()
+    ended: list = []
+    # Without a version bump the store's ended-Run guard refuses the write.
+    _end_before(store, run_id, write, ended, bump=bump)
+
+    result = await start()
+
+    assert result.outcome == "failed"
+    (ended_run,) = ended
+    assert store.runs[run_id] == ended_run
+    # A pass that another driver beat to the first write has told the Room
+    # nothing but the Run's start.
+    if not write:
+        assert [kind for kind, _ in room.emitted] == ["run_started"]
+
+
+def _end_run(store, run_id, bump=1):
     """Another driver ends the Run, as a Stop or recovery does."""
     current = store.runs[run_id]
     store.runs[run_id] = current.model_copy(
@@ -534,7 +571,7 @@ def _end_run(store, run_id):
             "active_internal_turn_id": None,
             "active_assistant_message_id": None,
             "active_attempt": None,
-            "state_version": current.state_version + 1,
+            "state_version": current.state_version + bump,
         }
     )
     return store.runs[run_id]
@@ -563,6 +600,15 @@ async def _turn_close_passthrough():
     return kernel, store, room, run_id, start
 
 
+async def _turn_close_passthrough_recovery():
+    """A Step's first pass dies before its call starts; a restart runs the call."""
+    kernel, store, room, run_id, start = await _turn_close_passthrough()
+    room.die_before = {"tool_execution_started"}
+    with pytest.raises(ProcessDied):
+        await start()
+    return kernel, store, room, run_id, start
+
+
 async def _turn_close_recovery():
     # The first pass dies before its call starts; the restart runs the batch
     # again and closes the turn on the recovery path.
@@ -582,8 +628,8 @@ async def _turn_close_recovery():
 
 @pytest.mark.parametrize(
     "harness",
-    [_turn_close_passthrough, _turn_close_recovery],
-    ids=["passthrough", "recovery"],
+    [_turn_close_passthrough, _turn_close_passthrough_recovery, _turn_close_recovery],
+    ids=["passthrough", "passthrough_recovery", "recovery"],
 )
 async def test_a_run_ended_before_its_turn_close_stops_the_pass(harness, caplog):
     kernel, store, room, run_id, start = await harness()
@@ -668,6 +714,50 @@ async def test_a_tripped_signal_on_a_run_another_driver_ended_stops_quietly(capl
     assert [r for r in caplog.records if r.getMessage() == STOPPED]
 
 
+async def test_terminalize_after_another_driver_ended_the_step():
+    kernel, store, _, _, _, run_id = await make_passthrough_kernel()
+    ended: list = []
+    # The other driver commits its end just before this terminal commit.
+    _end_before(store, run_id, "terminate:", ended)
+
+    result = await kernel.terminalize(
+        run_id, status="budget_exhausted", reason="deadline"
+    )
+
+    assert result.outcome == "failed"
+    (ended_run,) = ended
+    assert store.runs[run_id] == ended_run
+
+
+async def test_a_tripped_signal_on_a_step_another_driver_ended_stops_quietly(caplog):
+    kernel, store, _, runtime, _, run_id = await make_passthrough_kernel()
+    signal = _Tripped()
+    signal.cancelled = True
+    real_load = store.load
+    loads = 0
+    ended: list = []
+
+    async def load(run_id_):
+        # The third load is the signal branch's reload in the pass's loop.
+        nonlocal loads
+        loads += 1
+        if loads == 3:
+            ended.append(_end_run(store, run_id))
+        return await real_load(run_id_)
+
+    store.load = load
+    caplog.set_level(logging.INFO)
+
+    result = await kernel.run(run_id, signal=signal)
+
+    assert result.outcome == "failed"
+    (ended_run,) = ended
+    assert store.runs[run_id] == ended_run
+    assert runtime.accept_log == []
+    # Stopped by the signal branch, not by the loop's own ended check.
+    assert [r for r in caplog.records if r.getMessage() == STOPPED]
+
+
 # -- The session-event listener ----------------------------------------------------
 
 
@@ -714,13 +804,13 @@ def test_the_listener_checks_before_it_publishes():
 # -- An answer that reaches a Run ended after it was read -----------------------
 
 
-def _end_before(store, run_id, command_prefix, ended):
+def _end_before(store, run_id, command_prefix, ended, *, bump=1):
     """End the Run just before the pass's write with ``command_prefix``."""
     real_cas = store.cas_mutate
 
     async def cas(candidate, *, expected_state_version, command_id):
         if not ended and command_id.startswith(command_prefix):
-            ended.append(_end_run(store, run_id))
+            ended.append(_end_run(store, run_id, bump))
         return await real_cas(
             candidate,
             expected_state_version=expected_state_version,
@@ -731,11 +821,7 @@ def _end_before(store, run_id, command_prefix, ended):
 
 
 async def test_an_ask_user_answer_to_a_run_ended_after_it_was_read_is_refused():
-    from execution.orchestrator.kernel import (
-        REQUEST_USER_INPUT_TOOL_NAME,
-        KernelConflict,
-        supervisor_answer_observation,
-    )
+    from execution.orchestrator.kernel import REQUEST_USER_INPUT_TOOL_NAME
     from tests.test_orchestrator_kernel import RecordingSupervisorHITL
 
     kernel, store, _model, _ = await make_kernel(
@@ -766,8 +852,85 @@ async def test_an_ask_user_answer_to_a_run_ended_after_it_was_read_is_refused():
     assert store.runs[run_id] == ended_run
 
 
+def _chat_run_waiting_for_its_owner():
+    """A stored chat Run whose own question its owner has not answered yet."""
+    run = make_run()
+    asked = ToolBatchEntry(
+        call_id="ask-1",
+        assistant_message_id="assistant-1",
+        source_index=0,
+        tool_name="request_user_input",
+        state="input_required",
+        invocation=invocation(run_id=run.run_id, call_id="ask-1"),
+    )
+    return run.model_copy(
+        update={
+            "profile": run.profile.model_copy(update={"profile_id": "fast"}),
+            "status": "awaiting_user",
+            "active_internal_turn_id": "turn-1",
+            "tool_batches": [
+                ToolCallBatch(
+                    assistant_message_id="assistant-1",
+                    internal_turn_id="turn-1",
+                    entries=[asked],
+                )
+            ],
+        }
+    )
+
+
+async def test_a_stored_chat_runs_answer_is_refused_when_the_run_ended_after_its_read():
+    run = _chat_run_waiting_for_its_owner()
+    store = await stored(run)
+    kernel = build_kernel(store)
+    ended: list = []
+    # The answer passes the kernel's terminal check; a Stop ends the Run
+    # before the answer's checkpoint.
+    _end_before(store, run.run_id, "tool-observation:", ended)
+
+    with pytest.raises(KernelConflict, match="terminal Run"):
+        await kernel.observe_tool(
+            run.run_id,
+            supervisor_answer_observation(run.run_id, "ask-1", "Shanghai", NOW),
+            signal=SIGNAL,
+        )
+
+    (ended_run,) = ended
+    assert store.runs[run.run_id] == ended_run
+
+
+async def test_an_approval_of_a_held_step_ended_after_it_was_read_is_not_applied():
+    kernel, store, runtime, _, room, run_id = await passthrough()
+    held = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
+    assert held.outcome == "awaiting_user"
+    (entry,) = held.run.tool_batches[0].entries
+    port = container.supervisor_resume_port(
+        lambda: SimpleNamespace(
+            run_store=store,
+            # No live session owns the Run: the answer goes through the sink.
+            session_host=SimpleNamespace(get_session=lambda _conversation_id: None),
+            observation_sink=RunAddressedToolObservationSink(
+                run_store=store,
+                kernel_factory=lambda _run: kernel,
+                signal_factory=NeverCancelled,
+                lifecycle_factory=lambda _run: room.lifecycle,
+            ),
+        )
+    )
+    ended: list = []
+    _end_before(store, run_id, "tool-observation:", ended)
+
+    # The port read the Run suspended. The answer must not count as applied:
+    # the HITL coordinator would mark the interaction applied on True.
+    with pytest.raises(KernelConflict, match="terminal Run"):
+        await port(run_id, call_id=entry.call_id, answers="Approve")
+
+    (ended_run,) = ended
+    assert store.runs[run_id] == ended_run
+    assert runtime.execute_log == []
+
+
 async def test_a_held_call_answer_to_a_run_ended_after_it_was_read_is_not_applied():
-    from execution.orchestrator.kernel import KernelConflict
     from tests.test_rule_ask_wiring import _two_held_calls
 
     port, store, tools, _room, run_id = await _two_held_calls()
@@ -797,13 +960,31 @@ def _cancel_after(kernel, store, room, run_id, after, settled):
             expected_state_version=expected_state_version,
             command_id=command_id,
         )
-        if command_id == after:
+        if command_id.startswith(after):
             store.cas_mutate = real_cas
             settled.append(await _cancel(kernel, store, room, run_id))
             settled.append(list(room.emitted))
         return result
 
     store.cas_mutate = cas
+
+
+async def test_a_stop_during_a_steps_acceptance_sends_no_call():
+    kernel, store, room, run_id, blocking, start, _ = await _passthrough("result")
+    blocking.release.set()
+    tools = kernel.tool_runtime
+    settled: list = []
+    # The Stop ends the Run right after its one call is accepted.
+    _cancel_after(kernel, store, room, run_id, "accepted-tool:", settled)
+
+    result = await start()
+
+    ended, emitted = settled
+    assert result.outcome == "aborted"
+    assert len(tools.accept_log) == 1
+    assert tools.execute_log == []
+    assert room.emitted == emitted
+    assert store.runs[run_id] == ended
 
 
 @pytest.mark.parametrize(

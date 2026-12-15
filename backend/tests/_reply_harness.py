@@ -36,6 +36,7 @@ from execution.orchestrator.a2a_runtime.in_memory import RunCheckpointReader
 from execution.orchestrator.a2a_runtime.ingress import A2AObservationProcessor
 from execution.orchestrator.a2a_runtime.models import (
     A2ADispatchReceipt,
+    AgentCallLedgerRecord,
     NormalizedA2AObservation,
 )
 from execution.orchestrator.a2a_runtime.recovery import (
@@ -50,6 +51,7 @@ from execution.orchestrator.lifecycle import SessionEvent
 from execution.orchestrator.models import (
     FrozenToolCatalogEntry,
     FrozenToolCatalogSnapshot,
+    OrchestratorRunState,
     TextPart,
 )
 from execution.orchestrator.projection import SettlingProjectionDriver
@@ -60,6 +62,7 @@ from execution.orchestrator.public_projection import (
 from execution.orchestrator_routing import DualRuntimeRouter
 from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
 from tests._in_memory_mongo import collection
+from tests._model_loop_runs import append_room_log, document
 from tests._orchestrator_a2a_helpers import binding, invocation, prepared
 from tests._orchestrator_helpers import (
     FixedClock,
@@ -803,61 +806,32 @@ class _RoomFiles:
         yield
 
 
-class _RealClock:
-    def now(self) -> datetime:
-        return datetime.now(UTC)
-
-
 class ModelLoopWorld:
     """One ``fast`` or ``ultimate`` chat Run on the production runtime.
 
-    ``create_orchestrator_runtime`` builds the runtime the container builds:
-    the session host, the kernels of ``kernel_for_catalog``, generic-Run
-    recovery (whose canceling branch ends a canceled Run), the cancellation
-    coordinator and the projection outbox worker. Its stores are in memory;
-    the Agent's transport is ``Agent``; the model is ``ScriptedModelRuntime``;
-    the kernel's tools are ``InteractionRuntime``, which parks a call on the
-    Agent's question that the real A2A runtime publishes. The approval
-    service is the production one on in-memory Mongo, so a
-    ``request_user_input`` card's row and its canceled ``hitl_response`` come
-    from the production writer. Every frame goes through the real publisher
-    into ``RoomLog``, whose snapshot is the real room fold.
+    The Run, its room history, its Agent call and that call's question are
+    frozen documents (``tests/_model_loop_runs.py``): no code makes such a Run
+    any more. ``create_orchestrator_runtime`` builds the runtime the container
+    builds: the session host, the kernels of ``kernel_for_catalog``,
+    generic-Run recovery (whose canceling branch ends a canceled Run), the
+    cancellation coordinator and the projection outbox worker. Its stores are
+    in memory; the Agent's transport is ``Agent``; the kernel's tools are
+    ``InteractionRuntime``. The approval service is the production one on
+    in-memory Mongo, and it creates a ``request_user_input`` card's row, so
+    the row's canceled ``hitl_response`` comes from the production writer.
+    Every frame goes through the real publisher into ``RoomLog``, whose
+    snapshot is the real room fold.
     """
 
     @classmethod
-    async def start(
-        cls,
-        monkeypatch,
-        *,
-        profile_id: str,
-        scripts,
-        suspension=None,
-        call=None,
-        interaction=None,
-        kernel_wrapper=None,
-    ) -> ModelLoopWorld:
+    async def start(cls, monkeypatch, name: str) -> ModelLoopWorld:
+        """The process that starts after the one that stored the Run stopped."""
         world = cls()
-        await world._build(
-            monkeypatch,
-            profile_id=profile_id,
-            scripts=scripts,
-            suspension=suspension,
-            call=call,
-            interaction=interaction,
-            kernel_wrapper=kernel_wrapper,
-        )
+        await world._build(monkeypatch, document(name))
         return world
 
     async def _build(  # noqa: C901
-        self,
-        monkeypatch,
-        *,
-        profile_id,
-        scripts,
-        suspension,
-        call,
-        interaction,
-        kernel_wrapper,
+        self, monkeypatch, frozen: dict[str, Any]
     ) -> None:
         import container
         import orchestrator_composition as composition
@@ -865,21 +839,12 @@ class ModelLoopWorld:
         from approval.application import HITLApplicationCoordinator
         from approval.factory import create_hitl_service
         from approval.repository import HITLLifecycleStore, HITLRequestStore
-        from common.dto.hitl import (
-            HITLApplicationRoute,
-            HITLEvidenceOrigin,
-            HITLPublicSource,
-            HITLRouteSnapshot,
-        )
         from execution.adapters.hitl import DurableHITLApplicationPort
         from execution.orchestrator.models import TERMINAL_RUN_STATUSES
-        from execution.orchestrator.session import DefaultRunFactory
-        from tests._orchestrator_helpers import make_run, user_message
         from tests._rule_ask_helpers import RoomLog
         from tests.orchestrator_harness.a2a_in_memory import (
             InMemoryHITLApplicationStore,
         )
-        from tests.orchestrator_harness.fake_tools import StaticFakeToolCatalog
         from tests.orchestrator_harness.in_memory import (
             InMemoryOrchestratorEventStore,
             InMemoryOrchestratorRunStore,
@@ -899,20 +864,31 @@ class ModelLoopWorld:
         self.a2a = a2a
         self.ledger = ledger
         self.ingress = ingress
-        self.call = call
+        seed = OrchestratorRunState.model_validate(frozen["run"])
+        self.run_id = seed.run_id
+        self.room_id = seed.conversation_id
+        assert (await self.store.create(seed, command_id="seed")).outcome == "accepted"
+        await append_room_log(self.room.store, self.room_id, frozen["room_log"])
+        self.call = call = (
+            AgentCallLedgerRecord.model_validate(frozen["call"])
+            if frozen["call"] is not None
+            else None
+        )
         if call is not None:
             assert await ledger.insert(call) == "accepted"
-        if interaction is not None:
+        if frozen["interaction"] is not None:
             await self.owner.create_or_replay(
                 call=call,
-                interaction=interaction,
+                interaction=A2AInteractionSpec.model_validate(frozen["interaction"]),
                 interaction_fingerprint=call.interaction_fingerprint,
             )
         self.tools = InteractionRuntime()
-        if suspension is not None:
-            self.tools.suspensions[suspension.invocation_id] = suspension
-        self.tools.publish_parked_interaction = a2a.publish_parked_interaction
-        self.model = ScriptedModelRuntime(scripts)
+        if call is not None:
+            self.tools.parked_calls[call.call_record_id] = (
+                call.invocation_id,
+                call.tool_name,
+            )
+        self.model = ScriptedModelRuntime([])
 
         # The approval service, as the container builds it.
         requests_collection = collection("hitl_requests")
@@ -997,33 +973,6 @@ class ModelLoopWorld:
         )
         service = self.service
 
-        async def supervisor_hitl(*, run, interaction_id, call_id, question, choices):
-            """``container.request_supervisor_input_port``."""
-            snapshot = HITLRouteSnapshot(
-                route=HITLApplicationRoute.SUPERVISOR_RUN,
-                orchestration_run_id=run.run_id,
-            )
-            created = await service.request_interaction(
-                conversation_id=run.conversation_id,
-                user_message_id=run.request.user_message_id,
-                interaction_id=interaction_id,
-                application_route=HITLApplicationRoute.SUPERVISOR_RUN,
-                public_source=HITLPublicSource.SUPERVISOR,
-                evidence_origin=HITLEvidenceOrigin.SUPERVISOR,
-                route_snapshot=snapshot,
-                questions=[
-                    {
-                        "prompt": question,
-                        "prompt_type": "single_choice" if choices else "text",
-                        "choices": list(choices),
-                        "source_step_id": call_id,
-                    }
-                ],
-                orchestration_run_id=run.run_id,
-            )
-            if not created:
-                raise RuntimeError("supervisor input interaction was not materialized")
-
         self.question_cancellations: list[str] = []
 
         async def cancel_questions(user_message_id, **kwargs):
@@ -1055,25 +1004,6 @@ class ModelLoopWorld:
             monkeypatch.setattr(
                 composition, name, lambda *a, _instance=instance, **k: _instance
             )
-        monkeypatch.setattr(
-            composition,
-            "DefaultRunFactory",
-            lambda: DefaultRunFactory(clock=_RealClock(), id_factory=FixedIDs()),
-        )
-        real_kernel = composition.OrchestratorKernel
-
-        def with_model_loop(kernel_type):
-            # Production kernels have no model loop; this Run is made by the
-            # old chat path, which had one.
-            from execution.model_loop import model_loop_for
-
-            def create_kernel(**kwargs):
-                return kernel_type(**kwargs, model_loop=model_loop_for)
-
-            return create_kernel
-
-        wrap = kernel_wrapper or with_model_loop
-        monkeypatch.setattr(composition, "OrchestratorKernel", wrap(real_kernel))
         self.runtime = composition.create_orchestrator_runtime(
             mongo=deps.mongo,
             settings_obj=deps.settings,
@@ -1090,46 +1020,61 @@ class ModelLoopWorld:
             canonical_event_reader=room.read,
             hitl_delivery=room.publisher,
             canonical_hitl_control=control,
-            supervisor_hitl=supervisor_hitl,
             supervisor_hitl_cancellation=cancel_questions,
         )
         runtime_ref.append(self.runtime)
         a2a.hitl_delivery = room.publisher
         a2a.canonical_hitl_control = control
 
-        seed = make_run()
-        seed = seed.model_copy(
-            update={
-                "profile": seed.profile.model_copy(update={"profile_id": profile_id})
-            }
+        if call is not None and call.pending_interaction_id is not None:
+            # The rows of the card are in the room log; this marks it shown.
+            await a2a.publish_parked_interaction(
+                call_record_id=call.call_record_id,
+                interaction_id=call.pending_interaction_id,
+            )
+        for batch in seed.tool_batches:
+            for entry in batch.entries:
+                if entry.tool_name == "request_user_input":
+                    await self._store_approval_row(seed, entry)
+        assert len(await self.records()) == len(frozen["room_log"])
+
+    async def _store_approval_row(self, run, entry) -> None:
+        """The approval row of a ``request_user_input`` card, by the production
+        writer. Its frames are in the room log already."""
+        from common.dto.hitl import (
+            HITLApplicationRoute,
+            HITLEvidenceOrigin,
+            HITLPublicSource,
+            HITLRouteSnapshot,
         )
-        tool = StaticFakeToolCatalog().resolve(seed, "fake_agent_pause")
-        snapshot = FrozenToolCatalogSnapshot(
-            catalog_id="catalog-1",
-            created_at=datetime.now(UTC),
-            entries=[
-                FrozenToolCatalogEntry(
-                    definition=tool.definition,
-                    binding=tool.binding,
-                    agent_display_name="Agent",
-                )
+
+        (card,) = [
+            record["payload_public"]
+            for record in await self.records()
+            if record["kind"] == "hitl_request"
+        ]
+        created = await self.service.request_interaction(
+            conversation_id=run.conversation_id,
+            user_message_id=run.request.user_message_id,
+            interaction_id=card["interaction_id"],
+            application_route=HITLApplicationRoute.SUPERVISOR_RUN,
+            public_source=HITLPublicSource.SUPERVISOR,
+            evidence_origin=HITLEvidenceOrigin.SUPERVISOR,
+            route_snapshot=HITLRouteSnapshot(
+                route=HITLApplicationRoute.SUPERVISOR_RUN,
+                orchestration_run_id=run.run_id,
+            ),
+            questions=[
+                {
+                    "prompt": card["prompt"],
+                    "prompt_type": "text",
+                    "choices": [],
+                    "source_step_id": entry.call_id,
+                }
             ],
+            orchestration_run_id=run.run_id,
         )
-        host = self.runtime.session_host
-        await host.create_session(
-            conversation_id=seed.conversation_id,
-            profile=seed.profile,
-            candidate_scope=seed.candidate_scope,
-            requesting_subject_id="user-1",
-            frozen_catalog=snapshot,
-        )
-        self.outcome = await host.prompt(
-            seed.conversation_id,
-            user_message().model_copy(update={"created_at": datetime.now(UTC)}),
-            client_request_id=seed.client_request_id,
-        )
-        self.run_id = self.outcome.run.run_id
-        self.room_id = seed.conversation_id
+        assert created
 
     async def run(self):
         loaded = await self.store.load(self.run_id)
@@ -1154,7 +1099,3 @@ class ModelLoopWorld:
         from delivery.snapshot import SnapshotService
 
         return await SnapshotService(store=self.room.store).snapshot(self.room_id)
-
-    def drop_session(self) -> None:
-        """The old process is gone: no live session owns the Run."""
-        self.runtime.session_host.drop_session(self.room_id)

@@ -28,9 +28,11 @@ from tests._orchestrator_helpers import (
     make_kernel,
     tool_events,
 )
+from tests._rule_ask_helpers import RoomLog
 from tests.fakes.room_events import InMemoryRoomEventStore
 from tests.test_canonical_delivery_snapshot import NOW as SNAPSHOT_NOW
 from tests.test_canonical_delivery_snapshot import _run_event, _tool_turn_events
+from tests.test_orchestrator_passthrough import AGENT, answer, make_passthrough_kernel
 
 
 class DeadlineAfterToolTurnClock(SystemClock):
@@ -142,6 +144,36 @@ async def test_deadline_after_tool_turn_settles_failed_and_folds():
         turn = (await service.snapshot(room_id, force=force))["turns"][0]
         assert turn["state"] == "failed"
         assert turn["terminal_code"] == "budget_exhausted"
+        assert [item["status"] for item in turn["internal_turns"]] == ["completed"]
+
+
+async def test_a_step_that_fails_after_its_call_turn_completed_folds():
+    """An answer over the public text limit fails the Step with no Turn open."""
+    kernel, store, _, runtime, _, run_id = await make_passthrough_kernel()
+    runtime.answers[AGENT] = [answer("x" * 32_001)]
+    room = RoomLog()
+    kernel.canonical_event_reader = room.read
+    await room.lifecycle("run_started", store.runs[run_id], {"mode": "passthrough"})
+
+    result = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=room.lifecycle)
+
+    assert result.run.status == "failed"
+    assert result.run.terminal_reason == "public_text_oversized"
+    assert result.run.proposed_final_message_id is None
+    turn_ends = [payload for kind, payload in room.emitted if kind == "turn_completed"]
+    assert [payload["status"] for payload in turn_ends] == ["completed"]
+    assert room.emitted[-1][0] == "turn_completed"
+    turn = await room.snapshot_turn(result.run)
+    assert [item["status"] for item in turn["internal_turns"]] == ["completed"]
+
+    await room.settle(result.run)
+
+    service = SnapshotService(store=room.store)
+    for force in (False, True):
+        state = await service.snapshot(result.run.conversation_id, force=force)
+        (turn,) = state["turns"]
+        assert turn["state"] == "failed"
+        assert turn["terminal_code"] == "internal_error"
         assert [item["status"] for item in turn["internal_turns"]] == ["completed"]
 
 

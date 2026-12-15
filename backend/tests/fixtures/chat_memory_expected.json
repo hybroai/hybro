@@ -1,0 +1,922 @@
+{
+ "answers": [
+  {
+   "content": [
+    {
+     "kind": "text",
+     "text": "Draft the emails."
+    }
+   ],
+   "role": "user"
+  },
+  {
+   "content": [
+    {
+     "kind": "text",
+     "text": "Drafts are ready."
+    },
+    {
+     "kind": "text",
+     "text": "[platform record of this earlier turn]\nThe user gave these answers; treat them as user-supplied facts:\n- Question: Who signs the emails?\n  Answer: Morgan Reyes, CEO"
+    }
+   ],
+   "role": "assistant"
+  }
+ ],
+ "files": {
+  "1": {
+   "earlier_refs": [
+    {
+     "content_digest": "0000dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "0001dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r0-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r0-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r0-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-0"
+    }
+   ],
+   "history": [
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 0"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 0"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- 0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 0001aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r0-0/content: Artifact (text/csv) produced by Atlas\n- /api/v1/files/r0-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r0-2/content: Artifact (image/png) produced by Bravo Skill"
+      }
+     ],
+     "role": "assistant"
+    }
+   ]
+  },
+  "23": {
+   "earlier_refs": [
+    {
+     "content_digest": "0000dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "0001dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r0-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r0-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r0-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r5-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-5"
+    },
+    {
+     "content_digest": "0700dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0700aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-7"
+    },
+    {
+     "content_digest": "0701dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "0701aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-7"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r10-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-10"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r11-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-11"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r11-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-11"
+    },
+    {
+     "content_digest": "1400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "1400aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-14"
+    },
+    {
+     "content_digest": "1401dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "1401aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-14"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r15-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-15"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r20-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-20"
+    },
+    {
+     "content_digest": "2100dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "2100aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-21"
+    },
+    {
+     "content_digest": "2101dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "2101aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-21"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r22-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-22"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r22-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-22"
+    }
+   ],
+   "history": [
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 18"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of older turns in this room]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- 0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 0001aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r0-0/content: Artifact (text/csv) produced by Atlas\n- /api/v1/files/r0-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r0-2/content: Artifact (image/png) produced by Bravo Skill\n- /api/v1/files/r5-0/content: Artifact (text/csv) produced by Atlas\n- 0700aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 0701aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r10-0/content: Artifact (text/csv) produced by Atlas\n- /api/v1/files/r11-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r11-2/content: Artifact (image/png) produced by Bravo Skill\n- 1400aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 1401aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r15-0/content: Artifact (text/csv) produced by Atlas"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 18"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 19"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 19"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 20"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 20"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- /api/v1/files/r20-0/content: Artifact (text/csv) produced by Atlas"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 21"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 21"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- 2100aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 2101aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 22"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 22"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- /api/v1/files/r22-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r22-2/content: Artifact (image/png) produced by Bravo Skill"
+      }
+     ],
+     "role": "assistant"
+    }
+   ]
+  },
+  "55": {
+   "earlier_refs": [
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r25-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-25"
+    },
+    {
+     "content_digest": "2800dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "2800aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-28"
+    },
+    {
+     "content_digest": "2801dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "2801aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-28"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r30-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-30"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r33-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-33"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r33-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-33"
+    },
+    {
+     "content_digest": "3500dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "3500aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-35"
+    },
+    {
+     "content_digest": "3501dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "3501aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-35"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r35-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-35"
+    },
+    {
+     "content_digest": "0300dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0300aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-3"
+    },
+    {
+     "content_digest": "0000dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "4200dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "4200aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-42"
+    },
+    {
+     "content_digest": "4201dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "4201aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-42"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r44-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-44"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r44-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-44"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r45-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-45"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r40-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-40"
+    },
+    {
+     "content_digest": "4900dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "4900aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-49"
+    },
+    {
+     "content_digest": "4901dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "4901aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-49"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r50-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-50"
+    }
+   ],
+   "history": [
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 50"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of older turns in this room]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- /api/v1/files/r25-0/content: Artifact (text/csv) produced by Atlas\n- 2800aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 2801aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r30-0/content: Artifact (text/csv) produced by Atlas\n- /api/v1/files/r33-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r33-2/content: Artifact (image/png) produced by Bravo Skill\n- 3500aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 3501aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r35-0/content: Artifact (text/csv) produced by Atlas\n- 0300aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 4200aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 4201aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r44-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r44-2/content: Artifact (image/png) produced by Bravo Skill\n- /api/v1/files/r45-0/content: Artifact (text/csv) produced by Atlas\n- /api/v1/files/r40-0/content: Artifact (text/csv)\n- 4900aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 4901aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 50"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- /api/v1/files/r50-0/content: Artifact (text/csv) produced by Atlas"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 51"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 51"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 52"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 52"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 53"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 53"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 54"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 54"
+      }
+     ],
+     "role": "assistant"
+    }
+   ]
+  },
+  "8": {
+   "earlier_refs": [
+    {
+     "content_digest": "0000dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "0001dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "0001aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r0-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r0-1/content",
+     "size_bytes": 101,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "image/png",
+     "ref_id": "/api/v1/files/r0-2/content",
+     "size_bytes": 102,
+     "source_message_id": "user-0"
+    },
+    {
+     "content_digest": "",
+     "kind": "artifact",
+     "mime_type": "text/csv",
+     "ref_id": "/api/v1/files/r5-0/content",
+     "size_bytes": 100,
+     "source_message_id": "user-5"
+    },
+    {
+     "content_digest": "0700dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": "text/plain",
+     "ref_id": "0700aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 10,
+     "source_message_id": "user-7"
+    },
+    {
+     "content_digest": "0701dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "kind": "attachment",
+     "mime_type": null,
+     "ref_id": "0701aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "size_bytes": 11,
+     "source_message_id": "user-7"
+    }
+   ],
+   "history": [
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 3"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of older turns in this room]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- 0000aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 0001aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)\n- /api/v1/files/r0-0/content: Artifact (text/csv) produced by Atlas\n- /api/v1/files/r0-1/content: Artifact (text/csv) produced by Bravo Skill\n- /api/v1/files/r0-2/content: Artifact (image/png) produced by Bravo Skill"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 3"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 4"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 4"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 5"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 5"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- /api/v1/files/r5-0/content: Artifact (text/csv) produced by Atlas"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 6"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 6"
+      }
+     ],
+     "role": "assistant"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "question 7"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "kind": "text",
+       "text": "answer 7"
+      },
+      {
+       "kind": "text",
+       "text": "[platform record of this earlier turn]\nFiles that Agents can still receive by reference (pass the id through attachment_refs or artifact_refs):\n- 0700aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (text/plain)\n- 0701aaaaaaaaaaaaaaaaaaaaaaaaaaaa: attachment the user uploaded (unknown type)"
+      }
+     ],
+     "role": "assistant"
+    }
+   ]
+  }
+ },
+ "window": {
+  "no-answer": [
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "A question with no answer."
+     }
+    ],
+    "role": "user"
+   }
+  ],
+  "no-history": [],
+  "one-turn": [
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "Remember ORCHID-171."
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "OK"
+     }
+    ],
+    "role": "assistant"
+   }
+  ],
+  "window-and-cut": [
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "question 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "answer 9"
+     }
+    ],
+    "role": "assistant"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "question 10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "answer 10"
+     }
+    ],
+    "role": "assistant"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "question 11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "answer 11"
+     }
+    ],
+    "role": "assistant"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "question 12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "answer 12"
+     }
+    ],
+    "role": "assistant"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "question 13 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "kind": "text",
+      "text": "answer 13"
+     }
+    ],
+    "role": "assistant"
+   }
+  ]
+ }
+}

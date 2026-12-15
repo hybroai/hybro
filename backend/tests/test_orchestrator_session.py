@@ -19,9 +19,11 @@ from execution.orchestrator.models import TextPart, ToolObservation, ToolResult
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RoomAgentSession,
+    RoomAgentSessionConfig,
     SessionConflict,
     execution_owner_id,
 )
+from tests._kernel_builder import build_kernel
 from tests._orchestrator_helpers import (
     NOW,
     FixedClock,
@@ -40,6 +42,19 @@ from tests.orchestrator_harness.fake_tools import (
 from tests.orchestrator_harness.in_memory import (
     InMemoryOrchestratorRunStore,
     InMemoryProjectionDriver,
+)
+from tests.test_orchestrator_passthrough import (
+    AGENT,
+    AgentRuntime,
+    _agent_entry,
+    _complete,
+    _final_text,
+    agent_tool,
+    answer,
+    make_passthrough_run,
+    passthrough_profile,
+    question,
+    waiting,
 )
 
 
@@ -783,5 +798,183 @@ async def test_continue_requires_run_and_suspended_run_requires_observation():
     with pytest.raises(SessionConflict, match="no active"):
         await session.continue_run()
     await session.prompt(user_message(), client_request_id="request-1")
+    with pytest.raises(SessionConflict, match="requires a new ToolObservation"):
+        await session.continue_run()
+
+
+# -- A Step's session -----------------------------------------------------------
+
+
+def _step_session(*answers, lifecycle=None):
+    """A ``passthrough`` session on one fake Agent that gives ``answers``."""
+    store = InMemoryOrchestratorRunStore()
+    runtime = AgentRuntime()
+    runtime.answers[AGENT] = list(answers)
+    catalog = StaticFakeToolCatalog([agent_tool(AGENT, "Travel")])
+    config = RoomAgentSessionConfig(
+        session_id="session-1",
+        conversation_id="room-1",
+        profile=passthrough_profile(),
+        candidate_scope=make_passthrough_run().candidate_scope,
+        room_epoch=1,
+        requesting_subject_id="user-1",
+        tool_catalog=catalog,
+    )
+    session = RoomAgentSession(
+        config=config,
+        kernel=build_kernel(store, tool_runtime=runtime, tool_catalog=catalog),
+        run_store=store,
+        run_factory=DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()),
+        lifecycle=lifecycle,
+        clock=FixedClock(),
+    )
+    return session, runtime
+
+
+async def test_a_steps_prompt_returns_after_its_idle_listener():
+    listener_finished = False
+    event_types = []
+
+    async def listener(event):
+        nonlocal listener_finished
+        event_types.append(event.event_type)
+        if event.event_type == "session_idle":
+            await asyncio.sleep(0)
+            listener_finished = True
+
+    lifecycle = LifecycleEmitter()
+    lifecycle.subscribe(listener)
+    session, _ = _step_session(answer("done"), lifecycle=lifecycle)
+
+    result = await session.prompt(user_message(), client_request_id="request-1")
+    await session.wait_for_idle()
+
+    assert result.outcome == "final_answer"
+    assert listener_finished is True
+    assert event_types[:2] == ["session_started", "run_started"]
+    assert event_types[-2:] == ["run_final_answer_ready", "session_idle"]
+    assert {"turn_started", "message_completed", "turn_completed"} <= set(event_types)
+    # A Step calls no model.
+    assert "model_attempt_started" not in event_types
+
+
+async def test_a_steps_wait_for_idle_waits_for_the_idle_listener():
+    idle_listener_entered = asyncio.Event()
+    release_listener = asyncio.Event()
+
+    async def listener(event):
+        if event.event_type == "session_idle":
+            idle_listener_entered.set()
+            await release_listener.wait()
+
+    lifecycle = LifecycleEmitter(settlement_timeout_seconds=30)
+    lifecycle.subscribe(listener)
+    session, _ = _step_session(answer("done"), lifecycle=lifecycle)
+    prompt_task = asyncio.create_task(
+        session.prompt(user_message(), client_request_id="request-1")
+    )
+    await idle_listener_entered.wait()
+    idle_task = asyncio.create_task(session.wait_for_idle())
+    await asyncio.sleep(0)
+
+    assert idle_task.done() is False
+    release_listener.set()
+    await prompt_task
+    await idle_task
+
+
+async def test_an_observation_completes_a_steps_suspended_run():
+    session, runtime = _step_session(waiting())
+    parked = await session.prompt(user_message(), client_request_id="request-1")
+    assert parked.outcome == "waiting_external"
+
+    result = await session.observe_tool(
+        _complete(_agent_entry(parked.run), "resumed", observation_id="observation-1")
+    )
+
+    assert result.outcome == "final_answer"
+    assert _final_text(result.run) == "resumed"
+    # The result came from the observation: the Agent was called once.
+    assert runtime.tasks == ["hello"]
+
+
+async def test_a_step_emits_its_calls_lifecycle_once():
+    tool_events_seen = []
+
+    async def listener(event):
+        if event.event_type.startswith("tool_execution_"):
+            tool_events_seen.append((event.event_type, event.payload["call_id"]))
+
+    lifecycle = LifecycleEmitter()
+    lifecycle.subscribe(listener)
+    session, _ = _step_session(answer("done"), lifecycle=lifecycle)
+
+    result = await session.prompt(user_message(), client_request_id="request-1")
+
+    call_id = _agent_entry(result.run).call_id
+    assert tool_events_seen == [
+        ("tool_execution_started", call_id),
+        ("tool_execution_completed", call_id),
+    ]
+
+
+async def test_a_step_waits_for_the_agents_message_to_settle():
+    projection_entered = asyncio.Event()
+    release_projection = asyncio.Event()
+
+    async def listener(event):
+        if (
+            event.event_type == "message_completed"
+            and event.payload.get("message_kind") == "tool_result"
+        ):
+            projection_entered.set()
+            await release_projection.wait()
+
+    lifecycle = LifecycleEmitter(settlement_timeout_seconds=30)
+    lifecycle.subscribe(listener)
+    session, _ = _step_session(answer("done"), lifecycle=lifecycle)
+
+    prompt_task = asyncio.create_task(
+        session.prompt(user_message(), client_request_id="request-1")
+    )
+    await asyncio.wait_for(projection_entered.wait(), 5)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    assert prompt_task.done() is False
+    (run,) = session.run_store.runs.values()
+    assert run.proposed_final_message_id is None
+    release_projection.set()
+    result = await prompt_task
+    assert result.outcome == "final_answer"
+
+
+async def test_a_steps_events_carry_delivery_correlation_fields():
+    observed = []
+
+    async def listener(event):
+        observed.append(event)
+
+    lifecycle = LifecycleEmitter()
+    lifecycle.subscribe(listener)
+    session, _ = _step_session(answer("done"), lifecycle=lifecycle)
+
+    await session.prompt(user_message(), client_request_id="request-run-1")
+
+    assert {"tool_execution_completed", "session_idle"} <= {
+        event.event_type for event in observed
+    }
+    for event in observed:
+        assert event.conversation_id == "room-1"
+        assert event.client_request_id == "request-run-1"
+        assert event.user_message_id == "user-1"
+
+
+async def test_a_steps_suspended_run_continues_only_with_an_observation():
+    session, _ = _step_session(question())
+    with pytest.raises(SessionConflict, match="no active"):
+        await session.continue_run()
+    parked = await session.prompt(user_message(), client_request_id="request-1")
+    assert parked.outcome == "awaiting_user"
     with pytest.raises(SessionConflict, match="requires a new ToolObservation"):
         await session.continue_run()

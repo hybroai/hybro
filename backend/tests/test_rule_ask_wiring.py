@@ -344,6 +344,39 @@ async def _two_held_calls():
     return port, store, tools, room, run_id
 
 
+async def _a_held_step(*, hold=True):
+    """A Step whose one call a rule holds, answered through the real port.
+
+    With ``hold`` False its first pass has not run yet.
+    """
+    from types import SimpleNamespace
+
+    from execution.orchestrator.a2a_runtime.observations import (
+        RunAddressedToolObservationSink,
+    )
+    from tests._orchestrator_helpers import NeverCancelled
+    from tests.test_orchestrator_passthrough import AGENT, answer
+    from tests.test_orchestrator_rule_ask import passthrough, start
+
+    kernel, store, agents, _question_port, room, run_id = await passthrough()
+    agents.answers[AGENT] = [answer("Done.")]
+    if hold:
+        assert (await start(kernel, room, run_id)).outcome == "awaiting_user"
+    runtime = SimpleNamespace(
+        run_store=store,
+        # No live session owns the Run: the answer goes through the sink.
+        session_host=SimpleNamespace(get_session=lambda _session_key: None),
+        observation_sink=RunAddressedToolObservationSink(
+            run_store=store,
+            kernel_factory=lambda _run: kernel,
+            signal_factory=NeverCancelled,
+            lifecycle_factory=lambda _run: room.lifecycle,
+        ),
+    )
+    port = container.supervisor_resume_port(lambda: runtime)
+    return port, kernel, store, agents, room, run_id
+
+
 async def test_the_port_holds_a_second_answer_until_the_approved_pass_ends():
     from approval.exceptions import HITLRunBusyError
 
@@ -443,6 +476,96 @@ async def test_the_port_reports_a_finished_run_as_not_resumable():
     await port(run_id, call_id="call-2", answers="Reject")
 
     assert await port(run_id, call_id="call-2", answers="Reject") is False
+
+
+async def test_the_port_holds_an_answer_until_the_step_is_suspended():
+    from approval.exceptions import HITLRunBusyError
+    from tests.test_orchestrator_rule_ask import entry_of, start
+
+    port, kernel, store, agents, room, run_id = await _a_held_step(hold=False)
+    lifecycle = room.lifecycle
+    refused: list[str] = []
+
+    async def answer_at_the_held_start(event_type, run, payload):
+        if event_type == "tool_execution_started" and not refused:
+            with pytest.raises(HITLRunBusyError):
+                await port(run_id, call_id=payload["call_id"], answers="Approve")
+            refused.append((await store.load(run_id)).status)
+        await lifecycle(event_type, run, payload)
+
+    room.lifecycle = answer_at_the_held_start
+
+    held = await start(kernel, room, run_id)
+
+    assert held.outcome == "awaiting_user"
+    assert refused == ["running"]
+    entry = entry_of(held.run)
+    assert entry.rule_hold.state == "asked"
+    assert agents.execute_log == []
+
+    # The recorded answer is applied again once the pass ended.
+    assert await port(run_id, call_id=entry.call_id, answers="Approve") is True
+
+    done = await store.load(run_id)
+    assert done.status == "completed"
+    assert agents.execute_log == [entry.call_id]
+    await room.settle(done)
+    assert (await room.snapshot_turn(done))["state"] == "completed"
+
+
+@pytest.mark.parametrize("stale_read", [False, True], ids=["read-now", "read-before"])
+async def test_the_port_reports_a_replayed_answer_to_a_running_step_applied(stale_read):
+    """The same answer again, while the pass it started runs the call.
+
+    Read before that pass started, the Run still looks suspended: the port
+    delivers, and the conflict finds the answer applied.
+    """
+    from tests.test_orchestrator_rule_ask import entry_of
+
+    port, _kernel, store, agents, _room, run_id = await _a_held_step()
+    suspended = (await store.load(run_id)).model_copy(deep=True)
+    call_id = entry_of(suspended).call_id
+    real_load, real_execute = store.load, agents.execute
+    replayed: list[object] = []
+    stale = [suspended] if stale_read else []
+
+    async def load(requested_run_id):
+        if replayed and stale:
+            return stale.pop()
+        return await real_load(requested_run_id)
+
+    async def execute_while_the_answer_is_replayed(invocation, acceptance, *, signal):
+        replayed.append("replaying")
+        replayed.append(await port(run_id, call_id=call_id, answers="Approve"))
+        return await real_execute(invocation, acceptance, signal=signal)
+
+    store.load = load
+    agents.execute = execute_while_the_answer_is_replayed
+
+    assert await port(run_id, call_id=call_id, answers="Approve") is True
+
+    assert replayed == ["replaying", True]
+    assert stale == []
+    assert agents.execute_log == [call_id]
+    assert (await store.load(run_id)).status == "completed"
+
+
+@pytest.mark.parametrize("text", ["approve", "Reject"])
+async def test_the_port_refuses_a_held_step_unless_the_answer_is_approve(text):
+    from tests.test_orchestrator_rule_ask import entry_of
+
+    port, _kernel, store, agents, _room, run_id = await _a_held_step()
+    call_id = entry_of(await store.load(run_id)).call_id
+
+    assert await port(run_id, call_id=call_id, answers=text) is True
+
+    done = await store.load(run_id)
+    assert done.status == "canceled"
+    assert done.cancellation_cause == "owner_refused"
+    assert entry_of(done).rule_hold.state == "refused"
+    assert agents.execute_log == []
+    # The Step ended, so the same answer again resumes nothing.
+    assert await port(run_id, call_id=call_id, answers=text) is False
 
 
 def entry_of_call(run, call_id):

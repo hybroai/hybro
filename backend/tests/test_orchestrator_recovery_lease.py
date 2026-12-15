@@ -29,6 +29,7 @@ from tests.orchestrator_harness.in_memory import (
     InMemoryOrchestratorRunStore,
     InMemoryProjectionDriver,
 )
+from tests.test_orchestrator_passthrough import AGENT, answer, make_passthrough_kernel
 
 
 @pytest.mark.asyncio
@@ -300,3 +301,52 @@ async def test_slow_kernel_checkpoint_commits_while_recovery_lease_renews():
     assert latest is not None
     assert latest.status == "completed"
     assert latest.state_version > claimed_version
+
+
+async def test_a_slow_steps_writes_land_while_its_recovery_lease_renews():
+    claim_now = datetime.now(UTC)
+    kernel, store, _, runtime, history, run_id = await make_passthrough_kernel()
+    run = store.runs[run_id]
+    store.runs[run_id] = run.model_copy(
+        update={"recovery_claim": RecoveryClaim(next_attempt_at=claim_now)}
+    )
+    runtime.answers[AGENT] = [answer("lease-safe")]
+    owner = "instance:slow-step"
+    claimed = await store.claim_recovery(
+        run_id,
+        expected_state_version=run.state_version,
+        owner_id=owner,
+        lease_expires_at=claim_now + timedelta(milliseconds=30),
+        claimed_at=claim_now,
+    )
+    assert claimed.run is not None
+    leases: list[datetime] = []
+    execute = runtime.execute
+
+    async def slow_execute(invocation, acceptance, *, signal):
+        # Longer than the lease: only a renewal keeps the claim.
+        for _ in range(3):
+            await asyncio.sleep(0.035)
+            leases.append(store.runs[run_id].recovery_claim.lease_expires_at)
+        return await execute(invocation, acceptance, signal=signal)
+
+    runtime.execute = slow_execute
+
+    result = await _run_with_recovery_lease(
+        run_store=store,
+        run_id=run_id,
+        owner_id=owner,
+        work=kernel.run(
+            run_id, signal=EventCancellationSignal(), lifecycle=history.lifecycle
+        ),
+        lease_duration=timedelta(milliseconds=30),
+        renew_interval_seconds=0.01,
+    )
+
+    assert result.outcome == "final_answer"
+    assert claim_now + timedelta(milliseconds=30) < leases[0] < leases[1] < leases[2]
+    latest = await store.load(run_id)
+    assert latest is not None
+    assert latest.status == "completed"
+    assert latest.state_version > claimed.run.state_version
+    assert history.fold(latest)["state"] == "completed"

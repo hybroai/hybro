@@ -26,11 +26,18 @@ from execution.orchestrator_routing import DualRuntimeRouter, _PreparedRunFactor
 from tests.orchestrator_harness.a2a_in_memory import InMemoryRoomEpochStore
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 from tests.test_orchestrator_passthrough import (
+    AGENT,
+    AgentRuntime,
+    _final_text,
+    answer,
+    make_passthrough_run,
     passthrough_profile,
 )
 from tests.test_orchestrator_session_host import (
+    BlockingAgent,
     CancellationAwareBlockingModelRuntime,
     _host,
+    _step_host,
 )
 
 from ._orchestrator_helpers import (
@@ -849,3 +856,134 @@ async def test_a_stop_during_a_sink_answer_pass_ends_the_run_and_leaves_it_alone
     assert await room.public_types() == public
     assert await room.snapshot_turn(settled) == turn
     assert turn["state"] == "canceled"
+
+
+# -- Live Steps ------------------------------------------------------------------
+
+
+class FirstCallBlocks(BlockingAgent):
+    """The first call waits for the cancellation signal; later ones answer."""
+
+    async def execute(self, invocation, acceptance, *, signal):
+        if self.started.is_set():
+            return await AgentRuntime.execute(
+                self, invocation, acceptance, signal=signal
+            )
+        return await super().execute(invocation, acceptance, signal=signal)
+
+
+async def _live_step(catalog, agent: BlockingAgent):
+    """A host whose Step ``run-fixed`` waits for its Agent."""
+    run_store = InMemoryOrchestratorRunStore()
+    epoch_store = InMemoryRoomEpochStore()
+    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
+    host = _step_host(
+        run_store=run_store,
+        epoch_store=epoch_store,
+        runtime=agent,
+        run_factory=DefaultRunFactory(),
+    )
+    session = await host.create_session(
+        conversation_id="room-1",
+        profile=passthrough_profile(),
+        candidate_scope=make_passthrough_run().candidate_scope,
+        requesting_subject_id="user-1",
+        frozen_catalog=catalog,
+        session_key="run-fixed",
+        run_factory=_PreparedRunFactory("run-fixed", DefaultRunFactory()),
+    )
+    task = asyncio.create_task(
+        host.prompt("run-fixed", user_message(), client_request_id="request-1")
+    )
+    await asyncio.wait_for(agent.started.wait(), 5)
+    return host, run_store, epoch_store, session, task
+
+
+async def test_cancel_reaches_a_live_step_through_its_run_keyed_session(catalog):
+    host, run_store, _epochs, _session, task = await _live_step(
+        catalog, BlockingAgent()
+    )
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            run_store=run_store,
+            session_host=host,
+            cancellation_coordinator=SimpleNamespace(
+                cancel_run=AsyncMock(return_value={"call:run-fixed": "canceled"})
+            ),
+        )
+    )
+
+    ack = await router.route_cancellation_by_user_message(
+        "user-1", reason="user:user-1"
+    )
+    # The signal reached the live pass, so the prompt returns.
+    await asyncio.wait_for(task, 5)
+
+    assert ack == CancellationAck(
+        status="canceled", cancellation_applied=True, reconciled=True
+    )
+    assert run_store.runs["run-fixed"].status == "canceled"
+    _assert_forgotten(host)
+
+
+async def test_shutdown_during_a_live_step_forgets_its_session(catalog):
+    host, run_store, _epochs, _session, task = await _live_step(
+        catalog, BlockingAgent()
+    )
+
+    await asyncio.wait_for(host.shutdown(), 5)
+    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+
+    assert run_store.runs["run-fixed"].status == "failed"
+    _assert_forgotten(host)
+
+
+async def test_a_step_leaves_the_rooms_other_live_step_alone(catalog, monkeypatch):
+    agent = FirstCallBlocks()
+    agent.answers[AGENT] = [answer("second done")]
+    host, run_store, epoch_store, first, first_pass = await _live_step(catalog, agent)
+
+    prepare = AsyncMock(return_value=SimpleNamespace(snapshot=catalog))
+    router = DualRuntimeRouter(
+        runtime=SimpleNamespace(
+            session_host=host,
+            epoch_store=epoch_store,
+            catalog_assembler=SimpleNamespace(prepare=prepare),
+        )
+    )
+    envelope = SimpleNamespace(
+        requesting_subject_id="user-1",
+        candidate_agent_ids=["agent-1"],
+        scope_source="mention",
+        group_id=None,
+        message_text="hi",
+        attachments=[],
+        addressed_agents=[],
+        model_text=None,
+        attachment_texts=[],
+    )
+    monkeypatch.setattr(
+        router,
+        "_resolve_envelope_and_profile",
+        AsyncMock(return_value=(envelope, passthrough_profile())),
+    )
+    _no_room_context(monkeypatch, router)
+
+    response = await asyncio.wait_for(
+        router.process_room_user_message(
+            _request(), message_id="msg-2", before_run_start=lambda: True
+        ),
+        5,
+    )
+
+    second_id = prepare.await_args.kwargs["run_id"]
+    assert response.success is True
+    second = run_store.runs[second_id]
+    assert (second.status, _final_text(second)) == ("completed", "second done")
+    assert host.get_session(second_id) is None
+    assert host.get_session("run-fixed") is first
+    assert await first.has_active_run()
+    assert not first_pass.done()
+
+    await host.shutdown()
+    await asyncio.wait_for(asyncio.gather(first_pass, return_exceptions=True), 5)

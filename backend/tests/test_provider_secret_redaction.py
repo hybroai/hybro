@@ -95,6 +95,12 @@ from tests.test_orchestrator_client_question_action import (
     INTERACTION_ID,
     held_run,
 )
+from tests.test_orchestrator_passthrough import (
+    AGENT,
+    _final_text,
+    answer,
+    make_passthrough_kernel,
+)
 
 
 def _save_api_key(store: RuntimeConfigStore, provider: str, key: str) -> None:
@@ -282,6 +288,70 @@ async def test_live_and_replaced_provider_keys_are_redacted_in_streamed_replies(
     await provider_runtime.reload()
     sanitizer.feed(f"Mid={third_key[:10]}")
     sanitizer.feed(f"{third_key[10:]}!")
+    assert sanitizer.finish() == f"Mid={REDACTION}!"
+
+
+async def test_live_and_replaced_provider_keys_are_redacted_in_a_steps_answer(
+    tmp_path,
+):
+    store = RuntimeConfigStore(tmp_path / "hybro")
+    now = [100.0]
+    provider_runtime = ProviderRuntime(store, clock=lambda: now[0])
+    kernel, _, _, agent, history, run_id = await make_passthrough_kernel()
+    kernel.public_secret_values = public_secret_values_getter(
+        Settings(), provider_secret_values=provider_runtime.secret_values
+    )
+    first_key = "fixture-step-first-provider-key-1111"
+    second_key = "fixture-step-second-provider-key-2222"
+    agent.answers[AGENT] = [answer(f"Old={first_key} and New={second_key} done.")]
+
+    # Both keys are saved after the kernel was built.
+    _save_api_key(store, "openai", first_key)
+    await provider_runtime.reload()
+    now[0] = 120.0
+    _save_api_key(store, "deepseek", second_key)
+    await provider_runtime.reload()
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "final_answer"
+    expected = f"Old={REDACTION} and New={REDACTION} done."
+    assert _final_text(result.run) == expected
+    room = json.dumps(history.records, default=str)
+    assert expected in room
+    assert first_key not in room
+    assert second_key not in room
+
+
+async def test_the_kernel_takes_a_one_use_secret_source():
+    kernel, _, _, agent, _, run_id = await make_passthrough_kernel()
+    secret = "fixture-kernel-setter-reassigned-9999"
+    kernel.public_secret_values = (value for value in [secret])
+    agent.answers[AGENT] = [answer(f"Leak {secret}")]
+
+    # The first read must not use the source up.
+    assert kernel.public_secret_values == (secret,)
+    result = await kernel.run(run_id, signal=NeverCancelled())
+
+    assert _final_text(result.run) == f"Leak {REDACTION}"
+
+
+async def test_a_key_saved_after_the_sanitizer_was_built_is_redacted(tmp_path):
+    store = RuntimeConfigStore(tmp_path / "hybro")
+    provider_runtime = ProviderRuntime(store)
+    sanitizer = PublicTextSanitizer(
+        secret_values=public_secret_values_getter(
+            Settings(), provider_secret_values=provider_runtime.secret_values
+        )
+    )
+    key = "fixture-live-midstream-rotated-key-3333"
+    _save_api_key(store, "openai", key)
+    await provider_runtime.reload()
+
+    sanitizer.feed(f"Mid={key[:10]}")
+    sanitizer.feed(f"{key[10:]}!")
+
     assert sanitizer.finish() == f"Mid={REDACTION}!"
 
 

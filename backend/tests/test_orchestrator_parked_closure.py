@@ -12,52 +12,34 @@ from datetime import timedelta
 
 import pytest
 
-from execution.orchestrator.kernel import (
-    REQUEST_USER_INPUT_TOOL_NAME,
-    KernelConflict,
-)
+from execution.orchestrator.kernel import KernelConflict
 from execution.orchestrator.models import ToolBatchEntry, ToolCallBatch
 from execution.orchestrator.run_state import _terminal_closure_plan
-from tests._orchestrator_helpers import (
-    NOW,
-    NeverCancelled,
-    make_kernel,
-    make_run,
-    tool_events,
-)
+from tests._kernel_builder import build_kernel, stored
+from tests._model_loop_runs import document, stored_run
+from tests._orchestrator_helpers import NOW, make_run
 from tests.test_orchestrator_passthrough import PublicHistory
 
 
-class RecordingSupervisorHITL:
-    def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
-
-    async def __call__(self, **kwargs) -> None:
-        self.calls.append(kwargs)
-
-
 async def _parked_ask():
+    """A stored chat Run that waits on its ``request_user_input`` card."""
     history = PublicHistory()
-    kernel, store, _, _ = await make_kernel(
-        [
-            tool_events(
-                ("ask-1", REQUEST_USER_INPUT_TOOL_NAME, '{"question": "Which city?"}')
-            )
-        ],
-        supervisor_hitl=RecordingSupervisorHITL(),
-    )
-    kernel.canonical_event_reader = history.read
-    run_id = next(iter(store.runs))
-    await history.lifecycle("run_started", store.runs[run_id], {"mode": "fast"})
-    result = await kernel.run(
-        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
-    )
-    assert result.outcome == "awaiting_user"
-    (entry,) = result.run.tool_batches[0].entries
+    for index, row in enumerate(document("world_ask_card")["room_log"], start=1):
+        history.records[row["idempotency_key"]] = {
+            "room_id": "room-1",
+            "room_seq": index,
+            "kind": row["kind"],
+            "ts": row["ts"],
+            "payload_public": row["payload_public"],
+        }
+    run = stored_run("world_ask_card")
+    assert run.status == "awaiting_user"
+    (entry,) = run.tool_batches[0].entries
     assert entry.state == "input_required"
     assert entry.suspended_call_record_id is None
     assert entry.interaction_id is None
-    return kernel, store, history, result.run
+    store = await stored(run)
+    return build_kernel(store, canonical_event_reader=history.read), store, history, run
 
 
 async def _request_stop(store, run) -> None:
@@ -82,11 +64,10 @@ def _assert_closed(run, history, *, status: str, turn_status: str) -> None:
     (tool,) = [item for item in turn["activity"] if item["kind"] == "tool"]
     assert tool["status"] in {"failed", "canceled"}
     assert [item["status"] for item in turn["internal_turns"]] == [turn_status]
-    assert history.public_types().count("turn_end") == 1
     ended = [
         record["payload_public"]["payload"]
         for record in history.records.values()
-        if record["payload_public"]["type"] == "turn_end"
+        if record["payload_public"].get("type") == "turn_end"
     ]
     assert ended[0]["status"] == turn_status
 

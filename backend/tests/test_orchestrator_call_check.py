@@ -26,6 +26,11 @@ from tests._orchestrator_helpers import (
 from tests.fakes.policy import MemoryRuleStore
 from tests.orchestrator_harness.fake_tools import RecordingFakeToolRuntime
 from tests.test_orchestrator_a2a_runtime import setup
+from tests.test_orchestrator_passthrough import (
+    AGENT,
+    AgentRuntime,
+    make_passthrough_kernel,
+)
 
 DENIED = "fake_agent_echo"
 
@@ -147,6 +152,76 @@ async def test_an_ordinary_acceptance_failure_still_fails_the_run():
 
     assert result.outcome == "failed"
     assert result.run.denied_rule_id is None
+
+
+# -- The same refusals on a Step --------------------------------------------------
+
+
+async def test_a_denied_step_counts_its_call_and_stores_the_fixed_text():
+    tools = DenyingToolRuntime({AGENT: "rule_deny_travel"})
+    kernel, _, _, _, history, run_id = await make_passthrough_kernel(runtime=tools)
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "canceled"
+    assert result.run.denied_rule_id == "rule_deny_travel"
+    assert result.run.budget.agent_calls_used == 1
+    assert len(tools.denied_log) == 1
+    assert tools.execute_log == []
+    (entry,) = result.run.tool_batches[0].entries
+    assert entry.denied_by_rule
+    (refused,) = _tool_results(result.run)
+    assert refused.is_error
+    assert refused.error_code == "agent_call_denied"
+    # Neither the rule's id nor the exception's text is stored in the result.
+    assert refused.error_message == (
+        "A check rule set by the owner denies this agent call."
+    )
+
+
+async def test_a_denied_step_restarted_neither_asks_the_rules_nor_counts_again(
+    monkeypatch,
+):
+    tools = DenyingToolRuntime({AGENT: "rule_deny_travel"})
+    kernel, _, _, _, history, run_id = await make_passthrough_kernel(runtime=tools)
+    real_checkpoint = kernel._checkpoint
+
+    async def checkpoint(run, *args, **kwargs):
+        if kwargs["command_id"].startswith("complete-tool-batch:"):
+            raise ProcessDied
+        return await real_checkpoint(run, *args, **kwargs)
+
+    monkeypatch.setattr(kernel, "_checkpoint", checkpoint)
+    with pytest.raises(ProcessDied):
+        await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
+    monkeypatch.setattr(kernel, "_checkpoint", real_checkpoint)
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "canceled"
+    assert len(tools.denied_log) == 1
+    assert result.run.budget.agent_calls_used == 1
+    assert [m.error_code for m in _tool_results(result.run)] == ["agent_call_denied"]
+
+
+async def test_a_step_whose_acceptance_fails_is_failed_not_denied():
+    tools = AgentRuntime()
+    tools.fail_accept_for = {AGENT}
+    kernel, _, _, _, history, run_id = await make_passthrough_kernel(runtime=tools)
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.run.status == "failed"
+    assert result.run.cancellation_cause is None
+    assert result.run.denied_rule_id is None
+    (entry,) = result.run.tool_batches[0].entries
+    assert not entry.denied_by_rule
 
 
 # -- The check inside A2AAgentToolRuntime.accept ------------------------------
