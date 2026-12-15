@@ -376,7 +376,7 @@ def _loop_state(**updates):
     )
     from tests._orchestrator_helpers import make_run
 
-    run = make_run()
+    run = make_run(profile_id="fast")
     micro = datetime(2030, 1, 1, 12, 0, 0, 123_456, tzinfo=UTC)
     user = run.transcript[0].model_copy(update={"created_at": micro})
     catalog = FrozenToolCatalogSnapshot(

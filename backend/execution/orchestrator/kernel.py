@@ -1,4 +1,10 @@
-"""Provider- and transport-neutral bounded agent loop."""
+"""The kernel of one Session step, and of the chat Runs stored before it.
+
+A ``passthrough`` Run sends one call to one Agent and returns its answer. A
+``fast`` or ``ultimate`` Run was made by the model loop the kernel had before
+the bundled orchestrator took it over; such a Run can still be read, canceled,
+closed or finalized here, and it makes no further turn.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +21,6 @@ from jsonschema import Draft202012Validator
 from common.dto.hitl import held_for_client
 from common.observability import events as E
 from common.observability import get_logger, log_id, log_ids
-from llm_gateway import provider_unavailable_message
 
 from .budget import BudgetExceeded, BudgetPolicy, apply_suspension_clock
 from .control import ClientCancellationRequested
@@ -26,13 +31,11 @@ from .models import (
     OrchestratorRunState,
     PendingTermination,
     PreparedResourceRef,
-    ResolvedTool,
     RuleHold,
     SessionNotice,
     TextPart,
     ToolAcceptance,
     ToolBatchEntry,
-    ToolBindingRef,
     ToolCall,
     ToolInteractionMessage,
     ToolInvocation,
@@ -45,11 +48,7 @@ from .ports import (
     AgentCallDenied,
     AgentCallNeedsAnswer,
     CancellationSignal,
-    ContextCompactor,
     InvalidParkedInteractionTarget,
-    ModelLoop,
-    ModelLoopHost,
-    ModelRuntime,
     OrchestratorRunStore,
     ParkedInteractionCloseout,
     ProjectionDriver,
@@ -66,14 +65,12 @@ from .run_state import (
     _AGENT_CALL_DENIED_TEXT,
     _AGENT_CALL_REFUSED_TEXT,
     _JOIN_FAILURE_ERROR_CODES,
-    _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR,
     AGENT_CALL_DENIED,
     AGENT_CALL_REFUSED,
     AGENT_QUESTION_REPEATED,
     JOIN_DISPATCH_RETRY_BACKOFF_SECONDS,
     MAX_CONSECUTIVE_MODEL_JOINS,
     MAX_JOIN_DISPATCH_RETRIES,
-    REQUEST_USER_INPUT_TOOL_DEFINITION,
     REQUEST_USER_INPUT_TOOL_NAME,
     RULE_ASK_ARGUMENT_NAME_LIMIT,
     RULE_ASK_ARGUMENT_NAMES_SHOWN,
@@ -102,7 +99,6 @@ from .run_state import (
     _find_presented_entry_by_presentation,
     _flush_batch,
     _forwarded_presentation_ids,
-    _has_ellipsis_placeholder,
     _has_presentable_interactions,
     _has_presented_interactions,
     _has_visible_input,
@@ -124,7 +120,6 @@ from .run_state import (
     _presentation_id,
     _presented_targets,
     _repeats_held_question,
-    _request_user_input_choices,
     _result_text,
     _rule_hold_asked,
     _schema_ref_enum,
@@ -235,59 +230,44 @@ def _rule_ask_argument_name(name: str, secrets: Iterable[str]) -> str:
     return plain[:RULE_ASK_ARGUMENT_NAME_LIMIT] or "_"
 
 
-ModelLoopFactory = Callable[[ModelLoopHost], ModelLoop]
-
-
 class OrchestratorKernel:
     def __init__(
         self,
         *,
         run_store: OrchestratorRunStore,
-        model_runtime: ModelRuntime,
         tool_runtime: ToolRuntime,
         tool_catalog: ToolCatalog,
-        context_compiler: object,
         budget_policy: BudgetPolicy,
         projection_driver: ProjectionDriver,
         clock: SystemClock | None = None,
         id_factory: IDFactory | None = None,
-        context_compactor: ContextCompactor | None = None,
         public_secret_values: SecretValuesSource = (),
         canonical_event_reader: Callable[[str, str], Awaitable[list[dict[str, object]]]]
         | None = None,
         artifact_metadata_reader: Callable[..., Awaitable[PreparedResourceRef | None]]
         | None = None,
-        supervisor_hitl: SupervisorHITLPort | None = None,
         rule_question: SupervisorHITLPort | None = None,
         run_question_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
         run_call_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
-        model_loop: ModelLoopFactory | None = None,
     ) -> None:
         self.run_store = run_store
-        self.model_runtime = model_runtime
         self.tool_runtime = tool_runtime
         self.tool_catalog = tool_catalog
-        self.context_compiler = context_compiler
         self.budget_policy = budget_policy
         self.projection_driver = projection_driver
         self.clock = clock or SystemClock()
         self.id_factory = id_factory or UUIDFactory()
-        self.context_compactor = context_compactor
         self._public_secret_values = bind_secret_values(public_secret_values)
         self.canonical_event_reader = canonical_event_reader
         self.artifact_metadata_reader = artifact_metadata_reader
-        self.supervisor_hitl = supervisor_hitl
         # Creates the permission Question when a check rule answers "ask".
         self.rule_question = rule_question
         # Closes the owner Questions still open when the Run ends.
         self.run_question_closeout = run_question_closeout
         # Cancels the Agent calls still open when the Run ends.
         self.run_call_closeout = run_call_closeout
-        # Builds the model loop of a ``fast`` or ``ultimate`` Run. With none,
-        # such a Run ends ``failed`` ``interrupted`` when the kernel reaches it.
-        self.model_loop_factory = model_loop
         self._lifecycle_context: ContextVar[KernelLifecycle | None] = ContextVar(
             f"kernel-lifecycle-{id(self)}", default=None
         )
@@ -332,7 +312,6 @@ class OrchestratorKernel:
         lifecycle: KernelLifecycle | None = None,
     ) -> KernelRunResult:
         self._lifecycle_context.set(lifecycle)
-        model_loop = self._model_loop()
         recover_initial_state = True
         while True:
             run = await self._load(run_id)
@@ -348,30 +327,8 @@ class OrchestratorKernel:
                     reason=pending.reason,
                     cancellation_cause=pending.cancellation_cause,
                 )
-            if (
-                model_loop is None
-                and run.profile.profile_id != "passthrough"
-                and run.status != "finalizing"
-            ):
+            if run.profile.profile_id != "passthrough" and run.status != "finalizing":
                 return await self._end_without_model_loop(run, lifecycle)
-            overflow = next(
-                (
-                    message
-                    for message in reversed(run.transcript)
-                    if isinstance(message, SessionNotice)
-                    and message.code == "context_overflow"
-                    and message.notice_id.startswith("context-overflow:")
-                    and f"resumed:{message.notice_id}" not in run.processed_command_ids
-                ),
-                None,
-            )
-            if overflow is not None and model_loop is not None:
-                recovered = await model_loop.resume_overflow(
-                    run, overflow, signal=signal, lifecycle=lifecycle
-                )
-                if isinstance(recovered, KernelRunResult):
-                    return recovered
-                continue
             for batch_index, batch in enumerate(list(run.tool_batches)):
                 run = await self._publish_checkpointed_tool_terminals(
                     run,
@@ -514,7 +471,7 @@ class OrchestratorKernel:
 
             if run.profile.profile_id == "passthrough":
                 # Passthrough advances by deterministic synthetic steps on the
-                # same durable paths as model turns, without a model call.
+                # durable paths, without a model call.
                 outcome = await self._run_passthrough_step(
                     run, signal, lifecycle=lifecycle
                 )
@@ -522,19 +479,13 @@ class OrchestratorKernel:
                     return outcome
                 continue
 
-            assert model_loop is not None  # The guard above ended the Run.
-            outcome = await model_loop.step(run, signal=signal, lifecycle=lifecycle)
-            if outcome is not None:
-                return outcome
-
-    def _model_loop(self) -> ModelLoop | None:
-        factory = self.model_loop_factory
-        return None if factory is None else factory(self)
+            # The guard above ended a chat Run, and a finalizing one returned.
+            raise KernelConflict("a model-loop Run has no next action")
 
     async def _end_without_model_loop(
         self, run: OrchestratorRunState, lifecycle: KernelLifecycle | None
     ) -> KernelRunResult:
-        """End a model-loop Run on a kernel that has no model loop.
+        """End a stored model-loop Run: the kernel has no model loop.
 
         The Run was started by the old chat path. A call whose terminal is
         checkpointed but not yet published gets its frame first; then the Run
@@ -1370,130 +1321,6 @@ class OrchestratorKernel:
         text = "\n".join(lines)
         return f"{text}\n\n{body}" if body else text
 
-    async def _suspend_for_supervisor_input(
-        self,
-        run: OrchestratorRunState,
-        batch_index: int,
-        entry_index: int,
-        call: ToolCall,
-        assistant: AssistantMessage,
-    ) -> OrchestratorRunState | None:
-        """Create the unified HITL interaction and suspend the ask_user call.
-
-        Returns None after durably rejecting an invalid declaration (the batch
-        continues with the preacceptance-failed path). On success the entry is
-        ``input_required`` and the batch tail publishes the suspension update
-        and the ``awaiting_user`` Run status.
-        """
-        errors = list(
-            Draft202012Validator(
-                REQUEST_USER_INPUT_TOOL_DEFINITION.input_schema
-            ).iter_errors(call.arguments)
-        )
-        if errors:
-            run = await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "invalid_tool_call",
-                    "request_user_input arguments failed schema validation",
-                ),
-                command=f"invalid-ask:{call.call_id}",
-            )
-            return None
-        question = str(call.arguments.get("question") or "").strip()
-        choices = _request_user_input_choices(call.arguments)
-        if any(_has_ellipsis_placeholder(choice) for choice in choices):
-            # A placeholder choice (e.g. "Cloud providers: ...") cannot be
-            # selected as a real answer and usually means the model merged
-            # several independent questions into one choice list. Reject so
-            # the model retries with real answers or omits choices.
-            run = await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "invalid_tool_call",
-                    "request_user_input choices contain placeholder text "
-                    "(...). Provide real, mutually exclusive answers or omit "
-                    "choices for free-form input.",
-                ),
-                command=f"invalid-ask-choices:{call.call_id}",
-            )
-            return None
-        waited = run.tool_batches[batch_index].entries[entry_index].rule_deferred
-        if not waited and _has_presented_interactions(run):
-            # A composed single-question ask is structurally unable to keep an
-            # Agent's typed questions separate (the model merges them, e.g.
-            # "Please reply with both answers"). While questions are parked for
-            # a decision, escalation must go through the verbatim forward tool.
-            run = await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "invalid_tool_call",
-                    _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR,
-                ),
-                command=f"invalid-ask-pending-agent:{call.call_id}",
-            )
-            return None
-        interaction_id = self._stable_id(run, "ask", call.call_id)
-        assert self.supervisor_hitl is not None
-        try:
-            await self.supervisor_hitl(
-                run=run,
-                interaction_id=interaction_id,
-                call_id=call.call_id,
-                question=question,
-                choices=choices,
-            )
-        except Exception as exc:
-            _kernel_logger.emit(
-                E.SUPERVISOR_ASK_USER_CREATION_FAILED,
-                exc=exc,
-                run_id=run.run_id,
-                conversation_id=run.conversation_id,
-                client_request_id=log_id(run.client_request_id),
-                call_id=log_id(call.call_id),
-                interaction_id=log_id(interaction_id),
-            )
-            raise
-        invocation = ToolInvocation(
-            invocation_id=call.call_id,
-            run_id=run.run_id,
-            expected_run_version=run.state_version,
-            assistant_message_id=assistant.message_id,
-            source_index=entry_index,
-            causation_id=assistant.message_id,
-            idempotency_key=self._stable_id(run, "ask-invocation", call.call_id),
-            tool=ResolvedTool(
-                definition=REQUEST_USER_INPUT_TOOL_DEFINITION,
-                binding=ToolBindingRef(
-                    binding_id=f"ask:{run.run_id}:{call.call_id}",
-                    binding_digest="structured-ask-user",
-                ),
-            ),
-            arguments=call.arguments,
-            deadline_at=run.budget.deadline_at,
-        )
-        return await self._update_entry(
-            run,
-            batch_index,
-            entry_index,
-            state="input_required",
-            invocation=invocation,
-            opaque_public_call_id=_opaque_public_call_id(run.run_id, call.call_id),
-            command=f"ask-user:{call.call_id}",
-        )
-
     async def _suspend_for_surface_forward(
         self,
         run: OrchestratorRunState,
@@ -2105,95 +1932,6 @@ class OrchestratorKernel:
                 "input_required",
                 "auth_required",
             }:
-                continue
-            if (
-                entry.state == "pending"
-                and call.tool_name == REQUEST_USER_INPUT_TOOL_NAME
-            ):
-                if self.supervisor_hitl is None:
-                    raise KernelConflict("supervisor HITL port is not bound")
-                # Validate before publishing: only valid declarations get a
-                # public tool entry, so rejected ask_user calls leave no open
-                # tool row behind (the fold must never see a phantom
-                # "running" ask that never suspends).
-                declaration_errors = list(
-                    Draft202012Validator(
-                        REQUEST_USER_INPUT_TOOL_DEFINITION.input_schema
-                    ).iter_errors(call.arguments)
-                )
-                has_placeholder_choice = any(
-                    _has_ellipsis_placeholder(choice)
-                    for choice in _request_user_input_choices(call.arguments)
-                )
-                # A call that waited was checked when it first came here; an
-                # Agent question presented since then does not refuse it.
-                has_pending_agent_questions = (
-                    not entry.rule_deferred and _has_presented_interactions(run)
-                )
-                declaration_valid = (
-                    not declaration_errors
-                    and not has_placeholder_choice
-                    and not has_pending_agent_questions
-                )
-                if declaration_valid and _owner_question_open(
-                    run.tool_batches[batch_index], other_than=call.call_id
-                ):
-                    # One owner Question at a time: this one is asked once the
-                    # open Question's answer brings the next pass here.
-                    if not entry.rule_deferred:
-                        run = await self._update_entry(
-                            run,
-                            batch_index,
-                            entry_index,
-                            state="pending",
-                            rule_deferred=True,
-                            command=f"rule-deferred:{call.call_id}",
-                        )
-                    continue
-                if declaration_valid:
-                    # The ask_user call never enters the tool-runtime dispatch
-                    # loop, so publish its tool_execution_started here to
-                    # satisfy the public protocol contract
-                    # (tool_execution_update must extend an existing tool
-                    # entry). The deterministic public_event_id collapses
-                    # replays onto the original room event at append time.
-                    public_call_id = _opaque_public_call_id(run.run_id, call.call_id)
-                    await self._emit(
-                        lifecycle,
-                        "tool_execution_started",
-                        run,
-                        {
-                            "public_event_id": (
-                                f"public:{run.run_id}:{public_call_id}:start"
-                            ),
-                            "call_id": call.call_id,
-                            "public_call_id": public_call_id,
-                            "internal_turn_id": (
-                                run.active_internal_turn_id or assistant.message_id
-                            ),
-                            "tool_name": call.tool_name,
-                            "agent_label": self._tool_label(run, call.tool_name),
-                            "arguments": call.arguments,
-                        },
-                    )
-                suspended = await self._suspend_for_supervisor_input(
-                    run,
-                    batch_index,
-                    entry_index,
-                    call,
-                    assistant,
-                )
-                if suspended is None:
-                    preacceptance_failed = True
-                    recoverable_declaration_failed = True
-                    continue
-                run = suspended
-                if run.consecutive_model_joins:
-                    run = await self._checkpoint(
-                        run,
-                        updates={"consecutive_model_joins": 0},
-                        command_id=f"join-reset-ask:{call.call_id}",
-                    )
                 continue
             if (
                 entry.state == "pending"
@@ -3032,28 +2770,6 @@ class OrchestratorKernel:
                 error_message=str(exc)[:500],
             )
 
-    async def _append_assistant(
-        self, run: OrchestratorRunState, assistant: AssistantMessage
-    ) -> OrchestratorRunState:
-        updates: dict[str, object] = {"transcript": [*run.transcript, assistant]}
-        if assistant.tool_calls:
-            updates["tool_batches"] = [
-                *run.tool_batches,
-                _new_tool_batch(
-                    assistant, internal_turn_id=run.active_internal_turn_id
-                ),
-            ]
-        else:
-            updates.update(
-                proposed_final_message_id=assistant.message_id,
-                status="finalizing",
-            )
-        return await self._checkpoint(
-            run,
-            updates=updates,
-            command_id=f"assistant:{assistant.message_id}",
-        )
-
     async def _reserve_model_retry(
         self, run: OrchestratorRunState
     ) -> OrchestratorRunState | KernelRunResult:
@@ -3137,54 +2853,6 @@ class OrchestratorKernel:
                         "retry_delay_ms": 0,
                     },
                 )
-        return run
-
-    async def _record_model_event(
-        self,
-        run: OrchestratorRunState,
-        turn_id: str,
-        event,
-        *,
-        message_id: str | None = None,
-    ) -> OrchestratorRunState:
-        attempt = event.attempt or 1
-        # Include the assistant message identity so a model-first decision
-        # continuation (which reuses the public internal turn id) still records
-        # a distinct provider attempt instead of colliding with the turn's
-        # original model call.
-        attempt_key = (
-            f"{turn_id}:{message_id}:{attempt}"
-            if message_id is not None
-            else f"{turn_id}:{attempt}"
-        )
-        if event.kind == "attempt_started":
-            budget = self.budget_policy.record_provider_attempt(
-                run.budget,
-                run.profile,
-                attempt_key=attempt_key,
-                retry=attempt > 1,
-            )
-            return await self._checkpoint(
-                run,
-                updates={"budget": budget},
-                command_id=f"provider-attempt:{attempt_key}",
-            )
-        if event.kind == "usage" and event.usage is not None:
-            budget = self.budget_policy.record_usage_snapshot(
-                run.budget,
-                attempt_key=attempt_key,
-                usage=event.usage,
-            )
-            usage_key = (
-                f"{event.usage.input_tokens}:{event.usage.output_tokens}:"
-                f"{event.usage.cache_read_tokens}:{event.usage.cache_write_tokens}"
-            )
-            run = await self._checkpoint(
-                run,
-                updates={"budget": budget},
-                command_id=f"provider-usage:{attempt_key}:{usage_key}",
-            )
-            self.budget_policy.before_token_side_effect(run.budget, run.profile)
         return run
 
     async def _emit(
@@ -4610,8 +4278,7 @@ class OrchestratorKernel:
                     cancellation_cause=cancellation_cause,
                 ),
                 disposition="aborted" if status == "canceled" else "error",
-                error_summary=provider_unavailable_message(reason)
-                or (
+                error_summary=(
                     "The response exceeded its safe public output limit."
                     if reason == "public_text_oversized"
                     else "The request could not be completed."

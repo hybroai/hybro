@@ -324,8 +324,8 @@ def test_the_new_codes_are_listed_once():
 )
 def test_parallel_limit(profile_id, tool_execution, max_calls, expected):
     snapshot = profile(
-        tool_execution=tool_execution, max_agent_calls=max_calls
-    ).model_copy(update={"profile_id": profile_id})
+        profile_id, tool_execution=tool_execution, max_agent_calls=max_calls
+    )
 
     assert parallel_limit(snapshot) == expected
 

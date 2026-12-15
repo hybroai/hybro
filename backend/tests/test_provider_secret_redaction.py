@@ -30,20 +30,14 @@ from common.dto.hitl import (
     HITLInteractionKind,
     HITLQuestionSpec,
 )
-from execution.model_loop import model_loop_for
-from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.a2a_runtime.interaction_outcome import (
     emit_hitl_request_events,
 )
 from execution.orchestrator.a2a_runtime.models import NormalizedA2AObservation
-from execution.orchestrator.budget import BudgetPolicy
-from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.lifecycle import SessionEvent
 from execution.orchestrator.models import (
-    AssistantMessage,
     FrozenToolCatalogEntry,
     FrozenToolCatalogSnapshot,
-    ModelStreamEvent,
     ToolBindingRef,
     ToolDefinition,
 )
@@ -65,29 +59,13 @@ from orchestrator_composition import (
     public_secret_values_getter,
 )
 from tests._orchestrator_a2a_helpers import ledger_record
-from tests._orchestrator_helpers import (
-    NOW,
-    FixedClock,
-    FixedIDs,
-    NeverCancelled,
-    ScriptedModelRuntime,
-    final_events,
-    make_kernel,
-    make_run,
-)
+from tests._orchestrator_helpers import NOW, NeverCancelled
 from tests.fakes.llm_runtime import oauth_config
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryHITLApplicationPort,
     InMemoryRoomEpochStore,
 )
-from tests.orchestrator_harness.fake_tools import (
-    RecordingFakeToolRuntime,
-    StaticFakeToolCatalog,
-)
-from tests.orchestrator_harness.in_memory import (
-    InMemoryOrchestratorRunStore,
-    InMemoryProjectionDriver,
-)
+from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 from tests.test_agent_error_fields import _failed_task, _kwargs
 from tests.test_orchestration_hitl_contract import _persistence_mock
 from tests.test_orchestrator_client_question_action import (
@@ -212,92 +190,13 @@ def test_stored_provider_key_is_redacted_by_composed_runtime_secret_values(
     assert all(stored_key not in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.asyncio
-async def test_live_and_replaced_provider_keys_are_redacted_in_streamed_replies(
-    tmp_path,
-):
-    home = tmp_path / "hybro"
-    store = RuntimeConfigStore(home)
-    now = [100.0]
-    provider_runtime = ProviderRuntime(store, clock=lambda: now[0])
-    live_secrets = public_secret_values_getter(
-        Settings(), provider_secret_values=provider_runtime.secret_values
-    )
-
-    first_key = "fixture-live-first-provider-key-1111"
-    second_key = "fixture-live-second-provider-key-2222"
-    raw_reply = f"Old={first_key} and New={second_key} done."
-    stream_events = [
-        ModelStreamEvent(kind="attempt_started", attempt=1),
-        ModelStreamEvent(kind="text_delta", attempt=1, delta=raw_reply[:14]),
-        ModelStreamEvent(kind="text_delta", attempt=1, delta=raw_reply[14:42]),
-        ModelStreamEvent(kind="text_delta", attempt=1, delta=raw_reply[42:]),
-        ModelStreamEvent(kind="finish", attempt=1, finish_reason="stop"),
-    ]
-
-    run = make_run(max_model_turns=1)
-    run_store = InMemoryOrchestratorRunStore()
-    await run_store.create(run, command_id="create-stream")
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=run_store,
-        model_runtime=ScriptedModelRuntime([stream_events]),
-        tool_runtime=RecordingFakeToolRuntime(),
-        tool_catalog=StaticFakeToolCatalog(),
-        context_compiler=ContextCompiler(),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(run_store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-        public_secret_values=live_secrets,
-    )
-
-    _save_api_key(store, "openai", first_key)
-    await provider_runtime.reload()
-
-    now[0] = 120.0
-    _save_api_key(store, "deepseek", second_key)
-    await provider_runtime.reload()
-
-    settled = await kernel.run(run.run_id, signal=NeverCancelled())
-    assert settled.outcome == "final_answer"
-    assistant_msgs = [
-        item for item in settled.run.transcript if isinstance(item, AssistantMessage)
-    ]
-    assert len(assistant_msgs) == 1
-    final_text = assistant_msgs[0].content[0].text
-    assert first_key not in final_text
-    assert second_key not in final_text
-    assert final_text == f"Old={REDACTION} and New={REDACTION} done."
-
-    # Verify setter reassignment on OrchestratorKernel is picked up by ModelLoop.
-    reassigned = "fixture-kernel-setter-reassigned-9999"
-    kernel2, store2, _, _ = await make_kernel([final_events(f"Leak {reassigned}")])
-    kernel2.public_secret_values = (s for s in [reassigned])
-    assert kernel2.public_secret_values == (reassigned,)
-    res2 = await kernel2.run(next(iter(store2.runs)), signal=NeverCancelled())
-    msg2 = next(
-        item for item in res2.run.transcript if isinstance(item, AssistantMessage)
-    )
-    assert msg2.content[0].text == f"Leak {REDACTION}"
-
-    # Verify a mid-stream rotation inside PublicTextSanitizer directly.
-    sanitizer = PublicTextSanitizer(secret_values=live_secrets)
-    third_key = "fixture-live-midstream-rotated-key-3333"
-    _save_api_key(store, "openai", third_key)
-    await provider_runtime.reload()
-    sanitizer.feed(f"Mid={third_key[:10]}")
-    sanitizer.feed(f"{third_key[10:]}!")
-    assert sanitizer.finish() == f"Mid={REDACTION}!"
-
-
 async def test_live_and_replaced_provider_keys_are_redacted_in_a_steps_answer(
     tmp_path,
 ):
     store = RuntimeConfigStore(tmp_path / "hybro")
     now = [100.0]
     provider_runtime = ProviderRuntime(store, clock=lambda: now[0])
-    kernel, _, _, agent, history, run_id = await make_passthrough_kernel()
+    kernel, _, agent, history, run_id = await make_passthrough_kernel()
     kernel.public_secret_values = public_secret_values_getter(
         Settings(), provider_secret_values=provider_runtime.secret_values
     )
@@ -325,7 +224,7 @@ async def test_live_and_replaced_provider_keys_are_redacted_in_a_steps_answer(
 
 
 async def test_the_kernel_takes_a_one_use_secret_source():
-    kernel, _, _, agent, _, run_id = await make_passthrough_kernel()
+    kernel, _, agent, _, run_id = await make_passthrough_kernel()
     secret = "fixture-kernel-setter-reassigned-9999"
     kernel.public_secret_values = (value for value in [secret])
     agent.answers[AGENT] = [answer(f"Leak {secret}")]

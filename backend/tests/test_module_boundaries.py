@@ -8,9 +8,9 @@ boundary test; ``container.py`` and ``orchestrator_composition.py`` are the
 composition root and are not scanned by the domain rule.
 
 Inside ``execution``, the model loop (``execution/model_loop/``) is reached
-only through its package root: the rest of ``execution`` imports the entry
-point ``model_loop_for``, and ``orchestrator_composition.py`` imports the five
-names it wires. Neither imports a submodule or an old module path.
+only through its package root, by ``orchestrator_composition.py`` for the three
+names it wires. The rest of ``execution`` imports nothing of it, and no file
+imports an old module path.
 
 The debt allowlists are exact: an entry that no longer matches a real import
 fails the test, so they can only shrink. They are tracked as cleanup debt.
@@ -216,12 +216,9 @@ MODEL_LOOP_SHIMS = frozenset(
     }
 )
 
-# Names each scanned file may import from the package root.
-MODEL_LOOP_ENTRY_POINT = frozenset({"model_loop_for"})
+# Names the composition root may import from the package root.
 MODEL_LOOP_COMPOSITION_NAMES = frozenset(
     {
-        "ContextCompiler",
-        "GatewayModelRuntime",
         "OrchestratorProfileResolutionError",
         "OrchestratorProfileResolver",
         "PromptAssetRegistry",
@@ -229,7 +226,7 @@ MODEL_LOOP_COMPOSITION_NAMES = frozenset(
 )
 
 # (importing file, imported module or root name) pairs that reach the model
-# loop other than through its entry point.
+# loop in any other way.
 MODEL_LOOP_IMPORT_DEBT: frozenset[tuple[str, str]] = frozenset()
 
 
@@ -259,12 +256,12 @@ def _in_model_loop(module: str) -> bool:
 def model_loop_violations(root: Path = ROOT) -> set[tuple[str, str]]:
     """Imports of the model loop that bypass its package root, or a shim.
 
-    Files under ``execution/`` outside the package may import only the entry
-    point from the package root; the composition root only the five names it
-    wires. Neither may import a shim, a submodule, or the bare package.
+    Files under ``execution/`` outside the package import nothing of it; the
+    composition root only the three names it wires. Neither may import a shim,
+    a submodule, or the bare package.
     """
     scanned = [
-        (path, MODEL_LOOP_ENTRY_POINT)
+        (path, frozenset())
         for path in _source_files(root, "execution")
         if not path.relative_to(root).as_posix().startswith(f"{MODEL_LOOP_DIR}/")
     ]
@@ -388,8 +385,7 @@ def test_model_loop_rule_allows_only_the_package_root_names(tmp_path):
                 "from execution import model_loop\n"
             ),
             "orchestrator_composition.py": (
-                "from execution.model_loop import ContextCompiler, PromptAssetRegistry\n"
-                "from execution.model_loop import model_loop_for\n"
+                "from execution.model_loop import PromptAssetRegistry, model_loop_for\n"
                 "import execution.model_loop.context\n"
             ),
         },
@@ -399,6 +395,7 @@ def test_model_loop_rule_allows_only_the_package_root_names(tmp_path):
         ("execution/orchestrator/context.py", "execution.model_loop.context"),
         ("execution/orchestrator/kernel.py", "execution.model_loop"),
         ("execution/orchestrator/kernel.py", "execution.model_loop.ContextCompiler"),
+        ("execution/orchestrator/kernel.py", "execution.model_loop.model_loop_for"),
         ("execution/orchestrator/kernel.py", "execution.orchestrator.context"),
         ("orchestrator_composition.py", "execution.model_loop.context"),
         ("orchestrator_composition.py", "execution.model_loop.model_loop_for"),

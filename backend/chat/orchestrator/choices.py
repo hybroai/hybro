@@ -3,10 +3,9 @@
 A Step question held for the orchestrator's client is presented to the
 model, which passes it on (``surface_agent_questions``: a card), replies
 (the same agent tool again: a join), drops it (a final answer), or asks the
-person itself (``request_user_input``: a card of its own). Ports of the
-kernel's ``_present_interactions``, ``_suspend_for_surface_forward``, its
-join routing and ``_suspend_for_supervisor_input``
-(``execution/orchestrator/kernel.py``), over the room's Session.
+person itself (``request_user_input``: a card of its own). The rules are
+those the core's kernel applied while the model loop ran on it, over the
+room's Session.
 
 The imports from ``execution.orchestrator`` are B1 debt, listed in
 ``tests/test_module_boundaries.py`` and removed in PR 8.

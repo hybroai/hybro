@@ -68,13 +68,8 @@ async def _run_store() -> MongoOrchestratorRunStore:
 
 
 def _run(run_id: str, *, profile_id: str, request_id: str):
-    run = make_run()
-    return run.model_copy(
-        update={
-            "run_id": run_id,
-            "client_request_id": request_id,
-            "profile": run.profile.model_copy(update={"profile_id": profile_id}),
-        }
+    return make_run(profile_id=profile_id).model_copy(
+        update={"run_id": run_id, "client_request_id": request_id}
     )
 
 

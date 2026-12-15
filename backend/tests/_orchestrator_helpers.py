@@ -4,14 +4,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
-from execution.model_loop import model_loop_for
-from execution.model_loop.context import ContextCompiler
-from execution.orchestrator.budget import BudgetPolicy
-from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.models import (
     AuthorizationBasis,
     CandidateScopeSnapshot,
     ModelStreamEvent,
+    OrchestratorProfile,
     OrchestratorRunState,
     TextPart,
     UserMessage,
@@ -28,12 +25,7 @@ from execution.orchestrator.session import (
     RoomAgentSessionConfig,
 )
 from tests.orchestrator_harness.fake_tools import (
-    RecordingFakeToolRuntime,
     StaticFakeToolCatalog,
-)
-from tests.orchestrator_harness.in_memory import (
-    InMemoryOrchestratorRunStore,
-    InMemoryProjectionDriver,
 )
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
@@ -76,7 +68,30 @@ class NeverCancelled:
         await asyncio.Event().wait()
 
 
-def profile(
+def profile(profile_id: str = "passthrough", **limits) -> OrchestratorProfile:
+    """A Step's profile, or with ``fast`` or ``ultimate`` a chat Run's."""
+    if profile_id != "passthrough":
+        return _chat_profile(profile_id, **limits)
+    assert not limits, "a Step's limits are fixed"
+    return resolve_profile_snapshot(
+        ProfileConfiguration(
+            profile_id="passthrough",
+            max_model_turns=0,
+            grace_model_turns=0,
+            max_agent_calls=1,
+            max_parallel_calls=1,
+            max_transport_retries_per_call=2,
+            max_compactions=0,
+            deadline_seconds=300,
+            initial_routing="explicit_agent_first",
+            tool_execution="sequential",
+            finalization="pass_through",
+        )
+    )
+
+
+def _chat_profile(
+    profile_id: str,
     *,
     tool_execution: str = "parallel",
     max_model_turns: int = 5,
@@ -86,10 +101,10 @@ def profile(
     max_agent_calls: int = 10,
     max_input_tokens_total: int | None = 10000,
     max_output_tokens_total: int | None = 5000,
-):
+) -> OrchestratorProfile:
     return resolve_profile_snapshot(
         ProfileConfiguration(
-            profile_id="fast",
+            profile_id=profile_id,
             max_model_turns=max_model_turns,
             grace_model_turns=grace_model_turns,
             max_agent_calls=max_agent_calls,
@@ -156,36 +171,6 @@ def make_run(**profile_kwargs) -> OrchestratorRunState:
     ).create_run(config=config, message=user_message(), client_request_id="request-1")
 
 
-async def make_kernel(
-    scripts: list[list[ModelStreamEvent]],
-    *,
-    run: OrchestratorRunState | None = None,
-    tool_runtime: RecordingFakeToolRuntime | None = None,
-    run_store: InMemoryOrchestratorRunStore | None = None,
-    supervisor_hitl=None,
-):
-    run = run or make_run()
-    store = run_store or InMemoryOrchestratorRunStore()
-    created = await store.create(run, command_id="create")
-    assert created.outcome == "accepted"
-    runtime = ScriptedModelRuntime(scripts)
-    tools = tool_runtime or RecordingFakeToolRuntime()
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=store,
-        model_runtime=runtime,
-        tool_runtime=tools,
-        tool_catalog=StaticFakeToolCatalog(),
-        context_compiler=ContextCompiler(),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-        supervisor_hitl=supervisor_hitl,
-    )
-    return kernel, store, runtime, tools
-
-
 def final_events(text: str = "done") -> list[ModelStreamEvent]:
     return [
         ModelStreamEvent(kind="attempt_started", attempt=1),
@@ -228,7 +213,6 @@ __all__ = [
     "NeverCancelled",
     "ScriptedModelRuntime",
     "final_events",
-    "make_kernel",
     "make_run",
     "profile",
     "session_config",

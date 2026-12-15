@@ -426,7 +426,11 @@ async def test_run_leaves_a_turn_with_a_loop_state_open_after_a_lost_write(caplo
 
     task, store, _ = await _task()
     other = task.turn.model_copy(
-        update={"status": "waiting", "state_version": 1, "loop_state": make_run()}
+        update={
+            "status": "waiting",
+            "state_version": 1,
+            "loop_state": make_run(profile_id="fast"),
+        }
     )
     assert await store.replace(other, 0)
 

@@ -707,7 +707,9 @@ def test_answer_text_matches_the_projection():
     )
     from tests._orchestrator_helpers import make_run
 
-    run = make_run().model_copy(update={"terminal_reason": "completed"})
+    run = make_run(profile_id="fast").model_copy(
+        update={"terminal_reason": "completed"}
+    )
     for texts in [("a", "b"), ("  lead", "trail  "), ("",), ()]:
         message = _assistant(*texts)
         run_with = run.model_copy(

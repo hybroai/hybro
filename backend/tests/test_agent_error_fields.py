@@ -507,7 +507,7 @@ async def test_a_passthrough_agent_failure_shows_its_code_in_the_public_frame():
         make_passthrough_kernel,
     )
 
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [
         answer("", status="failed").model_copy(
             update={

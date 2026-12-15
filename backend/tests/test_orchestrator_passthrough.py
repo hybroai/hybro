@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 
 from delivery.snapshot import RoomEventFold
-from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.a2a_runtime.catalog_assembler import (
     agent_tool_input_schema,
 )
@@ -61,7 +60,6 @@ from ._orchestrator_helpers import (
     FixedClock,
     FixedIDs,
     NeverCancelled,
-    ScriptedModelRuntime,
     user_message,
 )
 
@@ -423,14 +421,11 @@ async def make_passthrough_kernel(
     run = run or make_passthrough_run()
     store = InMemoryOrchestratorRunStore()
     assert (await store.create(run, command_id="create")).outcome == "accepted"
-    model = ScriptedModelRuntime([])
     runtime = runtime or AgentRuntime()
     kernel = OrchestratorKernel(
         run_store=store,
-        model_runtime=model,
         tool_runtime=runtime,
         tool_catalog=StaticFakeToolCatalog(tools or [agent_tool(AGENT, "Travel")]),
-        context_compiler=ContextCompiler(),
         budget_policy=BudgetPolicy(),
         projection_driver=InMemoryProjectionDriver(store),
         clock=FixedClock(),
@@ -439,7 +434,7 @@ async def make_passthrough_kernel(
     history = PublicHistory()
     kernel.canonical_event_reader = history.read
     await history.lifecycle("run_started", run, {"mode": "passthrough"})
-    return kernel, store, model, runtime, history, run.run_id
+    return kernel, store, runtime, history, run.run_id
 
 
 def _final_text(run) -> str:
@@ -499,7 +494,7 @@ def test_model_profiles_still_require_a_model_route_and_prompt():
 
 
 async def test_passthrough_completes_with_one_call_and_zero_model_turns():
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("Works were voted in 2023.")]
 
     result = await kernel.run(
@@ -508,7 +503,6 @@ async def test_passthrough_completes_with_one_call_and_zero_model_turns():
 
     assert result.outcome == "final_answer"
     assert result.run.status == "completed"
-    assert model.requests == []
     assert result.run.budget.model_turns_used == 0
     assert result.run.budget.agent_calls_used == 1
     assert runtime.tasks == ["hello"]
@@ -539,7 +533,7 @@ async def test_passthrough_completes_with_one_call_and_zero_model_turns():
 
 
 async def test_passthrough_dispatches_once_to_the_first_skill():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         tools=[agent_tool(AGENT, "Travel"), agent_tool(SECOND_SKILL, "Travel B")]
     )
     runtime.answers[AGENT] = [answer("first skill")]
@@ -551,7 +545,6 @@ async def test_passthrough_dispatches_once_to_the_first_skill():
     assert result.outcome == "final_answer"
     assert [entry.tool_name for entry in result.run.tool_batches[0].entries] == [AGENT]
     assert len(runtime.execute_log) == 1
-    assert model.requests == []
 
 
 @pytest.mark.parametrize(
@@ -560,7 +553,7 @@ async def test_passthrough_dispatches_once_to_the_first_skill():
 )
 async def test_passthrough_requires_exactly_one_mentioned_agent(agent_ids, source):
     run = make_passthrough_run(agent_ids=agent_ids, source=source)
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run,
         tools=[agent_tool(AGENT, "Travel"), agent_tool(OTHER_AGENT, "Other")],
     )
@@ -572,15 +565,12 @@ async def test_passthrough_requires_exactly_one_mentioned_agent(agent_ids, sourc
     assert result.outcome == "failed"
     assert result.run.terminal_reason == "passthrough_requires_one_agent"
     assert runtime.execute_log == []
-    assert model.requests == []
     assert history.fold(result.run)["state"] == "failed"
 
 
 async def test_passthrough_without_request_text_fails_without_dispatch():
     run = make_passthrough_run(text="   ")
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
 
     result = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -626,7 +616,7 @@ async def test_a_steps_files_are_dispatched_as_attachment_refs_in_order():
             (PNG_ID, "image/png"), (PDF_ID, "application/pdf")
         )
     )
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[file_tool(PDF_ID, PNG_ID)]
     )
     runtime.answers[AGENT] = [answer("Read both.")]
@@ -644,14 +634,11 @@ async def test_a_steps_files_are_dispatched_as_attachment_refs_in_order():
         "task": "hello",
         "attachment_refs": [PNG_ID, PDF_ID],
     }
-    assert model.requests == []
 
 
 async def test_a_step_without_files_dispatches_only_its_task():
     run = make_passthrough_run(resource_manifest=attachment_manifest())
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [answer("ok")]
 
     result = await kernel.run(
@@ -669,7 +656,7 @@ async def test_only_the_runs_own_message_files_are_dispatched():
     )
     manifest = manifest.model_copy(update={"refs": [*manifest.refs, earlier]})
     run = make_passthrough_run(resource_manifest=manifest)
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[file_tool(PDF_ID, PNG_ID)]
     )
     runtime.answers[AGENT] = [answer("ok")]
@@ -690,7 +677,7 @@ async def test_a_file_the_agent_does_not_accept_fails_the_run_before_any_call():
             (PDF_ID, "application/pdf"), (PNG_ID, "image/png")
         )
     )
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[file_tool(PDF_ID)]
     )
 
@@ -704,7 +691,6 @@ async def test_a_file_the_agent_does_not_accept_fails_the_run_before_any_call():
     assert result.run.tool_batches == []
     assert runtime.accept_log == []
     assert runtime.execute_log == []
-    assert model.requests == []
     assert history.fold(result.run)["state"] == "failed"
 
 
@@ -712,7 +698,7 @@ async def test_a_restart_before_dispatch_builds_the_same_call(monkeypatch):
     run = make_passthrough_run(
         resource_manifest=attachment_manifest((PDF_ID, "application/pdf"))
     )
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[file_tool(PDF_ID)]
     )
     runtime.answers[AGENT] = [answer("ok")]
@@ -746,7 +732,7 @@ async def test_an_accepted_call_with_files_replays_its_stored_invocation():
     run = make_passthrough_run(
         resource_manifest=attachment_manifest((PDF_ID, "application/pdf"))
     )
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[file_tool(PDF_ID)]
     )
     runtime.answers[AGENT] = [answer("ok")]
@@ -787,7 +773,7 @@ def skill_tool(name: str, *accepted: str) -> ToolDefinition:
 
 async def test_a_named_skill_dispatches_once_to_its_tool():
     run = make_passthrough_run(skill_id="hotels")
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[skill_tool(FLIGHTS), skill_tool(HOTELS)]
     )
     runtime.answers[HOTELS] = [answer("hotel booked")]
@@ -799,12 +785,11 @@ async def test_a_named_skill_dispatches_once_to_its_tool():
     assert result.run.status == "completed"
     assert [entry.tool_name for entry in result.run.tool_batches[0].entries] == [HOTELS]
     assert len(runtime.execute_log) == 1
-    assert model.requests == []
     assert _final_text(result.run) == "hotel booked"
 
 
 async def test_no_named_skill_dispatches_to_the_first_tool():
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         tools=[skill_tool(FLIGHTS), skill_tool(HOTELS)]
     )
     runtime.answers[FLIGHTS] = [answer("flight")]
@@ -827,7 +812,7 @@ async def test_no_named_skill_dispatches_to_the_first_tool():
 )
 async def test_a_named_skill_the_agent_lacks_fails_before_any_call(tools):
     run = make_passthrough_run(skill_id="cars")
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=tools
     )
 
@@ -841,15 +826,12 @@ async def test_a_named_skill_the_agent_lacks_fails_before_any_call(tools):
     assert result.run.tool_batches == []
     assert runtime.accept_log == []
     assert runtime.execute_log == []
-    assert model.requests == []
     assert history.fold(result.run)["state"] == "failed"
 
 
 async def test_a_named_skill_on_an_unavailable_agent_fails_as_unavailable():
     run = make_passthrough_run(skill_id="hotels")
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     # The catalog of an inactive, unauthorized or excluded Agent is empty.
     kernel.tool_catalog.list_tools = lambda _run: []
 
@@ -866,7 +848,7 @@ async def test_files_are_checked_against_the_named_skills_tool():
         skill_id="hotels",
         resource_manifest=attachment_manifest((PDF_ID, "application/pdf")),
     )
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[skill_tool(FLIGHTS), skill_tool(HOTELS, PDF_ID)]
     )
     runtime.answers[HOTELS] = [answer("ok")]
@@ -887,7 +869,7 @@ async def test_a_file_the_named_skills_tool_refuses_fails_the_run():
         skill_id="hotels",
         resource_manifest=attachment_manifest((PDF_ID, "application/pdf")),
     )
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[skill_tool(FLIGHTS, PDF_ID), skill_tool(HOTELS)]
     )
 
@@ -901,7 +883,7 @@ async def test_a_file_the_named_skills_tool_refuses_fails_the_run():
 
 async def test_a_restart_before_dispatch_calls_the_same_named_skill(monkeypatch):
     run = make_passthrough_run(skill_id="hotels")
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=run, tools=[skill_tool(FLIGHTS), skill_tool(HOTELS)]
     )
     runtime.answers[HOTELS] = [answer("ok")]
@@ -932,7 +914,7 @@ async def test_a_restart_before_dispatch_calls_the_same_named_skill(monkeypatch)
 
 @pytest.mark.parametrize("status", ["failed", "rejected", "canceled", "expired"])
 async def test_unsuccessful_agent_result_fails_the_run(status):
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("", status=status, error_code="agent_error")]
 
     result = await kernel.run(
@@ -942,7 +924,6 @@ async def test_unsuccessful_agent_result_fails_the_run(status):
     assert result.outcome == "failed"
     assert result.run.status == "failed"
     assert result.run.terminal_reason == f"agent_{status}"
-    assert model.requests == []
     assert history.fold(result.run)["state"] == "failed"
 
 
@@ -950,7 +931,7 @@ async def test_unsuccessful_agent_result_fails_the_run(status):
 
 
 async def test_typed_input_required_is_published_and_parks_without_a_model():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
 
     result = await kernel.run(
@@ -959,7 +940,6 @@ async def test_typed_input_required_is_published_and_parks_without_a_model():
 
     assert result.outcome == "awaiting_user"
     assert result.run.status == "awaiting_user"
-    assert model.requests == []
     assert runtime.published == [("parent-1", "interaction-1")]
     surface = result.run.tool_batches[1]
     assert [entry.tool_name for entry in surface.entries] == [
@@ -979,7 +959,7 @@ async def test_typed_input_required_is_published_and_parks_without_a_model():
 
 
 async def test_owner_answer_resumes_and_completes_without_a_model():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -998,7 +978,6 @@ async def test_owner_answer_resumes_and_completes_without_a_model():
     assert resumed.outcome == "final_answer"
     assert resumed.run.status == "completed"
     assert _final_text(resumed.run) == "12,400 EUR for unit 4B"
-    assert model.requests == []
     assert all(
         entry.state == "terminal"
         for batch in resumed.run.tool_batches
@@ -1016,7 +995,7 @@ async def test_answered_surface_waits_for_the_agent_instead_of_resurfacing():
     next step must wait for the Agent's continuation result, not surface the
     answered questions again under the same synthetic message id.
     """
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1063,7 +1042,6 @@ async def test_answered_surface_waits_for_the_agent_instead_of_resurfacing():
     assert waiting.outcome == "waiting_external"
     assert waiting.run.status == "waiting_external"
     assert len(waiting.run.tool_batches) == 2
-    assert model.requests == []
 
     done = await kernel.observe_tool(
         run_id,
@@ -1074,11 +1052,10 @@ async def test_answered_surface_waits_for_the_agent_instead_of_resurfacing():
 
     assert done.outcome == "final_answer"
     assert _final_text(done.run) == "Kyoto plan"
-    assert model.requests == []
 
 
 async def test_a_follow_up_question_is_forwarded_again_without_a_model():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1104,11 +1081,10 @@ async def test_a_follow_up_question_is_forwarded_again_without_a_model():
         ("parent-1", "interaction-1"),
         ("parent-1", "interaction-2"),
     ]
-    assert model.requests == []
 
 
 async def test_cancel_while_parked_abandons_the_interaction():
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1133,7 +1109,6 @@ async def test_cancel_while_parked_abandons_the_interaction():
     assert result.outcome == "aborted"
     assert result.run.status == "canceled"
     assert ("parent-1", "interaction-1") in runtime.abandoned
-    assert model.requests == []
     assert history.fold(result.run)["state"] == "canceled"
 
 
@@ -1141,7 +1116,7 @@ async def test_cancel_while_parked_abandons_the_interaction():
 
 
 async def test_late_completion_found_by_polling_completes_the_run():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [waiting()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1157,12 +1132,11 @@ async def test_late_completion_found_by_polling_completes_the_run():
 
     assert done.outcome == "final_answer"
     assert _final_text(done.run) == "late answer"
-    assert model.requests == []
     assert history.fold(done.run)["state"] == "completed"
 
 
 async def test_late_failure_found_by_polling_fails_the_run():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [waiting()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1190,7 +1164,6 @@ async def test_late_failure_found_by_polling_fails_the_run():
 
     assert done.outcome == "failed"
     assert done.run.terminal_reason == "agent_failed"
-    assert model.requests == []
     assert history.fold(done.run)["state"] == "failed"
 
 
@@ -1198,7 +1171,7 @@ async def test_late_failure_found_by_polling_fails_the_run():
 
 
 async def test_crash_after_the_synthetic_final_recovers_to_completion(monkeypatch):
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("final words")]
     real_finalize = kernel._finalize_canonical_answer
     crashed = False
@@ -1222,13 +1195,12 @@ async def test_crash_after_the_synthetic_final_recovers_to_completion(monkeypatc
 
     assert recovered.outcome == "final_answer"
     assert _final_text(recovered.run) == "final words"
-    assert model.requests == []
     assert len(runtime.execute_log) == 1
     assert history.fold(recovered.run)["state"] == "completed"
 
 
 async def test_crash_mid_call_recovers_without_a_model_retry():
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("after restart")]
     runtime.crash_once = True
 
@@ -1244,7 +1216,6 @@ async def test_crash_mid_call_recovers_without_a_model_retry():
 
     assert recovered.outcome == "final_answer"
     assert _final_text(recovered.run) == "after restart"
-    assert model.requests == []
     assert "model_retry_scheduled" not in history.events
     assert recovered.run.budget.agent_calls_used == 1
     assert history.fold(recovered.run)["state"] == "completed"
@@ -1252,7 +1223,7 @@ async def test_crash_mid_call_recovers_without_a_model_retry():
 
 async def test_crash_after_the_synthetic_dispatch_recovers_without_a_model():
     """A crash between the dispatch checkpoint and its public message end."""
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("recovered dispatch")]
 
     async def die_after_message_start(event_type, run, payload):
@@ -1272,13 +1243,12 @@ async def test_crash_after_the_synthetic_dispatch_recovers_without_a_model():
     assert recovered.outcome == "final_answer"
     assert _final_text(recovered.run) == "recovered dispatch"
     assert len(runtime.execute_log) == 1
-    assert model.requests == []
     assert "model_retry_scheduled" not in history.events
     assert history.fold(recovered.run)["state"] == "completed"
 
 
 async def test_crash_inside_the_failure_turn_still_fails_the_run():
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("", status="failed", error_code="agent_error")]
     failure_turns = 0
 
@@ -1300,7 +1270,6 @@ async def test_crash_inside_the_failure_turn_still_fails_the_run():
 
     assert recovered.outcome == "failed"
     assert recovered.run.terminal_reason == "agent_failed"
-    assert model.requests == []
     assert history.fold(recovered.run)["state"] == "failed"
 
 
@@ -1322,7 +1291,7 @@ async def test_a_deny_rule_cancels_the_run_for_policy_without_dispatch():
     from session.waiter import CorrelatedOutcome
 
     runtime = DenyingAgentRuntime()
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         runtime=runtime
     )
 
@@ -1335,7 +1304,6 @@ async def test_a_deny_rule_cancels_the_run_for_policy_without_dispatch():
     assert result.run.terminal_reason == "agent_call_denied"
     assert result.run.denied_rule_id == "rule_deny_travel"
     assert runtime.execute_log == []
-    assert model.requests == []
     payload = canonical_settlement_payload(result.run)
     assert payload["cancellation_code"] == "policy"
     assert payload["rule_id"] == "rule_deny_travel"
@@ -1359,7 +1327,7 @@ CHECKPOINT_CRASHES = {
 )
 async def test_a_deny_survives_a_restart_and_still_ends_denied(monkeypatch, crash_at):
     runtime = DenyingAgentRuntime()
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         runtime=runtime
     )
     real_checkpoint = kernel._checkpoint
@@ -1404,7 +1372,6 @@ async def test_a_deny_survives_a_restart_and_still_ends_denied(monkeypatch, cras
     assert recovered.run.terminal_reason == "agent_call_denied"
     assert recovered.run.denied_rule_id == "rule_deny_travel"
     assert runtime.execute_log == []
-    assert model.requests == []
     turn = history.fold(recovered.run)
     assert turn["state"] == "canceled"
     # Passthrough has no model to retry: a restart shows no retry row.
@@ -1431,7 +1398,7 @@ def strict_agent_tool() -> ToolDefinition:
 async def test_a_rejected_declaration_fails_the_run_even_after_a_restart(
     monkeypatch, crash_at
 ):
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         tools=[strict_agent_tool()]
     )
     real_checkpoint = kernel._checkpoint
@@ -1460,14 +1427,13 @@ async def test_a_rejected_declaration_fails_the_run_even_after_a_restart(
     assert result.run.status == "failed"
     assert result.run.terminal_reason == "passthrough_call_rejected"
     assert runtime.execute_log == []
-    assert model.requests == []
     turn = history.fold(result.run)
     assert turn["state"] == "failed"
     assert not [item for item in turn["activity"] if item["kind"] == "retry"]
 
 
 async def test_a_deny_during_a_user_cancel_leaves_the_cancel_to_finish(monkeypatch):
-    kernel, store, _model, _runtime, history, run_id = await make_passthrough_kernel(
+    kernel, store, _runtime, history, run_id = await make_passthrough_kernel(
         runtime=DenyingAgentRuntime()
     )
     real_terminate = kernel._terminate
@@ -1501,7 +1467,7 @@ async def test_an_agent_failing_with_the_deny_code_is_an_agent_failure(
 ):
     # The remote Agent chooses its own error code. An accepted call that ran is
     # never a rule's refusal, whatever code the Agent returns.
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [
         answer("", status="failed", error_code="agent_call_denied")
     ]
@@ -1531,7 +1497,6 @@ async def test_an_agent_failing_with_the_deny_code_is_an_agent_failure(
     assert result.run.terminal_reason == "agent_failed"
     assert result.run.cancellation_cause is None
     assert len(runtime.execute_log) == 1
-    assert model.requests == []
     assert history.fold(result.run)["state"] == "failed"
 
 
@@ -1540,7 +1505,7 @@ async def test_a_crash_while_recording_the_deny_still_ends_denied(monkeypatch):
     # refused entry are stored together, so the restart finds the refusal and
     # does not count the call against the budget again.
     runtime = DenyingAgentRuntime()
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         runtime=runtime
     )
     real_checkpoint = kernel._checkpoint
@@ -1569,14 +1534,13 @@ async def test_a_crash_while_recording_the_deny_still_ends_denied(monkeypatch):
     assert recovered.run.terminal_reason == "agent_call_denied"
     assert recovered.run.denied_rule_id == "rule_deny_travel"
     assert runtime.execute_log == []
-    assert model.requests == []
 
 
 async def test_an_agent_failing_with_the_deny_code_after_a_question_is_a_failure():
     # The surface entry that forwarded the question is closed with a copy of
     # the Agent's result, code included. It was never accepted either, yet no
     # rule refused anything.
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1605,7 +1569,6 @@ async def test_an_agent_failing_with_the_deny_code_after_a_question_is_a_failure
     assert done.outcome == "failed"
     assert done.run.terminal_reason == "agent_failed"
     assert done.run.cancellation_cause is None
-    assert model.requests == []
     assert history.fold(done.run)["state"] == "failed"
 
 
@@ -1613,7 +1576,7 @@ async def test_a_crash_after_the_reserve_still_ends_denied(monkeypatch):
     # The one budget unit is stored before the rules are asked. A restart in
     # between must ask them, not refuse the call for want of budget.
     runtime = DenyingAgentRuntime()
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         runtime=runtime
     )
     real_checkpoint = kernel._checkpoint
@@ -1641,11 +1604,10 @@ async def test_a_crash_after_the_reserve_still_ends_denied(monkeypatch):
     assert recovered.run.denied_rule_id == "rule_deny_travel"
     assert recovered.run.budget.agent_calls_used == 1
     assert runtime.execute_log == []
-    assert model.requests == []
 
 
 async def test_a_crash_after_the_reserve_still_runs_an_allowed_call(monkeypatch):
-    kernel, _store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("12,400 EUR")]
     real_checkpoint = kernel._checkpoint
     crashed = False
@@ -1682,7 +1644,7 @@ async def test_a_restart_after_the_reserve_past_the_deadline_still_stops(
 
     from tests._orchestrator_helpers import NOW as HELPER_NOW
 
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [answer("too late")]
     real_checkpoint = kernel._checkpoint
     crashed = False
@@ -1723,9 +1685,7 @@ async def test_a_passthrough_run_stops_at_its_own_deadline(deadline_seconds, cal
     from tests._orchestrator_helpers import NOW as HELPER_NOW
 
     run = make_passthrough_run(deadline_seconds=deadline_seconds)
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [answer("in time")]
 
     class LaterClock:
@@ -1762,9 +1722,7 @@ def _opted_in_run(kinds: tuple[str, ...] = ("questionnaire",)):
 
 async def test_a_held_question_is_recorded_and_not_surfaced():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
 
     result = await kernel.run(
@@ -1786,9 +1744,7 @@ async def test_a_held_question_is_recorded_and_not_surfaced():
 
 async def test_an_opted_in_question_that_is_not_held_kind_still_surfaces():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question(kinds=("auth_challenge",))]
 
     result = await kernel.run(
@@ -1802,9 +1758,7 @@ async def test_an_opted_in_question_that_is_not_held_kind_still_surfaces():
 
 async def test_a_mixed_kind_question_surfaces_even_when_every_kind_is_held():
     run = _opted_in_run(("questionnaire", "auth_challenge"))
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question(kinds=("questionnaire", "auth_challenge"))]
 
     result = await kernel.run(
@@ -1817,7 +1771,7 @@ async def test_a_mixed_kind_question_surfaces_even_when_every_kind_is_held():
 
 
 async def test_a_session_that_did_not_opt_in_surfaces_as_today():
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
 
     result = await kernel.run(
@@ -1831,9 +1785,7 @@ async def test_a_session_that_did_not_opt_in_surfaces_as_today():
 
 async def test_an_held_auth_challenge_passes_on_through_the_same_path():
     run = _opted_in_run(("auth_challenge",))
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [
         question(status="auth_required", kinds=("auth_challenge",))
     ]
@@ -1863,9 +1815,7 @@ async def test_an_held_auth_challenge_passes_on_through_the_same_path():
 
 async def test_a_pass_on_records_passed_on_then_surfaces():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1895,9 +1845,7 @@ async def test_a_pass_on_records_passed_on_then_surfaces():
 
 async def test_a_crash_between_the_hold_record_and_checkpoint_records_once():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     real_checkpoint = kernel._checkpoint
     crashed = False
@@ -1924,9 +1872,7 @@ async def test_a_crash_between_the_hold_record_and_checkpoint_records_once():
 
 async def test_a_conflict_at_the_pass_on_checkpoint_records_no_passed_on():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -1955,9 +1901,7 @@ async def test_a_conflict_at_the_pass_on_checkpoint_records_no_passed_on():
 
 async def test_a_crash_after_the_pass_on_checkpoint_recovers_to_one_surface():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2003,9 +1947,7 @@ async def test_a_refused_publication_whose_call_moved_on_takes_the_calls_state()
     from execution.orchestrator.ports import InvalidParkedInteractionTarget
 
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2036,9 +1978,7 @@ async def test_a_refused_publication_with_the_call_still_parked_ends_the_step():
     from execution.orchestrator.ports import InvalidParkedInteractionTarget
 
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2066,9 +2006,7 @@ async def test_a_refused_publication_with_the_call_still_parked_ends_the_step():
 
 async def test_cancel_while_held_abandons_it_without_a_passed_on_record():
     run = _opted_in_run()
-    kernel, store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2100,9 +2038,7 @@ async def test_cancel_while_held_abandons_it_without_a_passed_on_record():
 
 async def test_cancel_after_a_pass_on_abandons_it_without_another_record():
     run = _opted_in_run()
-    kernel, store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2146,9 +2082,7 @@ async def test_cancel_after_a_pass_on_abandons_it_without_another_record():
 
 async def test_a_failed_terminal_while_held_ends_the_run():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
 
@@ -2163,9 +2097,7 @@ async def test_a_failed_terminal_while_held_ends_the_run():
 
 async def test_a_re_ask_after_a_pass_on_is_held_again_with_a_new_record():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2217,9 +2149,7 @@ async def test_a_crash_between_mark_published_and_hitl_request_recovers_to_answe
     from execution.orchestrator_routing import DualRuntimeRouter
 
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -2269,9 +2199,7 @@ async def test_a_recovery_run_during_publication_surfaces_once():
     import asyncio
 
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     held = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle

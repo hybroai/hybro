@@ -28,31 +28,14 @@ from execution.orchestrator.kernel import (
     held_call_answer_observation,
     supervisor_answer_observation,
 )
-from execution.orchestrator.models import (
-    RecoveryClaim,
-    TextPart,
-    ToolBatchEntry,
-    ToolCallBatch,
-    ToolResult,
-)
+from execution.orchestrator.models import RecoveryClaim, ToolBatchEntry, ToolCallBatch
 from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
 from tests._kernel_builder import build_kernel, stored
 from tests._orchestrator_a2a_helpers import invocation
-from tests._orchestrator_helpers import (
-    NOW,
-    NeverCancelled,
-    final_events,
-    make_kernel,
-    make_run,
-    tool_events,
-)
+from tests._orchestrator_helpers import NOW, NeverCancelled, make_run
 from tests._rule_ask_helpers import ProcessDied, RoomLog
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 from tests.test_orchestrator_a2a_mongo_parity import FakeCollection
-from tests.test_orchestrator_model_first_kernel import (
-    InteractionRuntime,
-    _interaction_suspension,
-)
 from tests.test_orchestrator_passthrough import (
     AGENT,
     AgentRuntime,
@@ -60,7 +43,7 @@ from tests.test_orchestrator_passthrough import (
     make_passthrough_kernel,
     waiting,
 )
-from tests.test_orchestrator_rule_ask import ECHO, PAUSE, passthrough, room_chat
+from tests.test_orchestrator_rule_ask import passthrough
 
 SIGNAL = NeverCancelled()
 STOPPED = "orchestrator_ended_run_pass_stopped"
@@ -239,32 +222,12 @@ async def _cancel(kernel, store, room, run_id):
     return store.runs[run_id]
 
 
-async def _fast(late: str):
-    """Chat's model loop."""
-    call = (
-        ("call-1", ECHO, '{"value":"hi"}')
-        if late == "result"
-        else ("call-1", PAUSE, '{"status":"waiting_external"}')
-    )
-    kernel, store, model, tools, _port, room, run_id = await room_chat(
-        [tool_events(call), final_events("late")], ask={}
-    )
-    blocking = _Blocking(tools)
-
-    def start():
-        return kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-
-    return kernel, store, room, run_id, blocking, start, model
-
-
 async def _passthrough(late: str):
     """A Session step's first pass."""
     room = RoomLog()
     runtime = AgentRuntime()
     runtime.answers[AGENT] = [answer("Done.") if late == "result" else waiting()]
-    kernel, store, model, _, _history, run_id = await make_passthrough_kernel(
-        runtime=runtime
-    )
+    kernel, store, _, _, run_id = await make_passthrough_kernel(runtime=runtime)
     kernel.canonical_event_reader = room.read
     await room.lifecycle("run_started", store.runs[run_id], {"mode": "passthrough"})
     blocking = _Blocking(runtime)
@@ -272,14 +235,13 @@ async def _passthrough(late: str):
     def start():
         return kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
 
-    return kernel, store, room, run_id, blocking, start, model
+    return kernel, store, room, run_id, blocking, start
 
 
 async def _approved_passthrough(late: str):
     """The owner's approval of a held call starts the pass, as the sink does."""
     kernel, store, runtime, _port, room, run_id = await passthrough()
     runtime.answers[AGENT] = [answer("Done.") if late == "result" else waiting()]
-    model = SimpleNamespace(requests=[])
     held = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
     assert held.outcome == "awaiting_user"
     call_id = held.run.tool_batches[0].entries[0].call_id
@@ -293,26 +255,25 @@ async def _approved_passthrough(late: str):
             lifecycle=room.lifecycle,
         )
 
-    return kernel, store, room, run_id, blocking, start, model
+    return kernel, store, room, run_id, blocking, start
 
 
 @pytest.mark.parametrize("late", ["result", "suspension"])
 @pytest.mark.parametrize(
     "harness",
-    [_fast, _passthrough, _approved_passthrough],
-    ids=["fast", "passthrough", "approved_passthrough"],
+    [_passthrough, _approved_passthrough],
+    ids=["passthrough", "approved_passthrough"],
 )
 async def test_a_late_outcome_leaves_the_ended_run_and_its_room_alone(
     harness, late, caplog
 ):
-    kernel, store, room, run_id, blocking, start, model = await harness(late)
+    kernel, store, room, run_id, blocking, start = await harness(late)
     task = asyncio.create_task(start())
     await asyncio.wait_for(blocking.entered.wait(), 5)
     settled = await _cancel(kernel, store, room, run_id)
     emitted = list(room.emitted)
     public = await room.public_types()
     turn = await room.snapshot_turn(settled)
-    model_requests = len(model.requests)
 
     caplog.set_level(logging.INFO)
     blocking.release.set()
@@ -326,7 +287,6 @@ async def test_a_late_outcome_leaves_the_ended_run_and_its_room_alone(
     assert room.emitted == emitted
     assert await room.public_types() == public
     assert await room.snapshot_turn(settled) == turn
-    assert len(model.requests) == model_requests
     # The late outcome is logged with ids and its status only.
     (record,) = [r for r in caplog.records if r.getMessage() == STOPPED]
     assert record.run_id == run_id
@@ -352,7 +312,7 @@ class _Tripped:
     ids=["cancelled_error", "client_cancellation"],
 )
 async def test_an_interrupted_pass_on_an_ended_run_stops_quietly(interrupt):
-    kernel, store, room, run_id, blocking, _start, _model = await _passthrough("result")
+    kernel, store, room, run_id, blocking, _ = await _passthrough("result")
     signal = _Tripped()
 
     async def interrupted(invocation, acceptance, *, signal):
@@ -378,173 +338,12 @@ async def test_an_interrupted_pass_on_an_ended_run_stops_quietly(interrupt):
     assert room.emitted == emitted
 
 
-async def test_a_bounded_parallel_batch_runs_every_call_while_the_run_is_live():
-    run = make_run()
-    run = run.model_copy(
-        update={"profile": run.profile.model_copy(update={"max_parallel_calls": 1})}
-    )
-    kernel, store, _model, tools, _port, room, run_id = await room_chat(
-        [
-            tool_events(
-                ("call-1", ECHO, '{"value":"one"}'),
-                ("call-2", ECHO, '{"value":"two"}'),
-            ),
-            final_events("done"),
-        ],
-        ask={},
-        run=run,
-    )
-
-    result = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-
-    assert result.outcome == "final_answer"
-    assert tools.execute_log == ["call-1", "call-2"]
-    entries = [e for batch in result.run.tool_batches for e in batch.entries]
-    assert [e.state for e in entries] == ["terminal", "terminal"]
-
-
-@pytest.mark.parametrize(
-    "profile",
-    [
-        pytest.param({"tool_execution": "sequential"}, id="sequential"),
-        pytest.param({"max_parallel_calls": 1}, id="parallel_bounded"),
-    ],
-)
-async def test_a_cancel_stops_the_next_call_of_a_batch(profile, caplog):
-    run = make_run()
-    run = run.model_copy(update={"profile": run.profile.model_copy(update=profile)})
-    kernel, store, _model, tools, _port, room, run_id = await room_chat(
-        [
-            tool_events(
-                ("call-1", ECHO, '{"value":"one"}'),
-                ("call-2", ECHO, '{"value":"two"}'),
-            ),
-            final_events("late"),
-        ],
-        ask={},
-        run=run,
-    )
-    caplog.set_level(logging.INFO)
-    blocking = _Blocking(tools)
-    task = asyncio.create_task(
-        kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-    )
-    await asyncio.wait_for(blocking.entered.wait(), 5)
-    settled = await _cancel(kernel, store, room, run_id)
-    emitted = list(room.emitted)
-
-    blocking.release.set()
-    result = await asyncio.wait_for(task, 5)
-
-    assert result.outcome == "aborted"
-    assert tools.execute_log == ["call-1"]
-    assert room.emitted == emitted
-    assert store.runs[run_id] == settled
-    (record,) = [r for r in caplog.records if r.getMessage() == STOPPED]
-    assert record.late_statuses == ["completed"]
-
-
-async def test_a_cancel_stops_a_reply_to_an_agent_task_after_a_call():
-    runtime = InteractionRuntime()
-    runtime.suspensions["call-1"] = _interaction_suspension("call-1")
-    runtime.model_replies["call-2"] = ToolResult(
-        call_id="call-2",
-        tool_name=PAUSE,
-        status="completed",
-        content=[TextPart(text="done")],
-        artifact_refs=[],
-    )
-    kernel, store, _model, tools = await make_kernel(
-        [
-            tool_events(("call-1", PAUSE, '{"status":"input_required"}')),
-            tool_events(
-                ("call-3", ECHO, '{"value":"x"}'),
-                ("call-2", PAUSE, '{"status":"input_required"}'),
-            ),
-            final_events("late"),
-        ],
-        tool_runtime=runtime,
-    )
-    run_id = next(iter(store.runs))
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    execute = runtime.execute
-
-    async def hold_call_3(invocation, acceptance, *, signal):
-        if invocation.invocation_id == "call-3":
-            entered.set()
-            await release.wait()
-        return await execute(invocation, acceptance, signal=signal)
-
-    runtime.execute = hold_call_3
-    emitted: list[str] = []
-
-    async def lifecycle(event_type, _run, _payload):
-        emitted.append(event_type)
-
-    task = asyncio.create_task(kernel.run(run_id, signal=SIGNAL, lifecycle=lifecycle))
-    await asyncio.wait_for(entered.wait(), 5)
-    settled = await _cancel(kernel, store, SimpleNamespace(lifecycle=lifecycle), run_id)
-    seen = list(emitted)
-
-    release.set()
-    result = await asyncio.wait_for(task, 5)
-
-    # The batch's reply to the Agent's open task is never sent.
-    assert result.outcome == "aborted"
-    assert runtime.model_reply_calls == []
-    assert emitted == seen
-    assert store.runs[run_id] == settled
-    assert tools.execute_log[-1] == "call-3"
-
-
-@pytest.mark.parametrize("bump", [1, 0], ids=["version_moved", "same_version"])
-@pytest.mark.parametrize(
-    "write", ["", "complete:"], ids=["first_checkpoint", "terminal_commit"]
-)
-async def test_a_refused_write_on_an_ended_run_ends_the_pass_quietly(write, bump):
-    ended: list = []
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    run_id = next(iter(store.runs))
-
-    async def end_first(candidate, *, expected_state_version, command_id):
-        # Another driver ended the Run just before this pass writes. Without
-        # a version bump the store's ended-Run guard is what refuses the write.
-        current = store.runs[run_id]
-        if current.status != "failed" and command_id.startswith(write):
-            store.runs[run_id] = current.model_copy(
-                update={
-                    "status": "failed",
-                    "terminal_reason": "test",
-                    "active_internal_turn_id": None,
-                    "active_assistant_message_id": None,
-                    "active_attempt": None,
-                    "state_version": current.state_version + bump,
-                }
-            )
-            ended.append(store.runs[run_id])
-        return await real_cas(
-            candidate,
-            expected_state_version=expected_state_version,
-            command_id=command_id,
-        )
-
-    real_cas = store.cas_mutate
-    store.cas_mutate = end_first
-
-    result = await kernel.run(run_id, signal=SIGNAL)
-
-    assert result.outcome == "failed"
-    (ended_run,) = ended
-    assert store.runs[run_id] == ended_run
-
-
 @pytest.mark.parametrize("bump", [1, 0], ids=["version_moved", "same_version"])
 @pytest.mark.parametrize(
     "write", ["", "complete:"], ids=["first_checkpoint", "terminal_commit"]
 )
 async def test_a_refused_write_on_an_ended_step_ends_the_pass_quietly(write, bump):
-    kernel, store, room, run_id, blocking, start, _ = await _passthrough("result")
+    kernel, store, room, run_id, blocking, start = await _passthrough("result")
     blocking.release.set()
     ended: list = []
     # Without a version bump the store's ended-Run guard refuses the write.
@@ -595,7 +394,7 @@ def _end_after(store, run_id, command_prefix, ended):
 
 
 async def _turn_close_passthrough():
-    kernel, store, room, run_id, blocking, start, _model = await _passthrough("result")
+    kernel, store, room, run_id, blocking, start = await _passthrough("result")
     blocking.release.set()
     return kernel, store, room, run_id, start
 
@@ -609,27 +408,10 @@ async def _turn_close_passthrough_recovery():
     return kernel, store, room, run_id, start
 
 
-async def _turn_close_recovery():
-    # The first pass dies before its call starts; the restart runs the batch
-    # again and closes the turn on the recovery path.
-    kernel, store, _model, _tools, _port, room, run_id = await room_chat(
-        [tool_events(("call-1", ECHO, '{"value":"x"}')), final_events("late")],
-        ask={},
-    )
-    room.die_before = {"tool_execution_started"}
-    with pytest.raises(ProcessDied):
-        await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-
-    def start():
-        return kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-
-    return kernel, store, room, run_id, start
-
-
 @pytest.mark.parametrize(
     "harness",
-    [_turn_close_passthrough, _turn_close_passthrough_recovery, _turn_close_recovery],
-    ids=["passthrough", "passthrough_recovery", "recovery"],
+    [_turn_close_passthrough, _turn_close_passthrough_recovery],
+    ids=["first_pass", "restarted"],
 )
 async def test_a_run_ended_before_its_turn_close_stops_the_pass(harness, caplog):
     kernel, store, room, run_id, start = await harness()
@@ -658,64 +440,8 @@ async def test_a_run_ended_before_its_turn_close_stops_the_pass(harness, caplog)
     assert [r for r in caplog.records if r.getMessage() == STOPPED]
 
 
-async def test_terminalize_after_another_driver_ended_the_run():
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    run_id = next(iter(store.runs))
-    real_cas = store.cas_mutate
-    ended: list = []
-
-    async def cas(candidate, *, expected_state_version, command_id):
-        # The other driver commits its end just before this terminal commit.
-        if not ended and command_id.startswith("terminate:"):
-            ended.append(_end_run(store, run_id))
-        return await real_cas(
-            candidate,
-            expected_state_version=expected_state_version,
-            command_id=command_id,
-        )
-
-    store.cas_mutate = cas
-
-    result = await kernel.terminalize(
-        run_id, status="budget_exhausted", reason="deadline"
-    )
-
-    assert result.outcome == "failed"
-    (ended_run,) = ended
-    assert store.runs[run_id] == ended_run
-
-
-async def test_a_tripped_signal_on_a_run_another_driver_ended_stops_quietly(caplog):
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    run_id = next(iter(store.runs))
-    signal = _Tripped()
-    signal.cancelled = True
-    real_load = store.load
-    loads = 0
-    ended: list = []
-
-    async def load(run_id_):
-        # The third load is the signal branch's reload in the pass's loop.
-        nonlocal loads
-        loads += 1
-        if loads == 3:
-            ended.append(_end_run(store, run_id))
-        return await real_load(run_id_)
-
-    store.load = load
-    caplog.set_level(logging.INFO)
-
-    result = await kernel.run(run_id, signal=signal)
-
-    assert result.outcome == "failed"
-    (ended_run,) = ended
-    assert store.runs[run_id] == ended_run
-    # Stopped by the signal branch, not by the loop's own ended check.
-    assert [r for r in caplog.records if r.getMessage() == STOPPED]
-
-
 async def test_terminalize_after_another_driver_ended_the_step():
-    kernel, store, _, _, _, run_id = await make_passthrough_kernel()
+    kernel, store, _, _, run_id = await make_passthrough_kernel()
     ended: list = []
     # The other driver commits its end just before this terminal commit.
     _end_before(store, run_id, "terminate:", ended)
@@ -730,7 +456,7 @@ async def test_terminalize_after_another_driver_ended_the_step():
 
 
 async def test_a_tripped_signal_on_a_step_another_driver_ended_stops_quietly(caplog):
-    kernel, store, _, runtime, _, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, _, run_id = await make_passthrough_kernel()
     signal = _Tripped()
     signal.cancelled = True
     real_load = store.load
@@ -820,41 +546,9 @@ def _end_before(store, run_id, command_prefix, ended, *, bump=1):
     store.cas_mutate = cas
 
 
-async def test_an_ask_user_answer_to_a_run_ended_after_it_was_read_is_refused():
-    from execution.orchestrator.kernel import REQUEST_USER_INPUT_TOOL_NAME
-    from tests.test_orchestrator_kernel import RecordingSupervisorHITL
-
-    kernel, store, _model, _ = await make_kernel(
-        [
-            tool_events(
-                ("ask-1", REQUEST_USER_INPUT_TOOL_NAME, '{"question": "Which city?"}')
-            ),
-            final_events("You chose Shanghai."),
-        ],
-        supervisor_hitl=RecordingSupervisorHITL(),
-    )
-    run_id = next(iter(store.runs))
-    asked = await kernel.run(run_id, signal=SIGNAL)
-    assert asked.outcome == "awaiting_user"
-    ended: list = []
-    # The answer passes the kernel's terminal check; a Stop ends the Run
-    # before the answer's checkpoint.
-    _end_before(store, run_id, "tool-observation:", ended)
-
-    with pytest.raises(KernelConflict, match="terminal Run"):
-        await kernel.observe_tool(
-            run_id,
-            supervisor_answer_observation(run_id, "ask-1", "Shanghai", NOW),
-            signal=SIGNAL,
-        )
-
-    (ended_run,) = ended
-    assert store.runs[run_id] == ended_run
-
-
 def _chat_run_waiting_for_its_owner():
     """A stored chat Run whose own question its owner has not answered yet."""
-    run = make_run()
+    run = make_run(profile_id="fast")
     asked = ToolBatchEntry(
         call_id="ask-1",
         assistant_message_id="assistant-1",
@@ -865,7 +559,6 @@ def _chat_run_waiting_for_its_owner():
     )
     return run.model_copy(
         update={
-            "profile": run.profile.model_copy(update={"profile_id": "fast"}),
             "status": "awaiting_user",
             "active_internal_turn_id": "turn-1",
             "tool_batches": [
@@ -930,24 +623,7 @@ async def test_an_approval_of_a_held_step_ended_after_it_was_read_is_not_applied
     assert runtime.execute_log == []
 
 
-async def test_a_held_call_answer_to_a_run_ended_after_it_was_read_is_not_applied():
-    from tests.test_rule_ask_wiring import _two_held_calls
-
-    port, store, tools, _room, run_id = await _two_held_calls()
-    ended: list = []
-    _end_before(store, run_id, "tool-observation:", ended)
-
-    # The port read the Run suspended. The answer must not count as applied:
-    # the HITL coordinator would mark the interaction applied on True.
-    with pytest.raises(KernelConflict, match="terminal Run"):
-        await port(run_id, call_id="call-1", answers="Approve")
-
-    (ended_run,) = ended
-    assert store.runs[run_id] == ended_run
-    assert tools.execute_log == []
-
-
-# -- A Stop during a batch's acceptance loop ------------------------------------
+# -- A Stop while a call is being accepted ------------------------------------
 
 
 def _cancel_after(kernel, store, room, run_id, after, settled):
@@ -970,7 +646,7 @@ def _cancel_after(kernel, store, room, run_id, after, settled):
 
 
 async def test_a_stop_during_a_steps_acceptance_sends_no_call():
-    kernel, store, room, run_id, blocking, start, _ = await _passthrough("result")
+    kernel, store, room, run_id, blocking, start = await _passthrough("result")
     blocking.release.set()
     tools = kernel.tool_runtime
     settled: list = []
@@ -984,93 +660,4 @@ async def test_a_stop_during_a_steps_acceptance_sends_no_call():
     assert len(tools.accept_log) == 1
     assert tools.execute_log == []
     assert room.emitted == emitted
-    assert store.runs[run_id] == ended
-
-
-@pytest.mark.parametrize(
-    "after",
-    # Before call-2 is reached, or after the last acceptance before dispatch.
-    ["accepted-tool:call-1", "accepted-tool:call-2"],
-    ids=["before_the_next_call", "before_dispatch"],
-)
-@pytest.mark.parametrize(
-    "profile",
-    [
-        pytest.param({"tool_execution": "sequential"}, id="sequential"),
-        pytest.param({"max_parallel_calls": 1}, id="parallel_bounded"),
-    ],
-)
-async def test_a_stop_during_acceptance_dispatches_no_call_of_the_batch(profile, after):
-    run = make_run()
-    run = run.model_copy(update={"profile": run.profile.model_copy(update=profile)})
-    kernel, store, _model, tools, _port, room, run_id = await room_chat(
-        [
-            tool_events(
-                ("call-1", ECHO, '{"value":"one"}'),
-                ("call-2", ECHO, '{"value":"two"}'),
-            ),
-            final_events("late"),
-        ],
-        ask={},
-        run=run,
-    )
-    settled: list = []
-    # The Stop ends the Run and every entry right after the ``after`` write.
-    _cancel_after(kernel, store, room, run_id, after, settled)
-
-    result = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-
-    ended, emitted = settled
-    assert result.outcome == "aborted"
-    assert tools.execute_log == []
-    assert room.emitted == emitted
-    assert store.runs[run_id] == ended
-
-
-@pytest.mark.parametrize(
-    "calls",
-    [
-        # The Stop comes before call-3 is reached.
-        [("call-2", PAUSE, '{"status":"input_required"}'), ("call-3", ECHO, "{}")],
-        # The reply is the batch's only call: the Stop comes before dispatch.
-        [("call-2", PAUSE, '{"status":"input_required"}')],
-    ],
-    ids=["before_the_next_call", "before_dispatch"],
-)
-async def test_a_stop_during_acceptance_sends_no_reply_to_an_agent_task(calls):
-    runtime = InteractionRuntime()
-    runtime.suspensions["call-1"] = _interaction_suspension("call-1")
-    runtime.model_replies["call-2"] = ToolResult(
-        call_id="call-2",
-        tool_name=PAUSE,
-        status="completed",
-        content=[TextPart(text="done")],
-        artifact_refs=[],
-    )
-    kernel, store, _model, tools = await make_kernel(
-        [
-            tool_events(("call-1", PAUSE, '{"status":"input_required"}')),
-            tool_events(*calls),
-            final_events("late"),
-        ],
-        tool_runtime=runtime,
-    )
-    run_id = next(iter(store.runs))
-    emitted: list[str] = []
-
-    async def lifecycle(event_type, _run, _payload):
-        emitted.append(event_type)
-
-    room = SimpleNamespace(lifecycle=lifecycle, emitted=emitted)
-    settled: list = []
-    # The Stop comes right after the reply to call-1's task is accepted.
-    _cancel_after(kernel, store, room, run_id, "accepted-join:call-2", settled)
-
-    result = await kernel.run(run_id, signal=SIGNAL, lifecycle=lifecycle)
-
-    ended, seen = settled
-    assert result.outcome == "aborted"
-    assert runtime.model_reply_calls == []
-    assert "call-3" not in tools.execute_log
-    assert emitted == seen
     assert store.runs[run_id] == ended

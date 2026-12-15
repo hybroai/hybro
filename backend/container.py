@@ -1304,49 +1304,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     session_listener=_orchestrator_session_listener,
                 )
 
-            async def request_supervisor_input_port(
-                *,
-                run,
-                interaction_id,
-                call_id,
-                question,
-                choices,
-            ):
-                """Kernel-facing port: ask_user → unified Execution HITL."""
-                from common.dto.hitl import (
-                    HITLApplicationRoute,
-                    HITLEvidenceOrigin,
-                    HITLPublicSource,
-                    HITLRouteSnapshot,
-                )
-
-                snapshot = HITLRouteSnapshot(
-                    route=HITLApplicationRoute.SUPERVISOR_RUN,
-                    orchestration_run_id=run.run_id,
-                )
-                requests = await hitl_manager.request_interaction(
-                    conversation_id=run.conversation_id,
-                    user_message_id=run.request.user_message_id,
-                    interaction_id=interaction_id,
-                    application_route=HITLApplicationRoute.SUPERVISOR_RUN,
-                    public_source=HITLPublicSource.SUPERVISOR,
-                    evidence_origin=HITLEvidenceOrigin.SUPERVISOR,
-                    route_snapshot=snapshot,
-                    questions=[
-                        {
-                            "prompt": question,
-                            "prompt_type": "single_choice" if choices else "text",
-                            "choices": list(choices),
-                            "source_step_id": call_id,
-                        }
-                    ],
-                    orchestration_run_id=run.run_id,
-                )
-                if not requests:
-                    raise RuntimeError(
-                        "supervisor input interaction was not materialized"
-                    )
-
             resume_supervisor_hitl_port = supervisor_resume_port(
                 lambda: getattr(app.state, "orchestrator_runtime", None)
             )
@@ -2037,7 +1994,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ),
                 canonical_event_reader=_read_canonical_run_events,
                 canonical_hitl_control=publish_orchestrator_hitl_control,
-                supervisor_hitl=request_supervisor_input_port,
                 rule_question=rule_question_port(hitl_manager),
                 supervisor_hitl_cancellation=(hitl_manager.cancel_requests_for_message),
                 # The owner's check rules, asked when a new Agent call is

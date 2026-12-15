@@ -32,24 +32,13 @@ from common.config.runtime_store import RuntimeConfigStore
 from common.dto import LLMResponse
 from execution.model_loop.model_runtime import GatewayModelRuntime
 from execution.model_loop.streaming import ModelStreamAssembler
-from execution.orchestrator.models import (
-    ModelMessage,
-    ModelStreamEvent,
-    ModelTextPart,
-    ModelTurnRequest,
-)
+from execution.orchestrator.models import ModelMessage, ModelTextPart, ModelTurnRequest
 from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.gateway import LLMGatewayImpl
 from llm_gateway.image_types import GatewayImageRequest
 from llm_gateway.provider_runtime import ProviderRuntime
 from llm_gateway.turn_types import GatewayTurnRequest
-from tests._orchestrator_helpers import (
-    NOW,
-    NeverCancelled,
-    final_events,
-    make_kernel,
-    profile,
-)
+from tests._orchestrator_helpers import NOW, NeverCancelled, profile
 from tests.fakes.llm_runtime import oauth_config, oauth_credential
 
 MODELS = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
@@ -489,7 +478,7 @@ async def test_model_runtime_reports_the_code_without_retrying(code):
     gateway = Gateway()
     request = ModelTurnRequest(
         turn_id="turn-1",
-        model=profile().model,
+        model=profile("fast").model,
         system_prompt="system",
         messages=[ModelMessage(role="user", content=[ModelTextPart(text="hi")])],
         tools=[],
@@ -512,68 +501,6 @@ async def test_model_runtime_reports_the_code_without_retrying(code):
         assembler.accept(event)
     outcome = assembler.build_outcome(message_id="m", created_at=NOW)
     assert (outcome.kind, outcome.error_code) == ("provider_error", code)
-
-
-def _terminal_failure(code: str) -> list[ModelStreamEvent]:
-    return [
-        ModelStreamEvent(kind="attempt_started", attempt=1),
-        ModelStreamEvent(
-            kind="attempt_failed",
-            attempt=1,
-            error_class="unknown",
-            retryable=False,
-            error_code=code,
-        ),
-        ModelStreamEvent(
-            kind="error",
-            attempt=1,
-            error_class="unknown",
-            retryable=False,
-            error_code=code,
-        ),
-    ]
-
-
-@pytest.mark.parametrize("code", CODES)
-async def test_run_fails_at_once_with_the_reason(code):
-    from execution.orchestrator.public_projection import (
-        canonical_settlement_payload,
-    )
-
-    kernel, store, model_runtime, _ = await make_kernel([_terminal_failure(code)])
-    events: list[tuple[str, dict]] = []
-
-    async def lifecycle(event_type, _run, payload):
-        events.append((event_type, payload))
-
-    result = await kernel.run(
-        next(iter(store.runs)), signal=NeverCancelled(), lifecycle=lifecycle
-    )
-    assert (result.run.status, result.run.terminal_reason) == ("failed", code)
-    assert len(model_runtime.requests) == 1
-    assert result.run.budget.provider_retries_used == 0
-    # The closing message and the settlement carry the gateway's text.
-    text = str(ProviderNotConfigured(code))
-    (closing,) = [
-        payload
-        for event_type, payload in events
-        if event_type == "message_completed" and payload.get("disposition") == "error"
-    ]
-    assert closing["error_summary"] == text
-    settled = canonical_settlement_payload(result.run)
-    assert (settled["failure_code"], settled["error_summary"]) == (
-        "provider_error",
-        text,
-    )
-
-
-async def test_other_provider_errors_keep_the_kernel_retry():
-    kernel, store, model_runtime, _ = await make_kernel(
-        [_terminal_failure("provider_failure"), final_events("done")]
-    )
-    result = await kernel.run(next(iter(store.runs)), signal=NeverCancelled())
-    assert result.outcome == "final_answer"
-    assert len(model_runtime.requests) == 2
 
 
 async def test_listeners_hear_each_swap_and_a_failing_one_does_not_block_it(store):

@@ -43,7 +43,7 @@ class HTTPError(RuntimeError):
 
 
 def request(*, retries=2):
-    model = profile().model.model_copy(update={"max_provider_retries": retries})
+    model = profile("fast").model.model_copy(update={"max_provider_retries": retries})
     return ModelTurnRequest(
         turn_id="turn-1",
         model=model,

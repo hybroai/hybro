@@ -6,16 +6,12 @@ from datetime import timedelta
 
 import pytest
 
-from execution.model_loop import model_loop_for
-from execution.model_loop.context import ContextCompiler
-from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import (
     KernelConflict,
     KernelRunResult,
-    OrchestratorKernel,
 )
 from execution.orchestrator.lifecycle import LifecycleEmitter
-from execution.orchestrator.models import TextPart, ToolObservation, ToolResult
+from execution.orchestrator.models import ToolObservation, ToolResult
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RoomAgentSession,
@@ -28,20 +24,13 @@ from tests._orchestrator_helpers import (
     NOW,
     FixedClock,
     FixedIDs,
-    ScriptedModelRuntime,
-    final_events,
-    make_run,
-    session_config,
-    tool_events,
     user_message,
 )
 from tests.orchestrator_harness.fake_tools import (
-    RecordingFakeToolRuntime,
     StaticFakeToolCatalog,
 )
 from tests.orchestrator_harness.in_memory import (
     InMemoryOrchestratorRunStore,
-    InMemoryProjectionDriver,
 )
 from tests.test_orchestrator_passthrough import (
     AGENT,
@@ -58,178 +47,17 @@ from tests.test_orchestrator_passthrough import (
 )
 
 
-def make_session(scripts, *, lifecycle=None):
-    store = InMemoryOrchestratorRunStore()
-    runtime = ScriptedModelRuntime(scripts)
-    catalog = StaticFakeToolCatalog()
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=store,
-        model_runtime=runtime,
-        tool_runtime=RecordingFakeToolRuntime(),
-        tool_catalog=catalog,
-        context_compiler=ContextCompiler(),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
+def _step_config() -> RoomAgentSessionConfig:
+    """The session of a ``passthrough`` Run on one fake Agent."""
+    return RoomAgentSessionConfig(
+        session_id="session-1",
+        conversation_id="room-1",
+        profile=passthrough_profile(),
+        candidate_scope=make_passthrough_run().candidate_scope,
+        room_epoch=1,
+        requesting_subject_id="user-1",
+        tool_catalog=StaticFakeToolCatalog([agent_tool(AGENT, "Travel")]),
     )
-    config = session_config()
-    return RoomAgentSession(
-        config=config,
-        kernel=kernel,
-        run_store=store,
-        run_factory=DefaultRunFactory(
-            clock=FixedClock(),
-            id_factory=FixedIDs(),
-        ),
-        lifecycle=lifecycle,
-        clock=FixedClock(),
-    ), runtime
-
-
-@pytest.mark.asyncio
-async def test_session_prompt_subscribe_and_awaited_idle_listener_barrier():
-    listener_finished = False
-    event_types = []
-
-    async def listener(event):
-        nonlocal listener_finished
-        event_types.append(event.event_type)
-        if event.event_type == "session_idle":
-            await asyncio.sleep(0)
-            listener_finished = True
-
-    lifecycle = LifecycleEmitter()
-    lifecycle.subscribe(listener)
-    session, _ = make_session([final_events()], lifecycle=lifecycle)
-
-    result = await session.prompt(user_message(), client_request_id="request-1")
-    await session.wait_for_idle()
-
-    assert result.outcome == "final_answer"
-    assert listener_finished is True
-    assert event_types[-2:] == ["run_final_answer_ready", "session_idle"]
-    assert {
-        "turn_started",
-        "model_attempt_started",
-        "message_completed",
-        "turn_completed",
-    }.issubset(event_types)
-
-
-@pytest.mark.asyncio
-async def test_wait_for_idle_waits_for_terminal_listener_settlement():
-    idle_listener_entered = asyncio.Event()
-    release_listener = asyncio.Event()
-
-    async def listener(event):
-        if event.event_type == "session_idle":
-            idle_listener_entered.set()
-            await release_listener.wait()
-
-    lifecycle = LifecycleEmitter(settlement_timeout_seconds=30)
-    lifecycle.subscribe(listener)
-    session, _ = make_session([final_events()], lifecycle=lifecycle)
-    prompt_task = asyncio.create_task(
-        session.prompt(user_message(), client_request_id="request-1")
-    )
-    await idle_listener_entered.wait()
-    idle_task = asyncio.create_task(session.wait_for_idle())
-    await asyncio.sleep(0)
-
-    assert idle_task.done() is False
-    release_listener.set()
-    await prompt_task
-    await idle_task
-
-
-@pytest.mark.asyncio
-async def test_session_generic_observation_resumes_suspended_run():
-    session, runtime = make_session(
-        [
-            tool_events(("wait", "fake_agent_pause", '{"status":"waiting_external"}')),
-            final_events("resumed"),
-        ]
-    )
-    waiting = await session.prompt(user_message(), client_request_id="request-1")
-    assert waiting.outcome == "waiting_external"
-
-    result = await session.observe_tool(
-        ToolObservation(
-            observation_id="observation-1",
-            invocation_id="wait",
-            outcome=ToolResult(
-                call_id="wait",
-                tool_name="fake_agent_pause",
-                status="completed",
-                content=[TextPart(text="done")],
-                artifact_refs=[],
-            ),
-            observed_at=NOW,
-        )
-    )
-    assert result.outcome == "final_answer"
-    assert len(runtime.requests) == 2
-
-
-@pytest.mark.asyncio
-async def test_session_emits_tool_lifecycle_inventory():
-    event_types = []
-
-    async def listener(event):
-        event_types.append(event.event_type)
-
-    lifecycle = LifecycleEmitter()
-    lifecycle.subscribe(listener)
-    session, _ = make_session(
-        [
-            tool_events(("call-1", "fake_agent_echo", '{"value":"ok"}')),
-            final_events(),
-        ],
-        lifecycle=lifecycle,
-    )
-
-    await session.prompt(user_message(), client_request_id="request-1")
-    await asyncio.sleep(0)
-
-    assert "tool_execution_started" in event_types
-    assert "tool_execution_completed" in event_types
-
-
-@pytest.mark.asyncio
-async def test_tool_result_message_waits_for_agent_projection_settlement():
-    projection_entered = asyncio.Event()
-    release_projection = asyncio.Event()
-
-    async def listener(event):
-        if (
-            event.event_type == "message_completed"
-            and event.payload.get("message_kind") == "tool_result"
-        ):
-            projection_entered.set()
-            await release_projection.wait()
-
-    lifecycle = LifecycleEmitter(settlement_timeout_seconds=30)
-    lifecycle.subscribe(listener)
-    session, _ = make_session(
-        [
-            tool_events(("call-1", "fake_agent_echo", '{"value":"ok"}')),
-            final_events(),
-        ],
-        lifecycle=lifecycle,
-    )
-
-    prompt_task = asyncio.create_task(
-        session.prompt(user_message(), client_request_id="request-1")
-    )
-    await projection_entered.wait()
-    await asyncio.sleep(0)
-
-    assert prompt_task.done() is False
-    release_projection.set()
-    result = await prompt_task
-    assert result.outcome == "final_answer"
 
 
 @pytest.mark.asyncio
@@ -289,7 +117,7 @@ async def test_shutdown_immediately_reschedules_interrupted_tool_and_hitl_contin
             return KernelRunResult("failed", saved.run)
 
     session = RoomAgentSession(
-        config=session_config(),
+        config=_step_config(),
         kernel=PhaseBlockingKernel(),
         run_store=store,
         run_factory=DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()),
@@ -362,7 +190,7 @@ async def test_live_execution_publishes_and_releases_a_driver_lease():
             )
             return KernelRunResult("failed", saved.run)
 
-    config = session_config()
+    config = _step_config()
     session = RoomAgentSession(
         config=config,
         kernel=BlockingKernel(),
@@ -430,7 +258,7 @@ class _YieldingTerminalizeKernel:
 
 
 async def _shutdown_mid_run(kernel, store):
-    config = session_config()
+    config = _step_config()
     session = RoomAgentSession(
         config=config,
         kernel=kernel,
@@ -519,7 +347,7 @@ async def test_abandoned_driver_lease_is_detectable_as_interrupted():
             return await asyncio.Event().wait()
 
     session = RoomAgentSession(
-        config=session_config(),
+        config=_step_config(),
         kernel=BlockingKernel(),
         run_store=store,
         run_factory=DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()),
@@ -560,33 +388,6 @@ async def test_abandoned_driver_lease_is_detectable_as_interrupted():
         await prompt_task
 
 
-async def test_session_events_carry_delivery_correlation_fields():
-    """SSE work-log listeners must address room/message without a store hit."""
-    observed = []
-
-    async def listener(event):
-        observed.append(event)
-
-    lifecycle = LifecycleEmitter()
-    lifecycle.subscribe(listener)
-    session, _ = make_session(
-        [
-            tool_events(("call-1", "fake_agent_echo", '{"value":"ok"}')),
-            final_events(),
-        ],
-        lifecycle=lifecycle,
-    )
-
-    await session.prompt(user_message(), client_request_id="request-run-1")
-    await asyncio.sleep(0)
-
-    assert observed
-    for event in observed:
-        assert event.conversation_id == "room-1"
-        assert event.client_request_id == "request-run-1"
-        assert event.user_message_id
-
-
 @pytest.mark.asyncio
 async def test_session_rejects_second_prompt_while_active_and_abort_becomes_idle():
     entered = asyncio.Event()
@@ -602,7 +403,7 @@ async def test_session_rejects_second_prompt_while_active_and_abort_becomes_idle
             return KernelRunResult("failed", run)
 
     session = RoomAgentSession(
-        config=session_config(),
+        config=_step_config(),
         kernel=BlockingKernel(),
         run_store=store,
         run_factory=DefaultRunFactory(
@@ -625,7 +426,7 @@ async def test_session_rejects_second_prompt_while_active_and_abort_becomes_idle
 @pytest.mark.asyncio
 async def test_client_request_reuse_with_different_fingerprint_conflicts():
     store = InMemoryOrchestratorRunStore()
-    first = make_run()
+    first = make_passthrough_run()
     second = first.model_copy(
         update={
             "run_id": "run-2",
@@ -660,7 +461,7 @@ async def test_replayed_active_client_request_does_not_start_second_kernel():
 
     def session():
         return RoomAgentSession(
-            config=session_config(),
+            config=_step_config(),
             kernel=kernel,
             run_store=store,
             run_factory=DefaultRunFactory(
@@ -709,7 +510,7 @@ async def test_concurrent_prompt_and_abort_only_signals_durably_canceling_run():
     lifecycle = LifecycleEmitter()
     lifecycle.subscribe(listener)
     session = RoomAgentSession(
-        config=session_config(),
+        config=_step_config(),
         kernel=AbortableKernel(),
         run_store=store,
         run_factory=DefaultRunFactory(
@@ -766,7 +567,7 @@ async def test_abort_during_terminal_listener_does_not_start_second_kernel_task(
     lifecycle = LifecycleEmitter(settlement_timeout_seconds=30)
     lifecycle.subscribe(listener)
     session = RoomAgentSession(
-        config=session_config(),
+        config=_step_config(),
         kernel=kernel,
         run_store=store,
         run_factory=DefaultRunFactory(
@@ -790,18 +591,6 @@ async def test_abort_during_terminal_listener_does_not_start_second_kernel_task(
     assert events.count("session_idle") == 1
 
 
-@pytest.mark.asyncio
-async def test_continue_requires_run_and_suspended_run_requires_observation():
-    session, _ = make_session(
-        [tool_events(("wait", "fake_agent_pause", '{"status":"input_required"}'))]
-    )
-    with pytest.raises(SessionConflict, match="no active"):
-        await session.continue_run()
-    await session.prompt(user_message(), client_request_id="request-1")
-    with pytest.raises(SessionConflict, match="requires a new ToolObservation"):
-        await session.continue_run()
-
-
 # -- A Step's session -----------------------------------------------------------
 
 
@@ -810,19 +599,12 @@ def _step_session(*answers, lifecycle=None):
     store = InMemoryOrchestratorRunStore()
     runtime = AgentRuntime()
     runtime.answers[AGENT] = list(answers)
-    catalog = StaticFakeToolCatalog([agent_tool(AGENT, "Travel")])
-    config = RoomAgentSessionConfig(
-        session_id="session-1",
-        conversation_id="room-1",
-        profile=passthrough_profile(),
-        candidate_scope=make_passthrough_run().candidate_scope,
-        room_epoch=1,
-        requesting_subject_id="user-1",
-        tool_catalog=catalog,
-    )
+    config = _step_config()
     session = RoomAgentSession(
         config=config,
-        kernel=build_kernel(store, tool_runtime=runtime, tool_catalog=catalog),
+        kernel=build_kernel(
+            store, tool_runtime=runtime, tool_catalog=config.tool_catalog
+        ),
         run_store=store,
         run_factory=DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()),
         lifecycle=lifecycle,

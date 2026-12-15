@@ -494,7 +494,7 @@ async def test_openai_usage_terminal_chunk_passes_runtime_and_assembler():
     runtime = GatewayModelRuntime(OpenAIProvider(client=client), now=lambda: NOW)
     turn = ModelTurnRequest(
         turn_id="turn-openai-usage",
-        model=profile().model,
+        model=profile("fast").model,
         system_prompt="system",
         messages=[ModelMessage(role="user", content=[ModelTextPart(text="hi")])],
         tools=[],
@@ -554,7 +554,7 @@ async def test_openai_length_finish_surfaces_started_tool_call_as_truncated():
     runtime = GatewayModelRuntime(OpenAIProvider(client=client), now=lambda: NOW)
     turn = ModelTurnRequest(
         turn_id="turn-openai-truncated",
-        model=profile().model,
+        model=profile("fast").model,
         system_prompt="system",
         messages=[ModelMessage(role="user", content=[ModelTextPart(text="hi")])],
         tools=[],

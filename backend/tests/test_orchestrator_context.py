@@ -2,42 +2,62 @@ from __future__ import annotations
 
 import pytest
 
-from execution.model_loop import model_loop_for
 from execution.model_loop.compaction import (
     DeterministicFakeCompactor,
-    ModelBackedCompactor,
 )
 from execution.model_loop.context import ContextCompiler, UnresolvedToolBatchError
-from execution.orchestrator.budget import BudgetPolicy
-from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.models import (
     AssistantMessage,
-    ModelStreamEvent,
     TextPart,
     ToolCall,
     ToolInteractionMessage,
     ToolInteractionQuestion,
     ToolResultMessage,
-    UsageRecord,
 )
-from tests._orchestrator_helpers import (
-    NOW,
-    FixedClock,
-    FixedIDs,
-    NeverCancelled,
-    ScriptedModelRuntime,
-    final_events,
-    make_run,
-    user_message,
+from execution.orchestrator.profiles import (
+    ModelRouteConfiguration,
+    ProfileConfiguration,
+    PromptConfiguration,
+    resolve_profile_snapshot,
 )
-from tests.orchestrator_harness.fake_tools import (
-    RecordingFakeToolRuntime,
-    StaticFakeToolCatalog,
-)
-from tests.orchestrator_harness.in_memory import (
-    InMemoryOrchestratorRunStore,
-    InMemoryProjectionDriver,
-)
+from tests._orchestrator_helpers import NOW, NeverCancelled, make_run, user_message
+
+
+def make_chat_run(*, context_window=4096, max_output_tokens=256):
+    """A Run whose profile has a model route: the compiler reads its limits."""
+    profile = resolve_profile_snapshot(
+        ProfileConfiguration(
+            profile_id="fast",
+            max_model_turns=5,
+            grace_model_turns=1,
+            max_agent_calls=10,
+            max_parallel_calls=3,
+            max_transport_retries_per_call=1,
+            max_compactions=1,
+            deadline_seconds=120,
+            initial_routing="explicit_agent_first",
+            tool_execution="parallel",
+            finalization="light",
+        ),
+        model=ModelRouteConfiguration(
+            route="test_openai_native",
+            provider="openai",
+            model_id="gpt-test",
+            api="chat_completions",
+            supports_native_tools=True,
+            supports_provider_strict_schema=True,
+            supports_local_structured_action=False,
+            context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            temperature=0,
+            provider_timeout_seconds=30,
+            max_provider_retries=2,
+        ),
+        prompt=PromptConfiguration(
+            prompt_id="test", version="1", rendered_system_prompt="Be useful."
+        ),
+    )
+    return make_run().model_copy(update={"profile": profile})
 
 
 def pair(index):
@@ -65,7 +85,7 @@ def pair(index):
 
 
 def test_context_compaction_is_deterministic_non_destructive_and_pair_safe():
-    run = make_run(context_window=500, max_output_tokens=100)
+    run = make_chat_run(context_window=500, max_output_tokens=100)
     transcript = [user_message("original"), *pair(1), *pair(2), *pair(3)]
     run = run.model_copy(update={"transcript": transcript})
     original = run.model_dump_json()
@@ -88,7 +108,7 @@ def test_context_compaction_is_deterministic_non_destructive_and_pair_safe():
 
 
 def test_oversized_transcript_requires_explicit_compaction_without_silent_tail():
-    run = make_run(context_window=500, max_output_tokens=100)
+    run = make_chat_run(context_window=500, max_output_tokens=100)
     transcript = [user_message("original"), *pair(1), *pair(2), *pair(3)]
     run = run.model_copy(update={"transcript": transcript})
 
@@ -99,7 +119,7 @@ def test_oversized_transcript_requires_explicit_compaction_without_silent_tail()
 
 
 def test_compacted_view_requires_first_user_request_to_fit():
-    run = make_run(context_window=300, max_output_tokens=100)
+    run = make_chat_run(context_window=300, max_output_tokens=100)
     run = run.model_copy(update={"transcript": [user_message("x" * 1_000)]})
 
     compiled = ContextCompiler().compile(run, tools=[], summary="summary")
@@ -109,165 +129,10 @@ def test_compacted_view_requires_first_user_request_to_fit():
 
 
 def test_context_rejects_unresolved_tool_calls():
-    run = make_run()
+    run = make_chat_run()
     run = run.model_copy(update={"transcript": [user_message(), pair(1)[0]]})
     with pytest.raises(UnresolvedToolBatchError):
         ContextCompiler().compile(run, tools=[])
-
-
-@pytest.mark.asyncio
-async def test_mandatory_context_unfit_never_calls_model_runtime():
-    run = make_run(context_window=32, max_output_tokens=32)
-    store = InMemoryOrchestratorRunStore()
-    await store.create(run, command_id="create")
-    runtime = ScriptedModelRuntime([final_events()])
-    catalog = StaticFakeToolCatalog()
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=store,
-        model_runtime=runtime,
-        tool_runtime=RecordingFakeToolRuntime(),
-        tool_catalog=catalog,
-        context_compiler=ContextCompiler(),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-    )
-    result = await kernel.run(run.run_id, signal=NeverCancelled())
-    assert result.outcome == "failed"
-    assert result.run.terminal_reason == "context_unfit"
-    assert runtime.requests == []
-
-
-@pytest.mark.asyncio
-async def test_kernel_preflight_compaction_consumes_budget_before_model_turn():
-    run = make_run(context_window=1_000, max_output_tokens=100)
-    run = run.model_copy(
-        update={"transcript": [user_message("original"), *pair(1), *pair(2), *pair(3)]}
-    )
-    store = InMemoryOrchestratorRunStore()
-    await store.create(run, command_id="create")
-    runtime = ScriptedModelRuntime([final_events()])
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=store,
-        model_runtime=runtime,
-        tool_runtime=RecordingFakeToolRuntime(),
-        tool_catalog=StaticFakeToolCatalog(),
-        context_compiler=ContextCompiler(),
-        context_compactor=DeterministicFakeCompactor(),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-    )
-
-    result = await kernel.run(run.run_id, signal=NeverCancelled())
-
-    assert result.outcome == "final_answer"
-    assert result.run.budget.compactions_used == 1
-    assert result.run.budget.model_turns_used == 1
-    assert result.run.compaction_summary == "Compacted 7 prior model messages."
-    assert result.run.compaction_baseline_tokens is None
-
-
-@pytest.mark.asyncio
-async def test_restart_reuses_durable_compaction_without_second_compactor_call():
-    run = make_run(context_window=1_000, max_output_tokens=100)
-    run = run.model_copy(
-        update={
-            "transcript": [user_message("original"), *pair(1), *pair(2), *pair(3)],
-            "budget": run.budget.model_copy(update={"compactions_used": 1}),
-            "compaction_summary": "Durable prior-turn summary.",
-            "compaction_baseline_tokens": 10_000,
-        }
-    )
-    store = InMemoryOrchestratorRunStore()
-    await store.create(run, command_id="create")
-    runtime = ScriptedModelRuntime([final_events()])
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=store,
-        model_runtime=runtime,
-        tool_runtime=RecordingFakeToolRuntime(),
-        tool_catalog=StaticFakeToolCatalog(),
-        context_compiler=ContextCompiler(),
-        context_compactor=None,
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-    )
-
-    result = await kernel.run(run.run_id, signal=NeverCancelled())
-
-    assert result.outcome == "final_answer"
-    assert result.run.budget.compactions_used == 1
-    assert result.run.compaction_summary == "Durable prior-turn summary."
-    assert result.run.compaction_baseline_tokens is None
-    assert len(runtime.requests) == 1
-
-
-@pytest.mark.asyncio
-async def test_model_backed_compaction_checkpoints_attempts_and_usage():
-    run = make_run(context_window=1_000, max_output_tokens=100)
-    run = run.model_copy(
-        update={"transcript": [user_message("original"), *pair(1), *pair(2), *pair(3)]}
-    )
-    store = InMemoryOrchestratorRunStore()
-    await store.create(run, command_id="create")
-    model_runtime = ScriptedModelRuntime([final_events()])
-    compaction_runtime = ScriptedModelRuntime(
-        [
-            [
-                ModelStreamEvent(kind="attempt_started", attempt=1),
-                ModelStreamEvent(
-                    kind="attempt_failed",
-                    attempt=1,
-                    error_class="timeout",
-                    retryable=True,
-                ),
-                ModelStreamEvent(
-                    kind="retry_scheduled",
-                    attempt=2,
-                    error_class="timeout",
-                    retryable=True,
-                ),
-                ModelStreamEvent(kind="attempt_started", attempt=2),
-                ModelStreamEvent(
-                    kind="usage",
-                    attempt=2,
-                    usage=UsageRecord(input_tokens=5, output_tokens=2),
-                ),
-                ModelStreamEvent(kind="text_delta", attempt=2, delta="summary"),
-                ModelStreamEvent(kind="finish", attempt=2, finish_reason="stop"),
-            ]
-        ]
-    )
-    kernel = OrchestratorKernel(
-        model_loop=model_loop_for,
-        run_store=store,
-        model_runtime=model_runtime,
-        tool_runtime=RecordingFakeToolRuntime(),
-        tool_catalog=StaticFakeToolCatalog(),
-        context_compiler=ContextCompiler(),
-        context_compactor=ModelBackedCompactor(
-            compaction_runtime, model=run.profile.model
-        ),
-        budget_policy=BudgetPolicy(),
-        projection_driver=InMemoryProjectionDriver(store),
-        clock=FixedClock(),
-        id_factory=FixedIDs(),
-    )
-
-    result = await kernel.run(run.run_id, signal=NeverCancelled())
-
-    assert result.outcome == "final_answer"
-    assert result.run.budget.compactions_used == 1
-    assert result.run.budget.provider_retries_used == 1
-    assert result.run.budget.input_tokens == 5
-    assert len(result.run.budget.provider_attempt_keys) == 3
 
 
 @pytest.mark.asyncio
@@ -290,7 +155,7 @@ async def test_deterministic_compactor_reduces_view_without_mutating_messages():
 
 
 def test_context_compaction_with_multi_round_interactions():
-    run = make_run(context_window=4000, max_output_tokens=100)
+    run = make_chat_run(context_window=4000, max_output_tokens=100)
 
     agent_call = AssistantMessage(
         message_id="a1",
@@ -402,7 +267,7 @@ def test_context_compaction_with_multi_round_interactions():
 
 
 def test_context_compaction_with_terminal_flush_order():
-    run = make_run(context_window=4000, max_output_tokens=100)
+    run = make_chat_run(context_window=4000, max_output_tokens=100)
 
     parent_assistant = AssistantMessage(
         message_id="a-parent",

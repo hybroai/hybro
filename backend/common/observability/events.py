@@ -974,11 +974,6 @@ HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
 EARLIER_TURN_RUN_LOAD_FAILED = define(
     "earlier_turn_run_load_failed", WARNING, required={"turn_id"}
 )
-SUPERVISOR_ASK_USER_CREATION_FAILED = define(
-    "supervisor_ask_user_creation_failed",
-    ERROR,
-    required={"run_id", "conversation_id", "call_id", "interaction_id"},
-)
 RULE_ASK_CREATION_FAILED = define(
     "rule_ask_creation_failed",
     ERROR,

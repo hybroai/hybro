@@ -75,7 +75,7 @@ def _run(kind: str, room_id: str, message_id: str, request_id: str) -> Any:
         "finalizing": ("finalizing", "fast", lapsed),
         "passthrough": ("awaiting_user", "passthrough", dormant),
     }[kind]
-    base = make_run()
+    base = make_run(profile_id=profile_id)
     return base.model_copy(
         update={
             "run_id": f"upgrade-{kind}-{secrets.token_hex(4)}",
@@ -83,7 +83,6 @@ def _run(kind: str, room_id: str, message_id: str, request_id: str) -> Any:
             "conversation_id": room_id,
             "client_request_id": request_id,
             "status": status,
-            "profile": base.profile.model_copy(update={"profile_id": profile_id}),
             "candidate_scope": base.candidate_scope.model_copy(
                 update={"conversation_id": room_id}
             ),

@@ -216,7 +216,9 @@ def test_an_unknown_scope_is_refused():
 def _run(catalog):
     from tests._orchestrator_helpers import make_run
 
-    return make_run().model_copy(update={"run_id": TURN, "tool_catalog": catalog})
+    return make_run(profile_id="fast").model_copy(
+        update={"run_id": TURN, "tool_catalog": catalog}
+    )
 
 
 def test_list_and_resolve_check_the_turn_and_its_catalog():

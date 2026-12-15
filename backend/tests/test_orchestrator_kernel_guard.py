@@ -40,13 +40,7 @@ async def _kernel(run):
 
 
 def _run_of(profile_id: str, **updates):
-    run = make_run()
-    return run.model_copy(
-        update={
-            "profile": run.profile.model_copy(update={"profile_id": profile_id}),
-            **updates,
-        }
-    )
+    return make_run(profile_id=profile_id).model_copy(update=updates)
 
 
 def _assert_interrupted(result, tools):

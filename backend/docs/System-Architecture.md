@@ -1355,9 +1355,9 @@ Owns orchestration after a user message is accepted.
 - `model_loop/`: the model loop, one package with one entry point. It owns the
   model turn (`loop.py`), `GatewayModelRuntime`, model stream assembly,
   `ContextCompiler`, compaction, and profile resolution
-  (`OrchestratorProfileResolver`). The rest of `execution` imports only
-  `model_loop_for` from it; `orchestrator_composition.py` imports only the
-  package root's five other names, to build the runtime, compiler and resolver.
+  (`OrchestratorProfileResolver`). Its one user is `chat/orchestrator/`. The
+  rest of `execution` imports nothing from it; `orchestrator_composition.py`
+  imports only the three names of the package root that build the resolver.
   `tests/test_module_boundaries.py` enforces both rules.
 - `orchestrator/a2a_runtime/`: the A2A tool runtime (`A2AAgentToolRuntime`),
   frozen catalog, call ledger, observation ingress, HITL continuation,
@@ -2256,7 +2256,7 @@ port, or facade port, update the exact method inventory in
 | `AcceptedCallRecoveryRuntime` | `execution.orchestrator.a2a_runtime.preparation` | `execution.orchestrator.a2a_runtime.runtime.A2AAgentToolRuntime` | internal to `execution` |
 | `IDFactory` | `execution.orchestrator.kernel` | `execution.orchestrator.run_state.UUIDFactory` | internal to `execution` |
 | `CancellationSignal` | `execution.orchestrator.ports` | `execution.orchestrator.a2a_runtime.runtime._RecoveryCancellationSignal`, `execution.orchestrator.session.EventCancellationSignal` | internal to `execution` |
-| `ContextCompactor` | `execution.orchestrator.ports` | none wired; `OrchestratorKernel` runs without a compactor (`context_compactor=None`) | internal to `execution` |
+| `ContextCompactor` | `execution.orchestrator.ports` | none wired; the model loop runs without a compactor | internal to `execution` |
 | `InvocationCheckpointReader` | `execution.orchestrator.ports` | `execution.orchestrator.a2a_runtime.in_memory.RunCheckpointReader` | internal to `execution` |
 | `ModelLoop` | `execution.orchestrator.ports` | `execution.model_loop.loop._HostModelLoop`, built by `execution.model_loop.model_loop_for` | internal to `execution` |
 | `ModelLoopHost` | `execution.orchestrator.ports` | `execution.orchestrator.kernel.OrchestratorKernel` | internal to `execution` |
@@ -3756,28 +3756,19 @@ Lexical matching serves discovery and suggestion surfaces only.
 
 `OrchestratorKernel` owns the Run lifecycle: the provider-neutral run loop, CAS
 checkpoints, atomic recoverable tool batches, two-phase tool acceptance,
-suspension, correlated observation, recovery, and terminal settlement. It runs
-each model turn through a model loop it is given: its `model_loop` argument
-(`Callable[[ModelLoopHost], ModelLoop] | None`, kept as `model_loop_factory`).
-`_run_normal` builds one `ModelLoop` per call from it, passing itself as the
-`ModelLoopHost`, and calls `step` for each model turn (`None` means take
-another loop iteration) and `resume_overflow` for a pending context-overflow
-notice. A model turn compiles the context, calls the model, streams public
-text, writes durable compaction summaries, and hands the Assistant message back
-through the host's checkpoint. The kernel holds the model runtime, context
-compiler and compactor only to hand them to the loop, and imports no model-loop
-module.
+suspension, correlated observation, recovery, and terminal settlement. It calls
+no model: it has no model runtime, context compiler or model-loop argument, and
+imports no model-loop module. A `passthrough` Run is the only kind it starts and
+advances.
 
-Production passes no loop: room chat runs on the bundled orchestrator, so a
-`fast` or `ultimate` Run is one the old chat path left. The kernel's guard
-ends such a Run when it is reached: after the `canceling`, terminal and
-pending-termination checks, a Run with no loop whose profile is not
-`passthrough` and whose status is not `finalizing` first publishes the
-checkpointed tool terminals of its batches, then ends `failed`
-`interrupted`, with no model turn or tool call. A `finalizing` Run goes on to
-`_complete` (no model call); its unprocessed context-overflow notice is left
-unprocessed. `passthrough` Runs never use a loop. Tests that drive a `fast` or
-`ultimate` Run pass `model_loop_for`.
+A `fast` or `ultimate` Run is one the old chat path left; room chat runs on the
+bundled orchestrator. The kernel's guard ends such a Run when it is reached:
+after the `canceling`, terminal and pending-termination checks, a Run whose
+profile is not `passthrough` and whose status is not `finalizing` first
+publishes the checkpointed tool terminals of its batches, then ends `failed`
+`interrupted`, with no tool call. A `finalizing` Run goes on to `_complete`; its
+unprocessed context-overflow notice is left unprocessed. `tests/fixtures/
+model_loop_runs/` holds such Runs as releases stored them.
 
 At every start, after the Run store is bound and before the recovery job
 starts, `execution.model_loop_upgrade.end_model_loop_runs` reads each open
@@ -3801,7 +3792,7 @@ turn. `GatewayModelRuntime` owns bounded retries,
 hard-deadline handling, typed provider failures, and per-attempt usage and retry
 accounting over the gateway's `LLMTurnGateway`. OpenAI uses native streamed tool
 calls; DeepSeek uses the locally validated structured-action route. No
-`ContextCompactor` is wired (`context_compactor=None`). The kernel, session,
+`ContextCompactor` is wired. The kernel, session,
 context, and budget layer import none of A2A, Room, persistence, SSE, or provider
 SDK concerns.
 
@@ -4237,8 +4228,7 @@ generic prompt.
   row or inspects it again. The
   coordinator takes the inbox store as a required constructor argument for
   this. A passthrough Step then fails with `agent_failed` (the call's code
-  stays on the ledger record and the tool result); a model-loop Run gets a
-  failed tool result. A client's answer that is refused still returns
+  stays on the ledger record and the tool result). A client's answer that is refused still returns
   `answered`, and the Step then reads failed. An inactive room
   (`continuation_room_inactive`) keeps the direct CAS with no row, because the
   ingress drops rows for an inactive epoch; the Run ends with its room. If the

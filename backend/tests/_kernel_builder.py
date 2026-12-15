@@ -1,4 +1,4 @@
-"""The kernel as production builds it: no model loop.
+"""The kernel as production builds it.
 
 One place builds it for the tests, so a change of the constructor is one edit.
 """
@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.models import OrchestratorRunState
@@ -21,7 +20,7 @@ from tests.orchestrator_harness.in_memory import (
     InMemoryProjectionDriver,
 )
 
-from ._orchestrator_helpers import FixedClock, FixedIDs, ScriptedModelRuntime
+from ._orchestrator_helpers import FixedClock, FixedIDs
 
 
 def build_kernel(
@@ -35,14 +34,9 @@ def build_kernel(
     kernel_type: Callable[..., OrchestratorKernel] = OrchestratorKernel,
     **ports: Any,
 ) -> OrchestratorKernel:
-    """A kernel on ``store`` with no model loop; ``ports`` are passed on.
-
-    A model call fails the test: the scripted runtime has no turn to give.
-    """
+    """A kernel on ``store``; ``ports`` are passed on."""
     return kernel_type(
         run_store=store,
-        model_runtime=ScriptedModelRuntime([]),
-        context_compiler=ContextCompiler(),
         tool_runtime=tool_runtime or RecordingFakeToolRuntime(),
         tool_catalog=tool_catalog or StaticFakeToolCatalog(),
         budget_policy=BudgetPolicy(),

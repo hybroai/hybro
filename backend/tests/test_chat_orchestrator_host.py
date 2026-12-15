@@ -48,7 +48,7 @@ from tests.test_provider_secret_redaction import _save_api_key
 async def _host_with_state(run=None):
     """A host whose turn holds ``run`` as its loop state."""
 
-    run = run or make_run()
+    run = run or make_run(profile_id="fast")
     wired = await wire([])
     turn = wired.turn.model_copy(update={"loop_state": run, "status": "running"})
     stored = await wired.store.get(turn.turn_id)
@@ -62,7 +62,7 @@ async def _host_with_state(run=None):
 
 
 async def test_tool_label_and_stable_id_match_the_kernels():
-    run = make_run()
+    run = make_run(profile_id="fast")
     _wired, host = await _host_with_state(run)
 
     # A Run with no frozen catalog has no label for a tool.
@@ -84,7 +84,7 @@ async def test_append_assistant_stores_what_the_kernels_did(with_tools):
     """An answer becomes the proposed final; a call opens its batch."""
     from execution.orchestrator.models import ToolCall
 
-    run = make_run()
+    run = make_run(profile_id="fast")
     assistant = AssistantMessage(
         message_id="assistant-1",
         created_at=NOW,
@@ -183,7 +183,7 @@ async def test_a_stale_state_is_a_lost_write():
 
 async def test_an_ended_state_is_never_written_over():
     _wired, host = await _host_with_state(
-        make_run().model_copy(update={"status": "failed"})
+        make_run(profile_id="fast").model_copy(update={"status": "failed"})
     )
     run = host.turn.loop_state
     assert run is not None

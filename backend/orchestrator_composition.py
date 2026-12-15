@@ -41,8 +41,6 @@ from execution.adapters.hitl import DurableHITLApplicationPort
 from execution.adapters.resources import RoomFilesResourceMaterializer
 from execution.adapters.session_host import RoomSessionHost
 from execution.model_loop import (
-    ContextCompiler,
-    GatewayModelRuntime,
     OrchestratorProfileResolutionError,
     OrchestratorProfileResolver,
     PromptAssetRegistry,
@@ -554,7 +552,6 @@ def create_orchestrator_runtime(  # noqa: C901
     canonical_event_reader: Callable[[str, str], Any] | None = None,
     agent_call_counter: Any | None = None,
     canonical_hitl_control: Callable[[str, str, str, list[str]], Any] | None = None,
-    supervisor_hitl: Any | None = None,
     rule_question: Any | None = None,
     supervisor_hitl_cancellation: Callable[[str], Any] | None = None,
     agent_call_check: AgentCallCheckPort | None = None,
@@ -717,8 +714,6 @@ def create_orchestrator_runtime(  # noqa: C901
         call_check=agent_call_check,
     )
 
-    model_runtime = GatewayModelRuntime(llm_gateway)
-
     def kernel_for_catalog(
         snapshot: FrozenToolCatalogSnapshot,
     ) -> OrchestratorKernel:
@@ -729,16 +724,13 @@ def create_orchestrator_runtime(  # noqa: C901
         # remains non-blocking and replay-safe.
         return OrchestratorKernel(
             run_store=run_store,
-            model_runtime=model_runtime,
             tool_runtime=tool_runtime,
             tool_catalog=FrozenToolCatalog(snapshot),
-            context_compiler=ContextCompiler(),
             budget_policy=BudgetPolicy(),
             projection_driver=SettlingProjectionDriver(run_store),
             public_secret_values=public_secret_values,
             canonical_event_reader=canonical_event_reader,
             artifact_metadata_reader=resources.describe_artifact,
-            supervisor_hitl=supervisor_hitl,
             rule_question=rule_question,
             run_question_closeout=(
                 None

@@ -93,7 +93,7 @@ def chat_turn(**overrides):
 
 
 def run_state(status: str = "completed", final_message_id: str | None = "m-2"):
-    return make_run().model_copy(
+    return make_run(profile_id="fast").model_copy(
         update={"status": status, "proposed_final_message_id": final_message_id}
     )
 

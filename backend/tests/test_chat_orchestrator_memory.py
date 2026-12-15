@@ -173,7 +173,7 @@ async def test_the_history_carries_answers_the_user_gave():
         ],
         created_at=NOW,
     )
-    run = make_run()
+    run = make_run(profile_id="fast")
     state = run.model_copy(update={"transcript": [*run.transcript, interaction]})
     turns = [
         {

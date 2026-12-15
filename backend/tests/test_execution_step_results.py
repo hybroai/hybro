@@ -76,7 +76,6 @@ async def _run(
     (
         kernel,
         store,
-        _model,
         agent,
         history,
         kernel_run_id,
@@ -366,7 +365,7 @@ async def test_runs_of_another_container_unsettled_or_not_passthrough_are_left_o
         update={"run_id": "run-other-room", "conversation_id": "room-2"}
     )
     unsettled = mine.model_copy(update={"run_id": "run-running", "status": "running"})
-    model_run = make_run().model_copy(
+    model_run = make_run(profile_id="fast").model_copy(
         update={"run_id": "run-model", "status": "completed"}
     )
     assert model_run.profile.profile_id != "passthrough"

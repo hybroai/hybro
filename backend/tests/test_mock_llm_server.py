@@ -95,7 +95,7 @@ def _result(
 
 def _request(transcript: list, pending: list[ToolInteractionMessage]) -> dict:
     """Use the kernel's target schema and both production provider converters."""
-    run = make_run()
+    run = make_run(profile_id="fast")
     tools = [
         ToolDefinition(
             name=AGENT,
@@ -317,7 +317,7 @@ async def test_responses_endpoint_streams_supervisor_delegation_surface_and_synt
     try:
 
         def gateway_for(transcript: list, pending: list[ToolInteractionMessage]):
-            run = make_run()
+            run = make_run(profile_id="fast")
             tools = [
                 ToolDefinition(
                     name=AGENT,

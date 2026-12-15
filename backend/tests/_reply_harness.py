@@ -24,7 +24,6 @@ from delivery.event_publisher import _client_question_identity
 from delivery.snapshot import RoomEventFold
 from delivery.translator import to_sse_frame
 from execution.adapters.session_host import RoomSessionHost
-from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.a2a_runtime.cancellation import (
     A2ACancellationCoordinator,
 )
@@ -68,7 +67,6 @@ from tests._orchestrator_helpers import (
     FixedClock,
     FixedIDs,
     NeverCancelled,
-    ScriptedModelRuntime,
 )
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryAgentToolBindingStore,
@@ -333,10 +331,8 @@ class Flow:
         a2a.canonical_hitl_control = self.control
         self.kernel = OrchestratorKernel(
             run_store=self.store,
-            model_runtime=ScriptedModelRuntime([]),
             tool_runtime=a2a,
             tool_catalog=FrozenToolCatalog(catalog),
-            context_compiler=ContextCompiler(),
             budget_policy=BudgetPolicy(),
             projection_driver=SettlingProjectionDriver(self.store),
             clock=FixedClock(),
@@ -888,7 +884,6 @@ class ModelLoopWorld:
                 call.invocation_id,
                 call.tool_name,
             )
-        self.model = ScriptedModelRuntime([])
 
         # The approval service, as the container builds it.
         requests_collection = collection("hitl_requests")
@@ -998,7 +993,6 @@ class ModelLoopWorld:
             "MongoObservationConflictStore": ingress.conflicts,
             "DurableHITLApplicationPort": self.owner,
             "DirectA2ADispatchAdapter": self.agent,
-            "GatewayModelRuntime": self.model,
             "A2AAgentToolRuntime": self.tools,
         }.items():
             monkeypatch.setattr(

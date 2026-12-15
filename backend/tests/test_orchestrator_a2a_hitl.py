@@ -924,13 +924,7 @@ async def test_router_pending_hitl_uses_public_activity_message_id():
     assert pending[0].a2a_context_id is None
 
 
-@pytest.fixture(params=["ultimate", "passthrough"])
-def profile_id(request) -> str:
-    """Chat's model loop surfaces the question, or the Step's kernel does."""
-    return request.param
-
-
-async def _canonical_hitl_world(profile_id):
+async def _canonical_hitl_world():
     """A Run parked on a published Agent question, with every room row kept.
 
     Real acceptance, parking, publication and cancellation; only transport,
@@ -960,14 +954,7 @@ async def _canonical_hitl_world(profile_id):
         canonical_settlement_payload,
     )
     from tests._orchestrator_a2a_helpers import invocation
-    from tests._orchestrator_helpers import (
-        NOW,
-        FixedClock,
-        NeverCancelled,
-        make_kernel,
-        make_run,
-        tool_events,
-    )
+    from tests._orchestrator_helpers import NOW, FixedClock, NeverCancelled
     from tests._reply_harness import AnyPrepared
     from tests.test_orchestrator_a2a_runtime import setup
     from tests.test_orchestrator_passthrough import make_passthrough_run
@@ -985,7 +972,7 @@ async def _canonical_hitl_world(profile_id):
         ],
         created_at=NOW,
     )
-    run = make_run() if profile_id == "ultimate" else make_passthrough_run()
+    run = make_passthrough_run()
     run = run.model_copy(update={"tool_catalog": catalog})
     dispatch.receipt = A2ADispatchReceipt(
         outcome="interaction",
@@ -1003,28 +990,14 @@ async def _canonical_hitl_world(profile_id):
             interaction_spec=interaction().model_dump(mode="json"),
         ),
     )
-    model = None
-    if profile_id == "ultimate":
-        kernel, store, model, _ = await make_kernel(
-            [
-                tool_events(("call-1", "agent_abc", '{"task":"do work"}')),
-                tool_events(("call-2", "surface_agent_questions", "{}")),
-            ],
-            run=run,
-            tool_runtime=a2a,
-            supervisor_hitl=AsyncMock(),
-        )
-        kernel.tool_catalog = FrozenToolCatalog(catalog)
-        kernel.projection_driver = SettlingProjectionDriver(store)
-    else:
-        a2a.prepared_reader = AnyPrepared()
-        store = await stored(run)
-        kernel = build_kernel(
-            store,
-            tool_runtime=a2a,
-            tool_catalog=FrozenToolCatalog(catalog),
-            projection_driver=SettlingProjectionDriver(store),
-        )
+    a2a.prepared_reader = AnyPrepared()
+    store = await stored(run)
+    kernel = build_kernel(
+        store,
+        tool_runtime=a2a,
+        tool_catalog=FrozenToolCatalog(catalog),
+        projection_driver=SettlingProjectionDriver(store),
+    )
     a2a.run_store = store
     records = []
     translator = PublicProjectionTranslator()
@@ -1093,7 +1066,7 @@ async def _canonical_hitl_world(profile_id):
     a2a.hitl_delivery = SimpleNamespace(emit_checked=emit_checked)
     a2a.canonical_hitl_control = control
     kernel.canonical_event_reader = AsyncMock(side_effect=lambda *_: list(records))
-    await lifecycle("run_started", run, {"mode": profile_id})
+    await lifecycle("run_started", run, {"mode": "passthrough"})
     waiting = await kernel.run(run.run_id, signal=NeverCancelled(), lifecycle=lifecycle)
     assert waiting.outcome == "awaiting_user"
     call_id = waiting.run.tool_batches[0].entries[0].call_id
@@ -1161,7 +1134,6 @@ async def _canonical_hitl_world(profile_id):
         ledger=ledger,
         dispatch=dispatch,
         store=store,
-        model=model,
         records=records,
         host=host,
         coordinator=coordinator,
@@ -1190,8 +1162,8 @@ def _fold_from_scratch(records: list[dict]) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_hitl_cancel_produces_complete_foldable_canonical_snapshot(profile_id):
-    world = await _canonical_hitl_world(profile_id)
+async def test_hitl_cancel_produces_complete_foldable_canonical_snapshot():
+    world = await _canonical_hitl_world()
     run, a2a, ledger, store = world.run, world.a2a, world.ledger, world.store
     records = world.records
     assert (
@@ -1246,8 +1218,6 @@ async def test_hitl_cancel_produces_complete_foldable_canonical_snapshot(profile
         "run_settled",
     ]
     assert len(world.dispatch.commands) == 1
-    if world.model is not None:
-        assert len(world.model.requests) == 2
 
 
 # The rows a Stop of a Run parked on a shown Agent question writes today. No
@@ -1294,8 +1264,8 @@ async def _assert_settled_with_shown_question(world, *, cancellation_code: str):
 
 
 @pytest.mark.asyncio
-async def test_stop_with_a_shown_agent_question_settles(profile_id):
-    world = await _canonical_hitl_world(profile_id)
+async def test_stop_with_a_shown_agent_question_settles():
+    world = await _canonical_hitl_world()
 
     ack = await world.router.route_cancellation_by_user_message(
         world.run.request.user_message_id, reason="user_requested"
@@ -1306,8 +1276,8 @@ async def test_stop_with_a_shown_agent_question_settles(profile_id):
 
 
 @pytest.mark.asyncio
-async def test_stop_with_a_shown_agent_question_writes_todays_rows(profile_id):
-    world = await _canonical_hitl_world(profile_id)
+async def test_stop_with_a_shown_agent_question_writes_todays_rows():
+    world = await _canonical_hitl_world()
     await world.router.route_cancellation_by_user_message(
         world.run.request.user_message_id, reason="user_requested"
     )
@@ -1317,14 +1287,14 @@ async def test_stop_with_a_shown_agent_question_writes_todays_rows(profile_id):
 
 
 @pytest.mark.asyncio
-async def test_recovery_cancel_steps_with_a_shown_agent_question_settle(profile_id):
+async def test_recovery_cancel_steps_with_a_shown_agent_question_settle():
     # This runs the steps of recovery's canceling branch directly, in its
     # order. The real recovery_cycle is not covered here: not its claim, its
     # lease wrapper, its supervisor cleanup (this world holds no approval
     # rows) or its signal to the hosted Run.
     from execution.orchestrator_routing import request_run_cancellation
 
-    world = await _canonical_hitl_world(profile_id)
+    world = await _canonical_hitl_world()
     run = await world.store.load(world.run.run_id)
     run = await request_run_cancellation(world.store, run, cause="shutdown")
     assert run.status == "canceling"
@@ -1406,7 +1376,7 @@ async def _finish_as_the_recovery_pass(world) -> None:
     await world.host.signal_run_cancellation(claimed, claimed.cancellation_command_id)
 
 
-async def _inbox_cancel_world(profile_id, *, claim_before: str | None):
+async def _inbox_cancel_world(*, claim_before: str | None):
     """A canceling Run whose inbox cancel reaches the container terminalizer.
 
     The inbox cancel of an approval-owned question (a supervisor or check-rule
@@ -1415,7 +1385,7 @@ async def _inbox_cancel_world(profile_id, *, claim_before: str | None):
     """
     from execution.orchestrator_routing import request_run_cancellation
 
-    world = await _canonical_hitl_world(profile_id)
+    world = await _canonical_hitl_world()
     run = await request_run_cancellation(
         world.store, await world.store.load(world.run.run_id), cause="user_requested"
     )
@@ -1442,8 +1412,8 @@ async def _inbox_cancel(world) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_inbox_cancel_without_a_racing_claim_settles_the_run(profile_id):
-    world = await _inbox_cancel_world(profile_id, claim_before=None)
+async def test_inbox_cancel_without_a_racing_claim_settles_the_run():
+    world = await _inbox_cancel_world(claim_before=None)
 
     assert await _inbox_cancel(world) is True
 
@@ -1455,10 +1425,8 @@ async def test_inbox_cancel_without_a_racing_claim_settles_the_run(profile_id):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claim_before", ["terminate-intent", "terminate:canceled"])
-async def test_inbox_cancel_leaves_a_racing_cancel_to_recovery(
-    profile_id, claim_before
-):
-    world = await _inbox_cancel_world(profile_id, claim_before=claim_before)
+async def test_inbox_cancel_leaves_a_racing_cancel_to_recovery(claim_before):
+    world = await _inbox_cancel_world(claim_before=claim_before)
 
     assert await _inbox_cancel(world) is True
 
@@ -1475,12 +1443,10 @@ async def test_inbox_cancel_leaves_a_racing_cancel_to_recovery(
 
 
 @pytest.mark.asyncio
-async def test_stop_racing_a_recovery_claim_at_the_terminal_write_is_pending(
-    profile_id,
-):
+async def test_stop_racing_a_recovery_claim_at_the_terminal_write_is_pending():
     # Stop treats any failure to settle as pending and leaves the Run to
     # recovery; a race at the terminal write is one of them.
-    world = await _canonical_hitl_world(profile_id)
+    world = await _canonical_hitl_world()
     _race_a_recovery_claim(world, claim_before="terminate:canceled")
 
     ack = await world.router.route_cancellation_by_user_message(
@@ -1500,9 +1466,9 @@ async def test_stop_racing_a_recovery_claim_at_the_terminal_write_is_pending(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claim_before", ["terminate-intent", "terminate:canceled"])
 async def test_agent_question_cancel_leaves_a_racing_cancel_to_recovery(
-    profile_id, claim_before, caplog
+    claim_before, caplog
 ):
-    world = await _canonical_hitl_world(profile_id)
+    world = await _canonical_hitl_world()
     run = world.run
     _race_a_recovery_claim(world, claim_before=claim_before)
 

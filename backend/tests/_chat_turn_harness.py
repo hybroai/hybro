@@ -596,7 +596,7 @@ def kind(row: dict[str, Any]) -> str:
 
 
 def profiles_for(**profile_kwargs):
-    fast = profile(**profile_kwargs)
+    fast = profile("fast", **profile_kwargs)
     ultimate = fast.model_copy(update={"profile_id": "ultimate"})
 
     def lookup(profile_id: str):

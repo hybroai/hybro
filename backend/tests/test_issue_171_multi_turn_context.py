@@ -66,7 +66,8 @@ def test_new_run_freezes_room_history_before_current_message():
     )
     prior_assistant = ModelMessage(role="assistant", content=[ModelTextPart(text="OK")])
     config = replace(
-        session_config(), conversation_history=(prior_user, prior_assistant)
+        session_config(profile_id="fast"),
+        conversation_history=(prior_user, prior_assistant),
     )
     current = user_message("What was the code?").model_copy(
         update={"message_id": "user-current"}

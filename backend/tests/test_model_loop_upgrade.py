@@ -30,7 +30,7 @@ from ._orchestrator_helpers import make_run
 
 
 def _run(run_id: str, *, status: str, profile_id: str = "fast", room: str = ""):
-    run = make_run()
+    run = make_run(profile_id=profile_id)
     room_id = room or f"room-{run_id}"
     updates: dict[str, object] = {
         "run_id": run_id,
@@ -38,7 +38,6 @@ def _run(run_id: str, *, status: str, profile_id: str = "fast", room: str = ""):
         "conversation_id": room_id,
         "client_request_id": f"request-{run_id}",
         "status": status,
-        "profile": run.profile.model_copy(update={"profile_id": profile_id}),
         "request": run.request.model_copy(
             update={
                 "request_fingerprint": f"fingerprint-{run_id}",
