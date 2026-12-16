@@ -4294,7 +4294,12 @@ orchestrator HITL interaction abandons the interaction and cancels the Run. When
 the owner cancels a question and another writer changes the canceling Run while
 the cancel settles it (a recovery pass claiming it, a Stop, another
 terminalizer), the Kernel raises `KernelCancellationPending`, at a checkpoint or
-at the terminal-status write. This holds for both inbox cancel paths: an Agent
+at the terminal-status write. A replayed checkpoint can return a newer Run
+than the write it acknowledges. If cancellation started during the pass or
+advanced past its intended checkpoint, the pass defers to the other writer
+rather than publishing a question or closing children from a stale plan.
+If the Run already ended, the pass returns its stored outcome without writing
+another terminal status. This holds for both inbox cancel paths: an Agent
 question's (`OrchestratorRouter.cancel_hitl_interaction`) and an approval-owned
 question's, a supervisor or check-rule question
 (`terminalize_canonical_hitl_run`). At the terminal-status write it

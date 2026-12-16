@@ -4553,15 +4553,25 @@ class OrchestratorKernel:
             expected_state_version=run.state_version,
             command_id=command_id,
         )
-        if result.outcome in {"accepted", "replayed"} and result.run is not None:
+        if result.outcome == "accepted" and result.run is not None:
             return result.run
+        if result.outcome == "replayed" and result.run is not None:
+            # Mongo returns the latest Run, not the original checkpoint.
+            # A competing cancel may already be closing a later child. Its
+            # partially published results cannot be used with this pass's plan.
+            current = _not_ended(result.run)
+            if current.status == "canceling" and (
+                run.status != "canceling"
+                or current.state_version > candidate.state_version
+            ):
+                raise KernelCancellationPending
+            return current
         if result.outcome == "conflict":
-            current = await self._load(run.run_id)
+            current = _not_ended(await self._load(run.run_id))
             if current.status == "canceling":
                 raise KernelCancellationPending
             if command_id in current.processed_command_ids:
                 return current
-            _not_ended(current)
         raise KernelConflict(f"checkpoint failed: {command_id}:{result.outcome}")
 
     async def _load(self, run_id: str) -> OrchestratorRunState:

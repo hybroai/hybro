@@ -411,6 +411,37 @@ async def test_a_stop_during_a_pass_leaves_the_step_to_the_cancel(stopped_by):
     assert result.run.status == "canceling"
 
 
+async def test_stop_before_replaying_a_surface_target_prevents_publication():
+    from dataclasses import replace
+
+    step = await _asked()
+    step.runtime.publish_error = ProcessDied()
+    with pytest.raises(ProcessDied):
+        await step.drive()
+    step.runtime.publish_error = None
+    original = step.store.cas_mutate
+
+    async def stop_at_replay(candidate, *, expected_state_version, command_id):
+        result = await original(
+            candidate,
+            expected_state_version=expected_state_version,
+            command_id=command_id,
+        )
+        if command_id.startswith("surface-target:"):
+            assert result.outcome == "replayed"
+            await _stop(step)
+            # Mongo returns the latest Run, now exactly one version newer.
+            current = await step.store.load(step.run_id)
+            assert current.state_version == candidate.state_version
+            return replace(result, run=current)
+        return result
+
+    step.store.cas_mutate = stop_at_replay
+    result = await step.recover()
+    assert result.outcome == "cancellation_pending"
+    assert step.runtime.published == []
+
+
 async def test_a_pass_whose_step_another_driver_ended_stops_quietly():
     step = await new_step()
 

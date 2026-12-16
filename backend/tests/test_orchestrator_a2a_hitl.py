@@ -1443,6 +1443,70 @@ async def test_inbox_cancel_leaves_a_racing_cancel_to_recovery(claim_before):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovery_finishes", [False, True])
+async def test_inbox_cancel_replays_a_checkpoint_after_recovery_advanced(
+    recovery_finishes,
+):
+    """Mongo replays the latest Run, not the snapshot at the requested write."""
+    from dataclasses import replace
+
+    from tests._rule_ask_helpers import ProcessDied
+
+    world = await _canonical_hitl_world()
+    store = world.store
+    original = store.cas_mutate
+    raced = False
+
+    async def race(candidate, *, expected_state_version, command_id):
+        nonlocal raced
+        closing = command_id.startswith("public-close-tool:")
+        if closing and not raced:
+            raced = True
+            current = await store.load(candidate.run_id)
+            if recovery_finishes:
+                await world.host.reconcile_cancellation(current)
+            else:
+                with pytest.raises(ProcessDied):
+                    await world.host.reconcile_cancellation(current)
+        result = await original(
+            candidate,
+            expected_state_version=expected_state_version,
+            command_id=command_id,
+        )
+        if result.outcome == "replayed":
+            return replace(result, run=await store.load(candidate.run_id))
+        if closing and not recovery_finishes and world.call_id not in command_id:
+            # The surface result is durable, but its public end is not.
+            raise ProcessDied
+        return result
+
+    store.cas_mutate = race
+    assert (
+        await world.router.cancel_hitl_interaction(
+            conversation_id=world.run.conversation_id,
+            interaction_id="interaction-1",
+            expected_version=1,
+        )
+        == 1
+    )
+    assert raced
+    current = await store.load(world.run.run_id)
+    if not recovery_finishes:
+        assert current.status == "canceling"
+        await world.host.reconcile_cancellation(current)
+
+    assert (await store.load(world.run.run_id)).status == "canceled"
+    assert await world.worker.run_once(due_at=world.now) == 2
+    (turn,) = _fold_from_scratch(world.records)["turns"]
+    assert turn["state"] == "canceled"
+    assert turn["active_interaction_id"] is None
+    kinds = _record_kinds(world.records)
+    assert kinds.count("tool_execution_end") == 2
+    assert kinds.count("run_settled") == 1
+    assert kinds.index("hitl_response") < kinds.index("run_settled")
+
+
+@pytest.mark.asyncio
 async def test_stop_racing_a_recovery_claim_at_the_terminal_write_is_pending():
     # Stop treats any failure to settle as pending and leaves the Run to
     # recovery; a race at the terminal write is one of them.
