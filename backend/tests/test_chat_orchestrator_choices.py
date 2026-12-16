@@ -343,11 +343,15 @@ async def test_request_user_input_shows_a_card_and_its_answer_is_the_result():
     assert stored.questions[0].status == "answered"
     ask = entry_of(wired, "u1")
     assert ask.buffered_terminal_result.content[0].text == "Rome"
-    # The model reads the answer; no public row of the turn repeats it.
+    # The model reads the answer; no public row repeats it. The card itself
+    # lists "Rome" as a choice.
     ends = await _frames(wired, "tool_execution_end")
     assert [row["payload_public"]["payload"]["result"] for row in ends] == [""]
-    shown = [row for row in await wired.rows() if row["kind"] == "run_event"]
-    assert all("Rome" not in str(row["payload_public"]) for row in shown)
+    rows = await wired.rows()
+    assert "hitl_response" in {row["kind"] for row in rows}
+    assert [row["kind"] for row in rows if "Rome" in str(row["payload_public"])] == [
+        "hitl_request"
+    ]
     kinds = [
         row["payload_public"]["type"] for row in await _frames(wired, "run_resumed")
     ]

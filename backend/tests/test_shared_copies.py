@@ -144,7 +144,7 @@ def _written_defaults(model: type[BaseModel]) -> dict[str, tuple[object, ...]]:
     def value(factory) -> object:
         made = factory()
         if isinstance(made, datetime):
-            return datetime
+            return datetime, made.tzinfo
         return made.model_dump() if isinstance(made, BaseModel) else made
 
     return {

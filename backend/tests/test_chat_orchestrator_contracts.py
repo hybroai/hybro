@@ -648,14 +648,14 @@ async def test_provider_conformance_rejects_unrelated_assembly_failures(scenario
 
 
 def test_a_join_goes_to_the_most_recently_presented_question_of_its_tool():
-    def held(number: int) -> ToolBatchEntry:
+    def held(number: int, *, presented: bool = True) -> ToolBatchEntry:
         return ToolBatchEntry(
             call_id=f"call-{number}",
             assistant_message_id="assistant-1",
             source_index=number,
             tool_name="agent_abc",
             state="input_required",
-            presented=True,
+            presented=presented,
             suspended_call_record_id=f"parent-{number}",
             interaction_id=f"interaction-{number}",
             interaction_fingerprint=f"fp-{number}",
@@ -665,7 +665,8 @@ def test_a_join_goes_to_the_most_recently_presented_question_of_its_tool():
         update={
             "tool_batches": [
                 ToolCallBatch(
-                    assistant_message_id="assistant-1", entries=[held(1), held(2)]
+                    assistant_message_id="assistant-1",
+                    entries=[held(1), held(2), held(3, presented=False)],
                 )
             ]
         }

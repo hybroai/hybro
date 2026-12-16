@@ -3717,8 +3717,8 @@ profile is not `passthrough` and whose status is not `finalizing` first
 publishes the checkpointed tool terminals of its batches, then ends `failed`
 `interrupted`, with no tool call. A `finalizing` Run that reaches the kernel
 goes on to `_complete`; its unprocessed context-overflow notice is left
-unprocessed. Recovery sends it there only when no process was driving it. A
-`finalizing` Run whose own process stopped ends `failed` `interrupted` instead,
+unprocessed. Recovery sends it there unless a session was driving it. A
+`finalizing` Run whose session's process stopped ends `failed` `interrupted` instead,
 as every Run whose driver stopped does. `tests/fixtures/model_loop_runs/` holds such Runs as releases stored them.
 
 At every start, after the Run store is bound and before the recovery job
