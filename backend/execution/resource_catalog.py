@@ -1,10 +1,9 @@
 """The resources a Run may pass to an Agent.
 
-The orchestrator consumes this catalog once per turn via ``list_resources`` so
-the ref enum it exposes to the model reflects the *live* set of resources
-(user text, attachments, agent artifacts) rather than a run-start frozen
-snapshot. Assembly (which inputs become which refs) lives here; the orchestrator
-only translates entries into its own durable ``RunResourceManifestSnapshot``.
+The router builds a Step's manifest from these entries when it creates the Run.
+Assembly (which inputs become which refs: user text, attachments, agent
+artifacts) lives here; the router only translates the entries into the Run's
+durable ``RunResourceManifestSnapshot``.
 
 A ref id is deterministic so re-assembling the same turn yields the same ref:
 
@@ -25,7 +24,7 @@ ResourceKind = Literal["context", "artifact", "attachment"]
 
 @dataclass(frozen=True, slots=True)
 class ResourceCatalogEntry:
-    """One live resource the model may reference by id.
+    """One live resource an Agent call may reference by id.
 
     Field shape intentionally mirrors the orchestrator's ``PreparedResourceRef``
     so the orchestrator can convert with no information loss.

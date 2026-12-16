@@ -426,18 +426,6 @@ class RoomAgentSession:
                 stopped = False
         return stopped
 
-    async def abort(self) -> None:
-        """Signal only after another owner has durably claimed cancellation."""
-
-        if self._run_id is None:
-            return
-        run = await self._current_run()
-        if run.status == "canceled":
-            return
-        if run.status != "canceling" or run.cancellation_command_id is None:
-            raise SessionConflict("Run cancellation has not been durably claimed")
-        await self.interrupt(run.run_id, run.cancellation_command_id)
-
     async def wait_for_idle(self) -> None:
         await self._idle.wait()
 

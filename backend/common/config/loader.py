@@ -81,11 +81,8 @@ class Settings(BaseModel):
     llm_gateway_default_embedding_model: str = "embedding_model"
     llm_gateway_default_supervisor_model: str = "supervisor_model"
 
-    # Orchestrator runtime profile parameters (Fast/Ultimate). Fast and Ultimate
-    # share one Kernel and differ only in these resolved parameters. The
-    # initial_routing dimension is pinned to explicit_agent_first (the API
-    # pre-filters the candidate scope) and finalization to pass_through until
-    # those reserved dimensions are consumed by the kernel.
+    # Profile parameters of a chat turn (Fast/Ultimate). Both run on the bundled
+    # orchestrator's one model loop and differ only in these values.
     orchestrator_fast_model_route: str = "supervisor_model"
     orchestrator_fast_prompt_id: str = "orchestrator_fast"
     orchestrator_fast_prompt_version: str = "5"

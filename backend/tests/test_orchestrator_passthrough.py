@@ -1993,6 +1993,41 @@ async def test_a_refused_publication_whose_call_moved_on_takes_the_calls_state()
     assert runtime.published == []
 
 
+async def test_a_restart_inside_a_refused_publication_takes_the_calls_state():
+    """The process died while it published the question, and the call moved on."""
+    from execution.orchestrator.ports import InvalidParkedInteractionTarget
+
+    run = _opted_in_run()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
+    runtime.answers[AGENT] = [question()]
+    held = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    runtime.publish_error = ProcessDied()
+    with pytest.raises(ProcessDied):
+        await kernel.observe_tool(
+            run_id,
+            client_question_action_observation(
+                call_id=_agent_entry(held.run).call_id,
+                interaction_id="interaction-1",
+                interaction_revision=1,
+                observed_at=NOW,
+            ),
+            signal=NeverCancelled(),
+            lifecycle=history.lifecycle,
+        )
+    runtime.publish_error = InvalidParkedInteractionTarget("the call moved on")
+    runtime.pending_interactions.pop("parent-1", None)
+
+    result = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert result.outcome == "waiting_external"
+    assert result.run.status == "waiting_external"
+    assert runtime.published == []
+
+
 async def test_a_refused_publication_with_the_call_still_parked_ends_the_step():
     from execution.orchestrator.ports import InvalidParkedInteractionTarget
 

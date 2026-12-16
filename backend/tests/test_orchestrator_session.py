@@ -482,7 +482,9 @@ async def test_replayed_active_client_request_does_not_start_second_kernel():
         await replay.prompt(user_message(), client_request_id="request-shared")
     with pytest.raises(SessionConflict, match="no active Run"):
         await replay.continue_run()
-    await replay.abort()
+    # It has no Run of its own, so it signals nothing.
+    (run_id,) = store.runs
+    assert await replay.interrupt(run_id, "cancel-1") is True
 
     assert kernel.calls == 1
     assert len(store.runs) == 1
@@ -491,12 +493,12 @@ async def test_replayed_active_client_request_does_not_start_second_kernel():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_prompt_and_abort_only_signals_durably_canceling_run():
+async def test_concurrent_prompt_and_interrupt_only_signals_durably_canceling_run():
     entered = asyncio.Event()
     store = InMemoryOrchestratorRunStore()
     events = []
 
-    class AbortableKernel:
+    class InterruptibleKernel:
         async def run(self, run_id, *, signal, lifecycle=None):
             del lifecycle
             entered.set()
@@ -511,7 +513,7 @@ async def test_concurrent_prompt_and_abort_only_signals_durably_canceling_run():
     lifecycle.subscribe(listener)
     session = RoomAgentSession(
         config=_step_config(),
-        kernel=AbortableKernel(),
+        kernel=InterruptibleKernel(),
         run_store=store,
         run_factory=DefaultRunFactory(
             clock=FixedClock(),
@@ -525,16 +527,18 @@ async def test_concurrent_prompt_and_abort_only_signals_durably_canceling_run():
     )
     await entered.wait()
     run = next(iter(store.runs.values()))
+    command_id = f"cancel:{run.run_id}:user_requested"
     requested = await store.request_cancellation(
         run.run_id,
         expected_state_version=run.state_version,
-        command_id=f"cancel:{run.run_id}:user_requested",
+        command_id=command_id,
         cause="user_requested",
         requested_at=FixedClock().now(),
     )
     assert requested.outcome == "accepted"
-    abort_task = asyncio.create_task(session.abort())
-    await asyncio.gather(prompt_task, abort_task)
+    interrupt_task = asyncio.create_task(session.interrupt(run.run_id, command_id))
+    _, stopped = await asyncio.gather(prompt_task, interrupt_task)
+    assert stopped is True
     await asyncio.sleep(0)
 
     assert events.count("run_canceled") == 0
@@ -542,7 +546,7 @@ async def test_concurrent_prompt_and_abort_only_signals_durably_canceling_run():
 
 
 @pytest.mark.asyncio
-async def test_abort_during_terminal_listener_does_not_start_second_kernel_task():
+async def test_interrupt_during_terminal_listener_does_not_start_second_kernel_task():
     store = InMemoryOrchestratorRunStore()
     terminal_listener_entered = asyncio.Event()
     release_listener = asyncio.Event()
@@ -581,8 +585,9 @@ async def test_abort_during_terminal_listener_does_not_start_second_kernel_task(
         session.prompt(user_message(), client_request_id="request-1")
     )
     await terminal_listener_entered.wait()
-    with pytest.raises(SessionConflict, match="not been durably claimed"):
-        await session.abort()
+    (run_id,) = store.runs
+    with pytest.raises(SessionConflict, match="invalid durable cancellation"):
+        await session.interrupt(run_id, "cancel-1")
     release_listener.set()
     await prompt_task
 

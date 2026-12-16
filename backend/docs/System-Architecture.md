@@ -1345,8 +1345,8 @@ Owns orchestration after a user message is accepted.
   collaborators.
 - `repository/orchestrator/`: Mongo stores for runs, events, the call ledger,
   epochs, HITL application, artifacts, and projection, plus
-  `ensure_orchestrator_indexes`. `repository.active_runs.CanonicalActiveRunRoomReader`
-  serves active-Run reads.
+  `ensure_orchestrator_indexes`. `repository.active_runs.has_settling_run`
+  tells whether a Room has a settling Run.
 - Writes: `orchestrator_runs`, `orchestrator_run_events`,
   `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`,
   `orchestrator_agent_calls`, `orchestrator_a2a_observations`,
@@ -3695,11 +3695,13 @@ not consumed: production pins `explicit_agent_first` (the API pre-filters the
 candidate scope) and `pass_through` (the final assistant message is delivered
 unchanged). `model_select` and `synthesize` are not implemented.
 
-The candidate scope is defined by the request: `all_agents` snapshots every
-visible active Agent, `room_default` the active room members, and explicit or
-saved-group selections their authorized members. Execution runs no lexical
-matching before the model; it supplies every Agent Card profile in scope.
-Lexical matching serves discovery and suggestion surfaces only.
+A Step's candidate scope is the one Agent it names: Execution refuses any
+scope but `mention`. A chat turn's scope belongs to `chat.orchestrator`:
+`all_agents` snapshots every visible active Agent, `room_default` the active
+room members, and explicit or saved-group selections their authorized members.
+It runs no lexical matching before the model; it supplies every Agent Card
+profile in scope. Lexical matching serves discovery and suggestion surfaces
+only.
 
 ### Kernel
 
