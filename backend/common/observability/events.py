@@ -522,18 +522,6 @@ INDEX_RECREATION_FAILED = define(
 SEARCH_INDEX_CREATION_FAILED = define(
     "search_index_creation_failed", WARNING, required={"index_name"}
 )
-EVENTING_DEAD_LETTER = define(
-    "eventing_dead_letter",
-    WARNING,
-    required={"failure_stage", "exception_class"},
-    system=True,
-)
-EVENTING_DEAD_LETTER_PUBLISH_FAILED = define(
-    "eventing_dead_letter_publish_failed",
-    WARNING,
-    required={"failure_stage"},
-    system=True,
-)
 
 # container
 

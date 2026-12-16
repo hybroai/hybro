@@ -192,7 +192,6 @@ packages = [
     "api_gateway.routes",
     "models",
     "common",
-    "common.eventing",
     "common.config",
     "common.dto",
     "common.errors",

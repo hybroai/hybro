@@ -76,6 +76,14 @@ RETIRED = {
     "compaction_preserve_recent",
     "compaction_content_ttl_days",
     "compaction_concurrency",
+    "eventing_redis_channel",
+    "eventing_redis_dead_letter_channel",
+    "eventing_redis_io_timeout_seconds",
+    "eventing_handler_queue_maxsize",
+    "eventing_auxiliary_task_maxsize",
+    "eventing_enqueue_timeout_seconds",
+    "eventing_shutdown_timeout_seconds",
+    "eventing_dead_letter_memory_maxlen",
 }
 
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -43,13 +42,6 @@ from client.service import MANAGED_CLIENT_ID
 from common.config.loader import settings
 from common.dto import AgentMessageFinal, DeliveryEmitStatus
 from common.dto.execution import OwnerCancelCause
-from common.eventing import (
-    BoundedInternalEventBus,
-    EventingConfig,
-    EventModelRegistry,
-    InternalEventBus,
-    InternalEventPublisher,
-)
 from common.health_check import RuntimeHealthCheck
 from common.observability import (
     MetricsCollector,
@@ -99,7 +91,6 @@ from diagnostics.models import (
     CanaryBreachView,
     CanaryMetrics,
     CanaryReading,
-    EventingSection,
     HealthSection,
     LeaderSection,
     ProviderSection,
@@ -154,6 +145,10 @@ logger = get_logger(__name__)
 # address, in the image and in a checkout.
 DEFAULT_ORCHESTRATOR_ORIGIN = "http://127.0.0.1:8000"
 
+# How long each cleanup step after a failed start may take, so one that hangs
+# does not keep the start from ending.
+STARTUP_CLEANUP_STEP_SECONDS = 5.0
+
 
 def refuse_several_workers(*, is_gunicorn: bool) -> None:
     """Refuse to start under gunicorn: Hybro runs as one process.
@@ -173,7 +168,6 @@ def check_multi_worker_safety(
     *,
     is_gunicorn: bool,
     delivery_pubsub_connected: bool,
-    eventing_connected: bool = True,
     delivery_kv_connected: bool,
     redis_service_connected: bool,
     mongo_supports_transactions: bool,
@@ -197,8 +191,6 @@ def check_multi_worker_safety(
     problems = []
     if not delivery_pubsub_connected:
         problems.append("Delivery Pub/Sub not connected")
-    if not eventing_connected:
-        problems.append("Internal eventing Pub/Sub not connected")
     if not delivery_kv_connected:
         problems.append("Delivery KV not connected")
     if not redis_service_connected:
@@ -665,8 +657,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     _agent_deps = None
     _delivery_facade = None
     _delivery_config = None
-    _eventing_bus = None
-    _eventing_deps = None
     _execution_deps = None
     _mongo_dal = None
     _local_agent_service = None
@@ -832,17 +822,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             _delivery_deps = create_delivery_deps(_delivery_facade)
             app.state.delivery_facade = _delivery_facade
             app.state.delivery_deps = _delivery_deps
-
-            _eventing_bus = create_internal_event_bus(
-                redis_url=runtime.settings.redis_url,
-                instance_id=_delivery_facade.instance_id,
-                app_settings=runtime.settings,
-            )
-            register_internal_event_models(_eventing_bus.registry)
-            _eventing_deps = create_eventing_deps(_eventing_bus)
-            app.state.eventing_bus = _eventing_bus
-            app.state.eventing_deps = _eventing_deps
-            app.state.eventing_connected = False
 
             from approval.factory import create_hitl_service
 
@@ -1430,10 +1409,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
             app.state.execution_facade = execution_facade
             app.state.execution_deps = _execution_deps
-
-            await _eventing_deps.event_bus.start()
-            await _eventing_deps.event_bus.refresh_health()
-            app.state.eventing_connected = _eventing_deps.event_bus.is_connected
         else:
             raise RuntimeError("MongoDAL ping failed after connect")
 
@@ -1474,10 +1449,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             is_gunicorn=runtime.settings.is_gunicorn,
             delivery_pubsub_connected=bool(
                 _delivery_facade and _delivery_facade.delivery_pubsub_connected
-            ),
-            eventing_connected=(
-                not bool(runtime.settings.redis_url)
-                or bool(_eventing_bus and _eventing_bus.is_connected)
             ),
             delivery_kv_connected=bool(
                 _delivery_facade and _delivery_facade.delivery_kv_connected
@@ -2259,7 +2230,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 app_state=app.state,
                 mongo=mongo_dal,
                 delivery_facade=_delivery_facade,
-                eventing_bus=_eventing_bus,
                 redis_runtime=_redis_runtime,
                 leader=_leader,
                 agent_repository=_agent_deps.agent_repository,
@@ -2319,8 +2289,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         startup_steps.append(
             ("redis-runtime", lambda: close_redis_runtime_deps(_redis_runtime))
         )
-        if _eventing_bus is not None:
-            startup_steps.append(("eventing", _eventing_bus.stop))
         if _local_agent_card_resolver is not None:
             startup_steps.append(
                 ("local-agent-card-resolver", _local_agent_card_resolver.aclose)
@@ -2337,10 +2305,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             startup_steps.append(("mongo", _mongo_dal.close))
         await _run_cleanup_steps(
             startup_steps,
-            timeout_seconds=runtime.settings.eventing_shutdown_timeout_seconds,
+            timeout_seconds=STARTUP_CLEANUP_STEP_SECONDS,
         )
-        app.state.eventing_bus = None
-        app.state.eventing_connected = False
         app.state.delivery_facade = None
         app.state.mongo_dal = None
         app.state.agent_llm_proxy = None
@@ -2443,8 +2409,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ("delivery-drain", drain_delivery),
             ]
         )
-        if _eventing_bus is not None:
-            shutdown_steps.append(("eventing", _eventing_bus.stop))
         if _delivery_facade is not None:
             shutdown_steps.append(("delivery", _delivery_facade.stop))
         shutdown_steps.append(
@@ -2456,8 +2420,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             shutdown_steps.append(("mongo", _mongo_dal.close))
 
         cleanup_error = await _run_cleanup_steps(shutdown_steps)
-        app.state.eventing_bus = None
-        app.state.eventing_connected = False
         app.state.delivery_facade = None
         app.state.mongo_dal = None
         app.state.agent_llm_proxy = None
@@ -2500,12 +2462,6 @@ class RoomDeps:
 class DeliveryDeps:
     event_publisher: EventPublisher
     sse_transport: SSETransport
-
-
-@dataclass(frozen=True)
-class EventingDeps:
-    event_bus: InternalEventBus
-    internal_event_publisher: InternalEventPublisher
 
 
 @dataclass(frozen=True)
@@ -2643,14 +2599,12 @@ async def _health_section(
     app_state: Any,
     mongo: MongoDAL,
     delivery_facade: DeliveryFacade,
-    eventing_bus: BoundedInternalEventBus,
     redis_runtime: RedisRuntimeDeps,
     settings: Any,
 ) -> HealthSection:
     """The flags ``/health`` reads, each probe bounded on its own."""
-    (delivery_ok, _), (eventing_ok, _), (_, pinged) = await asyncio.gather(
+    (delivery_ok, _), (_, pinged) = await asyncio.gather(
         _probe(delivery_facade.refresh_health()),
-        _probe(eventing_bus.refresh_health()),
         _probe(mongo.ping()),
     )
     command_client = redis_runtime.command_client
@@ -2661,9 +2615,6 @@ async def _health_section(
         and bool(delivery_facade.delivery_pubsub_connected),
         delivery_kv_connected=delivery_ok
         and bool(delivery_facade.delivery_kv_connected),
-        # As /health: without Redis the in-memory bus needs no connection.
-        eventing_connected=not settings.redis_url
-        or (eventing_ok and bool(eventing_bus.is_connected)),
         redis_runtime_connected=bool(command_client and command_client.is_connected),
         agent_search_index_ready=bool(
             getattr(app_state, "agent_search_index_ready", False)
@@ -2689,24 +2640,6 @@ async def _agent_records(
 
 def _leader_section(leader: LeaderElector | None) -> LeaderSection:
     return LeaderSection(enabled=leader is not None, instance_id=get_instance_id())
-
-
-def _eventing_section(eventing_bus: BoundedInternalEventBus) -> EventingSection:
-    dead_letters = list(eventing_bus.dead_letters)
-    in_memory = eventing_bus.transport is None
-    return EventingSection(
-        # The bus's cached flag (health probes it); in memory nothing connects.
-        connected=in_memory or bool(eventing_bus.is_connected),
-        transport="memory" if in_memory else "redis",
-        dead_letter_count=len(dead_letters),
-        dead_letter_capacity=eventing_bus.config.dead_letter_memory_maxlen,
-        dead_letters_by_stage=dict(
-            Counter(letter.failure_stage for letter in dead_letters)
-        ),
-        last_dead_letter_at=max(
-            (letter.timestamp for letter in dead_letters), default=None
-        ),
-    )
 
 
 def _sse_section(delivery_facade: DeliveryFacade) -> SseSection:
@@ -2779,7 +2712,6 @@ def build_snapshot_sources(
     app_state: Any,
     mongo: MongoDAL,
     delivery_facade: DeliveryFacade,
-    eventing_bus: BoundedInternalEventBus,
     redis_runtime: RedisRuntimeDeps,
     leader: LeaderElector | None,
     agent_repository: AgentRepository,
@@ -2796,14 +2728,12 @@ def build_snapshot_sources(
             app_state=app_state,
             mongo=mongo,
             delivery_facade=delivery_facade,
-            eventing_bus=eventing_bus,
             redis_runtime=redis_runtime,
             settings=settings,
         ),
         provider=partial(_provider_section, app_state),
         agents=partial(_agent_records, agent_repository),
         leader=partial(_leader_section, leader),
-        eventing=partial(_eventing_section, eventing_bus),
         sse=partial(_sse_section, delivery_facade),
         recovery_run=partial(_recovery_run, recovery_job, recovery_cycle),
         canary=(
@@ -3226,59 +3156,6 @@ def create_delivery_redis_clients(
             url=redis_url,
             max_connections=config.redis_max_connections,
         ),
-    )
-
-
-def create_internal_event_bus(
-    *,
-    redis_url: str,
-    instance_id: str,
-    app_settings: Any = settings,
-) -> BoundedInternalEventBus:
-    transport = None
-    if redis_url:
-        from dal.redis.internal_eventing import RedisInternalEventTransport
-        from dal.redis.pubsub import RedisPubSubImpl
-
-        transport = RedisInternalEventTransport(
-            redis_pubsub=RedisPubSubImpl(
-                url=redis_url,
-                max_connections=app_settings.redis_max_connections,
-            ),
-            channel=app_settings.eventing_redis_channel,
-            dead_letter_channel=app_settings.eventing_redis_dead_letter_channel,
-            reconnect_delay=app_settings.redis_reconnect_delay,
-            reconnect_max_delay=app_settings.redis_reconnect_max_delay,
-            subscription_ready_timeout=(
-                app_settings.redis_room_subscription_ready_timeout_seconds
-            ),
-            io_timeout=app_settings.eventing_redis_io_timeout_seconds,
-        )
-    return BoundedInternalEventBus(
-        registry=EventModelRegistry(),
-        instance_id=instance_id,
-        now=utcnow,
-        transport=transport,
-        config=EventingConfig(
-            handler_queue_maxsize=app_settings.eventing_handler_queue_maxsize,
-            auxiliary_task_maxsize=app_settings.eventing_auxiliary_task_maxsize,
-            enqueue_timeout_seconds=app_settings.eventing_enqueue_timeout_seconds,
-            shutdown_timeout_seconds=app_settings.eventing_shutdown_timeout_seconds,
-            dead_letter_memory_maxlen=(app_settings.eventing_dead_letter_memory_maxlen),
-        ),
-    )
-
-
-def register_internal_event_models(registry: EventModelRegistry) -> None:
-    from common.dto import RunStateChanged
-
-    registry.register("run_state_changed", RunStateChanged)
-
-
-def create_eventing_deps(event_bus: InternalEventBus) -> EventingDeps:
-    return EventingDeps(
-        event_bus=event_bus,
-        internal_event_publisher=event_bus,
     )
 
 

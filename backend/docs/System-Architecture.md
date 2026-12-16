@@ -849,8 +849,6 @@ Cross-cutting primitives with no domain imports:
   `AgentRouteResponse`, and the closed `turn_lifecycle` run-event family.
 - `common.protocols`: cross-module structural interfaces for facades, shared
   repositories, delivery, execution, platform, LLM, and DAL dependencies.
-- `common.eventing`: internal domain events (see
-  [Internal eventing](#internal-eventing)).
 - `common.config`: the configuration loader, runtime credential store, and
   setup model (see [Runtime configuration](#runtime-configuration)).
 - `common.errors`: typed domain and platform errors.
@@ -902,19 +900,12 @@ registered on `events.CATALOG`. Code logs through
   `provider_config_reload_failed`, `agent_registered`,
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
   `local_agents_deactivated`, `job_run_completed`, `job_skipped_not_leader`,
-  `job_iteration_failed`, `recovery_cycle_completed`, `eventing_dead_letter`,
-  `eventing_dead_letter_publish_failed`, `sse_subscription_refused`,
-  `orchestrator_canary_threshold_breached` and `redis_lock_operation_failed`.
+  `job_iteration_failed`, `recovery_cycle_completed`, `sse_subscription_refused`,
+  `orchestrator_canary_threshold_breached`, `redis_lock_operation_failed`,
+  `client_token_not_required_on_public_listener` and `session_steps_copied`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
-- The event bus emits `eventing_dead_letter` for every dead letter (ERROR for
-  the `handler` and `worker` stages, WARNING otherwise) with `failure_stage`,
-  `event_type`, `exception_class`, `origin` and the dead letter's bounded
-  metadata, and `eventing_dead_letter_publish_failed` when the transport
-  cannot store one. Neither is rate-limited: under overload one dropped
-  event can log up to three lines (the dead letter, an
-  `auxiliary_task_capacity` dead letter for its publish, and the publish
-  failure). The Redis leader election and locks emit
+- The Redis leader election and locks emit
   `redis_lock_operation_failed` (`operation`, `lock_kind`, the unprefixed
   `lock_name`, `error_type`) where they return `False` or `None` on a Redis
   error; a flapping Redis logs once per job per interval.
@@ -1168,15 +1159,14 @@ Connection management and generic clients:
   list-returning `find` and `aggregate` have no implicit row cap: `find` is bounded
   only by an explicit `limit`, and `aggregate` only by a `$limit` stage.
 - `dal.redis`: KV and Streams (with `is_connected` health and bounded connection
-  timeouts), Pub/Sub, leader election (`LeaderElectorImpl`, with explicit TTL
-  overrides), room distributed locking (`RoomRedisDistributedLock`, whose
+  timeouts), Pub/Sub (the Delivery bus is its one user), leader election
+  (`LeaderElectorImpl`, with explicit TTL overrides), and room distributed locking (`RoomRedisDistributedLock`, whose
   acquire returns `True`/`False`/`None` for acquired, contended, and Redis
-  degraded), and the internal-eventing transport
-  (`RedisInternalEventTransport`).
+  degraded).
 
 Writes no domain collections. Implements `MongoDAL`, `MongoCollection`,
 `MongoChangeStream`, `RedisKV`, `RedisPubSub`, `LeaderElector`,
-`RoomDistributedLock`, `InternalEventTransport`, and each job's `LeaderGate`.
+`RoomDistributedLock`, and each job's `LeaderGate`.
 Consumes Execution's `AsyncMongoCollection` shape.
 
 ### `delivery`
@@ -1952,11 +1942,11 @@ root; no package owns startup.
   inside it, mounts `api_gateway.router`
   under the configured API prefix (`/api/v1` by default), serves `/health`, and
   delegates runtime assembly to `container.py`.
-- `container.py` builds `MongoDAL`, Redis clients, the internal event bus,
-  Delivery, the module-owned stores, facades, owner adapters, and
+- `container.py` builds `MongoDAL`, Redis clients, Delivery, the module-owned
+  stores, facades, owner adapters, and
   `APIGatewayDeps`, binds the conversation runtime and chat service, owns index
   creation (`ensure_runtime_indexes`), and starts and stops jobs. Its typed
-  dependency groups are `AgentDeps`, `RoomDeps`, `DeliveryDeps`, `EventingDeps`,
+  dependency groups are `AgentDeps`, `RoomDeps`, `DeliveryDeps`,
   `ExecutionDeps`, and `RedisRuntimeDeps`.
 - `orchestrator_composition.create_orchestrator_runtime` builds the
   orchestrator: the Run, event, recovery-lease, call-ledger, binding, epoch,
@@ -1988,12 +1978,11 @@ Startup phases:
    `conversation.<name>` and `chat.<name>`. Explicitly degradable attachment and
    context capabilities do not fail startup.
 
-Shutdown stops jobs and in-flight execution, then internal eventing, then
-Delivery/SSE, cancellation, Redis, and MongoDB. Cleanup stages are
+Shutdown stops jobs and in-flight execution, then Delivery/SSE, cancellation, Redis, and MongoDB. Cleanup stages are
 failure-isolated: the first error is preserved while later owners still receive
 their close call. Startup rollback runs in reverse dependency order and bounds
-every cleanup stage with owned tasks plus `asyncio.wait`; a
-cancellation-resistant close is detached observably without blocking later
+every cleanup stage to five seconds (`STARTUP_CLEANUP_STEP_SECONDS`) with owned
+tasks plus `asyncio.wait`; a cancellation-resistant close is detached observably without blocking later
 cleanup.
 
 Each repository declares the indexes for the collections it owns in an
@@ -2067,13 +2056,13 @@ its last use; the `setup_codes` document is deleted when its code is used.
 Code, DTOs, HTTP, and SSE name the conversation `conversation_id`. Mongo stores
 it as `room_id` in every collection, including indexes, aggregation paths, and
 nested paths such as `route.room_id`; the key is mapped at the repository
-boundary. Persisted-only models (orchestrator contracts, HITL aggregates, internal
-events) declare `common.dto.base.stored_conversation_id` and dump `room_id`;
+boundary. Persisted-only models (orchestrator contracts, HITL aggregates)
+declare `common.dto.base.stored_conversation_id` and dump `room_id`;
 models that are also returned on the wire (`Room`, room messages, quotes,
 capability issues) read either key through `accepts_stored_conversation_id`, and
 their writers rename the key with `to_stored_conversation_keys`. Persisted digests
 hash the literal key `room_id`. Redis keys keep their `room:` and `sse:room:`
-prefixes. The cross-instance SSE envelope and internal event payloads still emit
+prefixes. The cross-instance SSE envelope still emits
 `room_id` for rolling deploys, and readers accept `conversation_id` or `room_id`.
 
 ### Contracts
@@ -2147,9 +2136,6 @@ port, or facade port, update the exact method inventory in
 | `ModelLoopHost` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.host.ChatTurnHost` | internal to `chat` |
 | `ModelRuntime` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.loop.model_runtime.GatewayModelRuntime` | internal to `chat` |
 | `ToolCatalog` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.catalog.ChatToolCatalog` | internal to `chat`; the package's copy of the core's |
-| `InternalEventBus` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root |
-| `InternalEventPublisher` | `common.eventing.protocols` | `common.eventing.bus.BoundedInternalEventBus` | crosses to composition root; `conversation` |
-| `InternalEventTransport` | `common.eventing.protocols` | `dal.redis.internal_eventing.RedisInternalEventTransport` | crosses to `dal` |
 | `MetricsCollector` | `common.observability.metrics` | `common.observability.metrics.NoopMetricsCollector` | crosses to composition root; `delivery` |
 | `AgentCardResolver` | `common.protocols.a2a_protocols` | `a2a_adapter.card_resolver.AgentCardResolverImpl` | crosses to `a2a_adapter`; `agent`; composition root; `local_agents` |
 | `RoomRouteReader` | `common.protocols.a2a_protocols` | SimpleNamespace port in `container` | crosses to `api_gateway`; composition root |
@@ -5849,34 +5835,6 @@ room file (`/api/v1/files/…`), the model transcript adds a platform note that
 Hybro has not read the file's contents, so the model describes it only from what
 the Agent reported.
 
-## Internal Eventing
-
-Internal domain events are independent of Delivery. `common.eventing` owns the
-envelope and dead-letter models, a frozen event-model registry, publisher, bus,
-and transport protocols, and the bounded local handler bus. Each handler has its
-own bounded FIFO and one worker, preserving per-handler order while handlers run
-concurrently. Queue admission, handler, fan-out, and deserialization failures use
-the eventing dead-letter path. Trace context is captured in envelopes and
-restored for handler execution. Startup registers the event models before
-starting the bus, which freezes the registry; no handler is registered. Publication stays
-closed until transport startup and health finish; already-received remote
-callbacks wait for that transition. Dead letters keep no event bodies, only an
-8-KiB-capped size/hash/key/allow-listed-identifier projection. Shutdown keeps
-eventing live while remaining publishers drain, then stops it before Delivery.
-Worker cancellation and join use the remaining shutdown deadline; a handler that
-suppresses `CancelledError` is abandoned observably. Cancellation-resistant
-transport tasks stay in a bus-owned auxiliary registry, are retried within the
-stop deadline, and emit `auxiliary_task_timeout` if still live.
-
-`dal.redis.internal_eventing.RedisInternalEventTransport` owns a separate
-`RedisPubSubImpl`, internal channel subscription, reconnect, and health, and the
-`eventing:dead_letter` channel. Ping, subscribe, publish, dead-letter publish,
-iterator cleanup, and close are timeout-bounded, and listener cancellation joins
-the in-flight remote callback before close. Its client is never shared with the
-Delivery bus. The channel is `eventing_redis_channel` (default
-`internal:global`). Without Redis, local handlers remain and only
-cross-instance fan-out is disabled.
-
 ## Room Files
 
 MongoDB stores `room_files` metadata while `LocalFileContentStore` stores bytes
@@ -6004,8 +5962,7 @@ and carries no id.
 "Logging events"; the INFO-on-change, DEBUG-while-repeating rule of the jobs,
 the recovery cycle and the canary is described under "Background Jobs" and
 "Logging events". For those events the store holds transitions, not one record
-per tick; failure events such as `job_iteration_failed`,
-`eventing_dead_letter` and `a2a_recovery_phase_failed` are logged on every
+per tick; failure events such as `job_iteration_failed` and `a2a_recovery_phase_failed` are logged on every
 occurrence. `startup_completed` carries an allowlisted configuration summary
 and the provider state; `shutdown_started` carries the uptime.
 
@@ -6037,15 +5994,12 @@ worker sharing the MongoDB and can be filtered by `instance_id`, while the snaps
 `diagnostics.protocols.DiagnosticsAccess`) are read-only:
 
 - `snapshot` returns live state in sections: service, health (the flags
-  `/health` reads plus a Mongo ping), provider, agents, jobs, leader, event
-  bus, SSE, recovery, canary and store. Each async source and each store query
+  `/health` reads plus a Mongo ping), provider, agents, jobs, leader, SSE, recovery, canary and store. Each async source and each store query
   is bounded at 3 s (health probes at 2 s each), and the canary reading, which
   scans three collections, is shared by concurrent requests and cached for
   30 s. A section whose source fails is `null` with an `errors` entry
   (`section`, `error_type`); the route never fails because one subsystem is
-  down. `eventing.connected` is the bus's cached flag;
-  `health.eventing_connected` is the probed value, and both are true for the
-  in-memory bus when Redis is not configured.
+  down.
 - `events` and `logs` page newest first (`limit` 1 to 500, `before` cursor
   from `next_before`) with `service`, `level`, `event` (up to 20), `trace_id`,
   `instance_id`, `since` and `until` filters; `logs?source=memory` reads the

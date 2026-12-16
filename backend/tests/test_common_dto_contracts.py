@@ -18,7 +18,6 @@ from common.dto import (
     HITLRequestEvent,
     HITLResolvedEvent,
     HITLResponse,
-    InternalDomainEvent,
     LLMResponse,
     MembershipSeed,
     MembershipUpdateRequest,
@@ -142,13 +141,14 @@ def test_common_dtos_can_be_instantiated():
         capabilities=[],
         max_context_tokens=1,
     )
-    InternalDomainEvent(timestamp=now)
 
 
 def test_removed_dtos_are_not_exported():
     import common.dto as dto
 
     removed_names = {
+        "InternalDomainEvent",
+        "RunStateChanged",
         "AgentRegistered",
         "DeliveryEnvelope",
         "EmbeddingResult",

@@ -9959,7 +9959,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 84,
+            "maxProperties": 92,
             "minProperties": 1,
             "title": "Values"
           }
@@ -11536,16 +11536,6 @@
               }
             ]
           },
-          "eventing": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EventingSection"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "sse": {
             "anyOf": [
               {
@@ -11604,60 +11594,6 @@
         "title": "DiagnosticsSnapshot",
         "description": "Live state of this process; a section whose source failed is null."
       },
-      "EventingSection": {
-        "properties": {
-          "connected": {
-            "type": "boolean",
-            "title": "Connected"
-          },
-          "transport": {
-            "type": "string",
-            "enum": [
-              "redis",
-              "memory"
-            ],
-            "title": "Transport"
-          },
-          "dead_letter_count": {
-            "type": "integer",
-            "title": "Dead Letter Count"
-          },
-          "dead_letter_capacity": {
-            "type": "integer",
-            "title": "Dead Letter Capacity"
-          },
-          "dead_letters_by_stage": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "type": "object",
-            "title": "Dead Letters By Stage"
-          },
-          "last_dead_letter_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Dead Letter At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "connected",
-          "transport",
-          "dead_letter_count",
-          "dead_letter_capacity",
-          "dead_letters_by_stage",
-          "last_dead_letter_at"
-        ],
-        "title": "EventingSection"
-      },
       "HealthSection": {
         "properties": {
           "mongo_connected": {
@@ -11676,10 +11612,6 @@
             "type": "boolean",
             "title": "Delivery Kv Connected"
           },
-          "eventing_connected": {
-            "type": "boolean",
-            "title": "Eventing Connected"
-          },
           "redis_runtime_connected": {
             "type": "boolean",
             "title": "Redis Runtime Connected"
@@ -11696,7 +11628,6 @@
           "redis_expected",
           "delivery_pubsub_connected",
           "delivery_kv_connected",
-          "eventing_connected",
           "redis_runtime_connected",
           "agent_search_index_ready"
         ],

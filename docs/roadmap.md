@@ -468,8 +468,8 @@ flowchart TB
 each item below. Each change of stage A merges on its own. No release ships
 until Phase 4 is finished. Stage B built the new path in several changes,
 and its switch change (B7) wired chat to it: room chat runs on the bundled
-orchestrator. The next change removes the old path. Stage C is part of
-stage B.
+orchestrator. The last one (B8) removed the old path. What is left is the rest
+of stage C: the check's caller moves into `session`.
 
 **Work.**
 
@@ -556,9 +556,22 @@ stage B.
      files reach later calls as files of the room's Session.
    - The switch: done (B7). Room chat runs on the orchestrator; chat turns
      open at the upgrade are canceled.
+   - The removal: done (B8). The model loop lives in `chat/orchestrator/`, and
+     `execution` runs `passthrough` Steps only. `context_memory`, its
+     compaction job, its two collections and its settings are gone, and so is
+     the internal event bus, which had no publisher and no listener left. The
+     bus's response fields, `eventing_connected` in `GET /health`, and
+     `health.eventing_connected` and `eventing` in the diagnostics snapshot,
+     are removed with no deprecated release, an exception to the deprecation
+     rule in "How we move", for fields that releases contain: without Redis
+     the field of `/health` was always `true`; in this repository only
+     `hybro doctor` read any of them, and it ships in the same image; and
+     `/health` keeps its `status` and its HTTP code. A chat Run an older
+     release left open is still ended at the start, until the next major
+     release.
 3. **Stage C: Room chat switches over** in stage B's last two changes: one
    wires chat to the orchestrator and ends chat Runs open at the upgrade
-   (done, B7), one removes the old path. The check's caller then moves into
+   (done, B7), one removes the old path (done, B8). The check's caller then moves into
    `session`, a change of its own.
 
 **Where this phase departs from the design.** `design.md` is updated by the
@@ -612,7 +625,8 @@ change that builds each of these:
 - The check rules of phase 3 cover every call through the one path.
 
 Since the switch (B7), every agent call that Room chat makes is a Step sent
-through the Client API. The other items wait for the old path's removal.
+through the Client API. The removal (B8) settles the one way to run a call, the
+imports and the old path.
 
 **Carried from phase 1.** Settled:
 
@@ -655,8 +669,9 @@ An existing client or owner can notice these changes:
 - A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
   300 s by default.
 - The backend refuses to start under gunicorn.
-- The retired chat settings are ignored in `config.json` and on
+- The retired chat and event bus settings are ignored in `config.json` and on
   `PUT /settings`, with a startup warning.
+- `GET /health` and the diagnostics snapshot lose the event bus's fields.
 - Each chat room is listed on the Sessions page as a Session of "Hybro
   Orchestrator Agent". Closing it there fails a turn whose step was already
   accepted, and the room's next turn opens a new Session; deleting the room

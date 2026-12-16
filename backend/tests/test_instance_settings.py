@@ -221,6 +221,7 @@ async def test_view_values_sources_and_notices(tmp_path):
                 "log_level": "debug",
                 "mongodb_url": "mongodb://private-host-marker:27017",
                 "mongodb_host": "retired-marker",
+                "eventing_shutdown_timeout_seconds": "retired-marker",
             },
             "frontend": {
                 "max_message_length": 5000,
@@ -244,7 +245,10 @@ async def test_view_values_sources_and_notices(tmp_path):
     assert view.revision == RuntimeConfigStore(home).read_config().settings_revision
     assert view.config_error is None
     notices = {notice.code: notice for notice in view.notices}
-    assert notices["removed_fields"].fields == ("backend.mongodb_host",)
+    assert notices["removed_fields"].fields == (
+        "backend.eventing_shutdown_timeout_seconds",
+        "backend.mongodb_host",
+    )
     assert notices["instances_ignored"].fields == ()
     assert notices["unlisted_fields"].fields == (
         "backend.mongodb_url",

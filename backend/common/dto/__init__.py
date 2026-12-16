@@ -60,10 +60,6 @@ from common.dto.hitl import (
     HITLSingleChoiceAnswer,
     HITLTextAnswer,
 )
-from common.dto.internal_events import (
-    InternalDomainEvent,
-    RunStateChanged,
-)
 from common.dto.llm import (
     LLMResponse,
     LLMStructuredResponse,
@@ -157,7 +153,6 @@ __all__ = [
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
     "InternalAgentMessage",
-    "InternalDomainEvent",
     "LLMResponse",
     "LLMStructuredResponse",
     "LLMUsage",
@@ -178,7 +173,6 @@ __all__ = [
     "RunStartedPayload",
     "RunWaitingInputPayload",
     "RunState",
-    "RunStateChanged",
     "SavedUserMessage",
     "StepResult",
     "StepResultError",

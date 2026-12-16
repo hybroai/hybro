@@ -1,23 +1,15 @@
-import pytest
-from pydantic import ValidationError
-
 from common.config.loader import Settings
 
 
-def test_old_environment_aliases_are_not_configuration_sources(monkeypatch):
-    monkeypatch.setenv("REDIS_INTERNAL_CHANNEL", "legacy:internal")
-    monkeypatch.setenv("EVENTING_REDIS_CHANNEL", "ambient:internal")
-    assert Settings().eventing_redis_channel == "internal:global"
+def test_an_environment_variable_is_not_a_configuration_source(monkeypatch):
+    monkeypatch.setenv("REDIS_DEAD_LETTER_CHANNEL", "ambient:dead_letter")
+    assert Settings().redis_dead_letter_channel == "delivery:dead_letter"
 
 
-def test_explicit_configuration_selects_eventing_channel():
+def test_explicit_configuration_selects_the_dead_letter_channel():
     assert (
-        Settings(eventing_redis_channel="configured:internal").eventing_redis_channel
-        == "configured:internal"
+        Settings(
+            redis_dead_letter_channel="configured:dead_letter"
+        ).redis_dead_letter_channel
+        == "configured:dead_letter"
     )
-
-
-def test_eventing_auxiliary_capacity_is_positive():
-    assert Settings().eventing_auxiliary_task_maxsize == 128
-    with pytest.raises(ValidationError, match="eventing_auxiliary_task_maxsize"):
-        Settings(eventing_auxiliary_task_maxsize=0)

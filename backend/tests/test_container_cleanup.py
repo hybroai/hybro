@@ -1,8 +1,11 @@
 import asyncio
 import inspect
+from types import SimpleNamespace
 
 import pytest
 
+import container
+from common.config.loader import Settings
 from container import _run_cleanup_steps, _runtime_cleanup_tasks
 
 
@@ -111,3 +114,29 @@ async def test_cleanup_steps_detach_cancel_resistant_timeout_and_continue_order(
     ]
     assert failed.cleanup_step == "relay"
     assert failed.error_type == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_start_ends_although_one_cleanup_step_hangs(monkeypatch):
+    # Without a limit, one step that hangs keeps a failed start from ending.
+    assert container.STARTUP_CLEANUP_STEP_SECONDS == 5.0
+    monkeypatch.setattr(container, "STARTUP_CLEANUP_STEP_SECONDS", 0.02)
+    closing = asyncio.Event()
+
+    class Mongo:
+        async def connect(self):
+            raise RuntimeError("database unavailable")
+
+        async def close(self):
+            closing.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(container, "create_mongo_dal", Mongo)
+    runtime = container.ApplicationRuntime(settings=Settings())
+    app = SimpleNamespace(state=SimpleNamespace())
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        async with asyncio.timeout(3):
+            await container.startup_runtime(app, runtime)
+
+    assert closing.is_set()

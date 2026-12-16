@@ -235,15 +235,6 @@ class Settings(BaseModel):
     redis_dead_letter_channel: str = "delivery:dead_letter"
     dead_letter_memory_maxlen: int = 1000
 
-    # Internal eventing (separate Redis client and lifecycle).
-    eventing_redis_channel: str = "internal:global"
-    eventing_redis_dead_letter_channel: str = "eventing:dead_letter"
-    eventing_redis_io_timeout_seconds: float = 5.0
-    eventing_handler_queue_maxsize: int = 1000
-    eventing_auxiliary_task_maxsize: int = Field(default=128, gt=0)
-    eventing_enqueue_timeout_seconds: float = 1.0
-    eventing_shutdown_timeout_seconds: float = 5.0
-    eventing_dead_letter_memory_maxlen: int = 1000
     redis_subscription_reserved_connections: int = 10
     redis_room_subscription_production_limit: int = 40
     redis_room_subscription_ready_timeout_seconds: float = 5.0
@@ -491,6 +482,14 @@ REMOVED_FIELDS = frozenset(
         "compaction_preserve_recent",
         "compaction_content_ttl_days",
         "compaction_concurrency",
+        "eventing_redis_channel",
+        "eventing_redis_dead_letter_channel",
+        "eventing_redis_io_timeout_seconds",
+        "eventing_handler_queue_maxsize",
+        "eventing_auxiliary_task_maxsize",
+        "eventing_enqueue_timeout_seconds",
+        "eventing_shutdown_timeout_seconds",
+        "eventing_dead_letter_memory_maxlen",
     }
 )
 ROUTE_FIELDS = frozenset(
