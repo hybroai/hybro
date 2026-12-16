@@ -11,9 +11,9 @@ from conversation.agent_call_detail import (
     CanonicalAgentCallDetail,
     CanonicalAgentCallDetailService,
 )
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import five_second_limit  # noqa: F401
 from tests._chat_turn_harness import ROOM, FakeCore, task_call, wire
-from tests._orchestrator_helpers import final_events, tool_events
 
 
 class _Core:

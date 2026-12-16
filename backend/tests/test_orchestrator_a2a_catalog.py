@@ -240,7 +240,7 @@ async def _durable_reader_and_call(profile_id: str = "fast"):
             "run_id": "run-1",
             "tool_catalog": prepared_catalog.snapshot,
             "resource_manifest": root_manifest,
-            "profile": make_run().profile.model_copy(update={"profile_id": profile_id}),
+            "profile": make_run(profile_id=profile_id).profile,
             "request": make_run().request.model_copy(
                 update={"requesting_subject_id": "user-1", "room_epoch": 1}
             ),

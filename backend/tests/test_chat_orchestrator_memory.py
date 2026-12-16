@@ -1,57 +1,42 @@
-"""A turn's memory of the room (plan section 12), against today's room memory."""
+"""A turn's memory of the room (plan section 12).
+
+The expected values were recorded at ``c4946d881`` from the code this package
+copied its rules from: the room memory's ``project_message_from_history`` and
+the router's ``_load_room_context``. The long ones are in
+``fixtures/chat_memory_expected.json``.
+"""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
-from types import SimpleNamespace
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from chat.orchestrator.contracts.models import (
+    ToolInteractionAnswer,
+    ToolInteractionAnswers,
+    ToolInteractionMessage,
+    ToolInteractionQuestion,
+)
 from chat.orchestrator.memory import (
-    ANSWER_AGENT_ID,
     HISTORY_TURNS,
     memory_user_text,
     turn_history,
 )
 from chat.orchestrator.repository import MongoChatTurnStore
 from common.dto import MessageRecord
-from context_memory.projection import project_message_from_history
-from execution.orchestrator.models import (
-    ToolInteractionAnswer,
-    ToolInteractionAnswers,
-    ToolInteractionMessage,
-    ToolInteractionQuestion,
-)
-from execution.orchestrator_routing import DualRuntimeRouter
+from tests._chat_model_helpers import make_run
 from tests._chat_orchestrator_helpers import NOW, make_turn
-from tests._orchestrator_helpers import make_run
 from tests.fakes.mongo_collection import FakeMongo
 
 ROOM = "room-1"
 AGENTS = {"agent-a": "Atlas"}
-
-
-class _Repository:
-    def __init__(self) -> None:
-        self.turns: list[dict[str, Any]] = []
-
-    async def ensure_room_memory(self, conversation_id, defaults):
-        return None
-
-    async def push_and_trim_conversation_turn_if_absent(
-        self, conversation_id, turn, **kwargs
-    ):
-        self.turns.append(turn)
-        return True, True, False
-
-
-class _History:
-    def __init__(self, message: MessageRecord) -> None:
-        self.message = message
-
-    async def get_messages_by_ids(self, ids):
-        return [self.message]
+EXPECTED = json.loads(
+    (Path(__file__).parent / "fixtures" / "chat_memory_expected.json").read_text()
+)
 
 
 def _message(content: dict[str, Any]) -> MessageRecord:
@@ -66,39 +51,31 @@ def _message(content: dict[str, Any]) -> MessageRecord:
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("content", "expected"),
     [
-        {"message_text": "plain text, no mention"},
-        {"message_text": "@[Atlas](agent-a) plan the trip"},
-        {
-            "message_text": "read this",
-            "attachments": [
-                {
-                    "file_id": "file-1",
-                    "file_name": "notes.txt",
-                    "mime_type": "text/plain",
-                    "url": "/api/v1/rooms/room-1/files/file-1",
-                }
-            ],
-        },
+        ({"message_text": "plain text, no mention"}, "plain text, no mention"),
+        (
+            {"message_text": "@[Atlas](agent-a) plan the trip"},
+            "@[Atlas](agent-a) plan the trip",
+        ),
+        (
+            {
+                "message_text": "read this",
+                "attachments": [
+                    {
+                        "file_id": "file-1",
+                        "file_name": "notes.txt",
+                        "mime_type": "text/plain",
+                        "url": "/api/v1/rooms/room-1/files/file-1",
+                    }
+                ],
+            },
+            "read this\n[Attachments: notes.txt (text/plain, unknown size)]",
+        ),
     ],
 )
-async def test_memory_user_text_renders_as_room_memory_does(content):
-    message = _message(content)
-    repository = _Repository()
-
-    await project_message_from_history(
-        conversation_id=ROOM,
-        message_id="user-1",
-        repository=repository,  # type: ignore[arg-type]
-        room_history_reader=_History(message),  # type: ignore[arg-type]
-        id_factory=lambda: "memory-1",
-        now=lambda: NOW,
-        room_agent_set=AGENTS,
-    )
-
-    (turn,) = repository.turns
-    assert memory_user_text(message, AGENTS) == turn["content"]
+def test_memory_user_text_renders_as_room_memory_did(content, expected):
+    assert memory_user_text(_message(content), AGENTS) == expected
 
 
 # -- the history read -----------------------------------------------------------------
@@ -122,53 +99,8 @@ async def _store_with(turns: list[dict[str, Any]]) -> MongoChatTurnStore:
     return store
 
 
-def _memory_document(turns: list[dict[str, Any]]) -> dict[str, Any]:
-    """The same turns as today's room memory holds them."""
-
-    history: list[dict[str, Any]] = []
-    for index, values in enumerate(turns):
-        history.append(
-            {
-                "turn_id": f"message:user-{index}",
-                "role": "user",
-                "content": values["memory_user_text"],
-                "timestamp": (NOW + timedelta(seconds=index)).isoformat(),
-            }
-        )
-        if values.get("memory_answer_text"):
-            history.append(
-                {
-                    "turn_id": f"message:assistant-{index}",
-                    "role": "agent",
-                    "agent_id": ANSWER_AGENT_ID,
-                    "content": values["memory_answer_text"],
-                    "timestamp": (NOW + timedelta(seconds=index)).isoformat(),
-                }
-            )
-    return {"room_id": ROOM, "memory_id": "memory-1", "conversation_history": history}
-
-
-async def _today(
-    turns: list[dict[str, Any]], current: str, transcripts: dict[str, Any]
-) -> tuple[Any, ...]:
-    async def read_memory(conversation_id: str):
-        return _memory_document(turns)
-
-    class RunStore:
-        async def load_by_user_message_id(self, message_id: str):
-            transcript = transcripts.get(message_id)
-            return (
-                None if transcript is None else SimpleNamespace(transcript=transcript)
-            )
-
-    router = DualRuntimeRouter(
-        runtime=SimpleNamespace(run_store=RunStore()), room_memory_reader=read_memory
-    )
-    return (
-        await router._load_room_context(  # noqa: SLF001
-            ROOM, current_message_id=current
-        )
-    ).history
+def _dumped(history) -> list[dict[str, Any]]:
+    return [message.model_dump(mode="json") for message in history]
 
 
 def _current(store_turns: int, **overrides):
@@ -207,12 +139,14 @@ def _current(store_turns: int, **overrides):
         ),
     ],
 )
-async def test_the_history_window_equals_todays(turns):
+async def test_the_history_window_equals_the_routers(turns, request):
     store = await _store_with(turns)
 
     history, _ = await turn_history(store, _current(len(turns)), None)
 
-    assert tuple(history) == await _today(turns, "user-current", {})
+    expected = EXPECTED["window"][request.node.callspec.id]
+    assert len(expected) == min(10, sum(len(turn) for turn in turns))
+    assert _dumped(history) == expected
 
 
 async def test_the_history_carries_answers_the_user_gave():
@@ -239,7 +173,7 @@ async def test_the_history_carries_answers_the_user_gave():
         ],
         created_at=NOW,
     )
-    run = make_run()
+    run = make_run(profile_id="fast")
     state = run.model_copy(update={"transcript": [*run.transcript, interaction]})
     turns = [
         {
@@ -252,8 +186,7 @@ async def test_the_history_carries_answers_the_user_gave():
 
     history, _ = await turn_history(store, _current(1), None)
 
-    expected = await _today(turns, "user-current", {"user-0": state.transcript})
-    assert tuple(history) == expected
+    assert _dumped(history) == EXPECTED["answers"]
     assert "Answer: Morgan Reyes, CEO" in history[1].content[1].text
 
 
@@ -267,6 +200,24 @@ async def test_the_history_reads_only_the_turns_epoch_and_earlier_turns():
     history, _ = await turn_history(store, _current(2, room_epoch=2), None)
 
     assert [message.content[0].text for message in history] == ["this epoch", "y"]
+
+
+async def test_a_turn_of_an_earlier_epoch_offers_no_files():
+    turns = [
+        {**turn, "room_epoch": epoch}
+        for turn, epoch in zip(_file_turns(8), [1, 2, 2, 2, 2, 2, 2, 2], strict=True)
+    ]
+    store = await _store_with([_store_turn(i, t) for i, t in enumerate(turns)])
+
+    _, earlier = await turn_history(store, _current(8, room_epoch=2), SESSION)
+
+    # Turn 0 offered two attachments and returned files before the Room was
+    # reset; only turns 5 and 7 are of this epoch.
+    assert [item.file_id for item in earlier] == [
+        _file_id(7, 1),
+        _file_id(7, 0),
+        "r5-0",
+    ]
 
 
 def test_the_history_read_takes_fifty_turns():
@@ -385,113 +336,8 @@ def _store_turn(index: int, values: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _run_for(index: int, values: dict[str, Any]):
-    """The same turn as today's Run holds it: its manifest (files, then the
-    returned files the refresh added), its catalog and its tool results."""
-
-    from execution.orchestrator.models import (
-        FrozenToolCatalogEntry,
-        FrozenToolCatalogSnapshot,
-        PreparedResourceRef,
-        RunResourceManifestSnapshot,
-        ToolBindingRef,
-        ToolDefinition,
-        ToolResultMessage,
-    )
-
-    refs = [
-        PreparedResourceRef(
-            ref_id=item["ref_id"],
-            kind=item["kind"],
-            source_message_id=item["source_message_id"],
-            mime_type=item["mime_type"],
-            size_bytes=item["size_bytes"],
-            content_digest=item["content_digest"],
-        )
-        for item in values["files"]
-    ]
-    transcript = []
-    for n, call in enumerate(values["calls"]):
-        returned = [_as_file(index, reply, SESSION) for reply in call["reply_files"]]
-        refs += [
-            PreparedResourceRef(
-                ref_id=item["ref_id"],
-                kind="artifact",
-                source_message_id=f"user-{index}",
-                mime_type=item["mime_type"],
-                size_bytes=item["size_bytes"],
-                content_digest="",
-            )
-            for item in returned
-        ]
-        transcript.append(
-            ToolResultMessage(
-                message_id=f"result-{index}-{n}",
-                call_id=f"call-{index}-{n}",
-                tool_name=call["tool_name"],
-                status="completed",
-                content=[],
-                artifact_refs=[item["ref_id"] for item in returned],
-                is_error=False,
-                created_at=NOW,
-            )
-        )
-    entries = [
-        FrozenToolCatalogEntry(
-            definition=ToolDefinition(
-                name=target["tool_name"],
-                label=target["label"],
-                description="d",
-                input_schema={"type": "object"},
-                execution_mode="parallel",
-                side_effect_level="external",
-            ),
-            binding=ToolBindingRef(
-                binding_id=f"b-{target['tool_name']}", binding_digest="d"
-            ),
-            agent_display_name=target.get("agent_name"),
-        )
-        for target in TARGETS
-    ]
-    run = make_run()
-    return run.model_copy(
-        update={
-            "request": run.request.model_copy(
-                update={"room_epoch": 1, "user_message_id": f"user-{index}"}
-            ),
-            "resource_manifest": RunResourceManifestSnapshot(
-                manifest_id=f"m-{index}", refs=refs, content_digest="x"
-            ),
-            "tool_catalog": FrozenToolCatalogSnapshot(
-                catalog_id=f"c-{index}", entries=entries, created_at=NOW
-            ),
-            "transcript": transcript,
-        }
-    )
-
-
-async def _today_context(turns: list[dict[str, Any]], current: str):
-    async def read_memory(conversation_id: str):
-        return _memory_document(turns)
-
-    runs = {
-        f"user-{index}": _run_for(index, values) for index, values in enumerate(turns)
-    }
-
-    class RunStore:
-        async def load_by_user_message_id(self, message_id: str):
-            return runs.get(message_id)
-
-    router = DualRuntimeRouter(
-        runtime=SimpleNamespace(run_store=RunStore()), room_memory_reader=read_memory
-    )
-    return await router._load_room_context(  # noqa: SLF001
-        ROOM, current_message_id=current, room_epoch=1
-    )
-
-
 @pytest.mark.parametrize("count", [1, 8, 23, 55])
-async def test_earlier_files_records_and_refs_equal_todays(count):
+async def test_earlier_files_records_and_refs_equal_the_routers(count):
     from chat.orchestrator.memory import resource_ref
 
     turns = _file_turns(count)
@@ -499,12 +345,12 @@ async def test_earlier_files_records_and_refs_equal_todays(count):
 
     history, earlier = await turn_history(store, _current(count), SESSION)
 
-    today = await _today_context(turns, "user-current")
-    assert tuple(history) == today.history
-    # Newest first; the manifest takes them oldest first, as today's refs.
-    assert tuple(resource_ref(item) for item in reversed(earlier)) == (
-        today.earlier_refs
-    )
+    expected = EXPECTED["files"][str(count)]
+    assert _dumped(history) == expected["history"]
+    # Newest first; the manifest takes them oldest first.
+    assert [
+        resource_ref(item).model_dump(mode="json") for item in reversed(earlier)
+    ] == expected["earlier_refs"]
     assert len(earlier) <= 20
 
 

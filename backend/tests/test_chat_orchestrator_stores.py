@@ -368,15 +368,15 @@ def _loop_state(**updates):
     """A full run state whose datetimes carry microseconds, as
     ``_run_user_message`` stamps them, with a frozen catalog holding the
     ``$schema`` key (``catalog_assembler.py``)."""
-    from execution.orchestrator.models import (
+    from chat.orchestrator.contracts.models import (
         FrozenToolCatalogEntry,
         FrozenToolCatalogSnapshot,
         ToolBindingRef,
         ToolDefinition,
     )
-    from tests._orchestrator_helpers import make_run
+    from tests._chat_model_helpers import make_run
 
-    run = make_run()
+    run = make_run(profile_id="fast")
     micro = datetime(2030, 1, 1, 12, 0, 0, 123_456, tzinfo=UTC)
     user = run.transcript[0].model_copy(update={"created_at": micro})
     catalog = FrozenToolCatalogSnapshot(
@@ -557,7 +557,7 @@ async def test_history_returns_the_epochs_turns_with_memory_oldest_first():
 
 
 async def test_transcripts_return_typed_messages_of_at_most_ten_turns():
-    from execution.orchestrator.models import UserMessage
+    from chat.orchestrator.contracts.models import UserMessage
 
     mongo, store = await _turn_store()
     ids = []

@@ -73,7 +73,7 @@ describe('ConfigurationSection', () => {
     expect(await screen.findByRole('heading', { name: 'Runs & agents' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Logging' })).toBeInTheDocument()
     // Groups without fields are left out.
-    expect(screen.queryByRole('heading', { name: 'Chat & memory' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Chat' })).not.toBeInTheDocument()
     const interval = screen.getByLabelText('Health check interval (seconds)')
     expect(interval).toHaveValue('1800')
     expect(screen.getByText('Set in config.json · default 3600')).toBeInTheDocument()

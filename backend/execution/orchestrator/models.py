@@ -253,12 +253,8 @@ class ToolSuspension(ContractModel):
     invocation_id: str
     status: ToolSuspensionStatus
     observation_cursor: str | None = None
-    # Model-reply continuation discriminator. ``accepted`` means the Agent
-    # acknowledged the reply and is still working (the response observation
-    # arrives later via the parent call's inbox/poll path and must NOT be
-    # re-sent). ``transport_uncertain`` means delivery may not have reached the
-    # Agent and the idempotent command is safe to re-dispatch. ``None`` for
-    # non-model-reply suspensions.
+    # How far the old model loop's reply to an Agent's question had come.
+    # Nothing in the core sets or reads it any more.
     delivery_state: Literal["accepted", "transport_uncertain"] | None = None
     # Interaction parking metadata carried by input_required/auth_required
     # suspensions so the kernel can present a tool_interaction message and
@@ -351,13 +347,13 @@ class ToolBatchEntry(ContractModel):
     public_terminal_emitted: bool = False
     processed_observation_ids: list[str] = Field(default_factory=list)
     # Model-first HITL: an input_required/auth_required entry whose interaction
-    # has been surfaced to the model (tool_interaction transcript message) is
+    # has been written to the transcript (a tool_interaction message) is
     # ``presented`` and must no longer be re-suspended/re-dispatched.
     presented: bool = False
     # Per-entry flush marker so a mixed batch can write terminal results
     # immediately without a second ToolResultMessage at final flush.
     result_flushed: bool = False
-    # Runtime call identity of a parked interaction (join routing / closeout).
+    # Runtime call identity of a parked interaction (surface / closeout).
     suspended_call_record_id: str | None = None
     # This call's Agent-call budget unit is stored, in the same checkpoint as
     # this mark. A restart before the call is decided goes on to acceptance
@@ -365,17 +361,16 @@ class ToolBatchEntry(ContractModel):
     budget_reserved: bool = False
     # A check rule refused this call at acceptance. Only that refusal sets it;
     # the ``agent_call_denied`` error code alone is no proof, because a remote
-    # Agent's own error code is copied into accepted, joined and surface
+    # Agent's own error code is copied into accepted and surface
     # entries' results.
     denied_by_rule: bool = False
     # A check rule asked the owner about this call before acceptance. Every
     # decision about a held call reads this flag, never an error code.
     rule_hold: RuleHold | None = None
-    # This call waits ``pending`` and unasked because another owner Question
-    # of the batch was open: a check rule asked about it, or it is a valid
-    # ``request_user_input`` call. It is a new call: the next pass sends it to
-    # the rule again, never as a reply to an Agent, and an ask_user call is
-    # not refused for an Agent question presented while it waited.
+    # Stored by the old model loop: this call waited ``pending`` and unasked
+    # because another owner Question of the batch was open. Nothing in the core
+    # sets it. An answer to such a Run reads it to run the Run again, which
+    # ends it.
     rule_deferred: bool = False
     # Parent call a ``surface_agent_questions`` entry forwards to the user.
     # Closed by ``observe_tool`` when that parent resolves, because the user's
@@ -550,89 +545,6 @@ ModelContentPart = Annotated[
 class ModelMessage(ContractModel):
     role: Literal["user", "assistant", "tool"]
     content: list[ModelContentPart]
-
-
-class ModelTurnRequest(ContractModel):
-    turn_id: str
-    model: ResolvedModelSnapshot
-    system_prompt: str
-    messages: list[ModelMessage]
-    tools: list[ToolDefinition]
-    tool_choice: Literal["auto", "none", "required"] = "auto"
-    purpose: Literal["agent_turn", "compaction"] = "agent_turn"
-    thinking_level: str | None = None
-    remaining_provider_retries: int = Field(default=0, ge=0)
-    absolute_deadline_at: datetime | None = None
-
-
-class CompactionResult(ContractModel):
-    summary: str
-    provider_attempts: int = Field(default=0, ge=0)
-    usage: UsageRecord | None = None
-
-
-class ModelStreamEvent(ContractModel):
-    kind: Literal[
-        "attempt_started",
-        "retry_scheduled",
-        "attempt_failed",
-        "text_delta",
-        "reasoning_delta",
-        "tool_call_start",
-        "tool_call_arguments_delta",
-        "tool_call_end",
-        "usage",
-        "finish",
-        "error",
-    ]
-    attempt: int | None = Field(default=None, ge=1)
-    provider_request_id: str | None = None
-    error_class: (
-        Literal[
-            "authentication",
-            "rate_limit",
-            "timeout",
-            "network",
-            "provider_5xx",
-            "context_overflow",
-            "invalid_request",
-            "content_filter",
-            "aborted",
-            "unknown",
-        ]
-        | None
-    ) = None
-    retryable: bool | None = None
-    retry_delay_ms: int | None = Field(default=None, ge=0)
-    error_code: str | None = None
-    error_message: str | None = None
-    call_id: str | None = None
-    tool_name: str | None = None
-    delta: str | None = None
-    usage: UsageRecord | None = None
-    finish_reason: str | None = None
-
-    @model_validator(mode="after")
-    def _retry_events_have_durable_accounting_metadata(self) -> ModelStreamEvent:
-        if self.kind == "attempt_started" and self.attempt is None:
-            raise ValueError("attempt_started requires an attempt number")
-        if self.kind in {"attempt_failed", "retry_scheduled"}:
-            missing = [
-                name
-                for name, value in (
-                    ("attempt", self.attempt),
-                    ("error_class", self.error_class),
-                    ("retryable", self.retryable),
-                )
-                if value is None
-            ]
-            if missing:
-                raise ValueError(f"{self.kind} requires " + ", ".join(missing))
-        if self.kind == "retry_scheduled" and self.retryable is not True:
-            raise ValueError("retry_scheduled requires retryable=true")
-        if self.kind == "error" and self.error_class is None:
-            raise ValueError("error requires error_class")
-        return self
 
 
 _HISTORICAL_TASK_LABEL = re.compile(

@@ -25,12 +25,12 @@ from conversation.message_sending import RoomMessageSender
 from conversation.preflight import MessagePreflight
 from conversation.runtime import ConversationRuntime
 from execution.facade import ExecutionFacade
-from execution.model_loop.profiles import OrchestratorProfileResolver
 from execution.orchestrator.models import TextPart
+from execution.orchestrator.profiles import resolve_passthrough_profile
 from execution.orchestrator_routing import (
-    MODE_PROFILE_MAP,
     DualRuntimeRouter,
     RoomMessageEnvelopeResolver,
+    UnsupportedEnvelopeError,
     _run_user_message,
     map_mode_to_profile,
 )
@@ -84,11 +84,13 @@ def test_run_started_payload_accepts_passthrough_mode():
 
 
 def test_passthrough_mode_maps_to_passthrough_profile():
-    assert MODE_PROFILE_MAP["passthrough"] == "passthrough"
     assert map_mode_to_profile("passthrough") == "passthrough"
-    # Existing modes are unchanged.
-    assert map_mode_to_profile("direct") == "fast"
-    assert map_mode_to_profile("supervisor") == "ultimate"
+
+
+@pytest.mark.parametrize("mode", ["direct", "supervisor"])
+def test_a_chat_mode_maps_to_no_profile(mode):
+    with pytest.raises(UnsupportedEnvelopeError, match="unsupported execution mode"):
+        map_mode_to_profile(mode)
 
 
 @pytest.mark.asyncio
@@ -138,7 +140,6 @@ async def test_router_resolves_passthrough_profile_for_one_agent_mention():
     )
     resolver = RoomMessageEnvelopeResolver(
         get_user_message=AsyncMock(return_value=message),
-        list_room_agent_ids=AsyncMock(return_value=["agent-1"]),
     )
     router = DualRuntimeRouter(
         runtime=SimpleNamespace(profiles={"passthrough": profile}),
@@ -157,7 +158,6 @@ async def test_router_resolves_passthrough_profile_for_one_agent_mention():
     )
 
     assert envelope.mode == "passthrough"
-    assert envelope.scope_source == "mention"
     assert envelope.candidate_agent_ids == ["agent-1"]
     assert resolved is profile
     assert resolved.max_model_turns == 0
@@ -185,35 +185,20 @@ def _message_with_a_text_file() -> RoomUserMessage:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "read"), [("passthrough", False), ("direct", True), ("supervisor", True)]
-)
-async def test_only_a_passthrough_run_skips_the_attachment_text(mode, read):
-    reader = AsyncMock(return_value="the file's own words")
+async def test_a_steps_file_reaches_the_manifest_and_not_the_prompt():
     resolver = RoomMessageEnvelopeResolver(
         get_user_message=AsyncMock(return_value=_message_with_a_text_file()),
-        list_room_agent_ids=AsyncMock(return_value=["agent-1"]),
-        attachment_text_reader=reader,
     )
 
-    envelope = await resolver.load_envelope(
-        _passthrough_request(mode=mode), message_id="msg-1"
-    )
+    envelope = await resolver.load_envelope(_passthrough_request(), message_id="msg-1")
 
-    # The file itself still reaches the Run's manifest.
     assert [attachment.file_id for attachment in envelope.attachments] == ["a" * 32]
     texts = [
         part.text
         for part in _run_user_message("msg-1", envelope).content
         if isinstance(part, TextPart)
     ]
-    if read:
-        reader.assert_awaited_once()
-        assert any("the file's own words" in text for text in texts)
-    else:
-        reader.assert_not_awaited()
-        assert envelope.attachment_texts == []
-        assert texts == ["summarize this"]
+    assert texts == ["summarize this"]
 
 
 # -- Persisted mode on the user message -------------------------------------
@@ -375,22 +360,15 @@ async def test_chat_route_still_rejects_passthrough_mode():
 # -- Profile resolution and configuration ------------------------------------
 
 
-def test_profile_resolver_builds_passthrough_without_model_or_prompt():
-    registry = MagicMock()
-    registry.get_route_configuration.side_effect = AssertionError(
-        "passthrough must not resolve a model route"
+def test_the_passthrough_profile_has_no_model_and_no_prompt():
+    profile = resolve_passthrough_profile(
+        Settings.model_validate(
+            {
+                "orchestrator_passthrough_deadline_seconds": 120.0,
+                "orchestrator_passthrough_max_transport_retries_per_call": 4,
+            }
+        )
     )
-    settings = Settings.model_validate(
-        {
-            "orchestrator_passthrough_deadline_seconds": 120.0,
-            "orchestrator_passthrough_max_transport_retries_per_call": 4,
-        }
-    )
-    resolver = OrchestratorProfileResolver(
-        model_registry=registry, settings_obj=settings
-    )
-
-    profile = resolver.resolve("passthrough")
 
     assert profile.profile_id == "passthrough"
     assert profile.model is None

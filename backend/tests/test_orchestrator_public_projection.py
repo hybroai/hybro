@@ -12,6 +12,7 @@ from execution.orchestrator.public_projection import (
     PUBLIC_RUN_EVENT_KINDS,
     PublicProjectionTranslator,
 )
+from tests._public_row_copies import on_both_copies
 from tests.fakes.room_events import InMemoryRoomEventStore
 from tests.test_delivery_event_publisher import FakeTransport, make_publisher
 
@@ -63,7 +64,8 @@ def test_non_public_lifecycle_events_translate_to_none():
         assert translator.translate(_event(event_type)) is None
 
 
-def test_canonical_tool_label_enforces_configured_secret_policy():
+@on_both_copies
+def test_canonical_tool_label_enforces_configured_secret_policy(rows):
     event = _event(
         "tool_execution_started",
         {
@@ -75,7 +77,7 @@ def test_canonical_tool_label_enforces_configured_secret_policy():
             "arguments": {},
         },
     )
-    public = PublicProjectionTranslator(
+    public = rows.PublicProjectionTranslator(
         secret_values=("hunter2",),
     ).translate(event)
     assert public is not None

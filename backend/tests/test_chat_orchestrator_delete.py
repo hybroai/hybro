@@ -15,6 +15,7 @@ from chat.orchestrator.frames import RoomDeleting
 from chat.orchestrator.recovery import RecoveryDeps
 from chat.orchestrator.turns import QuestionDecision, RoomSessionLink
 from room_files.service import RoomStateOwner
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import NOW, events, until
 from tests._chat_turn_harness import (
     ROOM,
@@ -25,7 +26,6 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 from tests.test_chat_orchestrator_recovery import (
     Statuses,
     crash_when,

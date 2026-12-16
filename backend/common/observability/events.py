@@ -504,9 +504,6 @@ TASK_ARTIFACT_MERGED = define(
 TASK_ARTIFACT_APPEND_TARGET_NOT_FOUND = define(
     "task_artifact_append_target_not_found", WARNING, required={"artifact_id"}
 )
-TOKEN_ESTIMATION_FALLBACK_SELECTED = define(
-    "token_estimation_fallback_selected", DEBUG, required={"reason"}
-)
 INDEX_CREATION_FAILED = define(
     "index_creation_failed",
     WARNING,
@@ -524,18 +521,6 @@ INDEX_RECREATION_FAILED = define(
 )
 SEARCH_INDEX_CREATION_FAILED = define(
     "search_index_creation_failed", WARNING, required={"index_name"}
-)
-EVENTING_DEAD_LETTER = define(
-    "eventing_dead_letter",
-    WARNING,
-    required={"failure_stage", "exception_class"},
-    system=True,
-)
-EVENTING_DEAD_LETTER_PUBLISH_FAILED = define(
-    "eventing_dead_letter_publish_failed",
-    WARNING,
-    required={"failure_stage"},
-    system=True,
 )
 
 # container
@@ -607,19 +592,6 @@ ORCHESTRATOR_CANARY_THRESHOLD_BREACHED = define(
 HITL_RECONCILIATION_SKIPPED = define(
     "hitl_reconciliation_skipped", WARNING, required={"reason"}
 )
-ROOM_COMPACTED = define(
-    "room_compacted",
-    INFO,
-    required={"conversation_id", "compacted_turns", "tokens_saved"},
-)
-ROOM_COMPACTION_FAILED = define(
-    "room_compaction_failed", WARNING, required={"conversation_id"}
-)
-COMPACTION_SWEEP_COMPLETED = define(
-    "compaction_sweep_completed",
-    INFO,
-    required={"scanned_rooms", "compacted_rooms", "skipped_rooms", "failed_rooms"},
-)
 ORPHANED_UPLOADS_CLEANED = define(
     "orphaned_uploads_cleaned", INFO, required={"deleted_uploads"}
 )
@@ -662,21 +634,6 @@ REDIS_LOCK_OPERATION_FAILED = define(
     system=True,
 )
 
-# context_memory
-
-CONTEXT_MEMORY_PROJECTION_FAILED = define(
-    "context_memory_projection_failed",
-    ERROR,
-    required={"conversation_id", "message_id"},
-)
-CONTEXT_MEMORY_CONTENT_CLEANUP_FAILED = define(
-    "context_memory_content_cleanup_failed", ERROR, required={"conversation_id"}
-)
-TURN_COMPACTION_WRITE_FAILED = define(
-    "turn_compaction_write_failed",
-    ERROR,
-    required={"conversation_id", "compacted_turn_count"},
-)
 OBSOLETE_INDEX_DROP_FAILED = define(
     "obsolete_index_drop_failed",
     WARNING,
@@ -939,6 +896,7 @@ MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
     INFO,
     required={"requested", "already_canceling", "left_finalizing", "skipped"},
 )
+ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
 ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
     "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}
 )
@@ -970,14 +928,6 @@ HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
     "hitl_wake_observation_processing_failed",
     WARNING,
     required={"call_record_id", "observation_id"},
-)
-EARLIER_TURN_RUN_LOAD_FAILED = define(
-    "earlier_turn_run_load_failed", WARNING, required={"turn_id"}
-)
-SUPERVISOR_ASK_USER_CREATION_FAILED = define(
-    "supervisor_ask_user_creation_failed",
-    ERROR,
-    required={"run_id", "conversation_id", "call_id", "interaction_id"},
 )
 RULE_ASK_CREATION_FAILED = define(
     "rule_ask_creation_failed",
@@ -1024,19 +974,10 @@ HITL_CONTINUATION_RECOVERY_DEFERRED = define(
 )
 # Writing or finalizing the failure of a call whose Agent asked again a
 # question the call moved past (#332) met a recoverable checkpoint error;
-# call recovery releases the call for a later pass, and a model Run's join
-# returns a suspension. Only the exception's class name is logged.
+# call recovery releases the call for a later pass. Only the exception's
+# class name is logged.
 A2A_QUESTION_REPEATED_FAILURE_DEFERRED = define(
     "a2a_question_repeated_failure_deferred",
-    WARNING,
-    required={"call_record_id", "error_type"},
-)
-# A model Run's join met a recoverable store error: reading whether its
-# response asks again a question the call moved past (#332), or finalizing a
-# parent that already ended; the join returns a suspension. Only the
-# exception's class name is logged.
-A2A_MODEL_REPLY_JOIN_DEFERRED = define(
-    "a2a_model_reply_join_deferred",
     WARNING,
     required={"call_record_id", "error_type"},
 )

@@ -6,9 +6,11 @@ does, the lifespan's order is read from its source.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import logging
+import textwrap
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,9 +19,11 @@ import pytest
 
 import container
 import main
+from chat.orchestrator.contracts.envelopes import AttachmentEnvelope
 from chat.orchestrator.facade import ChatOrchestrator, build_chat_orchestrator
 from client import ClientService
 from client.service import MANAGED_CLIENT_ID
+from models.room import UserAttachment
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -197,7 +201,7 @@ def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
         "get_room=_room_facade.get_room",
         "get_messages=_room_facade.get_messages_by_ids",
         "message_writer=message_store",
-        "profiles=_orchestrator_runtime.profiles.__getitem__",
+        "profiles=chat_profiles",
         "secret_values=_orchestrator_runtime.public_secret_values",
         "pending_questions=hitl_manager",
         "active_runs=active_runs",
@@ -214,6 +218,18 @@ def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
     assert "model_runtime=GatewayModelRuntime(" in call
     assert "execution_facade.bind_active_run_reader(active_runs)" in source
     assert source.index("active_runs = _CanonicalActiveRunReader()") < start
+
+
+def test_the_chat_profiles_resolve_before_the_first_change_of_a_start():
+    """A bad value stops the start with no Run canceled and nothing dropped."""
+    source = _lifespan()
+    composed = source.index("create_orchestrator_runtime(")
+    resolved = source.index("chat_profiles = resolve_chat_profiles(")
+    failed = source.index("raise OrchestratorCompositionError(", resolved)
+
+    ended = source.index("await end_model_loop_runs(")
+    dropped = source.index("await drop_room_memory_collections(")
+    assert composed < resolved < failed < ended < dropped
 
 
 def test_the_default_origin_is_the_backends_own_address():
@@ -364,3 +380,56 @@ async def test_start_and_a_pass_with_no_open_turn_make_no_request():
     await orchestrator.aclose()
 
     assert asked == []
+
+
+# -- the attachment reader takes the package's own envelope -----------------------
+
+
+def _attachment_reader(**names):
+    """``_attachment_text`` of the lifespan, with its closure's names given."""
+    tree = ast.parse(textwrap.dedent(_lifespan()))
+    (function,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_attachment_text"
+    ]
+    limits = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and ast.unparse(node.targets[0])
+        in {"_MAX_TEXT_BYTES", "_MAX_ATTACHMENT_TEXT_CHARS"}
+    ]
+    scope = {**vars(container), "UserAttachment": UserAttachment, **names}
+    code = compile(ast.Module([*limits, function], []), "container.py", "exec")
+    exec(code, scope)  # noqa: S102
+    return scope["_attachment_text"]
+
+
+async def test_the_attachment_reader_takes_the_packages_envelope():
+    asked: list[UserAttachment] = []
+
+    class _Projection:
+        async def ensure_projection(self, attachment):
+            asked.append(attachment)
+            return "ref", SimpleNamespace(text="the pages")
+
+    class _Files:
+        async def get_bytes(self, file_id, *, max_bytes):
+            return f"{file_id} body".encode()
+
+    read = _attachment_reader(
+        attachment_projection=_Projection(), file_storage=_Files()
+    )
+
+    def envelope(mime_type):
+        return AttachmentEnvelope(
+            file_id="file-1", mime_type=mime_type, size_bytes=7, content_digest="d"
+        )
+
+    assert await read(envelope("application/pdf")) == "the pages"
+    assert [(item.file_id, item.mime_type, item.size_bytes) for item in asked] == [
+        ("file-1", "application/pdf", 7)
+    ]
+    assert await read(envelope("text/plain")) == "file-1 body"
+    assert await read(envelope("image/png")) is None

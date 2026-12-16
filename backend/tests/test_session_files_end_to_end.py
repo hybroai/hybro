@@ -103,7 +103,7 @@ async def _deliver(room_files: RoomFiles, request) -> list[dict]:
         execution_mode="parallel",
         side_effect_level="external",
     )
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(
         run=make_passthrough_run(text="summarize this", resource_manifest=manifest),
         tools=[tool],
     )

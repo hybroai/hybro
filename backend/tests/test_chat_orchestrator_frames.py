@@ -22,26 +22,26 @@ import logging
 
 import pytest
 
-from chat.orchestrator.frames import FrameWriter, NotAChatRoom
-from chat.orchestrator.turns import call_id
-from common.dto import DeliveryEmitStatus, RoomInfo
-from delivery.producer_policy import canonical_processing_status_adapter
-from delivery.snapshot import SnapshotService
-from execution.orchestrator.lifecycle import SessionEvent
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.lifecycle import SessionEvent
+from chat.orchestrator.contracts.models import (
     FrozenToolCatalogEntry,
     FrozenToolCatalogSnapshot,
     ToolBindingRef,
     ToolDefinition,
 )
-from execution.orchestrator.public_projection import PublicProjectionTranslator
+from chat.orchestrator.contracts.public_projection import PublicProjectionTranslator
+from chat.orchestrator.frames import FrameWriter, NotAChatRoom
+from chat.orchestrator.turns import call_id
+from common.dto import DeliveryEmitStatus, RoomInfo
+from delivery.producer_policy import canonical_processing_status_adapter
+from delivery.snapshot import SnapshotService
+from tests._chat_model_helpers import make_run
 from tests._chat_orchestrator_helpers import (
     NOW,
     events,
     five_second_limit,  # noqa: F401
     make_turn,
 )
-from tests._orchestrator_helpers import make_run
 from tests.fakes.room_events import InMemoryRoomEventStore
 from tests.test_delivery_event_publisher import FakeTransport, make_publisher
 
@@ -93,7 +93,7 @@ def chat_turn(**overrides):
 
 
 def run_state(status: str = "completed", final_message_id: str | None = "m-2"):
-    return make_run().model_copy(
+    return make_run(profile_id="fast").model_copy(
         update={"status": status, "proposed_final_message_id": final_message_id}
     )
 

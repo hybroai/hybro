@@ -71,18 +71,6 @@ async def test_normalized_url_lookup_reads_only_the_indexed_field():
     assert not hasattr(agent_mongo, "_LEGACY_NORMALIZED_URL_SCAN_LIMIT")
 
 
-def test_event_envelope_requires_a_timestamp():
-    from pydantic import ValidationError
-
-    from common.eventing.models import EventEnvelope
-
-    assert not hasattr(EventEnvelope, "hydrate_legacy_timestamp")
-    with pytest.raises(ValidationError):
-        EventEnvelope.model_validate(
-            {"origin": "o", "event_type": "t", "event": {"timestamp": "x"}}
-        )
-
-
 def test_agent_group_store_is_a_plain_repository_port():
     import agent.protocols as protocols
     from agent.repository import AgentRuntimeStore

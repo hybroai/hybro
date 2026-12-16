@@ -5,12 +5,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from execution.model_loop.model_runtime import GatewayModelRuntime
-from execution.model_loop.streaming import (
+from chat.orchestrator.contracts.models import (
+    ModelMessage,
+    ModelTextPart,
+    ModelTurnRequest,
+)
+from chat.orchestrator.loop.model_runtime import GatewayModelRuntime
+from chat.orchestrator.loop.streaming import (
     ModelStreamAssembler,
     TruncatedToolCallError,
 )
-from execution.orchestrator.models import ModelMessage, ModelTextPart, ModelTurnRequest
 from llm_gateway.error_classification import classify_gateway_error
 from llm_gateway.providers.openai_provider import OpenAIProvider
 from llm_gateway.turn_types import (
@@ -21,7 +25,8 @@ from llm_gateway.turn_types import (
     GatewayTurnMessage,
     GatewayTurnRequest,
 )
-from tests._orchestrator_helpers import NOW, NeverCancelled, profile
+from tests._chat_model_helpers import profile
+from tests._orchestrator_helpers import NOW, NeverCancelled
 
 
 class Stream:
@@ -494,7 +499,7 @@ async def test_openai_usage_terminal_chunk_passes_runtime_and_assembler():
     runtime = GatewayModelRuntime(OpenAIProvider(client=client), now=lambda: NOW)
     turn = ModelTurnRequest(
         turn_id="turn-openai-usage",
-        model=profile().model,
+        model=profile("fast").model,
         system_prompt="system",
         messages=[ModelMessage(role="user", content=[ModelTextPart(text="hi")])],
         tools=[],
@@ -554,7 +559,7 @@ async def test_openai_length_finish_surfaces_started_tool_call_as_truncated():
     runtime = GatewayModelRuntime(OpenAIProvider(client=client), now=lambda: NOW)
     turn = ModelTurnRequest(
         turn_id="turn-openai-truncated",
-        model=profile().model,
+        model=profile("fast").model,
         system_prompt="system",
         messages=[ModelMessage(role="user", content=[ModelTextPart(text="hi")])],
         tools=[],

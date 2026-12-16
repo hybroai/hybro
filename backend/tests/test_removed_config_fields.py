@@ -60,6 +60,30 @@ RETIRED = {
     "memory_search_max_results",
     "memory_search_max_candidates",
     "memory_search_max_snippet_chars",
+    "orchestrator_fast_max_parallel_calls",
+    "orchestrator_fast_max_transport_retries_per_call",
+    "orchestrator_fast_max_compactions",
+    "orchestrator_fast_initial_routing",
+    "orchestrator_fast_finalization",
+    "orchestrator_ultimate_max_parallel_calls",
+    "orchestrator_ultimate_max_transport_retries_per_call",
+    "orchestrator_ultimate_max_compactions",
+    "orchestrator_ultimate_initial_routing",
+    "orchestrator_ultimate_finalization",
+    "compaction_enabled",
+    "compaction_max_full_turns",
+    "compaction_max_total_tokens",
+    "compaction_preserve_recent",
+    "compaction_content_ttl_days",
+    "compaction_concurrency",
+    "eventing_redis_channel",
+    "eventing_redis_dead_letter_channel",
+    "eventing_redis_io_timeout_seconds",
+    "eventing_handler_queue_maxsize",
+    "eventing_auxiliary_task_maxsize",
+    "eventing_enqueue_timeout_seconds",
+    "eventing_shutdown_timeout_seconds",
+    "eventing_dead_letter_memory_maxlen",
 }
 
 
@@ -186,6 +210,27 @@ def test_get_settings_warns_once_naming_retired_keys(store, monkeypatch, caplog)
     assert len(warnings) == 1
     assert warnings[0].getMessage() == "removed_config_fields_ignored"
     assert warnings[0].removed_fields == ["supervisor_max_steps"]
+
+
+def test_every_retired_key_of_a_file_is_named_in_one_warning(
+    store, monkeypatch, caplog
+):
+    # Not their old types: a retired value is dropped before any validation.
+    _write_backend(store, {name: ["not valid"] for name in RETIRED})
+    monkeypatch.setenv("HYBRO_HOME", str(store.home))
+    loader.get_settings.cache_clear()
+    caplog.set_level(logging.WARNING, logger="common.config.loader")
+    try:
+        loader.get_settings()
+    finally:
+        loader.get_settings.cache_clear()
+
+    [warning] = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "removed_config_fields_ignored"
+    ]
+    assert warning.removed_fields == sorted(RETIRED)
 
 
 def test_update_config_drops_retired_keys_when_rewriting(store):

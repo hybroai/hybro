@@ -6,9 +6,6 @@ each question, and ``questions`` give the items of the ones still pending;
 this module turns one read into the change it makes to the call's tool
 entry, as the kernel's ``_observe_tool`` parks a call that asked. It
 changes nothing on a read that cannot decide (I6).
-
-The imports from ``execution.orchestrator`` are B5 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -19,15 +16,15 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal
 
-from approval.validation import deterministic_request_id
-from chat.orchestrator.stream import ENDED_STATES, AnswerNote
-from chat.orchestrator.turns import QuestionKind, QuestionRequest, TurnQuestion
-from execution.orchestrator.models import ToolBatchEntry, ToolInteractionQuestion
-from execution.orchestrator.run_state import (
+from chat.orchestrator.contracts.fingerprint import deterministic_request_id
+from chat.orchestrator.contracts.models import ToolBatchEntry, ToolInteractionQuestion
+from chat.orchestrator.contracts.run_state import (
     REQUEST_USER_INPUT_TOOL_NAME,
     RULE_ASK_APPROVE,
     RULE_ASK_REJECT,
 )
+from chat.orchestrator.stream import ENDED_STATES, AnswerNote
+from chat.orchestrator.turns import QuestionKind, QuestionRequest, TurnQuestion
 from models.session import (
     SessionClientItem,
     SessionClientQuestion,

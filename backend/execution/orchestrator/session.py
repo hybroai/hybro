@@ -20,7 +20,6 @@ from .models import (
     BudgetState,
     CandidateScopeSnapshot,
     FrozenToolCatalogSnapshot,
-    ModelMessage,
     OrchestratorProfile,
     OrchestratorRunState,
     RecoveryClaim,
@@ -92,7 +91,6 @@ class RoomAgentSessionConfig:
     tool_catalog: ToolCatalog
     frozen_tool_catalog: FrozenToolCatalogSnapshot | None = None
     resource_manifest: RunResourceManifestSnapshot | None = None
-    conversation_history: tuple[ModelMessage, ...] = ()
     # The question kinds this Session's client receives on this Step's Run.
     client_question_kinds: tuple[ClientQuestionKind, ...] = ()
     # The skill a passthrough Step names; None calls the Agent's first tool.
@@ -153,7 +151,6 @@ class DefaultRunFactory:
             candidate_scope=config.candidate_scope,
             status="running",
             transcript=[message],
-            background_context=list(config.conversation_history),
             tool_catalog=config.frozen_tool_catalog,
             resource_manifest=config.resource_manifest,
             tool_batches=[],
@@ -428,18 +425,6 @@ class RoomAgentSession:
                 # blocked by a provider task that ignores its signal.
                 stopped = False
         return stopped
-
-    async def abort(self) -> None:
-        """Signal only after another owner has durably claimed cancellation."""
-
-        if self._run_id is None:
-            return
-        run = await self._current_run()
-        if run.status == "canceled":
-            return
-        if run.status != "canceling" or run.cancellation_command_id is None:
-            raise SessionConflict("Run cancellation has not been durably claimed")
-        await self.interrupt(run.run_id, run.cancellation_command_id)
 
     async def wait_for_idle(self) -> None:
         await self._idle.wait()

@@ -10,9 +10,6 @@ Each model turn's schema adds the turn's files from the run's resource
 manifest (B6 3.3): ``artifact_refs`` and ``attachment_refs`` enums of the
 refs the agent accepts, by the core's own rule, without a returned file of
 another Session.
-
-The imports from ``execution.orchestrator`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -23,9 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
-from chat.orchestrator.turns import ToolTarget
-from execution.orchestrator.a2a_runtime.resources import resource_is_compatible
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
     FrozenToolCatalogEntry,
     FrozenToolCatalogSnapshot,
     OrchestratorRunState,
@@ -33,7 +28,9 @@ from execution.orchestrator.models import (
     ToolBindingRef,
     ToolDefinition,
 )
-from execution.orchestrator.tools import deterministic_tool_name
+from chat.orchestrator.contracts.resources import resource_is_compatible
+from chat.orchestrator.contracts.tools import deterministic_tool_name
+from chat.orchestrator.turns import ToolTarget
 from models.agent_network import DiscoveredAgent
 
 # A Step's text limit (A8 D4); today's tool allows 20,000.

@@ -30,8 +30,6 @@ SYSTEM_EVENTS = frozenset(
         "job_skipped_not_leader",
         "job_iteration_failed",
         "recovery_cycle_completed",
-        "eventing_dead_letter",
-        "eventing_dead_letter_publish_failed",
         "sse_subscription_refused",
         "orchestrator_canary_threshold_breached",
         "redis_lock_operation_failed",

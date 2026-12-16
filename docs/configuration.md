@@ -102,8 +102,8 @@ accepts. It is not a Settings page field; set it in `config.json` and restart.
 Startup rules added with the Settings API (all under `backend` unless named
 `frontend`):
 
-- Greater than 0: the Fast and Ultimate `max_agent_calls`, `max_parallel_calls`
-  and `deadline_seconds`, `agent_health_check_interval`,
+- Greater than 0: the Fast and Ultimate `max_agent_calls` and
+  `deadline_seconds`, `agent_health_check_interval`,
   `llm_gateway_request_timeout_seconds` and `llm_gateway_stream_timeout_seconds`.
 - `local_agent_discovery_port_start` must not exceed the port end, including the
   default end.
@@ -113,7 +113,6 @@ Startup rules added with the Settings API (all under `backend` unless named
   `deadline_seconds`.
 - At most 10000: the Fast and Ultimate `max_model_turns` and `max_agent_calls`.
 - At most 100: `orchestrator_passthrough_max_transport_retries_per_call`.
-- At most 36500: `compaction_content_ttl_days`.
 - From 0 to 10: `proxy_hops`.
 - At most 9007199254740991 (2**53 - 1): any integer backend setting.
 - `frontend.max_message_length` at most 10000 (the backend refuses longer
@@ -125,11 +124,6 @@ backend from booting, or made the health check loop spin; now startup rejects
 them and names the field. Fix the value in `config.json` if Hybro no longer
 starts after an upgrade.
 
-A profile's `max_parallel_calls` above its `max_agent_calls` (including the
-default parallel value when only `max_agent_calls` is lowered) is capped to
-`max_agent_calls` instead of failing. `config.json` keeps the entered value;
-the Settings API shows the capped value and a `capped_fields` notice.
-
 ## Settings API
 
 The backend serves the instance settings under `{api_prefix}/settings`
@@ -138,7 +132,7 @@ sections are its client.
 
 | Route | Behavior |
 |---|---|
-| `GET /settings` | The editable fields with their value, default, bounds, group, whether each applies `live` or after a `restart`, and per-field `restart_pending`; a top-level `revision`, `restart_pending` and restart status; notices for retired, ignored, unlisted, or capped keys (names only); and read-only system information. |
+| `GET /settings` | The editable fields with their value, default, bounds, group, whether each applies `live` or after a `restart`, and per-field `restart_pending`; a top-level `revision`, `restart_pending` and restart status; notices for retired, ignored, or unlisted keys (names only); and read-only system information. |
 | `PUT /settings` | `{"revision": "<from GET>", "values": {"backend.log_level": "DEBUG", ...}}`. Saves the given fields; `null` removes a key, so it returns to its default. Returns the keys that changed, `restart_required`, and the new view. |
 | `POST /settings/restart` | 202. Body `{}` with `Content-Type: application/json` (otherwise 415 `json_required`, so another site cannot send it as a simple cross-site POST). Checks the saved configuration and restarts the services in place (image only). |
 
@@ -146,11 +140,13 @@ Every route, including `GET`, needs the owner's sign-in; a request without it
 gets 401 `not_signed_in`.
 
 Only the curated registry fields can be read or written: run limits, the
-agent health check, local agent discovery, message length, compaction, log
-level and format, and the advanced orchestrator, passthrough, session and LLM
-gateway limits. Other keys, such as infrastructure URLs, internal tuning, and
+agent health check, local agent discovery, message length, log level and
+format, and the advanced orchestrator, passthrough, session and LLM gateway
+limits. Other keys, such as infrastructure URLs, internal tuning, and
 credentials, are never returned, and a write to one fails with
-`unknown_field`. `provider`, `models`, `image_size` and `auth.json` are never
+`unknown_field`. A write to a retired key is dropped instead, so a form an older
+release rendered still saves. If `config.json` itself held a retired key, that
+form is out of date and must be reloaded first. `provider`, `models`, `image_size` and `auth.json` are never
 touched; the model provider keeps its own setup routes.
 
 A write uses the startup validation rules. Values must have the field's JSON

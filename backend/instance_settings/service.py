@@ -22,6 +22,7 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 
 from common.config.loader import (
+    REMOVED_FIELDS,
     BackendFieldError,
     FrontendSettings,
     Settings,
@@ -64,6 +65,7 @@ from instance_settings.restart import RestartControl
 # Shown instead of a path: the backend cannot know the host's location.
 CONFIG_LOCATION = "~/.hybro/config.json (or $HYBRO_HOME/config.json)"
 _MAX_RUNTIME_FILE_BYTES = 64 * 1024
+_RETIRED_KEYS = frozenset(f"backend.{name}" for name in REMOVED_FIELDS)
 _NOTICE_MESSAGES = {
     "removed_fields": (
         "These retired settings are ignored and are dropped on the next save."
@@ -74,18 +76,7 @@ _NOTICE_MESSAGES = {
     "unlisted_fields": (
         "These keys are set in config.json but cannot be edited on this page."
     ),
-    "capped_fields": (
-        "Parallel Agent calls are capped at the profile's Agent call limit."
-    ),
 }
-# Fields the loader caps rather than refuses. A save keeps the entered value,
-# so raising the limit later restores it; the view shows the capped value.
-_CAPPED_FIELDS = frozenset(
-    {
-        "orchestrator_fast_max_parallel_calls",
-        "orchestrator_ultimate_max_parallel_calls",
-    }
-)
 
 
 def _validated(section: Mapping[str, object], model: type[BaseModel]) -> BaseModel:
@@ -109,9 +100,13 @@ class _Values:
         return spec.name in getattr(self.config, spec.section)
 
     def value(self, spec: FieldSpec) -> Scalar:
-        if not self.present(spec) and spec.name not in _CAPPED_FIELDS:
+        if not self.present(spec):
             return field_default(spec, image=self.image)
         return getattr(self.models[spec.section], spec.name)
+
+    def stored(self, spec: FieldSpec) -> tuple[bool, Scalar]:
+        """What config.json holds for ``spec``."""
+        return self.present(spec), self.value(spec)
 
 
 class InstanceSettings:
@@ -164,7 +159,13 @@ class InstanceSettings:
         return await self._view(config, error)
 
     async def update(self, request: SettingsUpdate) -> SettingsSaved:
-        unknown = sum(1 for key in request.values if not is_field(key))
+        # A form rendered by an older release may still send a retired key.
+        submitted = {
+            key: value
+            for key, value in request.values.items()
+            if key not in _RETIRED_KEYS
+        }
+        unknown = sum(1 for key in submitted if not is_field(key))
         if unknown:
             # The client's keys are never echoed.
             message = (
@@ -175,9 +176,9 @@ class InstanceSettings:
             raise _invalid(
                 (SettingsFieldError(field=None, code="unknown_field", message=message),)
             )
-        specs = tuple(field_spec(key) for key in request.values)
-        _check_types(specs, request.values)
-        edits = {(spec.section, spec.name): request.values[spec.key] for spec in specs}
+        specs = tuple(field_spec(key) for key in submitted)
+        _check_types(specs, submitted)
+        edits = {(spec.section, spec.name): submitted[spec.key] for spec in specs}
         try:
             previous, current = await asyncio.to_thread(
                 self._store.update_settings,
@@ -198,7 +199,7 @@ class InstanceSettings:
         before = _Values(previous, image=self.image)
         after = _Values(current, image=self.image)
         changed = tuple(
-            spec.key for spec in specs if _stored(before, spec) != _stored(after, spec)
+            spec.key for spec in specs if before.stored(spec) != after.stored(spec)
         )
         # Also applies a level edited by hand since the last save.
         level = after.value(field_spec("backend.log_level"))
@@ -352,14 +353,6 @@ def _check_types(specs: tuple[FieldSpec, ...], values: Mapping[str, object]) -> 
         raise _invalid(tuple(errors))
 
 
-def _stored(values: _Values, spec: FieldSpec) -> tuple[bool, object]:
-    """What config.json holds for ``spec``; capped fields keep the entered value."""
-    if spec.name in _CAPPED_FIELDS:
-        section = getattr(values.config, spec.section)
-        return spec.name in section, section.get(spec.name)
-    return values.present(spec), values.value(spec)
-
-
 def _normalize(
     specs: tuple[FieldSpec, ...], document: dict[str, object]
 ) -> dict[str, object]:
@@ -396,11 +389,7 @@ def _normalize(
         raise _invalid(tuple(errors))
     for spec in specs:
         values = document.get(spec.section)
-        if (
-            isinstance(values, dict)
-            and spec.name in values
-            and spec.name not in _CAPPED_FIELDS
-        ):
+        if isinstance(values, dict) and spec.name in values:
             values[spec.name] = getattr(validated[spec.section], spec.name)
     return document
 
@@ -427,15 +416,6 @@ def _notices(config: RuntimeConfig) -> tuple[SettingsNotice, ...]:
     )
     if unlisted:
         notices.append(_notice("unlisted_fields", unlisted))
-    effective = _validated(config.backend, Settings)
-    capped = tuple(
-        f"backend.{name}"
-        for name in sorted(_CAPPED_FIELDS)
-        if getattr(effective, name)
-        < config.backend.get(name, Settings.model_fields[name].default)
-    )
-    if capped:
-        notices.append(_notice("capped_fields", capped))
     return tuple(notices)
 
 

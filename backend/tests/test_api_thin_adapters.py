@@ -21,7 +21,6 @@ FORBIDDEN_API_IMPORT_PREFIXES = (
     "hub_runtime_bridge",
     "agent.repository",
     "conversation.repository",
-    "context_memory.repository",
 )
 
 
@@ -1099,7 +1098,40 @@ async def test_health_check_service_fails_closed_when_index_state_is_missing():
     assert response.status_code == 503
     kwargs = compute_health_status.call_args.kwargs
     assert kwargs["agent_search_index_ready"] is False
+    assert "eventing_connected" not in kwargs
     assert "memory_search_index_ready" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_health_with_redis_needs_no_event_bus():
+    from common.health_check import RuntimeHealthCheck
+    from main import compute_health_status
+
+    async def refresh_health():
+        return None
+
+    service = RuntimeHealthCheck(
+        redis_url="redis://cache:6379/0",
+        compute_health_status=compute_health_status,
+    )
+    state = SimpleNamespace(
+        delivery_facade=SimpleNamespace(
+            refresh_health=refresh_health,
+            delivery_pubsub_connected=True,
+            delivery_kv_connected=True,
+        ),
+        redis_runtime=SimpleNamespace(
+            command_client=SimpleNamespace(is_connected=True)
+        ),
+        agent_search_index_ready=True,
+    )
+
+    response = await service.check(SimpleNamespace(app=SimpleNamespace(state=state)))
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["status"] == "ok"
+    assert not [key for key in body if key.startswith("eventing")]
 
 
 def test_route_protocol_surfaces_are_specific():

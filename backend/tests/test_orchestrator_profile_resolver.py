@@ -4,16 +4,17 @@ from hashlib import sha256
 
 import pytest
 
-from common.config.loader import Settings
-from execution.model_loop.profiles import (
+from chat.orchestrator.contracts.profiles import UnsupportedProviderCapabilities
+from chat.orchestrator.loop.profiles import (
     BASE_ORCHESTRATOR_SYSTEM_PROMPT,
     FAST_ORCHESTRATOR_SYSTEM_PROMPT,
     ULTIMATE_ORCHESTRATOR_SYSTEM_PROMPT,
     OrchestratorProfileResolutionError,
     OrchestratorProfileResolver,
     PromptAssetRegistry,
+    resolve_chat_profiles,
 )
-from execution.orchestrator.profiles import UnsupportedProviderCapabilities
+from common.config.loader import Settings
 from llm_gateway.errors import LLMModelRoutingError
 from llm_gateway.model_registry import ModelRegistryImpl, ModelRouteInfo
 
@@ -58,22 +59,12 @@ def test_parameter_table_defaults_are_pinned():
     assert fields["orchestrator_fast_prompt_version"].default == "5"
     assert fields["orchestrator_fast_max_model_turns"].default == 12
     assert fields["orchestrator_fast_max_agent_calls"].default == 10
-    assert fields["orchestrator_fast_max_parallel_calls"].default == 3
-    assert fields["orchestrator_fast_initial_routing"].default == (
-        "explicit_agent_first"
-    )
-    assert fields["orchestrator_fast_finalization"].default == "pass_through"
 
     assert fields["orchestrator_ultimate_model_route"].default == "supervisor_model"
     assert fields["orchestrator_ultimate_prompt_id"].default == "orchestrator_ultimate"
     assert fields["orchestrator_ultimate_prompt_version"].default == "5"
     assert fields["orchestrator_ultimate_max_model_turns"].default == 24
     assert fields["orchestrator_ultimate_max_agent_calls"].default == 20
-    assert fields["orchestrator_ultimate_max_parallel_calls"].default == 4
-    assert fields["orchestrator_ultimate_initial_routing"].default == (
-        "explicit_agent_first"
-    )
-    assert fields["orchestrator_ultimate_finalization"].default == "pass_through"
 
 
 def test_orchestrator_prompts_let_the_model_decide_when_tools_are_needed():
@@ -137,6 +128,8 @@ def test_fast_and_ultimate_profiles_resolve_from_defaults():
     assert fast.max_model_turns == 12
     assert fast.max_agent_calls == 10
     assert fast.max_parallel_calls == 3
+    assert fast.max_transport_retries_per_call == 2
+    assert fast.max_compactions == 2
 
     assert ultimate.profile_id == "ultimate"
     assert ultimate.prompt.prompt_id == "orchestrator_ultimate"
@@ -146,6 +139,35 @@ def test_fast_and_ultimate_profiles_resolve_from_defaults():
     assert ultimate.max_model_turns == 24
     assert ultimate.max_agent_calls == 20
     assert ultimate.max_parallel_calls == 4
+    assert ultimate.max_transport_retries_per_call == 3
+    assert ultimate.max_compactions == 3
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "agent_calls", "parallel_calls"),
+    [
+        ("fast", 1, 1),
+        ("fast", 3, 3),
+        ("fast", 4, 3),
+        ("ultimate", 2, 2),
+        ("ultimate", 4, 4),
+        ("ultimate", 5, 4),
+    ],
+)
+def test_parallel_calls_stay_within_the_call_limit(
+    profile_id, agent_calls, parallel_calls
+):
+    # The profile refuses a parallel limit above the call limit.
+    settings = Settings(**{f"orchestrator_{profile_id}_max_agent_calls": agent_calls})
+    resolver = OrchestratorProfileResolver(
+        model_registry=FakeModelRegistry({"supervisor_model": _route()}),
+        settings_obj=settings,
+    )
+
+    profile = resolver.resolve(profile_id)
+
+    assert profile.max_agent_calls == agent_calls
+    assert profile.max_parallel_calls == parallel_calls
 
 
 def test_default_prompts_share_truth_and_resource_contracts():
@@ -255,3 +277,62 @@ def test_prompt_digest_match_resolves_and_freezes_digest():
 
     fast = resolver.resolve("fast")
     assert fast.prompt.content_digest == digest
+
+
+# -- both chat profiles at the start -------------------------------------------
+
+
+def test_the_chat_profiles_are_fast_and_ultimate_only():
+    profiles = resolve_chat_profiles(
+        FakeModelRegistry({"supervisor_model": _route()}), Settings()
+    )
+
+    assert profiles("fast").profile_id == "fast"
+    assert profiles("ultimate").profile_id == "ultimate"
+    with pytest.raises(KeyError):
+        profiles("passthrough")
+
+
+def test_a_lookup_follows_the_live_provider():
+    registry = FakeModelRegistry({"supervisor_model": _route()})
+    profiles = resolve_chat_profiles(registry, Settings())
+    before = profiles("fast")
+
+    registry._routes["supervisor_model"] = _route(model_id="gpt-next")
+
+    assert before.model.model_id == "gpt-6.1-terra"
+    assert profiles("fast").model.model_id == "gpt-next"
+
+
+@pytest.mark.parametrize("profile_id", ["fast", "ultimate"])
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("model_route", "missing_route", "No orchestrator model route"),
+        ("prompt_id", "missing_prompt", "prompt asset"),
+    ],
+)
+def test_one_bad_profile_is_refused_when_both_are_resolved(
+    profile_id, field, value, message
+):
+    registry = FakeModelRegistry({"supervisor_model": _route()})
+    settings = Settings(**{f"orchestrator_{profile_id}_{field}": value})
+
+    # container.py turns any ValueError into the composition error.
+    with pytest.raises(OrchestratorProfileResolutionError, match=message):
+        resolve_chat_profiles(registry, settings)
+
+
+def test_a_route_with_no_tool_support_is_refused_as_a_value_error():
+    registry = FakeModelRegistry(
+        {
+            "supervisor_model": _route(
+                supports_native_tools=False,
+                supports_provider_strict_schema=False,
+                supports_local_structured_action=False,
+            )
+        }
+    )
+
+    with pytest.raises(ValueError):
+        resolve_chat_profiles(registry, Settings())

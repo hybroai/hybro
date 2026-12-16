@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from chat.orchestrator import questions, steps
-from execution.orchestrator.models import ToolInteractionQuestion
+from chat.orchestrator.contracts.models import ToolInteractionQuestion
 from models.session import (
     SessionClientChoice,
     SessionClientItem,
@@ -20,9 +20,9 @@ from models.session import (
     SessionQuestionState,
     SessionStepStatus,
 )
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import NOW, advance_until_done, until
 from tests._chat_turn_harness import FakeCore, Wired, task_call, wire
-from tests._orchestrator_helpers import final_events, tool_events
 
 
 def state(

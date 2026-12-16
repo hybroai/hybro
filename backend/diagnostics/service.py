@@ -32,7 +32,6 @@ from diagnostics.models import (
     DiagnosticPage,
     DiagnosticRecord,
     DiagnosticsSnapshot,
-    EventingSection,
     HealthSection,
     JobRunView,
     LeaderSection,
@@ -77,7 +76,6 @@ class SnapshotSources:
     provider: Callable[[], ProviderSection]
     agents: Callable[[], Awaitable[list[dict[str, object]]]]
     leader: Callable[[], LeaderSection]
-    eventing: Callable[[], EventingSection]
     sse: Callable[[], SseSection]
     recovery_run: Callable[[], RecoveryRun]
     canary: Callable[[], Awaitable[CanaryReading]] | None
@@ -298,7 +296,6 @@ class DiagnosticsService:
             agents=agents,
             jobs=self._read("jobs", _jobs, errors),
             leader=self._read("leader", sources.leader, errors),
-            eventing=self._read("eventing", sources.eventing, errors),
             sse=self._read("sse", sources.sse, errors),
             recovery=_recovery_section(
                 self._read("recovery", sources.recovery_run, errors), canary

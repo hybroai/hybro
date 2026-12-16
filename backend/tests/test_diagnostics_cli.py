@@ -39,7 +39,6 @@ HEALTHY: dict = {
         "redis_expected": False,
         "delivery_pubsub_connected": True,
         "delivery_kv_connected": True,
-        "eventing_connected": True,
         "redis_runtime_connected": False,
         "agent_search_index_ready": True,
     },
@@ -87,14 +86,6 @@ HEALTHY: dict = {
         },
     ],
     "leader": {"enabled": False, "instance_id": "ab12cd34"},
-    "eventing": {
-        "connected": True,
-        "transport": "memory",
-        "dead_letter_count": 0,
-        "dead_letter_capacity": 100,
-        "dead_letters_by_stage": {},
-        "last_dead_letter_at": None,
-    },
     "sse": {"rooms": 1, "connections": 2},
     "recovery": {
         "last_cycle_completed_at": "2026-11-05T11:59:48Z",
@@ -144,7 +135,6 @@ Jobs         2 running, 0 failing
   orchestrator_recovery    ok       12s ago   every 30s
   agent_health_check       ok       1m 5s ago every 1m
 Leader       not used (single process)
-Event bus    memory, 0 dead letters
 SSE          2 connections in 1 room
 Recovery     last cycle 12s ago, 0 open runs, 0 outstanding agent calls, 0 blocked projections
 Canary       job off, 0 breaches
@@ -199,7 +189,6 @@ def test_problems_lists_each_kind():
     )
     data["health"]["redis_runtime_connected"] = True
     data["jobs"][1].update(last_outcome="failed", last_error_type="TimeoutError")
-    data["eventing"]["dead_letter_count"] = 2
     data["recovery"].update(
         last_cycle_failed_phases=["projections"], projection_outbox_blocked=3
     )
@@ -214,7 +203,6 @@ def test_problems_lists_each_kind():
         "redis: not connected (delivery_kv)",
         "agents: unavailable (TimeoutError)",
         "job agent_health_check: last run failed (TimeoutError)",
-        "event bus: 2 dead letters",
         "recovery: failed phases: projections",
         "recovery: 3 blocked projections",
         "canary: projection_outbox_blocked at 3 (threshold 0)",

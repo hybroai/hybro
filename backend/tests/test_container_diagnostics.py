@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +16,6 @@ from common.observability import get_instance_id
 from common.observability.logging import StructuredFormatter
 from common.observability.sinks import RingBufferSink, SinkHandler
 from diagnostics.models import (
-    EventingSection,
     HealthSection,
     ProviderSection,
     RecoveryRun,
@@ -96,29 +95,12 @@ class _Probe:
         return self.result
 
 
-def _dead_letter(stage: str, second: int) -> SimpleNamespace:
-    return SimpleNamespace(
-        failure_stage=stage, timestamp=T0 + timedelta(seconds=second)
-    )
-
-
 def _fakes(**overrides) -> dict:
     delivery = SimpleNamespace(
         refresh_health=_Probe(),
         delivery_pubsub_connected=True,
         delivery_kv_connected=True,
         room_connections={"r1": {"c1": object(), "c2": object()}, "r2": {}},
-    )
-    eventing = SimpleNamespace(
-        refresh_health=_Probe(),
-        is_connected=True,
-        transport=object(),
-        dead_letters=[
-            _dead_letter("handler", 1),
-            _dead_letter("publish", 3),
-            _dead_letter("handler", 2),
-        ],
-        config=SimpleNamespace(dead_letter_memory_maxlen=1000),
     )
 
     class _Agents:
@@ -152,7 +134,6 @@ def _fakes(**overrides) -> dict:
         ),
         "mongo": SimpleNamespace(ping=_Probe(True)),
         "delivery_facade": delivery,
-        "eventing_bus": eventing,
         "redis_runtime": SimpleNamespace(
             command_client=SimpleNamespace(is_connected=True)
         ),
@@ -174,21 +155,19 @@ async def test_health_reads_the_flags_after_both_refreshes():
     health = await container.build_snapshot_sources(**fakes).health()
 
     assert fakes["delivery_facade"].refresh_health.calls == 1
-    assert fakes["eventing_bus"].refresh_health.calls == 1
     assert fakes["mongo"].ping.calls == 1
     assert health == HealthSection(
         mongo_connected=True,
         redis_expected=True,
         delivery_pubsub_connected=True,
         delivery_kv_connected=True,
-        eventing_connected=True,
         redis_runtime_connected=True,
         agent_search_index_ready=True,
     )
 
 
 @pytest.mark.parametrize("failure", ["raises", "hangs"])
-@pytest.mark.parametrize("subsystem", ["delivery_facade", "eventing_bus", "mongo"])
+@pytest.mark.parametrize("subsystem", ["delivery_facade", "mongo"])
 async def test_a_failed_probe_clears_only_its_own_flags(
     monkeypatch, failure, subsystem
 ):
@@ -205,7 +184,6 @@ async def test_a_failed_probe_clears_only_its_own_flags(
 
     flags = {
         "delivery_facade": {"delivery_pubsub_connected", "delivery_kv_connected"},
-        "eventing_bus": {"eventing_connected"},
         "mongo": {"mongo_connected"},
     }
     all_flags = set().union(*flags.values()) | {"redis_runtime_connected"}
@@ -213,14 +191,11 @@ async def test_a_failed_probe_clears_only_its_own_flags(
         assert getattr(health, flag) is (flag not in flags[subsystem]), flag
 
 
-async def test_in_memory_eventing_counts_as_connected_without_redis():
-    # /health's rule: without Redis the in-memory bus needs no connection.
-    fakes = _fakes(settings=Settings(redis_url=""))
-    fakes["eventing_bus"].is_connected = False
+async def test_health_without_redis_expects_none():
+    health = await container.build_snapshot_sources(
+        **_fakes(settings=Settings(redis_url=""))
+    ).health()
 
-    health = await container.build_snapshot_sources(**fakes).health()
-
-    assert health.eventing_connected is True
     assert health.redis_expected is False
 
 
@@ -257,34 +232,6 @@ def test_leader_section(leader, enabled):
 
     assert section.enabled is enabled
     assert section.instance_id == get_instance_id()
-
-
-def test_eventing_counts_dead_letters_by_stage():
-    section = container.build_snapshot_sources(**_fakes()).eventing()
-
-    assert section == EventingSection(
-        connected=True,
-        transport="redis",
-        dead_letter_count=3,
-        dead_letter_capacity=1000,
-        dead_letters_by_stage={"handler": 2, "publish": 1},
-        last_dead_letter_at=T0 + timedelta(seconds=3),
-    )
-
-
-def test_eventing_without_transport_is_memory():
-    fakes = _fakes()
-    fakes["eventing_bus"].transport = None
-    fakes["eventing_bus"].is_connected = False
-    fakes["eventing_bus"].dead_letters = []
-
-    section = container.build_snapshot_sources(**fakes).eventing()
-
-    assert section.transport == "memory"
-    # As /health: the in-memory bus needs no connection.
-    assert section.connected is True
-    assert section.last_dead_letter_at is None
-    assert section.dead_letters_by_stage == {}
 
 
 def test_sse_counts_rooms_and_connections():

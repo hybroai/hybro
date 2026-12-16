@@ -6,9 +6,6 @@ for a turn without questions; each accepted call is then stored with its
 whole send body, sent as a Step, and waited for in the turn's task until
 every Step of the batch has ended. The result the model sees comes from the
 ended Step (``step_tool_result``).
-
-The imports from ``execution.orchestrator`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -30,6 +27,31 @@ from chat.orchestrator.client import (
     StepReceipt,
     StepRefused,
 )
+from chat.orchestrator.contracts.budget import BudgetExceeded
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    OrchestratorProfile,
+    OrchestratorRunState,
+    TextPart,
+    ToolCall,
+    ToolCallBatch,
+    ToolResult,
+)
+from chat.orchestrator.contracts.run_state import (
+    _AGENT_CALL_DENIED_TEXT,
+    _AGENT_CALL_REFUSED_TEXT,
+    AGENT_CALL_DENIED,
+    AGENT_CALL_REFUSED,
+    SURFACE_AGENT_QUESTIONS_TOOL_NAME,
+    KernelConflict,
+    KernelRunResult,
+    _canonical_turn_closure,
+    _flush_batch,
+    _merge_artifact_refs,
+    _tool_error,
+    _tool_schema_validation_message,
+)
+from chat.orchestrator.contracts.tools import validate_tool_result_correlation
 from chat.orchestrator.files import (
     FILE_NOT_FOUND,
     FileFailure,
@@ -48,37 +70,12 @@ from chat.orchestrator.turns import TurnCall, TurnQuestion
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
-from execution.orchestrator.budget import BudgetExceeded
-from execution.orchestrator.models import (
-    AssistantMessage,
-    OrchestratorProfile,
-    OrchestratorRunState,
-    TextPart,
-    ToolCall,
-    ToolCallBatch,
-    ToolResult,
-)
-from execution.orchestrator.run_state import (
-    _AGENT_CALL_DENIED_TEXT,
-    _AGENT_CALL_REFUSED_TEXT,
-    AGENT_CALL_DENIED,
-    AGENT_CALL_REFUSED,
-    SURFACE_AGENT_QUESTIONS_TOOL_NAME,
-    KernelConflict,
-    KernelRunResult,
-    _canonical_turn_closure,
-    _flush_batch,
-    _merge_artifact_refs,
-    _tool_error,
-    _tool_schema_validation_message,
-)
-from execution.orchestrator.tools import validate_tool_result_correlation
 from models.session import SessionQuestionState, SessionStepEvent, SessionStepStatus
 
 if TYPE_CHECKING:
+    from chat.orchestrator.contracts.ports import CancellationSignal
+    from chat.orchestrator.contracts.run_state import KernelLifecycle
     from chat.orchestrator.host import ChatTurnHost
-    from execution.orchestrator.ports import CancellationSignal
-    from execution.orchestrator.run_state import KernelLifecycle
 
 logger = get_logger(__name__)
 

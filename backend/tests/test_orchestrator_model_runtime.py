@@ -6,16 +6,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from execution.model_loop.model_runtime import (
+from chat.orchestrator.contracts.models import (
+    ModelMessage,
+    ModelTextPart,
+    ModelTurnRequest,
+)
+from chat.orchestrator.loop.model_runtime import (
     GatewayModelRuntime,
     route_configuration_from_gateway,
 )
-from execution.model_loop.streaming import ModelStreamAssembler
-from execution.orchestrator.models import ModelMessage, ModelTextPart, ModelTurnRequest
+from chat.orchestrator.loop.streaming import ModelStreamAssembler
 from execution.orchestrator.session import EventCancellationSignal
 from llm_gateway.model_registry import ModelRouteInfo
 from llm_gateway.turn_types import GatewayTurnEvent, GatewayUsage
-from tests._orchestrator_helpers import NOW, NeverCancelled, profile
+from tests._chat_model_helpers import profile
+from tests._orchestrator_helpers import NOW, NeverCancelled
 
 
 class Gateway:
@@ -43,7 +48,7 @@ class HTTPError(RuntimeError):
 
 
 def request(*, retries=2):
-    model = profile().model.model_copy(update={"max_provider_retries": retries})
+    model = profile("fast").model.model_copy(update={"max_provider_retries": retries})
     return ModelTurnRequest(
         turn_id="turn-1",
         model=model,

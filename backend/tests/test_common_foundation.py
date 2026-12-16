@@ -14,12 +14,10 @@ from common.dto import (
     AgentMessagePartial,
     ArtifactUpdateEvent,
     CancellationEvent,
-    DeliveryEvent,
     DeliveryEventBase,
     ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
-    InternalDomainEvent,
     ProcessingStatusEvent,
     RoomInfo,
     RunEventNotification,
@@ -327,11 +325,6 @@ def test_common_json_aliases_are_protocol_safe():
     assert list["JsonValue"] in json_value_args
     assert dict[str, "JsonValue"] in json_value_args
     assert get_args(JsonMap) == (str, JsonValue)
-
-
-def test_event_exports_are_distinct():
-    assert DeliveryEvent is not InternalDomainEvent
-    assert InternalDomainEvent.__name__ == "InternalDomainEvent"
 
 
 def test_delivery_event_schemas_match_design_doc():

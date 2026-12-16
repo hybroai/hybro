@@ -5,9 +5,6 @@ id (``turn_...``). ``TurnCallDetailReader`` answers the detail route and the
 quote check for those ids with the core's own rule
 (``CanonicalAgentCallDetailService``) over the turn's loop state;
 ``DispatchingAgentCallReader`` sends every other id to the core's reader.
-
-The import from ``conversation.agent_call_detail`` is B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -16,10 +13,7 @@ from typing import Any, Protocol
 
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.turns import TURN_ID_PREFIX, ChatTurn
-from conversation.agent_call_detail import (
-    CanonicalAgentCallDetail,
-    CanonicalAgentCallDetailService,
-)
+from conversation import CanonicalAgentCallDetail, CanonicalAgentCallDetailService
 
 
 class CoreAgentCallReader(Protocol):
@@ -44,7 +38,7 @@ class _TurnStates:
         """The turn's loop state, which the rule reads as a Run.
 
         Typed ``object``: the rule (``run_store: Any``) reads it by
-        attribute, and naming the state's class here would add a debt import.
+        attribute, and the package may not import the state's class.
         """
 
         turn = await self._store.get(run_id)

@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from execution.orchestrator.models import (
-    AgentToolInput,
+from chat.orchestrator.contracts.models import (
     ArtifactRefPart,
     AssistantMessage,
     DataPart,
@@ -18,13 +17,15 @@ from execution.orchestrator.models import (
     UsageRecord,
     UserMessage,
 )
-from execution.orchestrator.transcript import (
+from chat.orchestrator.contracts.transcript import (
     TranscriptCorruptionError,
     agent_messages_to_model,
     resolved_user_answers,
     unresolved_call_ids,
 )
-from tests._orchestrator_helpers import NOW, user_message
+from execution.orchestrator.models import AgentToolInput
+from tests._chat_model_helpers import user_message
+from tests._orchestrator_helpers import NOW
 
 
 def assistant(call_id="call-1"):

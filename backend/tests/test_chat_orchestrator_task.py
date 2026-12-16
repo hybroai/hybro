@@ -422,11 +422,15 @@ async def test_run_leaves_a_turn_with_a_loop_state_open_after_a_lost_write(caplo
     text or open tool entries, which only recovery closes; the turn is
     marked ``left_open_at`` so recovery closes it instead of resuming it."""
 
-    from tests._orchestrator_helpers import make_run
+    from tests._chat_model_helpers import make_run
 
     task, store, _ = await _task()
     other = task.turn.model_copy(
-        update={"status": "waiting", "state_version": 1, "loop_state": make_run()}
+        update={
+            "status": "waiting",
+            "state_version": 1,
+            "loop_state": make_run(profile_id="fast"),
+        }
     )
     assert await store.replace(other, 0)
 

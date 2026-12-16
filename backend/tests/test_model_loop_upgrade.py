@@ -30,7 +30,7 @@ from ._orchestrator_helpers import make_run
 
 
 def _run(run_id: str, *, status: str, profile_id: str = "fast", room: str = ""):
-    run = make_run()
+    run = make_run(profile_id=profile_id)
     room_id = room or f"room-{run_id}"
     updates: dict[str, object] = {
         "run_id": run_id,
@@ -38,7 +38,6 @@ def _run(run_id: str, *, status: str, profile_id: str = "fast", room: str = ""):
         "conversation_id": room_id,
         "client_request_id": f"request-{run_id}",
         "status": status,
-        "profile": run.profile.model_copy(update={"profile_id": profile_id}),
         "request": run.request.model_copy(
             update={
                 "request_fingerprint": f"fingerprint-{run_id}",
@@ -288,48 +287,23 @@ async def test_with_nothing_open_the_step_changes_nothing(caplog):
     assert len(_events(caplog, "model_loop_runs_ended_at_upgrade")) == 1
 
 
-# The step, then cancellation recovery, on the production runtime. Each Run is
-# made by today's code in its own world: the harness fixtures fix one room and
-# one Run, so one runtime cannot hold all three.
+# The step, then cancellation recovery, on the production runtime. Each stored
+# Run has its own world: the frozen documents fix one room and one Run, so one
+# runtime cannot hold all three.
 
 
 async def _upgrade_and_recover(world) -> None:
-    world.drop_session()
     assert await end_model_loop_runs(world.store) == UpgradeCounts(requested=1)
     await world.runtime.recovery_cycle.run_once()
 
 
 async def _held_call_run(monkeypatch):
-    from execution.orchestrator.models import ToolSuspension
-    from tests._orchestrator_helpers import tool_events
     from tests._reply_harness import ModelLoopWorld
-    from tests.test_orchestrator_a2a_hitl_recovery_auth import setup_waiting
 
-    *_, call, _route = await setup_waiting()
-    call = call.model_copy(
-        update={
-            "tool_name": "fake_agent_pause",
-            "state": "working",
-            "pending_interaction_id": None,
-            "interaction_revision": None,
-            "interaction_fingerprint": None,
-        }
-    )
-    world = await ModelLoopWorld.start(
-        monkeypatch,
-        profile_id="fast",
-        scripts=[
-            tool_events(("call-1", "fake_agent_pause", '{"status":"input_required"}'))
-        ],
-        suspension=ToolSuspension(
-            invocation_id=call.invocation_id,
-            status="waiting_external",
-            call_record_id=call.call_record_id,
-        ),
-        call=call,
-    )
-    assert world.outcome.outcome == "waiting_external"
-    assert call.a2a_task_id == "task-1"
+    world = await ModelLoopWorld.start(monkeypatch, "world_waiting_call")
+    run = await world.run()
+    assert (run.profile.profile_id, run.status) == ("fast", "waiting_external")
+    assert world.call.a2a_task_id == "task-1"
     return world
 
 

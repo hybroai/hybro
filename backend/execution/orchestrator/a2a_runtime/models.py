@@ -233,7 +233,7 @@ class AgentCallLedgerRecord(A2ADurableModel):
     pending_interaction_id: str | None = None
     interaction_revision: int | None = Field(default=None, ge=1)
     interaction_fingerprint: str | None = None
-    # Bounded model-driven reply accounting, persisted on the parent call.
+    # Stored by the old model loop on the parent call; nothing reads them.
     model_reply_rounds: dict[str, int] = Field(default_factory=dict)
     model_reply_joins: list[A2AJoinBinding] = Field(default_factory=list)
     answer_applied: HITLAnswerAppliedMarker | None = None
@@ -681,35 +681,10 @@ class A2AClientReplyBinding(A2ADurableModel):
     acknowledged_at: datetime | None = None
 
 
-class A2AModelReplyCommand(A2ADurableModel):
-    """Model-driven reply to an already-parked agent interaction.
-
-    Reuses the same remote task/context so the Agent keeps its session state.
-    Distinct from ``A2AContinuationCommand``: a model reply is free text, not a
-    typed answer inventory.
-    """
-
-    command_id: str
-    transport_kind: Literal["direct", "relay"]
-    call_record_id: str
-    binding_id: str
-    binding_digest: str
-    requesting_subject_digest: str
-    task_id: str
-    context_id: str
-    conversation_id: str = stored_conversation_id()
-    room_epoch: int = Field(ge=1)
-    message_text: str
-    interaction_fingerprint: str | None = None
-    source: Literal["model_reply"] = "model_reply"
-    created_at: datetime
-
-
 class A2AJoinBinding(A2ADurableModel):
-    """Durable correlation between a model-reply invocation and its parent call.
+    """Link a legacy model-reply invocation to its continuation command.
 
-    Persisted on the parent call ledger record; lets the runtime translate a
-    parent-keyed observation into the join invocation's kernel ToolObservation.
+    Stored on the parent call's ledger record; nothing reads it any more.
     """
 
     join_invocation_id: str

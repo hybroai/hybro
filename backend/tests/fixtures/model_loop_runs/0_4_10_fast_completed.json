@@ -1,0 +1,357 @@
+{
+  "active_assistant_message_id": null,
+  "active_attempt": null,
+  "active_internal_turn_id": null,
+  "active_public_text": "",
+  "artifact_refs": [],
+  "background_context": [],
+  "budget": {
+    "agent_calls_used": 1,
+    "compactions_used": 0,
+    "deadline_at": "2030-01-01T00:02:00Z",
+    "grace_turns_used": 0,
+    "input_tokens": 0,
+    "model_turns_used": 2,
+    "output_tokens": 0,
+    "parallel_calls_active": 0,
+    "provider_attempt_keys": [
+      "45dfc13b3c3d2051efaffe1ded2bc83a1acf9f73db7a9ab7160b3a4710c3c05c:assistant-1:1",
+      "bd4200f06f370488247c24ea58d1c6b1bf7c6fa352545b32f213b88995e6b530:assistant-2:1"
+    ],
+    "provider_retries_used": 0,
+    "suspended_at": null,
+    "transport_retries_used": 0,
+    "usage_by_attempt": {},
+    "wrap_up_requested": false
+  },
+  "cancellation_cause": null,
+  "cancellation_command_id": null,
+  "cancellation_requested_at": null,
+  "candidate_scope": {
+    "agent_ids": [],
+    "agents": [],
+    "authorization_basis": {
+      "checked_at": "2026-12-15T07:17:06.750812Z",
+      "group_id": null,
+      "kind": "room_member",
+      "room_id": null,
+      "selected_by_user_id": null
+    },
+    "group_id": null,
+    "group_version": null,
+    "resolved_at": "2026-12-15T07:17:06.750830Z",
+    "revision": 1,
+    "room_id": "room-1",
+    "room_membership_version": null,
+    "snapshot_id": "scope-1",
+    "source": "test"
+  },
+  "client_request_id": "request-1",
+  "compaction_baseline_tokens": null,
+  "compaction_summary": null,
+  "consecutive_model_joins": 0,
+  "created_at": "2030-01-01T00:00:00Z",
+  "greatest_public_text_offset": 0,
+  "lifecycle_family": "canonical",
+  "processed_command_ids": [
+    "complete:run-1:assistant-2"
+  ],
+  "profile": {
+    "deadline_seconds": 120.0,
+    "finalization": "light",
+    "grace_model_turns": 1,
+    "initial_routing": "explicit_agent_first",
+    "max_agent_calls": 10,
+    "max_compactions": 1,
+    "max_input_tokens_total": 10000,
+    "max_model_turns": 5,
+    "max_output_tokens_total": 5000,
+    "max_parallel_calls": 3,
+    "max_provider_retries_total": 4,
+    "max_transport_retries_per_call": 1,
+    "model": {
+      "api": "chat_completions",
+      "context_window": 4096,
+      "max_output_tokens": 256,
+      "max_provider_retries": 2,
+      "model_id": "gpt-test",
+      "provider": "openai",
+      "provider_timeout_seconds": 30.0,
+      "route": "test_openai_native",
+      "structured_action_validation": "unsupported",
+      "supported_thinking_levels": [],
+      "supports_local_structured_action": false,
+      "supports_native_tools": true,
+      "supports_provider_strict_schema": true,
+      "temperature": 0.0,
+      "tool_strategy": "native"
+    },
+    "profile_id": "fast",
+    "prompt": {
+      "content_digest": "96ec292fb50a8688d93a5c63145586101c95578fe6b57e85f775b456dfdecb4d",
+      "prompt_id": "test",
+      "rendered_system_prompt": "Be useful.",
+      "version": "1"
+    },
+    "thinking_level": null,
+    "tool_execution": "parallel"
+  },
+  "projection_outbox": [
+    {
+      "attempt_count": 1,
+      "blocked_reason": null,
+      "causation_id": "complete:run-1:assistant-2",
+      "claim_expires_at": null,
+      "claim_owner": null,
+      "dedupe_key": "event-3",
+      "event_id": "event-3",
+      "event_sequence": 1,
+      "intent_id": "intent-event-4",
+      "kind": "append_orchestrator_event",
+      "next_attempt_at": null,
+      "payload": {
+        "causation_id": "complete:run-1:assistant-2",
+        "correlation_id": null,
+        "created_at": "2030-01-01T00:00:00Z",
+        "event_id": "event-3",
+        "event_type": "run_completed",
+        "payload": {
+          "final_message_id": "assistant-2",
+          "terminal_reason": "completed"
+        },
+        "room_epoch": 1,
+        "room_id": "room-1",
+        "run_id": "run-1",
+        "schema_version": 2,
+        "sequence": 1,
+        "session_id": "session-1",
+        "state_version": 17
+      },
+      "required": true,
+      "status": "completed",
+      "target": "orchestrator_run_events"
+    },
+    {
+      "attempt_count": 1,
+      "blocked_reason": null,
+      "causation_id": "complete:run-1:assistant-2",
+      "claim_expires_at": null,
+      "claim_owner": null,
+      "dedupe_key": "final-message:assistant-2",
+      "event_id": "event-3",
+      "event_sequence": 1,
+      "intent_id": "intent-message-5",
+      "kind": "deliver_final_message",
+      "next_attempt_at": null,
+      "payload": {
+        "message_id": "assistant-2",
+        "room_id": "room-1",
+        "run_id": "run-1"
+      },
+      "required": true,
+      "status": "completed",
+      "target": "room-1"
+    },
+    {
+      "attempt_count": 1,
+      "blocked_reason": null,
+      "causation_id": "complete:run-1:assistant-2",
+      "claim_expires_at": null,
+      "claim_owner": null,
+      "dedupe_key": "run-completed:run-1",
+      "event_id": "event-3",
+      "event_sequence": 1,
+      "intent_id": "intent-run-6",
+      "kind": "project_terminal_run_status",
+      "next_attempt_at": null,
+      "payload": {
+        "run_id": "run-1",
+        "status": "completed"
+      },
+      "required": true,
+      "status": "completed",
+      "target": "run-1"
+    }
+  ],
+  "projection_state": "settled",
+  "proposed_final_message_id": "assistant-2",
+  "recovery_claim": {
+    "failure_count": 0,
+    "kind": "execution",
+    "lease_expires_at": null,
+    "next_attempt_at": "2030-01-01T00:02:00Z",
+    "owner_id": null,
+    "quarantine_reason": null,
+    "quarantined_at": null
+  },
+  "request": {
+    "attachment_refs": [],
+    "quoted_message_id": null,
+    "request_fingerprint": "6912cfbffc6b9c93761b26cb4c7e1059660ecd277e1168318424dccfb60a95f7",
+    "requesting_subject_id": "user-1",
+    "room_epoch": 1,
+    "user_message_id": "user-1"
+  },
+  "resource_manifest": null,
+  "room_id": "room-1",
+  "run_id": "run-1",
+  "runtime_generation": "orchestrator",
+  "schema_version": 6,
+  "session_id": "session-1",
+  "state_version": 24,
+  "status": "completed",
+  "terminal_reason": "completed",
+  "tool_batches": [
+    {
+      "assistant_message_id": "assistant-1",
+      "entries": [
+        {
+          "acceptance": {
+            "acceptance_id": "accept:call-1",
+            "accepted_at": "2026-12-15T07:17:06.753212Z",
+            "idempotency_key": "a47c0f9068282fb8ada5294559f87c44a4f3e06009f305ae32934923da2effab",
+            "invocation_id": "call-1"
+          },
+          "assistant_message_id": "assistant-1",
+          "buffered_terminal_result": {
+            "artifact_refs": [],
+            "call_id": "call-1",
+            "content": [
+              {
+                "kind": "text",
+                "text": "hi"
+              }
+            ],
+            "error_code": null,
+            "error_message": null,
+            "status": "completed",
+            "tool_name": "fake_agent_echo"
+          },
+          "call_id": "call-1",
+          "interaction_answers": [],
+          "interaction_fingerprint": null,
+          "interaction_id": null,
+          "interaction_questions": [],
+          "invocation": {
+            "arguments": {
+              "value": "hi"
+            },
+            "assistant_message_id": "assistant-1",
+            "causation_id": "assistant-1",
+            "deadline_at": "2030-01-01T00:02:00Z",
+            "expected_run_version": 6,
+            "idempotency_key": "a47c0f9068282fb8ada5294559f87c44a4f3e06009f305ae32934923da2effab",
+            "invocation_id": "call-1",
+            "run_id": "run-1",
+            "source_index": 0,
+            "tool": {
+              "binding": {
+                "binding_digest": "76753e5ba8a8bebeb8351e014af242b6039d8f3bd4ba320b1a8617a6edf7eff7",
+                "binding_id": "fake:fake_agent_echo"
+              },
+              "definition": {
+                "description": "Return a deterministic text or structured result.",
+                "execution_mode": "parallel",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "structured": {
+                      "type": "boolean"
+                    },
+                    "value": {}
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "label": "Fake Agent Echo",
+                "name": "fake_agent_echo",
+                "side_effect_level": "read"
+              }
+            }
+          },
+          "opaque_public_call_id": "inv_72a55667cce23cfec970630a",
+          "presentation_id": null,
+          "presented": false,
+          "processed_observation_ids": [],
+          "public_terminal_emitted": true,
+          "public_update_index": 0,
+          "result_flushed": true,
+          "source_index": 0,
+          "state": "terminal",
+          "surface_for_call_record_id": null,
+          "suspended_call_record_id": null,
+          "tool_name": "fake_agent_echo"
+        }
+      ],
+      "internal_turn_id": "45dfc13b3c3d2051efaffe1ded2bc83a1acf9f73db7a9ab7160b3a4710c3c05c",
+      "results_flushed": true
+    }
+  ],
+  "tool_catalog": null,
+  "transcript": [
+    {
+      "content": [
+        {
+          "kind": "text",
+          "text": "hello"
+        }
+      ],
+      "created_at": "2030-01-01T00:00:00Z",
+      "kind": "user",
+      "message_id": "user-1"
+    },
+    {
+      "content": [],
+      "created_at": "2030-01-01T00:00:00Z",
+      "finish_reason": "tool_calls",
+      "kind": "assistant",
+      "message_id": "assistant-1",
+      "tool_calls": [
+        {
+          "arguments": {
+            "value": "hi"
+          },
+          "call_id": "call-1",
+          "tool_name": "fake_agent_echo"
+        }
+      ],
+      "usage": null
+    },
+    {
+      "artifact_refs": [],
+      "call_id": "call-1",
+      "content": [
+        {
+          "kind": "text",
+          "text": "hi"
+        }
+      ],
+      "created_at": "2030-01-01T00:00:00Z",
+      "error_code": null,
+      "error_message": null,
+      "interaction_answers": [],
+      "is_error": false,
+      "kind": "tool_result",
+      "message_id": "tool-result:call-1",
+      "status": "completed",
+      "tool_name": "fake_agent_echo"
+    },
+    {
+      "content": [
+        {
+          "kind": "text",
+          "text": "The agent said hi."
+        }
+      ],
+      "created_at": "2030-01-01T00:00:00Z",
+      "finish_reason": "stop",
+      "kind": "assistant",
+      "message_id": "assistant-2",
+      "tool_calls": [],
+      "usage": null
+    }
+  ],
+  "updated_at": "2030-01-01T00:00:00Z"
+}

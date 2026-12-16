@@ -2,9 +2,8 @@
 
 ``chat/orchestrator/`` is a client of the Client API. It imports only the
 shared roots, ``chat``, ``conversation``, ``dal``, ``llm_gateway``,
-``models`` and ``room_files``, plus the exact in-place imports listed in
-``DOMAIN_IMPORT_DEBT`` until PR 8 moves the model loop. Nothing outside the
-package, the tests and the composition root imports it. Only its facade
+``models`` and ``room_files``. Nothing outside the package, the tests and the
+composition root imports it. Only its facade
 imports ``answers``, and nothing in the package imports the facade.
 """
 
@@ -13,7 +12,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.test_module_boundaries import (
-    DOMAIN_IMPORT_DEBT,
     ROOT,
     _source_files,
     _tree,
@@ -25,9 +23,8 @@ PACKAGE_DIR = "chat/orchestrator"
 ALLOWED = frozenset(
     {"chat", "common", "conversation", "dal", "llm_gateway", "models", "room_files"}
 )
-# Files outside the package that may import it: the composition root, from
-# PR 3 (it imports ``chat.orchestrator.facade``).
-COMPOSITION_FILES = frozenset({"container.py", "orchestrator_composition.py"})
+# The one file outside the package that may import it: it wires the modules.
+COMPOSITION_FILES = frozenset({"container.py"})
 SKIPPED_PARTS = frozenset({".venv", "build", "__pycache__"})
 ANSWERS = f"{PACKAGE}.answers"
 FACADE = f"{PACKAGE}.facade"
@@ -67,18 +64,8 @@ def outward_violations(root: Path = ROOT) -> set[tuple[str, str]]:
         top = module.split(".", 1)[0]
         if top not in first_party or top in ALLOWED:
             continue
-        if (relative, module) in DOMAIN_IMPORT_DEBT:
-            continue
         violations.add((relative, module))
     return violations
-
-
-def unused_package_debt(root: Path = ROOT) -> set[tuple[str, str]]:
-    """Debt entries of the package that match none of its imports."""
-    package_debt = {
-        entry for entry in DOMAIN_IMPORT_DEBT if entry[0].startswith(f"{PACKAGE_DIR}/")
-    }
-    return package_debt - _package_imports(root)
 
 
 def inward_violations(root: Path = ROOT) -> set[tuple[str, str]]:
@@ -112,12 +99,8 @@ def answers_violations(root: Path = ROOT) -> set[tuple[str, str]]:
 # -- the rules on the real tree ---------------------------------------------------
 
 
-def test_package_imports_only_its_allowlist_and_its_debt():
+def test_package_imports_only_its_allowlist():
     assert outward_violations() == set()
-
-
-def test_package_debt_entries_are_all_used():
-    assert unused_package_debt() == set()
 
 
 def test_nothing_outside_the_package_imports_it():
@@ -174,35 +157,6 @@ def test_outward_rule_refuses_core_modules_and_names_the_pair(tmp_path):
     }
 
 
-def test_outward_rule_accepts_the_package_debt_entries(tmp_path):
-    files = {**_PACKAGE_INIT, "execution/__init__.py": ""}
-    sources = []
-    for relative, module in sorted(DOMAIN_IMPORT_DEBT):
-        if not relative.startswith(f"{PACKAGE_DIR}/"):
-            continue
-        sources.append((relative, module))
-        package_path = module.split(".")
-        for index in range(1, len(package_path)):
-            files[f"{'/'.join(package_path[:index])}/__init__.py"] = ""
-        files[f"{'/'.join(package_path)}.py"] = ""
-    for relative, module in sources:
-        files[relative] = files.get(relative, "") + f"import {module}\n"
-    root = _tree(tmp_path, files)
-
-    assert sources, "PR 2 lists the frame writer's in-place imports"
-    assert outward_violations(root) == set()
-    assert unused_package_debt(root) == set()
-
-
-def test_unused_debt_names_an_entry_the_package_no_longer_imports(tmp_path):
-    root = _tree(tmp_path, {**_PACKAGE_INIT, "chat/orchestrator/frames.py": ""})
-
-    package_debt = {
-        entry for entry in DOMAIN_IMPORT_DEBT if entry[0].startswith(f"{PACKAGE_DIR}/")
-    }
-    assert unused_package_debt(root) == package_debt
-
-
 def test_inward_rule_refuses_core_files_and_the_rest_of_chat(tmp_path):
     root = _tree(
         tmp_path,
@@ -227,6 +181,7 @@ def test_inward_rule_refuses_core_files_and_the_rest_of_chat(tmp_path):
         ("chat/protocols.py", "chat.orchestrator"),
         ("chat/protocols.py", "chat.orchestrator.client"),
         ("execution/engine.py", "chat.orchestrator.turns"),
+        ("orchestrator_composition.py", "chat.orchestrator.turns"),
     }
 
 

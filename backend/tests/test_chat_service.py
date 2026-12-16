@@ -62,12 +62,10 @@ async def test_chat_service_bind_facade_delegates_room_lifecycle_methods():
     facade.delete_room.return_value = True
 
     svc.bind_facade(facade)
-    memory_cleanup = SimpleNamespace(delete_room_memory=AsyncMock(return_value=True))
     svc.bind_room_deletion(
         RoomDeletionService(
             room_lifecycle=facade,
             file_lifecycle=_file_lifecycle(),
-            memory_cleanup=memory_cleanup,
             event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
         )
     )
@@ -134,12 +132,10 @@ async def test_delete_room_does_not_cleanup_when_requester_is_not_owner():
     facade.get_room_owner.return_value = "owner"
     facade.delete_room.return_value = True
     svc.bind_facade(facade)
-    memory_cleanup = SimpleNamespace(delete_room_memory=AsyncMock(return_value=True))
     svc.bind_room_deletion(
         RoomDeletionService(
             room_lifecycle=facade,
             file_lifecycle=_file_lifecycle(),
-            memory_cleanup=memory_cleanup,
             event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
         )
     )
@@ -150,7 +146,6 @@ async def test_delete_room_does_not_cleanup_when_requester_is_not_owner():
     assert response.status_code == 403
     assert response.error == "Forbidden"
     facade.delete_room.assert_not_awaited()
-    memory_cleanup.delete_room_memory.assert_not_awaited()
 
 
 @pytest.mark.asyncio

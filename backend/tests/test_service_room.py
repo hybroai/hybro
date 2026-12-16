@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from common.dto import MessageCommitted
 from conversation.dto import UserMessageInsertResult
 from conversation.idempotency import (
     IdempotencyConflictError,
@@ -27,7 +26,6 @@ from conversation.mentions import parse_agent_mentions
 from conversation.message_sending import RoomMessageSender
 from conversation.preflight import MessagePreflight
 from conversation.runtime import ConversationRuntime
-from conversation.target_scope import TargetScopeResolver
 from conversation.user_message_persistence import (
     UserMessageCommitCommand,
     UserMessageCommitService,
@@ -50,33 +48,15 @@ def room_center():
 _ROOT = Path(__file__).resolve().parents[1]
 
 
-class RecordingEventPublisher:
-    def __init__(self) -> None:
-        self.internal_events = []
-        self.wait_flags = []
-
-    async def publish(
-        self,
-        event,
-        *,
-        wait_for_handlers: bool = False,
-        fanout: bool = True,
-    ) -> None:
-        self.internal_events.append(event)
-        self.wait_flags.append(wait_for_handlers)
-
-
 def _bind_user_message_commit(
     svc: ConversationRuntime,
     *,
     facade,
-    publisher,
     room_files=None,
 ) -> UserMessageCommitService:
     service = UserMessageCommitService(
         writer=facade,
         files=room_files,
-        internal_event_publisher=publisher,
     )
     svc.bind_user_message_commit(service)
     return service
@@ -189,7 +169,7 @@ def test_room_services_migrated_crud_methods_do_not_keep_legacy_store_branches()
 
 
 @pytest.mark.asyncio
-async def test_room_services_persist_user_message_emits_message_committed_event():
+async def test_room_services_persist_user_message_goes_through_the_facade():
     svc = ConversationRuntime()
     svc._store = MagicMock()
     svc._store.add_room_user_message = AsyncMock(
@@ -197,7 +177,6 @@ async def test_room_services_persist_user_message_emits_message_committed_event(
     )
     svc._bound = False
     svc._facade = None
-    publisher = RecordingEventPublisher()
     facade = AsyncMock()
     facade.persist_user_message.return_value = UserMessageInsertResult(
         message_id="u1",
@@ -205,17 +184,14 @@ async def test_room_services_persist_user_message_emits_message_committed_event(
         document={},
     )
     svc.bind_facade(facade)
-    _bind_user_message_commit(svc, facade=facade, publisher=publisher)
+    _bind_user_message_commit(svc, facade=facade)
     user_message = RoomUserMessage(
         conversation_id="r1",
         message_id="u1",
         message_content=MessageContent(message_text="hello"),
     )
 
-    result = await svc._message_sender._persist_user_message(
-        user_message,
-        room_agent_set={"a1": "Agent One"},
-    )
+    result = await svc._message_sender._persist_user_message(user_message)
 
     assert result.created is True
     assert result.message_id == "u1"
@@ -225,29 +201,19 @@ async def test_room_services_persist_user_message_emits_message_committed_event(
         idempotency_fingerprint_version=None,
     )
     svc._store.add_room_user_message.assert_not_awaited()
-    assert len(publisher.internal_events) == 1
-    event = publisher.internal_events[0]
-    assert isinstance(event, MessageCommitted)
-    assert event.conversation_id == "r1"
-    assert event.message_id == "u1"
-    assert event.message_type == "user"
-    assert event.agent_id is None
-    assert event.room_agent_set == {"a1": "Agent One"}
-    assert publisher.wait_flags == [True]
 
 
 @pytest.mark.asyncio
-async def test_room_services_persist_user_message_does_not_emit_on_failure():
+async def test_room_services_persist_user_message_raises_a_failed_insert():
     svc = ConversationRuntime()
     svc._bound = False
     svc._facade = None
-    publisher = RecordingEventPublisher()
     facade = AsyncMock()
     facade.persist_user_message.side_effect = UserMessagePersistenceError(
         "insert failed"
     )
     svc.bind_facade(facade)
-    _bind_user_message_commit(svc, facade=facade, publisher=publisher)
+    _bind_user_message_commit(svc, facade=facade)
     user_message = RoomUserMessage(
         conversation_id="r1",
         message_id="u1",
@@ -255,10 +221,7 @@ async def test_room_services_persist_user_message_does_not_emit_on_failure():
     )
 
     with pytest.raises(UserMessagePersistenceError, match="insert failed"):
-        await svc._message_sender._persist_user_message(user_message, room_agent_set={})
-
-    assert publisher.internal_events == []
-    assert publisher.wait_flags == []
+        await svc._message_sender._persist_user_message(user_message)
 
 
 @pytest.mark.asyncio
@@ -266,7 +229,6 @@ async def test_room_services_assigns_message_id_before_claiming_file_references(
     svc = object.__new__(ConversationRuntime)
     svc._bound = False
     svc._facade = None
-    publisher = RecordingEventPublisher()
     facade = MagicMock()
 
     def ensure_user_message_id(user_message):
@@ -293,7 +255,6 @@ async def test_room_services_assigns_message_id_before_claiming_file_references(
     commit_service = _bind_user_message_commit(
         svc,
         facade=facade,
-        publisher=publisher,
         room_files=room_files,
     )
     user_message = RoomUserMessage(
@@ -313,9 +274,7 @@ async def test_room_services_assigns_message_id_before_claiming_file_references(
         ),
     )
 
-    result = await commit_service.commit(
-        UserMessageCommitCommand(message=user_message, room_agent_set={})
-    )
+    result = await commit_service.commit(UserMessageCommitCommand(message=user_message))
 
     assert result.created is True
     facade.ensure_user_message_id.assert_called_once_with(user_message)
@@ -329,75 +288,6 @@ async def test_room_services_assigns_message_id_before_claiming_file_references(
         message_id="generated-message-id",
         file_ids=["pdf-1"],
     )
-    assert publisher.internal_events[0].message_id == "generated-message-id"
-
-
-@pytest.mark.asyncio
-async def test_room_services_persist_message_to_room_passes_room_agent_set_to_user_commit_event(
-    monkeypatch,
-):
-    svc = ConversationRuntime()
-    svc._store = MagicMock()
-    svc._store.get_room_by_room_id = AsyncMock(
-        return_value=Room(
-            conversation_id="r1",
-            room_name="Room",
-            room_owner_id="owner",
-            room_owner_name="Owner",
-            room_agent_set={"a1": "Canonical Agent"},
-            extend_info={},
-        )
-    )
-    svc._bound = False
-    svc._facade = None
-    monkeypatch.setattr(
-        RoomMessageSender,
-        "_validate_send_message_request",
-        MagicMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        RoomMessageSender,
-        "_resolve_and_apply_attachments",
-        AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        TargetScopeResolver, "resolve_explicit_target_scope", AsyncMock()
-    )
-    monkeypatch.setattr(
-        RoomMessageSender, "_materialize_room_quote", AsyncMock(return_value=None)
-    )
-    publisher = RecordingEventPublisher()
-    facade = AsyncMock()
-    facade.persist_user_message.return_value = UserMessageInsertResult(
-        message_id="u1",
-        created=True,
-        document={},
-    )
-    svc.bind_facade(facade)
-    _bind_user_message_commit(svc, facade=facade, publisher=publisher)
-    user_message = RoomUserMessage(
-        conversation_id="r1",
-        message_id="u1",
-        user_id="user-1",
-        message_content=MessageContent(
-            message_text="Please ask <@a1|Stale Name> for help"
-        ),
-    )
-
-    response, context = await svc.persist_message_to_room(
-        RoomCenterUserMessageRequest(
-            conversation_id="r1",
-            user_id="user-1",
-            message=user_message,
-        ),
-        target_group="all_agents",
-    )
-
-    assert response.success is True
-    assert context is not None
-    event = publisher.internal_events[0]
-    assert isinstance(event, MessageCommitted)
-    assert event.room_agent_set == {"a1": "Canonical Agent"}
 
 
 @pytest.mark.asyncio
@@ -560,7 +450,6 @@ async def test_sequential_replay_skips_quote_attachment_claim_event_and_token(
         "_materialize_room_quote",
         AsyncMock(side_effect=AssertionError("replay must not create quote")),
     )
-    publisher = RecordingEventPublisher()
 
     response, context = await svc.persist_message_to_room(
         RoomCenterUserMessageRequest(
@@ -586,7 +475,6 @@ async def test_sequential_replay_skips_quote_attachment_claim_event_and_token(
         "r1", "request-1"
     )
     facade.persist_user_message.assert_not_awaited()
-    assert publisher.internal_events == []
 
 
 @pytest.mark.asyncio
@@ -680,11 +568,9 @@ async def test_claim_release_failure_preserves_determined_idempotency_outcome(
         side_effect=RuntimeError("release unavailable")
     )
     room_files.commit_references = AsyncMock()
-    publisher = RecordingEventPublisher()
     _bind_user_message_commit(
         svc,
         facade=facade,
-        publisher=publisher,
         room_files=room_files,
     )
 
@@ -743,7 +629,6 @@ async def test_claim_release_failure_preserves_determined_idempotency_outcome(
         file_ids=["file-1"],
     )
     room_files.commit_references.assert_not_awaited()
-    assert publisher.internal_events == []
     svc.run_message_preflight_to_room.assert_not_awaited()
 
 
@@ -768,11 +653,9 @@ async def test_concurrent_loser_releases_own_claim_without_touching_winner_commi
     room_files.commit_references = AsyncMock()
     room_files.release_references = AsyncMock()
     svc.bind_facade(facade)
-    publisher = RecordingEventPublisher()
     commit_service = _bind_user_message_commit(
         svc,
         facade=facade,
-        publisher=publisher,
         room_files=room_files,
     )
     user_message = RoomUserMessage(
@@ -795,7 +678,6 @@ async def test_concurrent_loser_releases_own_claim_without_touching_winner_commi
     result = await commit_service.commit(
         UserMessageCommitCommand(
             message=user_message,
-            room_agent_set={},
             idempotency_fingerprint="fingerprint-1",
             idempotency_fingerprint_version=1,
         )
@@ -814,7 +696,6 @@ async def test_concurrent_loser_releases_own_claim_without_touching_winner_commi
         file_ids=["file-1"],
     )
     room_files.commit_references.assert_not_awaited()
-    assert publisher.internal_events == []
 
 
 @pytest.mark.asyncio

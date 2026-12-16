@@ -1,18 +1,14 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
-from execution.orchestrator.lifecycle import SessionEvent
 from execution.orchestrator.models import (
-    FrozenToolCatalogEntry,
-    FrozenToolCatalogSnapshot,
     OrchestratorRunState,
-    ToolBindingRef,
-    ToolDefinition,
 )
-from execution.orchestrator.public_projection import PublicProjectionTranslator
-from execution.orchestrator.public_summaries import PublicSummaryRegistry
 from execution.orchestrator.session import DefaultRunFactory
+from tests._public_row_copies import on_both_copies
 
 from ._orchestrator_helpers import (
     FixedClock,
@@ -22,15 +18,17 @@ from ._orchestrator_helpers import (
 )
 
 
-def test_unknown_tool_summary_is_deny_by_default():
-    registry = PublicSummaryRegistry()
+@on_both_copies
+def test_unknown_tool_summary_is_deny_by_default(rows):
+    registry = rows.PublicSummaryRegistry()
     private = {"secret_api_key": "never-leak", "nested": {"token": "raw"}}
     assert registry.input_summary("unknown", private) == {}
     assert registry.result_summary("unknown", private) == ""
 
 
-def test_registered_builder_only_returns_declared_safe_fields():
-    registry = PublicSummaryRegistry()
+@on_both_copies
+def test_registered_builder_only_returns_declared_safe_fields(rows):
+    registry = rows.PublicSummaryRegistry()
     registry.register(
         "weather",
         input_builder=lambda args: {"city": str(args.get("city") or "")},
@@ -42,13 +40,14 @@ def test_registered_builder_only_returns_declared_safe_fields():
     assert registry.result_summary("weather", result) == "sunny"
 
 
-def test_catalog_registration_exposes_only_explicit_safe_summary_fields():
-    registry = PublicSummaryRegistry(secret_values=("catalog-secret",))
-    catalog = FrozenToolCatalogSnapshot(
+@on_both_copies
+def test_catalog_registration_exposes_only_explicit_safe_summary_fields(rows):
+    registry = rows.PublicSummaryRegistry(secret_values=("catalog-secret",))
+    catalog = rows.FrozenToolCatalogSnapshot(
         catalog_id="catalog-1",
         entries=[
-            FrozenToolCatalogEntry(
-                definition=ToolDefinition(
+            rows.FrozenToolCatalogEntry(
+                definition=rows.ToolDefinition(
                     name="weather",
                     label="Weather Agent",
                     description="Weather",
@@ -66,7 +65,9 @@ def test_catalog_registration_exposes_only_explicit_safe_summary_fields():
                     execution_mode="parallel",
                     side_effect_level="read",
                 ),
-                binding=ToolBindingRef(binding_id="binding-1", binding_digest="digest"),
+                binding=rows.ToolBindingRef(
+                    binding_id="binding-1", binding_digest="digest"
+                ),
             )
         ],
         created_at=FixedClock().now(),
@@ -90,18 +91,19 @@ def test_catalog_registration_exposes_only_explicit_safe_summary_fields():
 
 
 def _weather_catalog(
+    rows,
     catalog_id: str,
     *,
     public_city: bool,
-) -> FrozenToolCatalogSnapshot:
+) -> Any:
     city_schema: dict[str, object] = {"type": "string"}
     if public_city:
         city_schema["x-hybro-public-summary"] = True
-    return FrozenToolCatalogSnapshot(
+    return rows.FrozenToolCatalogSnapshot(
         catalog_id=catalog_id,
         entries=[
-            FrozenToolCatalogEntry(
-                definition=ToolDefinition(
+            rows.FrozenToolCatalogEntry(
+                definition=rows.ToolDefinition(
                     name="weather",
                     label="Weather Agent",
                     description="Weather",
@@ -115,7 +117,7 @@ def _weather_catalog(
                     execution_mode="parallel",
                     side_effect_level="read",
                 ),
-                binding=ToolBindingRef(
+                binding=rows.ToolBindingRef(
                     binding_id=f"binding-{catalog_id}",
                     binding_digest=f"digest-{catalog_id}",
                 ),
@@ -125,11 +127,12 @@ def _weather_catalog(
     )
 
 
-def test_catalog_scoping_never_inherits_a_broader_prior_allowlist():
-    registry = PublicSummaryRegistry()
-    broad = _weather_catalog("catalog-broad", public_city=True)
-    narrow = _weather_catalog("catalog-narrow", public_city=False)
-    same_identity_narrow = _weather_catalog("catalog-broad", public_city=False)
+@on_both_copies
+def test_catalog_scoping_never_inherits_a_broader_prior_allowlist(rows):
+    registry = rows.PublicSummaryRegistry()
+    broad = _weather_catalog(rows, "catalog-broad", public_city=True)
+    narrow = _weather_catalog(rows, "catalog-narrow", public_city=False)
+    same_identity_narrow = _weather_catalog(rows, "catalog-broad", public_city=False)
     registry.register_catalog(broad)
     registry.register_catalog(narrow)
     registry.register_catalog(same_identity_narrow)
@@ -144,16 +147,17 @@ def test_catalog_scoping_never_inherits_a_broader_prior_allowlist():
     ) == {"task": "Forecast"}
 
 
-def test_production_translator_selects_summary_builder_from_run_catalog():
-    registry = PublicSummaryRegistry()
-    broad = _weather_catalog("catalog-broad", public_city=True)
-    narrow = _weather_catalog("catalog-narrow", public_city=False)
+@on_both_copies
+def test_production_translator_selects_summary_builder_from_run_catalog(rows):
+    registry = rows.PublicSummaryRegistry()
+    broad = _weather_catalog(rows, "catalog-broad", public_city=True)
+    narrow = _weather_catalog(rows, "catalog-narrow", public_city=False)
     registry.register_catalog(broad)
     registry.register_catalog(narrow)
-    translator = PublicProjectionTranslator(
+    translator = rows.PublicProjectionTranslator(
         summary_registry=registry,
     )
-    event = SessionEvent(
+    event = rows.SessionEvent(
         event_type="tool_execution_started",
         session_id="session-1",
         run_id="run-1",

@@ -17,6 +17,11 @@ from chat.orchestrator.client import (
     StepStateItem,
     StreamEndItem,
 )
+from chat.orchestrator.contracts.models import TextPart, ToolResult
+from chat.orchestrator.contracts.run_state import (
+    _AGENT_CALL_DENIED_TEXT,
+    AGENT_CALL_DENIED,
+)
 from chat.orchestrator.host import HostWriteError
 from chat.orchestrator.steps import (
     FIXED_TEXT,
@@ -25,14 +30,11 @@ from chat.orchestrator.steps import (
     step_tool_result,
 )
 from chat.orchestrator.task import TurnWriteConflict
-from execution.orchestrator.models import StoredStepResult, TextPart, ToolResult
-from execution.orchestrator.run_state import (
-    _AGENT_CALL_DENIED_TEXT,
-    AGENT_CALL_DENIED,
-)
+from execution.orchestrator.models import StoredStepResult
 from execution.orchestrator_routing import step_result_from_stored
 from models.session import SessionStepError, SessionStepEvent, SessionStepStatus
 from session import projection
+from tests._chat_model_helpers import final_events, profile, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -48,7 +50,6 @@ from tests._chat_turn_harness import (
     tool_name,
     wire,
 )
-from tests._orchestrator_helpers import final_events, profile, tool_events
 
 QUESTION_REPEATED_TEXT = (
     "The agent asked again a question it had already asked in this step, so "
@@ -324,8 +325,8 @@ def test_the_new_codes_are_listed_once():
 )
 def test_parallel_limit(profile_id, tool_execution, max_calls, expected):
     snapshot = profile(
-        tool_execution=tool_execution, max_agent_calls=max_calls
-    ).model_copy(update={"profile_id": profile_id})
+        profile_id, tool_execution=tool_execution, max_agent_calls=max_calls
+    )
 
     assert parallel_limit(snapshot) == expected
 

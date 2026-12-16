@@ -12,14 +12,19 @@ import pytest
 
 from chat.orchestrator import host as host_module
 from chat.orchestrator.client import StreamEndItem
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ModelStreamEvent,
+    TextPart,
+)
+from chat.orchestrator.contracts.public_text import REDACTION
+from chat.orchestrator.contracts.run_state import KernelRunEnded
 from chat.orchestrator.task import TurnWriteConflict
 from common.config.loader import Settings
 from common.config.runtime_store import RuntimeConfigStore
-from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, TextPart
-from execution.orchestrator.public_text import REDACTION
-from execution.orchestrator.run_state import KernelRunEnded
 from llm_gateway.provider_runtime import ProviderRuntime
 from orchestrator_composition import public_secret_values_getter
+from tests._chat_model_helpers import final_events, make_run, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -33,22 +38,17 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import (
-    NeverCancelled,
-    final_events,
-    make_kernel,
-    make_run,
-    tool_events,
-)
 from tests.test_provider_secret_redaction import _save_api_key
 
 # -- the kernel's small rules (re-plan 4.2) -----------------------------------------
+# The expected values were recorded from the kernel at ``c4946d881``, the last
+# commit whose kernel ran a model loop.
 
 
 async def _host_with_state(run=None):
     """A host whose turn holds ``run`` as its loop state."""
 
-    run = run or make_run()
+    run = run or make_run(profile_id="fast")
     wired = await wire([])
     turn = wired.turn.model_copy(update={"loop_state": run, "status": "running"})
     stored = await wired.store.get(turn.turn_id)
@@ -61,25 +61,30 @@ async def _host_with_state(run=None):
     return wired, wired.host()
 
 
-async def test_tool_label_and_stable_id_match_the_kernel():
-    kernel, store, _runtime, _tools = await make_kernel([])
-    run = next(iter(store.runs.values()))
+async def test_tool_label_and_stable_id_match_the_kernels():
+    run = make_run(profile_id="fast")
     _wired, host = await _host_with_state(run)
-    from tests.orchestrator_harness.fake_tools import fake_agent_definitions
 
-    names = [definition.name for definition in fake_agent_definitions()] + ["none"]
-    for name in names:
-        assert host._tool_label(run, name) == kernel._tool_label(run, name)
-    for parts in [(), ("a",), ("turn", 3, "end")]:
-        assert host._stable_id(run, *parts) == kernel._stable_id(run, *parts)
+    # A Run with no frozen catalog has no label for a tool.
+    assert run.run_id == "run-1"
+    assert host._tool_label(run, "fake_agent_echo") is None
+    assert host._stable_id(run) == (
+        "4e65d3fbe8ad6535681b021b30785b12b6c0e3f8878859a4148b3f58b8835db0"
+    )
+    assert host._stable_id(run, "a") == (
+        "0288557e47ac0fd56795e4c8a7054f1ee9773a82ddeac1751191dd1c82d5cacb"
+    )
+    assert host._stable_id(run, "turn", 3, "end") == (
+        "e6a790440c9718b1e5124c588b1818cebf8f02374652524dc21bcecf516f2264"
+    )
 
 
 @pytest.mark.parametrize("with_tools", [False, True])
-async def test_append_assistant_matches_the_kernel(with_tools):
-    from execution.orchestrator.models import ToolCall
+async def test_append_assistant_stores_what_the_kernels_did(with_tools):
+    """An answer becomes the proposed final; a call opens its batch."""
+    from chat.orchestrator.contracts.models import ToolCall
 
-    kernel, store, _runtime, _tools = await make_kernel([])
-    run = next(iter(store.runs.values()))
+    run = make_run(profile_id="fast")
     assistant = AssistantMessage(
         message_id="assistant-1",
         created_at=NOW,
@@ -92,51 +97,30 @@ async def test_append_assistant_matches_the_kernel(with_tools):
         finish_reason="tool_calls" if with_tools else "stop",
         usage=None,
     )
-    expected = await kernel._append_assistant(run, assistant)
     _wired, host = await _host_with_state(run)
 
     actual = await host._append_assistant(run, assistant)
 
-    assert actual.proposed_final_message_id == expected.proposed_final_message_id
-    assert actual.status == expected.status
-    assert actual.transcript == expected.transcript
-    assert [batch.model_dump() for batch in actual.tool_batches] == [
-        batch.model_dump() for batch in expected.tool_batches
-    ]
-    if not with_tools:
+    assert actual.transcript == [*run.transcript, assistant]
+    batches = [batch.model_dump(exclude_defaults=True) for batch in actual.tool_batches]
+    if with_tools:
+        assert actual.status == "running"
+        assert actual.proposed_final_message_id is None
+        entry = {
+            "call_id": "c1",
+            "assistant_message_id": "assistant-1",
+            "source_index": 0,
+            "tool_name": "fake_agent_echo",
+        }
+        assert batches == [{"assistant_message_id": "assistant-1", "entries": [entry]}]
+    else:
+        assert actual.status == "finalizing"
         assert actual.proposed_final_message_id == "assistant-1"
+        assert batches == []
 
 
-async def test_sequential_dispatch_matches_the_kernel():
-    """The kernel starts and runs one call before the next
-    (``kernel.py``'s sequential path); the host does the same with Steps."""
-
-    kernel_log: list[str] = []
-    kernel, store, _runtime, tools = await make_kernel(
-        [
-            tool_events(
-                ("c1", "fake_agent_echo", json.dumps({"value": "a"})),
-                ("c2", "fake_agent_echo", json.dumps({"value": "b"})),
-            ),
-            final_events("done"),
-        ],
-        run=make_run(tool_execution="sequential"),
-    )
-    execute = tools.execute
-
-    async def logged(invocation, acceptance, *, signal):
-        kernel_log.append("send")
-        return await execute(invocation, acceptance, signal=signal)
-
-    tools.execute = logged  # type: ignore[method-assign]
-
-    async def lifecycle(event_type, _run, _payload):
-        if event_type in {"tool_execution_started", "tool_execution_completed"}:
-            kernel_log.append(event_type)
-
-    await kernel.run(
-        next(iter(store.runs)), signal=NeverCancelled(), lifecycle=lifecycle
-    )
+async def test_sequential_dispatch_starts_and_sends_one_call_before_the_next():
+    """The kernel's sequential path did the same; the Steps then end."""
 
     host_log: list[str] = []
     wired = await wire(
@@ -160,12 +144,13 @@ async def test_sequential_dispatch_matches_the_kernel():
     wired.core.send_step = sent  # type: ignore[method-assign]
     await wired.run()
 
-    assert host_log == kernel_log
-    assert host_log[:4] == [
+    assert host_log == [
         "tool_execution_started",
         "send",
         "tool_execution_started",
         "send",
+        "tool_execution_completed",
+        "tool_execution_completed",
     ]
 
 
@@ -198,7 +183,7 @@ async def test_a_stale_state_is_a_lost_write():
 
 async def test_an_ended_state_is_never_written_over():
     _wired, host = await _host_with_state(
-        make_run().model_copy(update={"status": "failed"})
+        make_run(profile_id="fast").model_copy(update={"status": "failed"})
     )
     run = host.turn.loop_state
     assert run is not None
@@ -567,7 +552,7 @@ async def test_a_failed_terminate_of_a_canceling_turn_ends_canceled():
 
 
 async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
-    from execution.orchestrator.models import PendingTermination
+    from chat.orchestrator.contracts.models import PendingTermination
 
     wired, host = await _waiting_host()
     await host._commit(
@@ -589,7 +574,7 @@ async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
 
 
 async def test_a_stored_provider_decision_keeps_its_text_over_a_later_reason():
-    from execution.orchestrator.models import PendingTermination
+    from chat.orchestrator.contracts.models import PendingTermination
     from llm_gateway.errors import ProviderNotConfigured
 
     wired, host = await _waiting_host()

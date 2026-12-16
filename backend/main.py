@@ -99,7 +99,6 @@ async def lifespan(app: FastAPI):
 def compute_health_status(
     *,
     delivery_pubsub_connected: bool,
-    eventing_connected: bool = True,
     delivery_kv_connected: bool,
     redis_runtime_connected: bool,
     redis_url: str,
@@ -107,17 +106,13 @@ def compute_health_status(
 ) -> dict:
     redis_expected = bool(redis_url)
     redis_degraded = redis_expected and not (
-        delivery_pubsub_connected
-        and eventing_connected
-        and delivery_kv_connected
-        and redis_runtime_connected
+        delivery_pubsub_connected and delivery_kv_connected and redis_runtime_connected
     )
     degraded = redis_degraded or not agent_search_index_ready
     return {
         "body": {
             "status": "degraded" if degraded else "ok",
             "delivery_pubsub_connected": delivery_pubsub_connected,
-            "eventing_connected": eventing_connected,
             "delivery_kv_connected": delivery_kv_connected,
             "redis_runtime_connected": redis_runtime_connected,
             "redis_expected": redis_expected,

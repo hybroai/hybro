@@ -1,4 +1,13 @@
-from context_memory.projection import _human_size, build_turn_content
+from types import SimpleNamespace
+
+import pytest
+
+from chat.orchestrator.contracts.text import (
+    _human_size,
+    build_turn_content,
+    extract_message_attachments,
+    extract_raw_message_text,
+)
 from models.room import UserAttachment
 
 
@@ -53,3 +62,49 @@ class TestBuildTurnContent:
 
     def test_empty_attachments_list(self):
         assert build_turn_content("hello", []) == "hello"
+
+    def test_a_stored_attachment_document(self):
+        stored = {
+            "file_name": "spec.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 2048,
+            "url": "https://example.test/spec.pdf",
+        }
+        assert build_turn_content("hello", [stored]) == (
+            "hello\n[Attachments: spec.pdf (application/pdf, 2KB)]"
+        )
+
+    def test_an_attachment_that_names_nothing(self):
+        for attachment in ({}, SimpleNamespace()):
+            assert build_turn_content("hello", [attachment]) == (
+                "hello\n[Attachments: attachment (unknown type, unknown size)]"
+            )
+
+
+class TestStoredMessageText:
+    @pytest.mark.parametrize(
+        ("content", "text"),
+        [
+            ("hello", "hello"),
+            ({"message_text": "hello"}, "hello"),
+            ({"message_text": " ", "response_text": "an answer"}, "an answer"),
+            ({"text": "plain"}, "plain"),
+            (None, ""),
+            ({}, ""),
+            (["b", 1], '["b", 1]'),
+        ],
+    )
+    def test_the_text_of_a_message(self, content, text):
+        assert extract_raw_message_text(content) == text
+
+    @pytest.mark.parametrize(
+        ("content", "attachments"),
+        [
+            ({"attachments": [{"file_id": "f1"}]}, [{"file_id": "f1"}]),
+            ({"attachments": None}, None),
+            ({}, None),
+            ("hello", None),
+        ],
+    )
+    def test_the_attachments_of_a_message(self, content, attachments):
+        assert extract_message_attachments(content) == attachments

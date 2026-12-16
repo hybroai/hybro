@@ -1,4 +1,10 @@
-"""Provider- and transport-neutral bounded agent loop."""
+"""The kernel of one Session step, and of the chat Runs stored before it.
+
+A ``passthrough`` Run sends one call to one Agent and returns its answer. A
+``fast`` or ``ultimate`` Run was made by the model loop the kernel had before
+the bundled orchestrator took it over; such a Run can still be read, canceled,
+closed or finalized here, and it makes no further turn.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +21,6 @@ from jsonschema import Draft202012Validator
 from common.dto.hitl import held_for_client
 from common.observability import events as E
 from common.observability import get_logger, log_id, log_ids
-from llm_gateway import provider_unavailable_message
 
 from .budget import BudgetExceeded, BudgetPolicy, apply_suspension_clock
 from .control import ClientCancellationRequested
@@ -26,13 +31,10 @@ from .models import (
     OrchestratorRunState,
     PendingTermination,
     PreparedResourceRef,
-    ResolvedTool,
     RuleHold,
-    SessionNotice,
     TextPart,
     ToolAcceptance,
     ToolBatchEntry,
-    ToolBindingRef,
     ToolCall,
     ToolInteractionMessage,
     ToolInvocation,
@@ -45,11 +47,7 @@ from .ports import (
     AgentCallDenied,
     AgentCallNeedsAnswer,
     CancellationSignal,
-    ContextCompactor,
     InvalidParkedInteractionTarget,
-    ModelLoop,
-    ModelLoopHost,
-    ModelRuntime,
     OrchestratorRunStore,
     ParkedInteractionCloseout,
     ProjectionDriver,
@@ -65,15 +63,9 @@ from .public_text import (
 from .run_state import (
     _AGENT_CALL_DENIED_TEXT,
     _AGENT_CALL_REFUSED_TEXT,
-    _JOIN_FAILURE_ERROR_CODES,
-    _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR,
     AGENT_CALL_DENIED,
     AGENT_CALL_REFUSED,
     AGENT_QUESTION_REPEATED,
-    JOIN_DISPATCH_RETRY_BACKOFF_SECONDS,
-    MAX_CONSECUTIVE_MODEL_JOINS,
-    MAX_JOIN_DISPATCH_RETRIES,
-    REQUEST_USER_INPUT_TOOL_DEFINITION,
     REQUEST_USER_INPUT_TOOL_NAME,
     RULE_ASK_ARGUMENT_NAME_LIMIT,
     RULE_ASK_ARGUMENT_NAMES_SHOWN,
@@ -98,24 +90,18 @@ from .run_state import (
     _finalization_candidate,
     _find_entry,
     _find_invocation,
-    _find_join_target,
     _find_presented_entry_by_presentation,
     _flush_batch,
     _forwarded_presentation_ids,
-    _has_ellipsis_placeholder,
     _has_presentable_interactions,
     _has_presented_interactions,
     _has_visible_input,
-    _has_working_call,
     _interaction_question_summary,
     _merge_artifact_refs,
     _new_tool_batch,
-    _only_model_decision_remains,
     _opaque_public_call_id,
     _outcome_for_status,
-    _owner_question_open,
     _parked_closeout_result,
-    _parked_interaction_questions,
     _passthrough_answer_text,
     _passthrough_attachment_refs,
     _passthrough_call_rejected,
@@ -124,9 +110,7 @@ from .run_state import (
     _presentation_id,
     _presented_targets,
     _repeats_held_question,
-    _request_user_input_choices,
     _result_text,
-    _rule_hold_asked,
     _schema_ref_enum,
     _shown_in_an_earlier_round,
     _surface_agent_questions_tool_definition,
@@ -235,59 +219,44 @@ def _rule_ask_argument_name(name: str, secrets: Iterable[str]) -> str:
     return plain[:RULE_ASK_ARGUMENT_NAME_LIMIT] or "_"
 
 
-ModelLoopFactory = Callable[[ModelLoopHost], ModelLoop]
-
-
 class OrchestratorKernel:
     def __init__(
         self,
         *,
         run_store: OrchestratorRunStore,
-        model_runtime: ModelRuntime,
         tool_runtime: ToolRuntime,
         tool_catalog: ToolCatalog,
-        context_compiler: object,
         budget_policy: BudgetPolicy,
         projection_driver: ProjectionDriver,
         clock: SystemClock | None = None,
         id_factory: IDFactory | None = None,
-        context_compactor: ContextCompactor | None = None,
         public_secret_values: SecretValuesSource = (),
         canonical_event_reader: Callable[[str, str], Awaitable[list[dict[str, object]]]]
         | None = None,
         artifact_metadata_reader: Callable[..., Awaitable[PreparedResourceRef | None]]
         | None = None,
-        supervisor_hitl: SupervisorHITLPort | None = None,
         rule_question: SupervisorHITLPort | None = None,
         run_question_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
         run_call_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
-        model_loop: ModelLoopFactory | None = None,
     ) -> None:
         self.run_store = run_store
-        self.model_runtime = model_runtime
         self.tool_runtime = tool_runtime
         self.tool_catalog = tool_catalog
-        self.context_compiler = context_compiler
         self.budget_policy = budget_policy
         self.projection_driver = projection_driver
         self.clock = clock or SystemClock()
         self.id_factory = id_factory or UUIDFactory()
-        self.context_compactor = context_compactor
         self._public_secret_values = bind_secret_values(public_secret_values)
         self.canonical_event_reader = canonical_event_reader
         self.artifact_metadata_reader = artifact_metadata_reader
-        self.supervisor_hitl = supervisor_hitl
         # Creates the permission Question when a check rule answers "ask".
         self.rule_question = rule_question
         # Closes the owner Questions still open when the Run ends.
         self.run_question_closeout = run_question_closeout
         # Cancels the Agent calls still open when the Run ends.
         self.run_call_closeout = run_call_closeout
-        # Builds the model loop of a ``fast`` or ``ultimate`` Run. With none,
-        # such a Run ends ``failed`` ``interrupted`` when the kernel reaches it.
-        self.model_loop_factory = model_loop
         self._lifecycle_context: ContextVar[KernelLifecycle | None] = ContextVar(
             f"kernel-lifecycle-{id(self)}", default=None
         )
@@ -332,7 +301,6 @@ class OrchestratorKernel:
         lifecycle: KernelLifecycle | None = None,
     ) -> KernelRunResult:
         self._lifecycle_context.set(lifecycle)
-        model_loop = self._model_loop()
         recover_initial_state = True
         while True:
             run = await self._load(run_id)
@@ -348,30 +316,8 @@ class OrchestratorKernel:
                     reason=pending.reason,
                     cancellation_cause=pending.cancellation_cause,
                 )
-            if (
-                model_loop is None
-                and run.profile.profile_id != "passthrough"
-                and run.status != "finalizing"
-            ):
+            if run.profile.profile_id != "passthrough" and run.status != "finalizing":
                 return await self._end_without_model_loop(run, lifecycle)
-            overflow = next(
-                (
-                    message
-                    for message in reversed(run.transcript)
-                    if isinstance(message, SessionNotice)
-                    and message.code == "context_overflow"
-                    and message.notice_id.startswith("context-overflow:")
-                    and f"resumed:{message.notice_id}" not in run.processed_command_ids
-                ),
-                None,
-            )
-            if overflow is not None and model_loop is not None:
-                recovered = await model_loop.resume_overflow(
-                    run, overflow, signal=signal, lifecycle=lifecycle
-                )
-                if isinstance(recovered, KernelRunResult):
-                    return recovered
-                continue
             for batch_index, batch in enumerate(list(run.tool_batches)):
                 run = await self._publish_checkpointed_tool_terminals(
                     run,
@@ -405,15 +351,9 @@ class OrchestratorKernel:
 
             if not _has_visible_input(run) and _has_presentable_interactions(run):
                 run = await self._present_interactions(run, lifecycle=lifecycle)
-                # As after a batch pass: a working Agent keeps the Run
-                # waiting, and the loop returns at the waiting status.
                 run = await self._checkpoint(
                     run,
-                    updates={
-                        "status": "waiting_external"
-                        if _has_working_call(run.tool_batches)
-                        else "running"
-                    },
+                    updates={"status": "running"},
                     command_id=f"present-interactions:sync:{run.state_version}",
                 )
                 continue
@@ -463,15 +403,15 @@ class OrchestratorKernel:
                 recovered = await self._execute_tool_batch(
                     run, assistant, signal, lifecycle=lifecycle
                 )
-                if recovered == "retry" and run.profile.profile_id == "passthrough":
+                if recovered == "retry":
                     # Restart inside a refused passthrough batch.
                     current = _not_ended(await self._load(run_id))
                     if await self._passthrough_publication_moved_on(current):
                         continue
                     return await self._passthrough_rejected(run_id)
-                if recovered == "decide" or recovered == "retry":
-                    # A refused declaration was flushed for the model to read;
-                    # the next decision turn takes it, as without a restart.
+                if recovered == "decide":
+                    # The question was presented; the next step takes it, as
+                    # without a restart.
                     continue
                 if recovered is not None:
                     return recovered
@@ -514,7 +454,7 @@ class OrchestratorKernel:
 
             if run.profile.profile_id == "passthrough":
                 # Passthrough advances by deterministic synthetic steps on the
-                # same durable paths as model turns, without a model call.
+                # durable paths, without a model call.
                 outcome = await self._run_passthrough_step(
                     run, signal, lifecycle=lifecycle
                 )
@@ -522,19 +462,13 @@ class OrchestratorKernel:
                     return outcome
                 continue
 
-            assert model_loop is not None  # The guard above ended the Run.
-            outcome = await model_loop.step(run, signal=signal, lifecycle=lifecycle)
-            if outcome is not None:
-                return outcome
-
-    def _model_loop(self) -> ModelLoop | None:
-        factory = self.model_loop_factory
-        return None if factory is None else factory(self)
+            # The guard above ended a chat Run, and a finalizing one returned.
+            raise KernelConflict("a model-loop Run has no next action")
 
     async def _end_without_model_loop(
         self, run: OrchestratorRunState, lifecycle: KernelLifecycle | None
     ) -> KernelRunResult:
-        """End a model-loop Run on a kernel that has no model loop.
+        """End a stored model-loop Run: the kernel has no model loop.
 
         The Run was started by the old chat path. A call whose terminal is
         checkpointed but not yet published gets its frame first; then the Run
@@ -592,6 +526,15 @@ class OrchestratorKernel:
             )
         except KernelRunEnded as ended:
             return self._pass_stopped(ended)
+        except KernelCancellationPending as pending:
+            current = await self._load(run_id)
+            if not _observation_recorded(current, observation):
+                raise KernelConflict(
+                    "canceling Run cannot accept a new tool observation"
+                ) from pending
+            if current.status in TERMINAL_RUN_STATUSES:
+                return self._pass_stopped(KernelRunEnded(current))
+            return KernelRunResult("cancellation_pending", current)
 
     def _pass_stopped(self, ended: KernelRunEnded) -> KernelRunResult:
         """End a pass whose Run ended under it, without writing anything."""
@@ -762,8 +705,8 @@ class OrchestratorKernel:
                 "interaction_fingerprint": observation.outcome.interaction_fingerprint,
                 "interaction_questions": observation.outcome.questions,
                 # A distinct continuation round must receive a new private
-                # presentation and another model-first decision. Reusing the
-                # prior flag/ID would either bypass the model or target the
+                # presentation and another decision. Reusing the prior flag/ID
+                # would either skip that step or target the
                 # answered questionnaire.
                 "presented": False if new_interaction else entry.presented,
                 "presentation_id": None if new_interaction else entry.presentation_id,
@@ -866,11 +809,7 @@ class OrchestratorKernel:
             updates["artifact_refs"] = _merge_artifact_refs(
                 run.artifact_refs, [observation.outcome]
             )
-            # A user answer or terminal Agent result breaks the auto-reply
-            # chain: the run-level join counter resets.
-            if run.consecutive_model_joins:
-                updates["consecutive_model_joins"] = 0
-            # Materialize this result even while a presented sibling keeps the
+            # Materialize this result even while an open entry keeps the
             # batch open, so the next decision sees the answered child's result.
             transcript, batch = _flush_batch(transcript, batch, self.clock.now())
             batches[batch_index] = batch
@@ -895,14 +834,12 @@ class OrchestratorKernel:
                 status="running",
             )
         # Waiting belongs to the remaining children, not to whichever
-        # surface batch happened to flush during this observation. A later
-        # remote completion can leave only private model decisions behind.
+        # surface batch happened to flush during this observation.
         if _has_visible_input(run.model_copy(update={"tool_batches": batches})):
             updates["status"] = "awaiting_user"
         elif _waiting_call_runs_next(batches):
-            # A call that waited while an owner Question was open: the next
-            # pass asks about it, whatever other Agents of its batch still
-            # work.
+            # A stored chat Run's call that waited for an owner Question: the
+            # next pass reaches the Run's end, whatever its other Agents do.
             updates["status"] = "running"
         elif any(
             item.state in {"executing", "waiting_external"}
@@ -928,9 +865,9 @@ class OrchestratorKernel:
                     ),
                 )
             if run.status == "running" and _has_presentable_interactions(run):
-                # Model-first re-suspension: the Agent asked a NEW question
-                # after a user answer or model join. Present it to the model
-                # rather than auto-publishing to the user.
+                # The Agent asked a NEW question after an answer. Present it
+                # first, as any question, rather than auto-publishing to the
+                # user.
                 run = await self._present_interactions(run, lifecycle=lifecycle)
                 run = await self._checkpoint(
                     run,
@@ -943,12 +880,10 @@ class OrchestratorKernel:
                 )
                 return await self.run(run_id, signal=signal, lifecycle=lifecycle)
             if run.status == "running" and _has_presented_interactions(run):
-                # Answering one surfaced child can leave a previously presented
-                # sibling awaiting a decision, not a worker or another answer.
+                # A presented question remains after this observation. Resume
+                # the Step, or let the guard end a stored chat Run.
                 return await self.run(run_id, signal=signal, lifecycle=lifecycle)
             if run.status == "running" and _waiting_call_runs_next(run.tool_batches):
-                # A call that waited while this one's Question was open: the
-                # next pass reaches it and asks the owner about it.
                 return await self.run(run_id, signal=signal, lifecycle=lifecycle)
             return KernelRunResult(
                 "awaiting_user"
@@ -1031,7 +966,7 @@ class OrchestratorKernel:
         closure = _canonical_turn_closure(run, internal_turn_id)
         if closure is None:
             # Other batches can still own a remote or public input wait.
-            # Only private decision work may re-enter the model loop.
+            # Only a running Run takes its next step.
             if run.status != "running":
                 return KernelRunResult(
                     "awaiting_user"
@@ -1370,130 +1305,6 @@ class OrchestratorKernel:
         text = "\n".join(lines)
         return f"{text}\n\n{body}" if body else text
 
-    async def _suspend_for_supervisor_input(
-        self,
-        run: OrchestratorRunState,
-        batch_index: int,
-        entry_index: int,
-        call: ToolCall,
-        assistant: AssistantMessage,
-    ) -> OrchestratorRunState | None:
-        """Create the unified HITL interaction and suspend the ask_user call.
-
-        Returns None after durably rejecting an invalid declaration (the batch
-        continues with the preacceptance-failed path). On success the entry is
-        ``input_required`` and the batch tail publishes the suspension update
-        and the ``awaiting_user`` Run status.
-        """
-        errors = list(
-            Draft202012Validator(
-                REQUEST_USER_INPUT_TOOL_DEFINITION.input_schema
-            ).iter_errors(call.arguments)
-        )
-        if errors:
-            run = await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "invalid_tool_call",
-                    "request_user_input arguments failed schema validation",
-                ),
-                command=f"invalid-ask:{call.call_id}",
-            )
-            return None
-        question = str(call.arguments.get("question") or "").strip()
-        choices = _request_user_input_choices(call.arguments)
-        if any(_has_ellipsis_placeholder(choice) for choice in choices):
-            # A placeholder choice (e.g. "Cloud providers: ...") cannot be
-            # selected as a real answer and usually means the model merged
-            # several independent questions into one choice list. Reject so
-            # the model retries with real answers or omits choices.
-            run = await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "invalid_tool_call",
-                    "request_user_input choices contain placeholder text "
-                    "(...). Provide real, mutually exclusive answers or omit "
-                    "choices for free-form input.",
-                ),
-                command=f"invalid-ask-choices:{call.call_id}",
-            )
-            return None
-        waited = run.tool_batches[batch_index].entries[entry_index].rule_deferred
-        if not waited and _has_presented_interactions(run):
-            # A composed single-question ask is structurally unable to keep an
-            # Agent's typed questions separate (the model merges them, e.g.
-            # "Please reply with both answers"). While questions are parked for
-            # a decision, escalation must go through the verbatim forward tool.
-            run = await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "invalid_tool_call",
-                    _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR,
-                ),
-                command=f"invalid-ask-pending-agent:{call.call_id}",
-            )
-            return None
-        interaction_id = self._stable_id(run, "ask", call.call_id)
-        assert self.supervisor_hitl is not None
-        try:
-            await self.supervisor_hitl(
-                run=run,
-                interaction_id=interaction_id,
-                call_id=call.call_id,
-                question=question,
-                choices=choices,
-            )
-        except Exception as exc:
-            _kernel_logger.emit(
-                E.SUPERVISOR_ASK_USER_CREATION_FAILED,
-                exc=exc,
-                run_id=run.run_id,
-                conversation_id=run.conversation_id,
-                client_request_id=log_id(run.client_request_id),
-                call_id=log_id(call.call_id),
-                interaction_id=log_id(interaction_id),
-            )
-            raise
-        invocation = ToolInvocation(
-            invocation_id=call.call_id,
-            run_id=run.run_id,
-            expected_run_version=run.state_version,
-            assistant_message_id=assistant.message_id,
-            source_index=entry_index,
-            causation_id=assistant.message_id,
-            idempotency_key=self._stable_id(run, "ask-invocation", call.call_id),
-            tool=ResolvedTool(
-                definition=REQUEST_USER_INPUT_TOOL_DEFINITION,
-                binding=ToolBindingRef(
-                    binding_id=f"ask:{run.run_id}:{call.call_id}",
-                    binding_digest="structured-ask-user",
-                ),
-            ),
-            arguments=call.arguments,
-            deadline_at=run.budget.deadline_at,
-        )
-        return await self._update_entry(
-            run,
-            batch_index,
-            entry_index,
-            state="input_required",
-            invocation=invocation,
-            opaque_public_call_id=_opaque_public_call_id(run.run_id, call.call_id),
-            command=f"ask-user:{call.call_id}",
-        )
-
     async def _suspend_for_surface_forward(
         self,
         run: OrchestratorRunState,
@@ -1506,33 +1317,11 @@ class OrchestratorKernel:
     ) -> OrchestratorRunState | None:
         """Publish a parked interaction verbatim and suspend into awaiting_user.
 
-        Returns None after durably rejecting an invalid declaration; later
-        surface declarations can still use the unclaimed slot. On success the
+        Returns None after durably rejecting an invalid declaration. On success the
         entry is ``input_required`` and points at the parked parent call; the
         user's answer flows through the parent continuation, so
         ``observe_tool`` closes this entry when the parent resolves.
         """
-        # The durable selected entry owns this batch's single publication slot.
-        # Replaying that entry is permitted; rejected declarations own no slot.
-        if any(
-            entry.call_id != call.call_id
-            and entry.surface_for_call_record_id is not None
-            and (entry.state != "terminal" or entry.opaque_public_call_id is not None)
-            for entry in run.tool_batches[batch_index].entries
-        ):
-            await self._update_entry(
-                run,
-                batch_index,
-                entry_index,
-                state="terminal",
-                result=_tool_error(
-                    call,
-                    "surface_batch_limit",
-                    "Only one Agent interaction may be forwarded per Assistant batch.",
-                ),
-                command=f"surface-batch-limit:{call.call_id}",
-            )
-            return None
         surface_definition = _surface_agent_questions_tool_definition(run)
         errors = list(
             Draft202012Validator(surface_definition.input_schema).iter_errors(
@@ -1606,14 +1395,9 @@ class OrchestratorKernel:
                 command=f"surface-target-no-call:{call.call_id}",
             )
             return None
-        if _rule_hold_asked(run.tool_batches[batch_index], other_than=call.call_id):
-            # One owner Question at a time: the forward goes out once the held
-            # call's answer brings the next pass here.
-            return run
-
         # Fence the exact publication identity before any visibility/event write.
         # Pending is intentional: ambiguous acknowledgements re-enter this same
-        # declaration, not the model, after a Kernel/Host restart.
+        # declaration after a Kernel/Host restart.
         batches = list(run.tool_batches)
         batch = batches[batch_index]
         entries = list(batch.entries)
@@ -1723,10 +1507,10 @@ class OrchestratorKernel:
         *,
         lifecycle: KernelLifecycle | None,
     ) -> OrchestratorRunState:
-        """Surface parked agent interactions to the model as tool_interaction.
+        """Write parked agent interactions to the transcript as tool_interaction.
 
         Idempotent by deterministic ``interaction:<call_id>:<fingerprint>``
-        message identity. Only canonical Runs use the model-first flow.
+        message identity. The next pass holds or forwards them.
         ``interaction_received`` is emitted only on first presentation.
         """
         now = self.clock.now()
@@ -1742,7 +1526,7 @@ class OrchestratorKernel:
                 if entry.presented:
                     continue
                 # A surface_agent_questions entry is already user-visible;
-                # never re-present it back to the model.
+                # never present it again.
                 if entry.surface_for_call_record_id is not None:
                     continue
                 if (
@@ -1877,11 +1661,10 @@ class OrchestratorKernel:
         *,
         lifecycle: KernelLifecycle | None,
     ) -> OrchestratorRunState:
-        """Publish Tool ends that a join's three-way consumption checkpointed.
+        """Publish checkpointed Tool ends of the Run's other batches.
 
-        A model-reply join terminalizes the parked parent entry in an earlier
-        batch. Its public ``tool_execution_end`` must precede any ``turn_end``
-        whose inventory lists it.
+        A public ``tool_execution_end`` must precede any ``turn_end`` whose
+        inventory lists its call.
         """
 
         for other_index in range(len(run.tool_batches)):
@@ -2009,15 +1792,11 @@ class OrchestratorKernel:
                 and not item.results_flushed
             )
         executable: list[tuple[ToolCall, ToolInvocation, ToolAcceptance]] = []
-        join_calls: dict[str, tuple[ToolInvocation, str]] = {}
-        join_outcomes: dict[str, ToolResult | ToolSuspension] = {}
-        preacceptance_failed = False
         recoverable_declaration_failed = False
         fatal_preacceptance_failed = False
         for call in assistant.tool_calls:
-            # A Stop may have ended the Run since the last call was accepted.
-            # Its ending marks every entry terminal, so the loop would skip
-            # the later calls and dispatch the accepted ones; stop instead.
+            # A Stop may have ended the Run since the pass loaded it; its
+            # ending marks the entry terminal, and nothing may be dispatched.
             run = _not_ended(await self._load(run.run_id))
             batch = run.tool_batches[batch_index]
             entry_index = next(
@@ -2037,60 +1816,10 @@ class OrchestratorKernel:
                     and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
                 ):
                     recoverable_declaration_failed = True
-                    preacceptance_failed = True
                 elif entry.denied_by_rule:
                     recoverable_declaration_failed = True
                 elif error_code == "acceptance_failed":
                     fatal_preacceptance_failed = True
-                    preacceptance_failed = True
-                elif error_code == "skipped_due_to_prior_rejection":
-                    preacceptance_failed = True
-            if preacceptance_failed and entry.state == "pending":
-                run = await self._update_entry(
-                    run,
-                    batch_index,
-                    entry_index,
-                    state="terminal",
-                    result=_tool_error(
-                        call,
-                        "skipped_due_to_prior_rejection",
-                        "Skipped after an earlier declaration was rejected.",
-                    ),
-                    command=f"skip-tool:{call.call_id}",
-                )
-                continue
-            # Model-first join entries are checkpointed without an acceptance
-            # (join dispatch never passes through ToolRuntime.accept). On
-            # re-entry — restart mid-join ("accepted") or after a recoverable
-            # dispatch suspension ("waiting_external") — re-dispatch the SAME
-            # invocation; the runtime's replay dedup (already_joined +
-            # deterministic command id) makes this idempotent.
-            if (
-                entry.state in {"accepted", "waiting_external"}
-                and entry.invocation is not None
-                and entry.acceptance is None
-            ):
-                join_target = entry.suspended_call_record_id or (
-                    _find_join_target(run, entry.tool_name)
-                )
-                if join_target is None:
-                    run = await self._update_entry(
-                        run,
-                        batch_index,
-                        entry_index,
-                        state="terminal",
-                        invocation=entry.invocation,
-                        result=_tool_error(
-                            call,
-                            "join_target_missing",
-                            "The Agent interaction this reply targeted is no "
-                            "longer active.",
-                        ),
-                        command=f"join-target-missing:{entry.call_id}",
-                    )
-                    continue
-                join_calls[entry.call_id] = (entry.invocation, join_target)
-                continue
             if (
                 entry.state == "input_required"
                 and entry.rule_hold is not None
@@ -2105,95 +1834,6 @@ class OrchestratorKernel:
                 "input_required",
                 "auth_required",
             }:
-                continue
-            if (
-                entry.state == "pending"
-                and call.tool_name == REQUEST_USER_INPUT_TOOL_NAME
-            ):
-                if self.supervisor_hitl is None:
-                    raise KernelConflict("supervisor HITL port is not bound")
-                # Validate before publishing: only valid declarations get a
-                # public tool entry, so rejected ask_user calls leave no open
-                # tool row behind (the fold must never see a phantom
-                # "running" ask that never suspends).
-                declaration_errors = list(
-                    Draft202012Validator(
-                        REQUEST_USER_INPUT_TOOL_DEFINITION.input_schema
-                    ).iter_errors(call.arguments)
-                )
-                has_placeholder_choice = any(
-                    _has_ellipsis_placeholder(choice)
-                    for choice in _request_user_input_choices(call.arguments)
-                )
-                # A call that waited was checked when it first came here; an
-                # Agent question presented since then does not refuse it.
-                has_pending_agent_questions = (
-                    not entry.rule_deferred and _has_presented_interactions(run)
-                )
-                declaration_valid = (
-                    not declaration_errors
-                    and not has_placeholder_choice
-                    and not has_pending_agent_questions
-                )
-                if declaration_valid and _owner_question_open(
-                    run.tool_batches[batch_index], other_than=call.call_id
-                ):
-                    # One owner Question at a time: this one is asked once the
-                    # open Question's answer brings the next pass here.
-                    if not entry.rule_deferred:
-                        run = await self._update_entry(
-                            run,
-                            batch_index,
-                            entry_index,
-                            state="pending",
-                            rule_deferred=True,
-                            command=f"rule-deferred:{call.call_id}",
-                        )
-                    continue
-                if declaration_valid:
-                    # The ask_user call never enters the tool-runtime dispatch
-                    # loop, so publish its tool_execution_started here to
-                    # satisfy the public protocol contract
-                    # (tool_execution_update must extend an existing tool
-                    # entry). The deterministic public_event_id collapses
-                    # replays onto the original room event at append time.
-                    public_call_id = _opaque_public_call_id(run.run_id, call.call_id)
-                    await self._emit(
-                        lifecycle,
-                        "tool_execution_started",
-                        run,
-                        {
-                            "public_event_id": (
-                                f"public:{run.run_id}:{public_call_id}:start"
-                            ),
-                            "call_id": call.call_id,
-                            "public_call_id": public_call_id,
-                            "internal_turn_id": (
-                                run.active_internal_turn_id or assistant.message_id
-                            ),
-                            "tool_name": call.tool_name,
-                            "agent_label": self._tool_label(run, call.tool_name),
-                            "arguments": call.arguments,
-                        },
-                    )
-                suspended = await self._suspend_for_supervisor_input(
-                    run,
-                    batch_index,
-                    entry_index,
-                    call,
-                    assistant,
-                )
-                if suspended is None:
-                    preacceptance_failed = True
-                    recoverable_declaration_failed = True
-                    continue
-                run = suspended
-                if run.consecutive_model_joins:
-                    run = await self._checkpoint(
-                        run,
-                        updates={"consecutive_model_joins": 0},
-                        command_id=f"join-reset-ask:{call.call_id}",
-                    )
                 continue
             if (
                 entry.state == "pending"
@@ -2250,7 +1890,6 @@ class OrchestratorKernel:
                     ),
                     command=f"invalid-tool:{call.call_id}",
                 )
-                preacceptance_failed = True
                 recoverable_declaration_failed = True
                 continue
             errors = list(
@@ -2271,7 +1910,6 @@ class OrchestratorKernel:
                     ),
                     command=f"invalid-tool:{call.call_id}",
                 )
-                preacceptance_failed = True
                 recoverable_declaration_failed = True
                 continue
             try:
@@ -2325,73 +1963,9 @@ class OrchestratorKernel:
                 arguments=call.arguments,
                 deadline_at=run.budget.deadline_at,
             )
-            # An approved held call is the new call the owner approved, and a
-            # call that waited for the rule is a new call too; neither turns
-            # into a reply to another parked call of the same Agent.
             held_approved = (
                 entry.rule_hold is not None and entry.rule_hold.state == "approved"
             )
-            # Model-first join routing: a re-invocation of the same agent+skill
-            # while a presented interaction is parked continues the existing
-            # task instead of opening a new one.
-            join_target = (
-                None
-                if held_approved or entry.rule_deferred
-                else _find_join_target(run, call.tool_name)
-            )
-            if join_target is not None:
-                if run.consecutive_model_joins >= MAX_CONSECUTIVE_MODEL_JOINS:
-                    run = await self._update_entry(
-                        run,
-                        batch_index,
-                        entry_index,
-                        state="terminal",
-                        invocation=invocation,
-                        result=_tool_error(
-                            call,
-                            "auto_reply_limit_reached",
-                            "The platform will not keep auto-replying to "
-                            "Agents. Ask the user or conclude from evidence.",
-                        ),
-                        command=f"join-limit:{call.call_id}",
-                    )
-                    await self._emit(
-                        lifecycle,
-                        "model_decision",
-                        run,
-                        {
-                            "internal_turn_id": run.active_internal_turn_id
-                            or assistant.message_id,
-                            "decision": "no_progress",
-                            "agent_label": self._tool_label(run, call.tool_name),
-                            "question_summary": _interaction_question_summary(
-                                _parked_interaction_questions(run, join_target)
-                            ),
-                            "reason": "auto_reply_limit_reached",
-                        },
-                    )
-                    recoverable_declaration_failed = True
-                    continue
-                run = await self._checkpoint(
-                    run,
-                    updates={
-                        "consecutive_model_joins": run.consecutive_model_joins + 1
-                    },
-                    command_id=f"join-count:{call.call_id}",
-                )
-                run = await self._update_entry(
-                    run,
-                    batch_index,
-                    entry_index,
-                    state="accepted",
-                    invocation=invocation,
-                    opaque_public_call_id=_opaque_public_call_id(
-                        run.run_id, call.call_id
-                    ),
-                    command=f"accepted-join:{call.call_id}",
-                )
-                join_calls[call.call_id] = (invocation, join_target)
-                continue
             try:
                 acceptance = (
                     await self.tool_runtime.accept(invocation, rule_approved=True)
@@ -2405,9 +1979,8 @@ class OrchestratorKernel:
                     raise ValueError("tool acceptance does not correlate")
             except AgentCallDenied as denied:
                 # A check rule refused this new call. It is not a fault of the
-                # Run: the refusal returns to the model (Room chat), or ends a
-                # passthrough Run as denied. Its budget unit stays spent, which
-                # bounds a model that keeps calling a denied agent.
+                # Run: the refusal ends it as denied. Its budget unit stays
+                # spent.
                 # The rule and the refused entry are written together, so a
                 # restart never finds one without the other.
                 run = await self._update_entry(
@@ -2441,23 +2014,7 @@ class OrchestratorKernel:
                         ),
                         command=f"acceptance-failed:{call.call_id}",
                     )
-                    preacceptance_failed = True
                     fatal_preacceptance_failed = True
-                    continue
-                if _owner_question_open(
-                    run.tool_batches[batch_index], other_than=call.call_id
-                ):
-                    # One owner Question at a time: the rule asks about this
-                    # call once the open Question is answered.
-                    if not entry.rule_deferred:
-                        run = await self._update_entry(
-                            run,
-                            batch_index,
-                            entry_index,
-                            state="pending",
-                            rule_deferred=True,
-                            command=f"rule-deferred:{call.call_id}",
-                        )
                     continue
                 run = await self._hold_for_rule_answer(
                     run,
@@ -2480,7 +2037,6 @@ class OrchestratorKernel:
                     result=_tool_error(call, "acceptance_failed", str(exc)),
                     command=f"acceptance-failed:{call.call_id}",
                 )
-                preacceptance_failed = True
                 fatal_preacceptance_failed = True
                 continue
             run = await self._update_entry(
@@ -2493,15 +2049,9 @@ class OrchestratorKernel:
                 opaque_public_call_id=_opaque_public_call_id(run.run_id, call.call_id),
                 command=f"accepted-tool:{call.call_id}",
             )
-            if run.consecutive_model_joins:
-                run = await self._checkpoint(
-                    run,
-                    updates={"consecutive_model_joins": 0},
-                    command_id=f"join-reset:{call.call_id}",
-                )
             executable.append((call, invocation, acceptance))
 
-        if executable or join_calls:
+        if executable:
             # A Stop may have ended the Run after the last acceptance.
             run = _not_ended(await self._load(run.run_id))
         # A held call's row was started at the hold, under its own event id;
@@ -2511,105 +2061,14 @@ class OrchestratorKernel:
             for item in run.tool_batches[batch_index].entries
             if item.rule_hold is not None
         }
-        sequential = run.profile.tool_execution == "sequential" or any(
-            item[1].tool.definition.execution_mode == "sequential"
-            for item in executable
-        )
         outcomes: list[tuple[str, ToolResult | ToolSuspension]] = []
-        if sequential:
-            for call, invocation, acceptance in executable:
-                if outcomes:
-                    # A cancel may have ended the Run during the last call.
-                    _not_ended(
-                        await self._load(run.run_id),
-                        _late_outcomes(assistant, outcomes),
-                    )
-                await self._emit(
-                    lifecycle,
-                    "tool_execution_started",
-                    run,
-                    {
-                        **self._held_start_id(run, call, held_call_ids),
-                        "call_id": call.call_id,
-                        "public_call_id": _opaque_public_call_id(
-                            run.run_id, call.call_id
-                        ),
-                        "internal_turn_id": run.active_internal_turn_id
-                        or assistant.message_id,
-                        "tool_name": call.tool_name,
-                        "agent_label": self._tool_label(run, call.tool_name),
-                        "arguments": call.arguments,
-                    },
-                )
-                outcome = await self._execute_one(invocation, acceptance, signal=signal)
-                outcomes.append((call.call_id, outcome))
-        else:
-            semaphore = asyncio.Semaphore(run.profile.max_parallel_calls)
-            returned: list[str] = []
-
-            async def execute_bounded(
-                call: ToolCall,
-                invocation: ToolInvocation,
-                acceptance: ToolAcceptance,
-            ) -> ToolResult | ToolSuspension | None:
-                async with semaphore:
-                    if returned and (
-                        (await self._load(run.run_id)).status in TERMINAL_RUN_STATUSES
-                    ):
-                        # A cancel ended the Run while this call waited.
-                        return None
-                    await self._emit(
-                        lifecycle,
-                        "tool_execution_started",
-                        run,
-                        {
-                            **self._held_start_id(run, call, held_call_ids),
-                            "call_id": call.call_id,
-                            "public_call_id": _opaque_public_call_id(
-                                run.run_id, call.call_id
-                            ),
-                            "internal_turn_id": run.active_internal_turn_id
-                            or assistant.message_id,
-                            "tool_name": call.tool_name,
-                            "agent_label": self._tool_label(run, call.tool_name),
-                            "arguments": call.arguments,
-                        },
-                    )
-                    outcome = await self._execute_one(
-                        invocation, acceptance, signal=signal
-                    )
-                    returned.append(call.call_id)
-                    return outcome
-
-            values = await asyncio.gather(
-                *(
-                    execute_bounded(call, invocation, acceptance)
-                    for call, invocation, acceptance in executable
-                )
-            )
-            outcomes = [
-                (call.call_id, outcome)
-                for (call, _, _), outcome in zip(executable, values, strict=True)
-                # A skipped call saw the Run ended; the reload below stops.
-                if outcome is not None
-            ]
-
-        # Model-first join continuations execute after ordinary dispatch; each
-        # join blocks until the Agent responds on the existing task/context.
-        for call in assistant.tool_calls:
-            if call.call_id not in join_calls:
-                continue
-            if outcomes:
-                # A cancel may have ended the Run during an earlier call.
-                _not_ended(
-                    await self._load(run.run_id), _late_outcomes(assistant, outcomes)
-                )
-            invocation, parent_call_record_id = join_calls[call.call_id]
+        for call, invocation, acceptance in executable:
             await self._emit(
                 lifecycle,
                 "tool_execution_started",
                 run,
                 {
+                    **self._held_start_id(run, call, held_call_ids),
                     "call_id": call.call_id,
                     "public_call_id": _opaque_public_call_id(run.run_id, call.call_id),
                     "internal_turn_id": run.active_internal_turn_id
@@ -2619,98 +2078,8 @@ class OrchestratorKernel:
                     "arguments": call.arguments,
                 },
             )
-            questions = _parked_interaction_questions(run, parent_call_record_id)
-            await self._emit(
-                lifecycle,
-                "model_decision",
-                run,
-                {
-                    "internal_turn_id": run.active_internal_turn_id
-                    or assistant.message_id,
-                    "decision": "answered_from_context",
-                    "agent_label": self._tool_label(run, call.tool_name)
-                    or call.tool_name,
-                    "question_summary": _interaction_question_summary(questions),
-                    "source_summary": "from earlier messages and attachments",
-                },
-            )
-            # Bounded re-dispatch: a recoverable transport suspension carries
-            # the parent call identity and parked-interaction metadata. Retry
-            # the same idempotent command instead of stalling in
-            # waiting_external; exhaust with a diagnostic failure so the model
-            # can decide (e.g. request_user_input) on the next turn.
-            outcome: ToolResult | ToolSuspension
-            retries = 0
-            while True:
-                try:
-                    outcome = await self.tool_runtime.dispatch_model_reply(
-                        invocation,
-                        parent_call_record_id=parent_call_record_id,
-                        interaction_fingerprint=None,
-                        signal=signal,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    outcome = ToolResult(
-                        call_id=invocation.invocation_id,
-                        tool_name=invocation.tool.definition.name,
-                        status="failed",
-                        content=[],
-                        artifact_refs=[],
-                        error_code="tool_execution_failed",
-                        error_message=str(exc)[:500],
-                    )
-                    break
-                if not isinstance(outcome, ToolSuspension):
-                    break
-                if outcome.status != "waiting_external":
-                    break
-                if outcome.delivery_state == "accepted":
-                    # The Agent acknowledged the reply and is still working. The
-                    # response observation arrives asynchronously on the parent
-                    # call and is translated to this join invocation. Re-sending
-                    # would duplicate a delivered message; keep the entry in
-                    # waiting_external and let the observation complete it.
-                    break
-                # transport_uncertain (or a legacy suspension without the
-                # discriminator): the idempotent command is safe to re-dispatch.
-                retries += 1
-                if retries >= MAX_JOIN_DISPATCH_RETRIES:
-                    outcome = ToolResult(
-                        call_id=invocation.invocation_id,
-                        tool_name=invocation.tool.definition.name,
-                        status="failed",
-                        content=[],
-                        artifact_refs=[],
-                        error_code="model_reply_dispatch_failed",
-                        error_message=(
-                            "The platform could not deliver the reply to the "
-                            "Agent after repeated attempts."
-                        ),
-                    )
-                    break
-                await asyncio.sleep(JOIN_DISPATCH_RETRY_BACKOFF_SECONDS)
-            if (
-                isinstance(outcome, ToolResult)
-                and outcome.error_code == "auto_reply_limit_reached"
-            ):
-                await self._emit(
-                    lifecycle,
-                    "model_decision",
-                    run,
-                    {
-                        "internal_turn_id": run.active_internal_turn_id
-                        or assistant.message_id,
-                        "decision": "no_progress",
-                        "agent_label": self._tool_label(run, call.tool_name),
-                        "question_summary": _interaction_question_summary(questions),
-                        "reason": "auto_reply_limit_reached",
-                    },
-                )
+            outcome = await self._execute_one(invocation, acceptance, signal=signal)
             outcomes.append((call.call_id, outcome))
-            join_outcomes[parent_call_record_id] = outcome
-
         run = _not_ended(
             await self._load(run.run_id), _late_outcomes(assistant, outcomes)
         )
@@ -2740,73 +2109,12 @@ class OrchestratorKernel:
         batch = batch.model_copy(update={"entries": entries})
         batches = list(run.tool_batches)
         batches[batch_index] = batch
-        # Three-way consumption: a join terminal result also closes every other
-        # presented entry parked on the same parent call.
-        for parent_call_record_id, join_outcome in join_outcomes.items():
-            if not isinstance(join_outcome, ToolResult):
-                continue
-            if join_outcome.error_code in _JOIN_FAILURE_ERROR_CODES:
-                # A failed join (dispatch failed, limit reached, invalid target)
-                # does not resolve the Agent's question. Leave the parked parent
-                # entries eligible for request_user_input / a user answer /
-                # abandon so the runtime parent call and the Run stay consistent.
-                continue
-            for other_index, other_batch in enumerate(list(batches)):
-                other_entries = list(other_batch.entries)
-                changed = False
-                for other_entry_index, other_entry in enumerate(other_entries):
-                    if (
-                        other_entry.suspended_call_record_id == parent_call_record_id
-                        and other_entry.state in {"input_required", "auth_required"}
-                    ):
-                        other_entries[other_entry_index] = other_entry.model_copy(
-                            update={
-                                "state": "terminal",
-                                "buffered_terminal_result": join_outcome.model_copy(
-                                    update={"call_id": other_entry.call_id}
-                                ),
-                            }
-                        )
-                        changed = True
-                if changed:
-                    batches[other_index] = other_batch.model_copy(
-                        update={"entries": other_entries}
-                    )
         artifact_refs = _merge_artifact_refs(
             run.artifact_refs,
             [outcome for _, outcome in outcomes if isinstance(outcome, ToolResult)],
         )
-        # Three-way consumption may have closed a parked entry in the SAME
-        # batch; re-read it before flushing so its terminal result is honored.
-        batch = batches[batch_index]
         transcript, batch = _flush_batch(run.transcript, batch, self.clock.now())
         batches[batch_index] = batch
-        # Flush any other batch fully terminalized by three-way consumption so
-        # its call ids resolve in the model context before the next turn.
-        for flush_index, flush_batch in enumerate(list(batches)):
-            if flush_index == batch_index or flush_batch.results_flushed:
-                continue
-            if not all(entry.state == "terminal" for entry in flush_batch.entries):
-                continue
-            transcript, flushed = _flush_batch(
-                transcript, flush_batch, self.clock.now()
-            )
-            batches[flush_index] = flushed
-        if fatal_preacceptance_failed and not batch.results_flushed:
-            # A fatal local declaration invalidates the whole Run even when a
-            # sibling is parked. Checkpoint the mixed batch, then delegate all
-            # descendant Tool/interaction closure and the single full-inventory
-            # turn_end to the canonical terminalizer.
-            run = await self._checkpoint(
-                run,
-                updates={
-                    "tool_batches": batches,
-                    "transcript": transcript,
-                    "artifact_refs": artifact_refs,
-                },
-                command_id=f"fatal-mixed-tool-batch:{assistant.message_id}",
-            )
-            return await self._terminate(run, status="failed", reason="tool_failure")
         if batch.results_flushed:
             run = await self._checkpoint(
                 run,
@@ -2855,8 +2163,8 @@ class OrchestratorKernel:
                 closure = _canonical_turn_closure(run, turn_id)
                 if closure is None:
                     # A parked parent from an earlier batch still owns this
-                    # internal turn. Keep the turn open and return the local
-                    # diagnostic to the model for an in-turn retry.
+                    # internal turn: keep the turn open. The caller decides
+                    # whether the parent moved on or the Run ends rejected.
                     return "retry"
                 closing_message_id = closure.message_id
                 public_ids = list(closure.public_tool_call_ids)
@@ -2871,7 +2179,6 @@ class OrchestratorKernel:
                         "status": "error",
                     },
                 )
-                await self._emit_declaration_retry(run, turn_id, lifecycle)
                 run = await self._checkpoint(
                     run,
                     updates={
@@ -2881,20 +2188,11 @@ class OrchestratorKernel:
                     },
                     command_id=f"public-turn-error:{assistant.message_id}",
                 )
-                # A model-authored declaration can be incompatible with the
-                # frozen Agent Card schema even though the Agent itself is
-                # healthy. Its durable ToolResult becomes a bounded diagnostic
-                # observation on the next model turn. Local rejection does not
-                # consume Agent-call budget or manufacture a public Tool row.
+                # The call was refused before any Agent saw it. The refusal
+                # manufactures no public Tool row.
                 return "retry"
             return None
         status = _wait_status(batch)
-        if _only_model_decision_remains(
-            run.model_copy(update={"tool_batches": batches}), batch
-        ):
-            # The batch's other calls ended beside an Agent question already
-            # presented to the model: the model decides next, nobody else.
-            status = "running"
         run = await self._checkpoint(
             run,
             updates={
@@ -2930,61 +2228,25 @@ class OrchestratorKernel:
             lifecycle=lifecycle,
             internal_turn_id=run.active_internal_turn_id or assistant.message_id,
         )
-        if status == "running":
-            return "decide"
         if _has_visible_input(run) or not _has_presentable_interactions(run):
             return KernelRunResult(
                 "awaiting_user" if status == "awaiting_user" else "waiting_external",
                 run,
             )
-        # Canonical model-first HITL: present parked agent interactions to the
-        # model as tool_interaction messages instead of suspending the Run into
-        # awaiting_user. The same internal turn continues with the decision.
+        # An Agent's question is written to the transcript as a
+        # tool_interaction message and the Run keeps running: the Step's next
+        # pass puts it to the owner. The internal turn stays open.
         run = await self._present_interactions(run, lifecycle=lifecycle)
-        # While another Agent still works, the Run waits on it; the model
-        # decides once only private decisions remain (observe_tool re-enters
-        # for presented questions then).
-        working = _has_working_call(run.tool_batches)
         run = await self._checkpoint(
             run,
             updates={
-                "status": "waiting_external" if working else "running",
+                "status": "running",
                 "tool_batches": run.tool_batches,
                 "transcript": run.transcript,
             },
             command_id=f"present-interactions:{assistant.message_id}",
         )
-        if working:
-            return KernelRunResult("waiting_external", run)
         return "decide"
-
-    async def _emit_declaration_retry(
-        self,
-        run: OrchestratorRunState,
-        turn_id: str,
-        lifecycle: KernelLifecycle | None,
-    ) -> None:
-        """Record that the model is called again after a rejected declaration.
-
-        The turn closed as an error and the model reads the refusal on a new
-        turn. The Room records that as a retry of the failed turn, which a
-        completed settlement requires of every earlier error turn. A
-        passthrough Run ends instead, so it gets no retry.
-        """
-        if run.profile.profile_id == "passthrough":
-            return
-        await self._emit(
-            lifecycle,
-            "model_retry_scheduled",
-            run,
-            {
-                "public_event_id": f"public:{run.run_id}:{turn_id}:retry:tool_failure",
-                "internal_turn_id": turn_id,
-                "attempt": 2,
-                "error_class": "tool_failure",
-                "retry_delay_ms": 0,
-            },
-        )
 
     @staticmethod
     def _held_start_id(
@@ -3032,161 +2294,6 @@ class OrchestratorKernel:
                 error_message=str(exc)[:500],
             )
 
-    async def _append_assistant(
-        self, run: OrchestratorRunState, assistant: AssistantMessage
-    ) -> OrchestratorRunState:
-        updates: dict[str, object] = {"transcript": [*run.transcript, assistant]}
-        if assistant.tool_calls:
-            updates["tool_batches"] = [
-                *run.tool_batches,
-                _new_tool_batch(
-                    assistant, internal_turn_id=run.active_internal_turn_id
-                ),
-            ]
-        else:
-            updates.update(
-                proposed_final_message_id=assistant.message_id,
-                status="finalizing",
-            )
-        return await self._checkpoint(
-            run,
-            updates=updates,
-            command_id=f"assistant:{assistant.message_id}",
-        )
-
-    async def _reserve_model_retry(
-        self, run: OrchestratorRunState
-    ) -> OrchestratorRunState | KernelRunResult:
-        """Reserve one reschedule per unsuccessful durable provider invocation.
-
-        Attempt identity survives clearing the canonical active pointers. A
-        committed Assistant distinguishes a successful model turn from a retry;
-        compaction attempts have no Assistant identity and are not reschedules.
-        The reservation key shares BudgetPolicy's idempotent attempt ledger with
-        Gateway retries, but is not a second charge for the next attempt 1.
-        """
-
-        previous = next(
-            (
-                key
-                for key in reversed(run.budget.provider_attempt_keys)
-                if not key.startswith("kernel-retry:") and key.count(":") >= 2
-            ),
-            None,
-        )
-        if previous is None:
-            return run
-        invocation_key = previous.rsplit(":", 1)[0]
-        if any(
-            isinstance(message, AssistantMessage)
-            and invocation_key.endswith(f":{message.message_id}")
-            for message in run.transcript
-        ):
-            return run
-        if any(
-            isinstance(message, SessionNotice)
-            and message.code == "context_overflow"
-            and message.notice_id.startswith(f"context-overflow:{invocation_key}:")
-            for message in run.transcript
-        ):
-            return run
-        attempt_key = f"kernel-retry:{invocation_key}"
-        try:
-            budget = self.budget_policy.record_provider_attempt(
-                run.budget, run.profile, attempt_key=attempt_key, retry=True
-            )
-        except BudgetExceeded:
-            return await self._terminate(
-                run, status="failed", reason="provider_retries"
-            )
-        if budget is not run.budget:
-            run = await self._checkpoint(
-                run,
-                updates={"budget": budget},
-                command_id=f"provider-attempt:{attempt_key}",
-            )
-        if (
-            run.active_internal_turn_id is None
-            and self.canonical_event_reader is not None
-        ):
-            # Closure can commit immediately before the retry append crashes.
-            # The budget identity still owns the closed Turn, even though the
-            # advisory active pointers no longer identify it.
-            turn_id = invocation_key.split(":", 1)[0]
-            records = await self.canonical_event_reader(run.conversation_id, run.run_id)
-            kinds = {
-                data.get("type")
-                for record in records
-                if isinstance(data := record.get("payload_public"), dict)
-                and data.get("run_id") == run.run_id
-                and isinstance(payload := data.get("payload"), dict)
-                and payload.get("internal_turn_id") == turn_id
-            }
-            if "turn_end" in kinds and "retry_scheduled" not in kinds:
-                await self._emit(
-                    self._lifecycle_context.get(),
-                    "model_retry_scheduled",
-                    run,
-                    {
-                        "public_event_id": (
-                            f"public:{run.run_id}:{turn_id}:retry:process_restart"
-                        ),
-                        "internal_turn_id": turn_id,
-                        "attempt": 2,
-                        "error_class": "process_restart",
-                        "retry_delay_ms": 0,
-                    },
-                )
-        return run
-
-    async def _record_model_event(
-        self,
-        run: OrchestratorRunState,
-        turn_id: str,
-        event,
-        *,
-        message_id: str | None = None,
-    ) -> OrchestratorRunState:
-        attempt = event.attempt or 1
-        # Include the assistant message identity so a model-first decision
-        # continuation (which reuses the public internal turn id) still records
-        # a distinct provider attempt instead of colliding with the turn's
-        # original model call.
-        attempt_key = (
-            f"{turn_id}:{message_id}:{attempt}"
-            if message_id is not None
-            else f"{turn_id}:{attempt}"
-        )
-        if event.kind == "attempt_started":
-            budget = self.budget_policy.record_provider_attempt(
-                run.budget,
-                run.profile,
-                attempt_key=attempt_key,
-                retry=attempt > 1,
-            )
-            return await self._checkpoint(
-                run,
-                updates={"budget": budget},
-                command_id=f"provider-attempt:{attempt_key}",
-            )
-        if event.kind == "usage" and event.usage is not None:
-            budget = self.budget_policy.record_usage_snapshot(
-                run.budget,
-                attempt_key=attempt_key,
-                usage=event.usage,
-            )
-            usage_key = (
-                f"{event.usage.input_tokens}:{event.usage.output_tokens}:"
-                f"{event.usage.cache_read_tokens}:{event.usage.cache_write_tokens}"
-            )
-            run = await self._checkpoint(
-                run,
-                updates={"budget": budget},
-                command_id=f"provider-usage:{attempt_key}:{usage_key}",
-            )
-            self.budget_policy.before_token_side_effect(run.budget, run.profile)
-        return run
-
     async def _emit(
         self,
         lifecycle: KernelLifecycle | None,
@@ -3225,8 +2332,6 @@ class OrchestratorKernel:
         turn_started = False
         message_started = False
         turn_ended = False
-        turn_end_status: object = None
-        retried = False
         message_id = run.active_assistant_message_id
         for record in sorted(records, key=lambda item: int(item.get("room_seq") or 0)):
             data = record.get("payload_public")
@@ -3277,9 +2382,6 @@ class OrchestratorKernel:
                 text = terminal_text
             elif kind == "turn_end":
                 turn_ended = True
-                turn_end_status = payload.get("status")
-            elif kind == "retry_scheduled":
-                retried = True
 
         # The active-state CAS intentionally precedes public starts. Recovery
         # must adopt/restore those missing semantic parents before it emits any
@@ -3385,22 +2487,14 @@ class OrchestratorKernel:
                     updates=updates,
                     command_id=f"public-repair-offset:{internal_turn_id}:{len(text)}",
                 )
-            retry_reserved = await self._reserve_model_retry(run)
-            if isinstance(retry_reserved, KernelRunResult):
-                return retry_reserved
-            return await self._close_active_attempt(
-                retry_reserved, disposition="aborted"
-            )
+            return await self._close_active_attempt(run, disposition="aborted")
 
         disposition = str(terminal.get("disposition") or "")
         if disposition in {"error", "aborted"}:
-            retry_reserved = await self._reserve_model_retry(run)
-            if isinstance(retry_reserved, KernelRunResult):
-                return retry_reserved
             # Replay the complete closeout, not just turn_end: a message end
             # can be durable while parked children still need reconciliation.
             return await self._close_active_attempt(
-                retry_reserved,
+                run,
                 disposition="error" if disposition == "error" else "aborted",
             )
         terminal_message_id = str(terminal.get("message_id") or message_id or "")
@@ -3422,10 +2516,10 @@ class OrchestratorKernel:
                 closure = _canonical_turn_closure(run, internal_turn_id)
                 if closure is None:
                     # The active internal turn still has open entries (for
-                    # example presented interactions awaiting a model join
-                    # reply). Keep the turn active instead of emitting a
-                    # premature turn_end; the decision loop will close it once
-                    # every entry is terminal.
+                    # example a presented interaction awaiting its answer).
+                    # Keep the turn active instead of emitting a premature
+                    # turn_end; a later step closes it once every entry is
+                    # terminal.
                     return run, None
                 # A refused passthrough call closes its one turn as an error,
                 # as it does without a restart; the settlement needs it.
@@ -3449,10 +2543,6 @@ class OrchestratorKernel:
                         "status": closed,
                     },
                 )
-            elif turn_end_status == "error" and not retried:
-                # A rejected declaration's turn ended as an error, and the
-                # process died before its retry row: write it now.
-                await self._emit_declaration_retry(run, internal_turn_id, lifecycle)
             run = await self._checkpoint(
                 run,
                 updates={
@@ -4610,8 +3700,7 @@ class OrchestratorKernel:
                     cancellation_cause=cancellation_cause,
                 ),
                 disposition="aborted" if status == "canceled" else "error",
-                error_summary=provider_unavailable_message(reason)
-                or (
+                error_summary=(
                     "The response exceeded its safe public output limit."
                     if reason == "public_text_oversized"
                     else "The request could not be completed."
@@ -4678,7 +3767,7 @@ class OrchestratorKernel:
         """Close the owner Questions of a Run that just ended.
 
         A Stop closes them before the Run ends; any other end (a failed
-        sibling, the budget, an interrupted driver) leaves them open, and
+        call, the budget, an interrupted driver) leaves them open, and
         they would keep asking the owner about a Run that is over.
         """
         if self.run_question_closeout is None:
@@ -4760,7 +3849,6 @@ class OrchestratorKernel:
         public_terminal_emitted: bool | None = None,
         denied_by_rule: bool | None = None,
         rule_hold: RuleHold | None = None,
-        rule_deferred: bool | None = None,
         surfaced_round: int | None = None,
         run_updates: dict[str, object] | None = None,
     ) -> OrchestratorRunState:
@@ -4787,8 +3875,6 @@ class OrchestratorKernel:
             update["denied_by_rule"] = denied_by_rule
         if rule_hold is not None:
             update["rule_hold"] = rule_hold
-        if rule_deferred is not None:
-            update["rule_deferred"] = rule_deferred
         if surfaced_round is not None:
             update["surfaced_round"] = surfaced_round
         desired_entry = original_entry.model_copy(update=update)
@@ -4852,6 +3938,9 @@ class OrchestratorKernel:
                 command_id=f"tool-observation:{observation.observation_id}",
             )
         except KernelRunEnded as ended:
+            # A replay can return the Run that settled after this write.
+            if _observation_recorded(ended.run, observation):
+                raise
             raise KernelConflict(
                 "terminal Run cannot accept a new tool observation"
             ) from ended
@@ -4886,15 +3975,25 @@ class OrchestratorKernel:
             expected_state_version=run.state_version,
             command_id=command_id,
         )
-        if result.outcome in {"accepted", "replayed"} and result.run is not None:
+        if result.outcome == "accepted" and result.run is not None:
             return result.run
+        if result.outcome == "replayed" and result.run is not None:
+            # Mongo returns the latest Run, not the original checkpoint.
+            # A competing cancel may already be closing a later child. Its
+            # partially published results cannot be used with this pass's plan.
+            current = _not_ended(result.run)
+            if current.status == "canceling" and (
+                run.status != "canceling"
+                or current.state_version > candidate.state_version
+            ):
+                raise KernelCancellationPending
+            return current
         if result.outcome == "conflict":
-            current = await self._load(run.run_id)
+            current = _not_ended(await self._load(run.run_id))
             if current.status == "canceling":
                 raise KernelCancellationPending
             if command_id in current.processed_command_ids:
                 return current
-            _not_ended(current)
         raise KernelConflict(f"checkpoint failed: {command_id}:{result.outcome}")
 
     async def _load(self, run_id: str) -> OrchestratorRunState:
@@ -4939,6 +4038,17 @@ __all__ = [
     "UUIDFactory",
     "supervisor_answer_observation",
 ]
+
+
+def _observation_recorded(
+    run: OrchestratorRunState, observation: ToolObservation
+) -> bool:
+    return any(
+        entry.call_id == observation.invocation_id
+        and observation.observation_id in entry.processed_observation_ids
+        for batch in run.tool_batches
+        for entry in batch.entries
+    )
 
 
 def _not_ended(

@@ -41,7 +41,6 @@ from tests.test_room_user_message_persistence import (
     _command,
     _files,
     _message,
-    _publisher,
     _writer,
 )
 
@@ -607,13 +606,10 @@ async def test_uncommitted_quote_deletion_failure_emits_quote_deletion_failed(ca
 # ── deletion ──
 
 
-def _deletion(
-    *, epoch_store=None, memory=None, files=None, room=None, orchestrator=None
-):
+def _deletion(*, epoch_store=None, files=None, room=None, orchestrator=None):
     return RoomDeletionService(
         room_lifecycle=room
         or SimpleNamespace(cleanup_room_owned_data=AsyncMock(return_value={})),
-        memory_cleanup=memory,
         file_lifecycle=files
         or SimpleNamespace(
             delete_for_room=AsyncMock(return_value=0),
@@ -688,43 +684,6 @@ async def test_epoch_deactivation_conflict_emits_conflict_detected(caplog):
         record,
         {"conversation_id": "room-1", "deletion_id": "deletion-1", "room_epoch": 3},
     )
-
-
-@pytest.mark.parametrize(
-    ("memory", "reason", "error_type"),
-    [
-        (None, "cleanup_unbound", None),
-        (
-            SimpleNamespace(delete_room_memory=AsyncMock(return_value=False)),
-            "cleanup_reported_failure",
-            None,
-        ),
-        (
-            SimpleNamespace(delete_room_memory=AsyncMock(side_effect=_Failed(SECRET))),
-            None,
-            "_Failed",
-        ),
-    ],
-)
-async def test_context_memory_cleanup_failure_emits_deletion_step_failed(
-    caplog, memory, reason, error_type
-):
-    caplog.set_level(logging.DEBUG)
-
-    assert (
-        await _deletion(memory=memory)._cleanup_context_memory_for_room("room-1")
-        is False
-    )
-
-    record = _one(caplog, "room_deletion_step_failed")
-    assert record.levelno == logging.WARNING
-    _assert_ids(
-        record,
-        {"conversation_id": "room-1", "deletion_step": "context_memory_cleanup"},
-    )
-    assert getattr(record, "reason", None) == reason
-    assert getattr(record, "error_type", None) == error_type
-    _assert_no_secret(caplog)
 
 
 @pytest.mark.parametrize(
@@ -860,9 +819,7 @@ async def test_envelope_persist_success_emits_preflight_completed(caplog):
 
 
 def _commit_service(writer, files) -> UserMessageCommitService:
-    return UserMessageCommitService(
-        writer=writer, files=files, internal_event_publisher=_publisher()
-    )
+    return UserMessageCommitService(writer=writer, files=files)
 
 
 _FILE_IDS = {

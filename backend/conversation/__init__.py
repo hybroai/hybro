@@ -1,5 +1,9 @@
 """Conversation container: messages, membership, timeline, and turn context."""
 
+from conversation.agent_call_detail import (
+    CanonicalAgentCallDetail,
+    CanonicalAgentCallDetailService,
+)
 from conversation.candidate_scope import (
     SUPPORTED_CANDIDATE_SCOPE_SOURCES,
     normalize_candidate_scope,
@@ -18,6 +22,8 @@ from conversation.translators import room_info_from_doc
 
 __all__ = [
     "SUPPORTED_CANDIDATE_SCOPE_SOURCES",
+    "CanonicalAgentCallDetail",
+    "CanonicalAgentCallDetailService",
     "ConversationFacade",
     "ConversationRuntime",
     "MessageMongoRepository",

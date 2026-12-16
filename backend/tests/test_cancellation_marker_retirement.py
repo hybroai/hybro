@@ -26,7 +26,6 @@ def _guard_kwargs(**overrides):
     kwargs = {
         "is_gunicorn": True,
         "delivery_pubsub_connected": True,
-        "eventing_connected": True,
         "delivery_kv_connected": True,
         "redis_service_connected": True,
         "mongo_supports_transactions": True,

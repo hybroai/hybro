@@ -7,9 +7,6 @@ only where the loop state and the room log agree (O10): a Client API error,
 the stream's end, the loop's own ends, and turn start before the first
 model turn. Any other exception leaves the turn open, logged, for PR 4's
 recovery.
-
-The imports from ``execution`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
@@ -21,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 from chat.orchestrator import choices
+from chat.orchestrator.accept import MODE_PROFILES
 from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
 from chat.orchestrator.client import (
     ClientApiBadEvent,
@@ -31,6 +29,31 @@ from chat.orchestrator.client import (
     ClientApiUnavailable,
     SessionGone,
 )
+from chat.orchestrator.contracts.envelopes import (
+    AttachmentEnvelope,
+    RoomMessageEnvelope,
+    _attachments_from_message,
+    _build_candidate_scope,
+    _build_resource_manifest,
+    _run_user_message,
+)
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    BudgetState,
+    OrchestratorRunState,
+    RecoveryClaim,
+    RunRequestSnapshot,
+    TextPart,
+    UserMessage,
+)
+from chat.orchestrator.contracts.status_events import (
+    START_FAILED_DETAILS,
+    emit_room_processing_status,
+)
+from chat.orchestrator.contracts.text import (
+    extract_message_attachments,
+    extract_raw_message_text,
+)
 from chat.orchestrator.frames import RoomDeleting
 from chat.orchestrator.host import (
     CANCEL_REASON,
@@ -39,6 +62,7 @@ from chat.orchestrator.host import (
     TurnLeftOpen,
     session_request_id,
 )
+from chat.orchestrator.loop import model_loop_for
 from chat.orchestrator.memory import ANSWER_AGENT_ID, resource_ref, turn_history
 from chat.orchestrator.stream import TurnNotes
 from chat.orchestrator.task import TurnCanceled, TurnTask, TurnWriteConflict
@@ -53,30 +77,6 @@ from common.observability import events as E
 from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
-from context_memory.projection import (
-    extract_message_attachments,
-    extract_raw_message_text,
-)
-from execution.events import START_FAILED_DETAILS, emit_room_processing_status
-from execution.model_loop import model_loop_for
-from execution.orchestrator.models import (
-    AssistantMessage,
-    BudgetState,
-    OrchestratorRunState,
-    RecoveryClaim,
-    RunRequestSnapshot,
-    TextPart,
-    UserMessage,
-)
-from execution.orchestrator_routing import (
-    MODE_PROFILE_MAP,
-    AttachmentEnvelope,
-    RoomMessageEnvelope,
-    _attachments_from_message,
-    _build_candidate_scope,
-    _build_resource_manifest,
-    _run_user_message,
-)
 
 logger = get_logger(__name__)
 
@@ -271,7 +271,7 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
     room = await deps.get_room(turn.room_id)
     if room is None:
         raise ValueError("the turn's room is missing")
-    profile = deps.profiles(MODE_PROFILE_MAP[turn.mode])
+    profile = deps.profiles(MODE_PROFILES[turn.mode])
     link = await deps.links.get(turn.room_id)
     current_session = (
         link.session_id if link is not None and link.state == "open" else None
@@ -426,9 +426,8 @@ async def _attachment_blocks(
     reader: Callable[[AttachmentEnvelope], Awaitable[str | None]] | None,
     attachments: list[AttachmentEnvelope],
 ) -> list[str]:
-    """Each attachment's text as the router's block
-    (``RoomMessageEnvelopeResolver._resolve_attachment_texts``). A reader
-    that raises fails the turn's start, as the router's preflight does."""
+    """Each attachment's text as one block of the first user message. A reader
+    that raises fails the turn's start."""
 
     if reader is None:
         return []

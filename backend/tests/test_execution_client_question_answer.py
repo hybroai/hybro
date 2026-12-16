@@ -18,7 +18,6 @@ from common.dto.hitl import (
     HITLQuestionSpec,
     HITLTextAnswer,
 )
-from execution.model_loop import model_loop_for
 from execution.orchestrator.a2a_runtime.errors import (
     RecoverableAdapterError,
     RecoverableCheckpointError,
@@ -1211,12 +1210,9 @@ async def test_a_cancel_during_the_pass_on_uses_the_real_kernel():
 
     def kernel_factory(current):
         return OrchestratorKernel(
-            model_loop=model_loop_for,
             run_store=store,
-            model_runtime=object(),
             tool_runtime=RecordingFakeToolRuntime(),
             tool_catalog=None,
-            context_compiler=object(),
             budget_policy=object(),
             projection_driver=InMemoryProjectionDriver(base),
             clock=FixedClock(),

@@ -1,7 +1,6 @@
 import ast
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -67,14 +66,9 @@ def _files():
     return files
 
 
-def _publisher():
-    return SimpleNamespace(publish=AsyncMock())
-
-
 def _command(message: RoomUserMessage) -> UserMessageCommitCommand:
     return UserMessageCommitCommand(
         message=message,
-        room_agent_set={"agent-1": "Agent One"},
         idempotency_fingerprint="fingerprint-1",
         idempotency_fingerprint_version=1,
     )
@@ -134,15 +128,13 @@ def test_commit_service_is_independent_from_compatibility_and_broad_owners():
 
 
 @pytest.mark.asyncio
-async def test_commit_reference_failure_still_publishes_winner_event(caplog):
+async def test_commit_reference_failure_still_returns_the_winner(caplog):
     writer = _writer()
     files = _files()
     files.commit_references.side_effect = RuntimeError("commit unavailable")
-    publisher = _publisher()
     service = UserMessageCommitService(
         writer=writer,
         files=files,
-        internal_event_publisher=publisher,
     )
 
     result = await service.commit(_command(_message()))
@@ -152,35 +144,7 @@ async def test_commit_reference_failure_still_publishes_winner_event(caplog):
         message_id="message-1",
         file_ids=["file-1"],
     )
-    publisher.publish.assert_awaited_once()
-    assert publisher.publish.await_args.kwargs == {
-        "wait_for_handlers": True,
-        "fanout": False,
-    }
     assert "file_reference_commit_failed" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_publisher_failure_propagates_after_insert_and_file_commit():
-    writer = _writer()
-    files = _files()
-    publisher = _publisher()
-    publisher.publish.side_effect = RuntimeError("publisher unavailable")
-    service = UserMessageCommitService(
-        writer=writer,
-        files=files,
-        internal_event_publisher=publisher,
-    )
-
-    with pytest.raises(RuntimeError, match="publisher unavailable"):
-        await service.commit(_command(_message()))
-
-    writer.persist_user_message.assert_awaited_once()
-    files.commit_references.assert_awaited_once_with(
-        message_id="message-1",
-        file_ids=["file-1"],
-    )
-    files.release_references.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -192,7 +156,6 @@ async def test_claim_and_partial_release_failure_preserve_claim_error(caplog):
     service = UserMessageCommitService(
         writer=writer,
         files=files,
-        internal_event_publisher=_publisher(),
     )
 
     with pytest.raises(
@@ -210,21 +173,17 @@ async def test_claim_and_partial_release_failure_preserve_claim_error(caplog):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["claim", "insert", "publisher"])
+@pytest.mark.parametrize("stage", ["claim", "insert"])
 async def test_cancellation_propagates_without_exception_compensation(stage):
     writer = _writer()
     files = _files()
-    publisher = _publisher()
     if stage == "claim":
         files.claim_references.side_effect = asyncio.CancelledError()
-    elif stage == "insert":
-        writer.persist_user_message.side_effect = asyncio.CancelledError()
     else:
-        publisher.publish.side_effect = asyncio.CancelledError()
+        writer.persist_user_message.side_effect = asyncio.CancelledError()
     service = UserMessageCommitService(
         writer=writer,
         files=files,
-        internal_event_publisher=publisher,
     )
 
     with pytest.raises(asyncio.CancelledError):
@@ -234,43 +193,17 @@ async def test_cancellation_propagates_without_exception_compensation(stage):
     if stage == "claim":
         writer.persist_user_message.assert_not_awaited()
         files.commit_references.assert_not_awaited()
-    elif stage == "insert":
+    else:
         files.claim_references.assert_awaited_once()
         files.commit_references.assert_not_awaited()
-    else:
-        writer.persist_user_message.assert_awaited_once()
-        files.commit_references.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_missing_publisher_fails_after_winner_insert_and_file_commit():
-    writer = _writer()
-    files = _files()
-    service = UserMessageCommitService(
-        writer=writer,
-        files=files,
-        internal_event_publisher=None,
-    )
-
-    with pytest.raises(RuntimeError, match="internal event publisher is required"):
-        await service.commit(_command(_message()))
-
-    writer.persist_user_message.assert_awaited_once()
-    files.commit_references.assert_awaited_once_with(
-        message_id="message-1",
-        file_ids=["file-1"],
-    )
-    files.release_references.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_message_without_attachments_keeps_no_files_compatibility_path():
     writer = _writer()
-    publisher = _publisher()
     service = UserMessageCommitService(
         writer=writer,
         files=None,
-        internal_event_publisher=publisher,
     )
     message = _message(with_attachment=False)
 
@@ -283,4 +216,3 @@ async def test_message_without_attachments_keeps_no_files_compatibility_path():
         idempotency_fingerprint="fingerprint-1",
         idempotency_fingerprint_version=1,
     )
-    publisher.publish.assert_awaited_once()

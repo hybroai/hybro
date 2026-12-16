@@ -19,7 +19,6 @@ from .models import (
     A2ADispatchCommand,
     A2ADispatchReceipt,
     A2ADurableModel,
-    A2AModelReplyCommand,
     A2AObservationConflictRecord,
     A2AObservationInboxRecord,
     AgentCallLedgerRecord,
@@ -232,10 +231,6 @@ class A2ADispatchPort(Protocol):
 
     async def continue_task(
         self, command: A2AContinuationCommand
-    ) -> A2ADispatchReceipt: ...
-
-    async def dispatch_model_reply(
-        self, command: A2AModelReplyCommand
     ) -> A2ADispatchReceipt: ...
 
     async def inspect_continuation(

@@ -19,8 +19,8 @@ from collections.abc import Awaitable, Callable
 from common.observability import events as E
 from common.observability import get_logger, traced_create_task
 from common.observability.job_runs import job_runs
-from jobs.compaction_sweep import LeaderGate
 from jobs.constants import SESSION_CLOSE_SWEEP
+from jobs.leader_gate import LeaderGate
 
 logger = get_logger(__name__)
 

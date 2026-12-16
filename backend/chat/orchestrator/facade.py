@@ -521,8 +521,7 @@ def build_chat_orchestrator(
     """The orchestrator over the core's stores and reads; no HTTP call.
 
     ``profiles`` returns an ``OrchestratorProfile`` and ``model_runtime`` is
-    a ``ModelRuntime``; they are typed ``Any`` here because naming them would
-    add debt imports (``TurnDeps`` types them). ``token`` goes only into the
+    a ``ModelRuntime``; ``TurnDeps`` types them. ``token`` goes only into the
     client. ``chat_files`` are the chat room's files a call's attachments
     are copied from; ``attachment_text`` reads an attachment's text for a
     turn's first user message (B6 3.9).

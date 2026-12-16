@@ -1,9 +1,8 @@
 """The upgrade closes a chat Run's open card when the Run settles (Q7).
 
-An ``ultimate`` Run made by today's code waits on a card: a
-``request_user_input`` card (an approval row) or an Agent's question parked on
-its call. The process stops. At the next start the upgrade step asks the Run
-to cancel, cancellation recovery ends it, and the projection worker publishes
+A stored ``ultimate`` Run waits on a card: a ``request_user_input`` card (an
+approval row) or an Agent's question parked on its call. At the start after
+the upgrade the upgrade step asks the Run to cancel, cancellation recovery ends it, and the projection worker publishes
 ``run_settled``.
 
 The two cards close differently. The approval service writes a canceled
@@ -17,47 +16,21 @@ from __future__ import annotations
 import logging
 
 from execution.model_loop_upgrade import UpgradeCounts, end_model_loop_runs
-from tests._orchestrator_helpers import tool_events
 from tests._reply_harness import ModelLoopWorld
-from tests.test_orchestrator_a2a_hitl_recovery_auth import (
-    questionnaire_spec,
-    setup_waiting,
-)
-from tests.test_orchestrator_model_first_kernel import _interaction_suspension
 
 
 async def _ask_card_world(monkeypatch) -> ModelLoopWorld:
-    world = await ModelLoopWorld.start(
-        monkeypatch,
-        profile_id="ultimate",
-        scripts=[
-            tool_events(("ask-1", "request_user_input", '{"question":"Which city?"}'))
-        ],
-    )
-    assert world.outcome.outcome == "awaiting_user"
+    world = await ModelLoopWorld.start(monkeypatch, "world_ask_card")
+    run = await world.run()
+    assert (run.profile.profile_id, run.status) == ("ultimate", "awaiting_user")
     assert len(await world.pending_approval_rows()) == 1
     return world
 
 
 async def _agent_question_world(monkeypatch) -> ModelLoopWorld:
-    _coordinator, _ledger, _hitl, _refs, _dispatch, call, _route = await setup_waiting()
-    call = call.model_copy(update={"tool_name": "fake_agent_pause"})
-    world = await ModelLoopWorld.start(
-        monkeypatch,
-        profile_id="ultimate",
-        scripts=[
-            tool_events(("call-1", "fake_agent_pause", '{"status":"input_required"}')),
-            tool_events(("surface", "surface_agent_questions", "{}")),
-        ],
-        suspension=_interaction_suspension(
-            "call-1",
-            call_record_id=call.call_record_id,
-            interaction_id=call.pending_interaction_id,
-            fingerprint=call.interaction_fingerprint,
-        ),
-        call=call,
-        interaction=questionnaire_spec(),
-    )
+    world = await ModelLoopWorld.start(monkeypatch, "world_agent_question")
+    run = await world.run()
+    assert (run.profile.profile_id, run.status) == ("ultimate", "awaiting_user")
     published = await world.owner.get_published_interactions(world.room_id)
     assert [item[0].interaction_id for item in published] == ["interaction-1"]
     return world
@@ -70,8 +43,6 @@ def _kinds(records):
 
 
 async def _upgrade(world: ModelLoopWorld) -> None:
-    # The old process stopped; the new one starts with no live session.
-    world.drop_session()
     assert await end_model_loop_runs(world.store) == UpgradeCounts(requested=1)
     await world.runtime.recovery_cycle.run_once()
     await world.runtime.projection_worker.run_once()

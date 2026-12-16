@@ -2,18 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol
 
 from common.observability import events as E
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
 from models.response import RoomCenterRoomSettingResponse
-
-
-@runtime_checkable
-class RoomMemoryCleanupPort(Protocol):
-    async def delete_room_memory(self, conversation_id: str) -> bool: ...
-
 
 logger = get_logger(__name__)
 
@@ -78,14 +72,12 @@ class RoomDeletionService:
         self,
         *,
         room_lifecycle: RoomDeletionLifecycle,
-        memory_cleanup: RoomMemoryCleanupPort | None,
         file_lifecycle: RoomFileDeletionLifecycle,
         event_log: RoomEventLogCleanupPort,
         epoch_store: RoomEpochDeactivationPort | None = None,
         orchestrator_epoch_cleanup: OrchestratorEpochCleanupPort | None = None,
     ) -> None:
         self._room_lifecycle = room_lifecycle
-        self._memory_cleanup = memory_cleanup
         self._file_lifecycle = file_lifecycle
         self._epoch_store = epoch_store
         self._orchestrator_epoch_cleanup = orchestrator_epoch_cleanup
@@ -231,11 +223,10 @@ class RoomDeletionService:
         await self._file_lifecycle.set_deletion_phase(
             conversation_id, deletion_id, "cleaning"
         )
-        cleanup_ok = await self._cleanup_context_memory_for_room(conversation_id)
-        owned_cleanup_ok = await self._delete_room_owned_data(
+        cleanup_ok = await self._delete_room_owned_data(
             conversation_id, deletion_id=deletion_id, epoch=epoch
         )
-        if not cleanup_ok or not owned_cleanup_ok:
+        if not cleanup_ok:
             return RoomCenterRoomSettingResponse(
                 conversation_id=conversation_id,
                 room=None,
@@ -305,34 +296,6 @@ class RoomDeletionService:
             )
             return False, epoch
         return True, epoch
-
-    async def _cleanup_context_memory_for_room(self, conversation_id: str) -> bool:
-        if self._memory_cleanup is None:
-            logger.emit(
-                E.ROOM_DELETION_STEP_FAILED,
-                conversation_id=conversation_id,
-                deletion_step="context_memory_cleanup",
-                reason="cleanup_unbound",
-            )
-            return False
-        try:
-            ok = await self._memory_cleanup.delete_room_memory(conversation_id)
-            if not ok:
-                logger.emit(
-                    E.ROOM_DELETION_STEP_FAILED,
-                    conversation_id=conversation_id,
-                    deletion_step="context_memory_cleanup",
-                    reason="cleanup_reported_failure",
-                )
-            return bool(ok)
-        except Exception as exc:
-            logger.emit(
-                E.ROOM_DELETION_STEP_FAILED,
-                exc=exc,
-                conversation_id=conversation_id,
-                deletion_step="context_memory_cleanup",
-            )
-            return False
 
     async def _delete_room_owned_data(
         self, conversation_id: str, *, deletion_id: str, epoch: int | None

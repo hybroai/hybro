@@ -18,10 +18,15 @@ from chat.orchestrator.client import (
     RequestConflict,
     SessionGone,
 )
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ModelStreamEvent,
+    TextPart,
+)
+from chat.orchestrator.contracts.status_events import START_FAILED_DETAILS
 from chat.orchestrator.driver import answer_text, final_message_document
 from chat.orchestrator.turns import RoomSessionLink
-from execution.events import START_FAILED_DETAILS
-from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, TextPart
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -38,7 +43,6 @@ from tests._chat_turn_harness import (
     tool_name,
     wire,
 )
-from tests._orchestrator_helpers import final_events, tool_events
 
 
 async def _run_events(wired) -> list[dict[str, Any]]:
@@ -483,24 +487,18 @@ async def test_a_reply_with_spaces_keeps_them_in_message_end_only():
 
 async def test_an_empty_final_answer_completes_as_the_kernels_does():
     """Pinned (re-plan 11's open question): the gates accept an answer with
-    no text, on the kernel and on the turn alike, and the stored message is
-    empty."""
-
-    from tests._orchestrator_helpers import NeverCancelled, make_kernel
+    no text, as the kernel's did, and the stored message is empty."""
 
     script = [
         ModelStreamEvent(kind="attempt_started", attempt=1),
         ModelStreamEvent(kind="finish", attempt=1, finish_reason="stop"),
     ]
-    kernel, store, _runtime, _tools = await make_kernel([list(script)])
-    expected = await kernel.run(next(iter(store.runs)), signal=NeverCancelled())
     wired = await wire([list(script)])
 
     await wired.run()
 
     stored = await wired.stored()
-    assert expected.outcome == "final_answer"
-    assert stored.status == expected.run.status == "completed"
+    assert stored.status == "completed"
     (document,) = wired.message_writer.documents
     assert document["message_content"] == {"message_text": ""}
     assert stored.memory_answer_text == ""
@@ -708,12 +706,16 @@ def _assistant(*texts: str) -> AssistantMessage:
 
 
 def test_answer_text_matches_the_projection():
+    from execution.orchestrator.models import AssistantMessage as CoreAssistantMessage
+    from execution.orchestrator.models import OrchestratorRunState as CoreRunState
     from execution.repository.orchestrator.projection import (
         _final_message_document,
     )
-    from tests._orchestrator_helpers import make_run
+    from tests._chat_model_helpers import make_run
 
-    run = make_run().model_copy(update={"terminal_reason": "completed"})
+    run = make_run(profile_id="fast").model_copy(
+        update={"terminal_reason": "completed"}
+    )
     for texts in [("a", "b"), ("  lead", "trail  "), ("",), ()]:
         message = _assistant(*texts)
         run_with = run.model_copy(
@@ -722,7 +724,10 @@ def test_answer_text_matches_the_projection():
                 "proposed_final_message_id": message.message_id,
             }
         )
-        expected = _final_message_document(run_with, message)
+        # The core reads its own types; the stored documents are the same.
+        core_run = CoreRunState.model_validate(run_with.model_dump())
+        core_message = CoreAssistantMessage.model_validate(message.model_dump())
+        expected = _final_message_document(core_run, core_message)
         assert answer_text(message) == expected["message_content"]["message_text"]
         assert final_message_document(run_with, message) == expected
 
@@ -772,11 +777,7 @@ def _first_user(wired) -> str:
 
 
 async def test_the_first_user_message_carries_the_routers_attachment_blocks():
-    from execution.orchestrator_routing import (
-        AttachmentEnvelope,
-        RoomMessageEnvelopeResolver,
-    )
-
+    """The expected block is the one the router's resolver made."""
     reader = _Reader()
     content = _content(
         "summarize",
@@ -788,18 +789,7 @@ async def test_the_first_user_message_carries_the_routers_attachment_blocks():
 
     await wired.run()
 
-    expected = await RoomMessageEnvelopeResolver(
-        get_user_message=None,  # type: ignore[arg-type]
-        list_room_agent_ids=None,  # type: ignore[arg-type]
-        attachment_text_reader=_Reader(),
-    )._resolve_attachment_texts(
-        [
-            AttachmentEnvelope(file_id=FILE_A, mime_type="text/plain", size_bytes=10),
-            AttachmentEnvelope(file_id=FILE_B, mime_type="image/png", size_bytes=10),
-            AttachmentEnvelope(file_id=FILE_C, mime_type=None, size_bytes=10),
-        ]
-    )
-    assert expected == [f"[attachment {FILE_A} (text/plain)]:\ntext of {FILE_A}"]
+    expected = [f"[attachment {FILE_A} (text/plain)]:\ntext of {FILE_A}"]
     stored = await wired.stored()
     first = stored.loop_state.transcript[0]
     assert [part.text for part in first.content] == ["summarize", *expected]

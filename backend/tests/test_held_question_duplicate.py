@@ -59,7 +59,7 @@ def _pass_on(entry) -> ToolObservation:
 
 
 async def _held(*, status="input_required", kinds=("questionnaire",)):
-    kernel, store, _model, runtime, history, run_id = await make_passthrough_kernel(
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel(
         run=_opted_in_run(kinds)
     )
     runtime.answers[AGENT] = [question(status=status, kinds=kinds)]
@@ -195,7 +195,7 @@ async def test_hold_command_ids_and_the_versioned_wait_id():
 
 
 async def test_a_surfaced_question_duplicate_still_returns_to_awaiting_user():
-    kernel, store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     surfaced = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle

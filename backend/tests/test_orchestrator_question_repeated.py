@@ -48,7 +48,7 @@ async def _shown_and_answered(*, surfaced_round, call_round):
     presented again on the same presentation, as the re-ask's observation
     leaves it after the kernel presents it.
     """
-    kernel, store, model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -100,7 +100,7 @@ async def _shown_and_answered(*, surfaced_round, call_round):
         command_id="test:re-ask",
     )
     assert stored.outcome == "accepted"
-    return kernel, store, model, runtime, history, run_id
+    return kernel, store, runtime, history, run_id
 
 
 # -- Test 4: the rule ---------------------------------------------------------
@@ -108,7 +108,7 @@ async def _shown_and_answered(*, surfaced_round, call_round):
 
 @pytest.mark.asyncio
 async def test_a_presentation_shown_at_an_earlier_round_fails_the_step():
-    kernel, _store, model, runtime, history, run_id = await _shown_and_answered(
+    kernel, _store, runtime, history, run_id = await _shown_and_answered(
         surfaced_round=0, call_round=1
     )
 
@@ -121,7 +121,6 @@ async def test_a_presentation_shown_at_an_earlier_round_fails_the_step():
     assert result.run.terminal_reason == "agent_question_repeated"
     # The termination abandons the parked interaction.
     assert runtime.abandoned == [("parent-1", "interaction-1")]
-    assert model.requests == []
 
 
 @pytest.mark.asyncio
@@ -133,7 +132,7 @@ async def test_a_presentation_shown_at_an_earlier_round_fails_the_step():
 async def test_a_presentation_not_shown_at_an_earlier_round_waits(
     surfaced_round, call_round
 ):
-    kernel, _store, _model, runtime, history, run_id = await _shown_and_answered(
+    kernel, _store, runtime, history, run_id = await _shown_and_answered(
         surfaced_round=surfaced_round, call_round=call_round
     )
 
@@ -151,7 +150,7 @@ async def test_a_presentation_not_shown_at_an_earlier_round_waits(
 
 @pytest.mark.asyncio
 async def test_a_successful_surface_records_the_parked_round():
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     parked = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -188,7 +187,7 @@ async def test_a_successful_surface_records_the_parked_round():
 
 @pytest.mark.asyncio
 async def test_a_refused_publication_records_no_round():
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel()
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
     runtime.publish_error = InvalidParkedInteractionTarget("refused")
 
@@ -208,7 +207,7 @@ async def test_a_refused_publication_records_no_round():
 async def test_a_crash_before_the_failure_is_finished_by_the_next_drive(
     monkeypatch,
 ):
-    kernel, _store, _model, runtime, history, run_id = await _shown_and_answered(
+    kernel, _store, runtime, history, run_id = await _shown_and_answered(
         surfaced_round=0, call_round=1
     )
     original = kernel._passthrough_fail

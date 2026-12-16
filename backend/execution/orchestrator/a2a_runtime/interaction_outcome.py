@@ -292,7 +292,6 @@ async def fail_repeated_question(
     observations: NormalizedObservationRecorder,
     fence: FenceFn,
     cas: CasFn,
-    mark_outcome: bool = True,
 ) -> tuple[RepeatedQuestionWrite, AgentCallLedgerRecord | None]:
     """Fail the call through a terminal inbox row, as no-progress does.
 
@@ -300,9 +299,9 @@ async def fail_repeated_question(
     call to apply from, or None to stop. On ``fence_failed`` the recorded row
     stays pending for the ingress to drain. ``refused`` returns the fenced
     call: a renewal moves its version. ``written`` returns the persisted call
-    or the CAS winner; an error from ``cas`` propagates. With
-    ``mark_outcome`` the row is marked the executor's outcome when this write
-    applied it, so the ingress delivers it to a suspended Run.
+    or the CAS winner; an error from ``cas`` propagates. The row is marked the
+    executor's outcome when this write applied it, so the ingress delivers it
+    to a suspended Run.
     """
     _, inbox_record = await observations.record(
         repeated_question_observation(call, observation)
@@ -328,10 +327,7 @@ async def fail_repeated_question(
     if failed.continuation_command is not None:
         failed = failed.model_copy(update={"continuation_state": "accepted"})
     persisted = await cas(failed, fenced.state_version)
-    if mark_outcome:
-        await _mark_repeated_question_outcome(
-            observations, inbox_record, persisted, failed
-        )
+    await _mark_repeated_question_outcome(observations, inbox_record, persisted, failed)
     return "written", persisted
 
 

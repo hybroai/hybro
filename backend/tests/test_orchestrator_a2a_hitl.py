@@ -23,6 +23,7 @@ from execution.orchestrator.a2a_runtime.models import (
 from execution.orchestrator_routing import DualRuntimeRouter, _map_interaction_answers
 from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
 
+from ._kernel_builder import build_kernel, stored
 from ._orchestrator_a2a_helpers import ledger_record
 
 
@@ -953,15 +954,10 @@ async def _canonical_hitl_world():
         canonical_settlement_payload,
     )
     from tests._orchestrator_a2a_helpers import invocation
-    from tests._orchestrator_helpers import (
-        NOW,
-        FixedClock,
-        NeverCancelled,
-        make_kernel,
-        make_run,
-        tool_events,
-    )
+    from tests._orchestrator_helpers import NOW, FixedClock, NeverCancelled
+    from tests._reply_harness import AnyPrepared
     from tests.test_orchestrator_a2a_runtime import setup
+    from tests.test_orchestrator_passthrough import make_passthrough_run
 
     a2a, ledger, _, dispatch, _ = await setup()
     resolved = invocation().tool
@@ -976,7 +972,8 @@ async def _canonical_hitl_world():
         ],
         created_at=NOW,
     )
-    run = make_run().model_copy(update={"tool_catalog": catalog})
+    run = make_passthrough_run()
+    run = run.model_copy(update={"tool_catalog": catalog})
     dispatch.receipt = A2ADispatchReceipt(
         outcome="interaction",
         task_id="task-1",
@@ -993,17 +990,14 @@ async def _canonical_hitl_world():
             interaction_spec=interaction().model_dump(mode="json"),
         ),
     )
-    kernel, store, model, _ = await make_kernel(
-        [
-            tool_events(("call-1", "agent_abc", '{"task":"do work"}')),
-            tool_events(("call-2", "surface_agent_questions", "{}")),
-        ],
-        run=run,
+    a2a.prepared_reader = AnyPrepared()
+    store = await stored(run)
+    kernel = build_kernel(
+        store,
         tool_runtime=a2a,
-        supervisor_hitl=AsyncMock(),
+        tool_catalog=FrozenToolCatalog(catalog),
+        projection_driver=SettlingProjectionDriver(store),
     )
-    kernel.tool_catalog = FrozenToolCatalog(catalog)
-    kernel.projection_driver = SettlingProjectionDriver(store)
     a2a.run_store = store
     records = []
     translator = PublicProjectionTranslator()
@@ -1072,10 +1066,11 @@ async def _canonical_hitl_world():
     a2a.hitl_delivery = SimpleNamespace(emit_checked=emit_checked)
     a2a.canonical_hitl_control = control
     kernel.canonical_event_reader = AsyncMock(side_effect=lambda *_: list(records))
-    await lifecycle("run_started", run, {"mode": "ultimate"})
+    await lifecycle("run_started", run, {"mode": "passthrough"})
     waiting = await kernel.run(run.run_id, signal=NeverCancelled(), lifecycle=lifecycle)
     assert waiting.outcome == "awaiting_user"
-    child = await ledger.load(run.run_id, "call-1")
+    call_id = waiting.run.tool_batches[0].entries[0].call_id
+    child = await ledger.load(run.run_id, call_id)
     assert child.state == "input_required"
     assert len(await a2a.hitl.get_published_interactions(run.conversation_id)) == 1
     waiting_fold = RoomEventFold()
@@ -1134,11 +1129,11 @@ async def _canonical_hitl_world():
     )
     return SimpleNamespace(
         run=run,
+        call_id=call_id,
         a2a=a2a,
         ledger=ledger,
         dispatch=dispatch,
         store=store,
-        model=model,
         records=records,
         host=host,
         coordinator=coordinator,
@@ -1181,7 +1176,7 @@ async def test_hitl_cancel_produces_complete_foldable_canonical_snapshot():
     )
     terminal = await store.load(run.run_id)
     assert terminal.status == "canceled"
-    assert (await ledger.load(run.run_id, "call-1")).state == "canceled"
+    assert (await ledger.load(run.run_id, world.call_id)).state == "canceled"
     assert a2a.hitl.is_abandoned_for_test("interaction-1")
     assert await a2a.hitl.get_eligible_interactions(run.conversation_id) == []
     assert all(
@@ -1223,7 +1218,6 @@ async def test_hitl_cancel_produces_complete_foldable_canonical_snapshot():
         "run_settled",
     ]
     assert len(world.dispatch.commands) == 1
-    assert len(world.model.requests) == 2
 
 
 # The rows a Stop of a Run parked on a shown Agent question writes today. No
@@ -1446,6 +1440,70 @@ async def test_inbox_cancel_leaves_a_racing_cancel_to_recovery(claim_before):
 
     world.signal.assert_awaited_once_with(claimed, claimed.cancellation_command_id)
     await _assert_settled_with_shown_question(world, cancellation_code="user_requested")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery_finishes", [False, True])
+async def test_inbox_cancel_replays_a_checkpoint_after_recovery_advanced(
+    recovery_finishes,
+):
+    """Mongo replays the latest Run, not the snapshot at the requested write."""
+    from dataclasses import replace
+
+    from tests._rule_ask_helpers import ProcessDied
+
+    world = await _canonical_hitl_world()
+    store = world.store
+    original = store.cas_mutate
+    raced = False
+
+    async def race(candidate, *, expected_state_version, command_id):
+        nonlocal raced
+        closing = command_id.startswith("public-close-tool:")
+        if closing and not raced:
+            raced = True
+            current = await store.load(candidate.run_id)
+            if recovery_finishes:
+                await world.host.reconcile_cancellation(current)
+            else:
+                with pytest.raises(ProcessDied):
+                    await world.host.reconcile_cancellation(current)
+        result = await original(
+            candidate,
+            expected_state_version=expected_state_version,
+            command_id=command_id,
+        )
+        if result.outcome == "replayed":
+            return replace(result, run=await store.load(candidate.run_id))
+        if closing and not recovery_finishes and world.call_id not in command_id:
+            # The surface result is durable, but its public end is not.
+            raise ProcessDied
+        return result
+
+    store.cas_mutate = race
+    assert (
+        await world.router.cancel_hitl_interaction(
+            conversation_id=world.run.conversation_id,
+            interaction_id="interaction-1",
+            expected_version=1,
+        )
+        == 1
+    )
+    assert raced
+    current = await store.load(world.run.run_id)
+    if not recovery_finishes:
+        assert current.status == "canceling"
+        await world.host.reconcile_cancellation(current)
+
+    assert (await store.load(world.run.run_id)).status == "canceled"
+    assert await world.worker.run_once(due_at=world.now) == 2
+    (turn,) = _fold_from_scratch(world.records)["turns"]
+    assert turn["state"] == "canceled"
+    assert turn["active_interaction_id"] is None
+    kinds = _record_kinds(world.records)
+    assert kinds.count("tool_execution_end") == 2
+    assert kinds.count("run_settled") == 1
+    assert kinds.index("hitl_response") < kinds.index("run_settled")
 
 
 @pytest.mark.asyncio

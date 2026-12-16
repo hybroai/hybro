@@ -319,14 +319,17 @@ def test_producer_policy_marks_private_fields_without_legacy_wording():
 
 def test_lifecycle_family_is_only_the_run_model_field():
     model = BACKEND / "execution" / "orchestrator" / "models.py"
+    # The bundled orchestrator's copy: a stored turn holds the same document.
+    copy = BACKEND / "chat" / "orchestrator" / "contracts" / "models.py"
     excluded = {"tests", "build", "scripts", ".venv"}
     offenders = []
     for path in BACKEND.rglob("*.py"):
         relative = path.relative_to(BACKEND)
-        if relative.parts[0] in excluded or path == model:
+        if relative.parts[0] in excluded or path in (model, copy):
             continue
         if "lifecycle_family" in path.read_text():
             offenders.append(str(relative))
 
     assert offenders == []
     assert model.read_text().count("lifecycle_family") == 1
+    assert copy.read_text().count("lifecycle_family") == 1

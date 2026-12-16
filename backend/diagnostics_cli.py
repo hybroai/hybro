@@ -232,7 +232,6 @@ class _Report:
         self.agents()
         self.jobs()
         self.leader()
-        self.eventing()
         self.sse()
         self.recovery()
         self.canary()
@@ -270,7 +269,6 @@ class _Report:
             for flag in (
                 "delivery_pubsub",
                 "delivery_kv",
-                "eventing",
                 "redis_runtime",
             )
             if not health.get(f"{flag}_connected")
@@ -321,19 +319,6 @@ class _Report:
             )
         else:
             self.line("Leader", "not used (single process)")
-
-    def eventing(self) -> None:
-        eventing = self.section("eventing", ["Event bus"])
-        if eventing is None:
-            return
-        count = eventing.get("dead_letter_count") or 0
-        connected = "" if eventing.get("connected") else ", not connected"
-        self.line(
-            "Event bus",
-            f"{eventing.get('transport')}{connected}, {plural(count, 'dead letter')}",
-        )
-        if count > 0:
-            self.problems.append(f"event bus: {plural(count, 'dead letter')}")
 
     def sse(self) -> None:
         sse = self.section("sse", ["SSE"])
