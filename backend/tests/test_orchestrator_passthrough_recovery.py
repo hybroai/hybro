@@ -717,6 +717,59 @@ async def test_a_new_observation_on_an_ended_step_is_refused():
     assert await step.store.load(step.run_id) == ended.run
 
 
+@pytest.mark.parametrize("applied", [False, True])
+@pytest.mark.parametrize("settlement", ["pending", "before_replay", "after_replay"])
+async def test_stop_racing_an_observation_respects_the_stored_result(
+    applied, settlement
+):
+    """Stop wins either before the write or between the write and its replay."""
+    from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
+    from tests.test_orchestrator_a2a_mongo_parity import FakeCollection
+
+    step = await _late_result()
+    suspended = await step.store.load(step.run_id)
+    step.store = MongoOrchestratorRunStore(FakeCollection(), FakeCollection())
+    await step.store.create(suspended, command_id="create")
+    original = step.store.cas_mutate
+
+    async def settle():
+        await step.kernel().terminalize(
+            step.run_id,
+            status="canceled",
+            reason="cancellation requested",
+            cancellation_cause="user_requested",
+            lifecycle=step.room.lifecycle,
+        )
+
+    async def race(candidate, **kwargs):
+        step.store.cas_mutate = original
+        if applied:
+            written = await original(candidate, **kwargs)
+            assert written.outcome == "accepted"
+        await _stop(step)
+        if settlement == "before_replay":
+            await settle()
+        result = await original(candidate, **kwargs)
+        if settlement == "after_replay":
+            await settle()
+        return result
+
+    step.store.cas_mutate = race
+    settled = settlement != "pending"
+    if applied:
+        result = await step.drive()
+        assert result.outcome == ("aborted" if settled else "cancellation_pending")
+    else:
+        with pytest.raises(KernelConflict, match="Run cannot accept"):
+            await step.drive()
+
+    current = await step.store.load(step.run_id)
+    assert current.status == ("canceled" if settled else "canceling")
+    assert _agent_entry(current).processed_observation_ids == (
+        [step.observation.observation_id] if applied else []
+    )
+
+
 async def test_an_observation_on_a_canceling_step_is_refused():
     step = await _late_result()
     await _stop(step)

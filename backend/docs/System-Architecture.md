@@ -4341,7 +4341,11 @@ content). The late result stays on the call ledger. The one refusal that is
 not a quiet stop is the checkpoint that takes a new tool observation (an
 Agent's result or the owner's answer): there the kernel raises
 `KernelConflict("terminal Run cannot accept a new tool observation")`, as
-when the observation finds the Run already ended. The HITL resume port
+when the observation finds the Run already ended. If cancellation races the
+write, the kernel checks the observation ID on the targeted call. A recorded
+observation returns the ended Run's outcome or `cancellation_pending` without
+repeating effects. An unrecorded one raises `KernelConflict`, so inbox recovery
+can defer it instead of aborting the recovery batch. The HITL resume port
 therefore does not count an answer whose Run ended before that checkpoint;
 the answer's interaction stays `applying` and the next application fails it
 as "The Run ended before the answer was applied". No public run event

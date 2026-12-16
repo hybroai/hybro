@@ -543,6 +543,15 @@ class OrchestratorKernel:
             )
         except KernelRunEnded as ended:
             return self._pass_stopped(ended)
+        except KernelCancellationPending as pending:
+            current = await self._load(run_id)
+            if not _observation_recorded(current, observation):
+                raise KernelConflict(
+                    "canceling Run cannot accept a new tool observation"
+                ) from pending
+            if current.status in TERMINAL_RUN_STATUSES:
+                return self._pass_stopped(KernelRunEnded(current))
+            return KernelRunResult("cancellation_pending", current)
 
     def _pass_stopped(self, ended: KernelRunEnded) -> KernelRunResult:
         """End a pass whose Run ended under it, without writing anything."""
@@ -4519,6 +4528,9 @@ class OrchestratorKernel:
                 command_id=f"tool-observation:{observation.observation_id}",
             )
         except KernelRunEnded as ended:
+            # A replay can return the Run that settled after this write.
+            if _observation_recorded(ended.run, observation):
+                raise
             raise KernelConflict(
                 "terminal Run cannot accept a new tool observation"
             ) from ended
@@ -4616,6 +4628,17 @@ __all__ = [
     "UUIDFactory",
     "supervisor_answer_observation",
 ]
+
+
+def _observation_recorded(
+    run: OrchestratorRunState, observation: ToolObservation
+) -> bool:
+    return any(
+        entry.call_id == observation.invocation_id
+        and observation.observation_id in entry.processed_observation_ids
+        for batch in run.tool_batches
+        for entry in batch.entries
+    )
 
 
 def _not_ended(
