@@ -932,8 +932,7 @@ registered on `events.CATALOG`. Code logs through
   and the exception fields, never the exception message. A `_deferred` event
   (`run_cancellation_reconciliation_deferred`, `hitl_answer_reconcile_deferred`,
   `hitl_continuation_recovery_deferred`, `a2a_push_processing_deferred`,
-  `a2a_model_reply_join_deferred`, `a2a_question_repeated_failure_deferred`)
-  marks a
+  `a2a_question_repeated_failure_deferred`) marks a
   failure that durable recovery retries; `a2a_recovery_phase_failed` (with
   `phase`) reports one recovery-cycle phase that failed while the cycle went on.
   After each cycle `recovery_cycle_completed` reports `failed_phases`,
@@ -1666,11 +1665,9 @@ rules and implements `execution`'s `AgentCallCheckPort`
 `agent_call_check`. `A2AAgentToolRuntime.accept` asks it for each new Agent
 call until the call is accepted, held or refused, after the binding, room epoch and Run checks and before
 authorization and the ledger insert, so one check covers Room chat and the
-`/sessions` routes. A replayed acceptance returns before the check, and a
-model reply, an answer continuation and a recovery re-dispatch never pass
-through `accept`: an accepted call is never checked again. A call that
-waits while another owner Question is open (`rule_deferred`, under Ask) has
-not been accepted, so the rules are asked again when it is reached. The answer `ask` raises
+`/sessions` routes. A replayed acceptance returns before the check, and an
+answer continuation, a client's reply and a recovery re-dispatch never pass
+through `accept`: an accepted call is never checked again. The answer `ask` raises
 `AgentCallNeedsAnswer` and any other answer than `allow` raises
 `AgentCallDenied`, each with the deciding `rule_id` and no other text. With
 no rules, or none that matches, the answer is allow.
@@ -1752,23 +1749,11 @@ is recorded in the ledger for a held call.
   start. The batch suspends as `awaiting_user`. A failure of the port logs
   `rule_ask_creation_failed` (call and interaction ids through `log_id`) and
   fails the Run with no tool row started.
-- One Question at a time. The Room's turn shows one open Question, so while
-  another call of the same batch has an owner Question open (a held call
-  still `asked`, a `request_user_input` call or a `surface_agent_questions`
-  forward), the rule's call stays `pending` and is marked `rule_deferred`:
-  no Question, no tool row, its budget unit kept. A valid
-  `request_user_input` call waits the same way while any of those Questions
-  is open and is marked `rule_deferred` too, so an Agent question presented while it
-  waited does not refuse it later. A valid `surface_agent_questions` forward
-  also waits. An invalid call of either kind is refused.
-- The answer to the open Question (approve, refuse, an ask_user answer, or
-  the parent Agent's answer that closes a forward) starts the next pass,
-  which reaches the waiting call and evaluates the rule again. After that
-  answer the Run reads `running`, not `waiting_external`, even if other
-  Agents of the waiting call's batch still work. A waiting call in a later batch waits
-  until the earlier batch ends, because the loop runs batches in order. A
-  `rule_deferred` call is a new call: it is never joined as a reply to
-  another parked call of the same Agent.
+- One Question at a time. A `passthrough` Run makes one Agent call and each of
+  its batches holds one entry, so it never has two owner Questions open. The
+  entry field `rule_deferred` and the Run field `consecutive_model_joins` were
+  stored by the old model loop. Nothing in the core writes them; an answer to
+  such a Run reads `rule_deferred` to drive the Run to its end at once.
 - Answer. `approval` refuses any answer to such a question other than exactly
   `Approve` or `Reject` (409) before it records anything, so the Question
   stays pending. The resume port builds the observation with
@@ -1778,9 +1763,8 @@ is recorded in the ledger for a held call.
   outcome only, never a tool result, so an Agent cannot produce one; its
   observation id is a pure function of the Run, the call and the decision.
   Before that, the port reads `run_level_answer_disposition`: while the Run
-  is `running` (the approved pass of the previous held call, which asks
-  about the next call before it runs the approved one, or a pass that runs
-  other calls after asking), an answer to a call still `asked` raises
+  is `running` (the pass that asks has stored the question and not yet that
+  the Run waits), an answer to a call still `asked` raises
   `HITLRunBusyError`, which `approval` treats as not yet applied: the
   interaction stays `applying` (error `run_busy`, lease expired) and the
   route answers `accepted`. When a pass over the Run ends and its driver has
@@ -1827,7 +1811,7 @@ is recorded in the ledger for a held call.
   reconciled once each member is either canceled with its event sent or
   `responded` with its received event sent (`application_projected`).
 - When a Run ends by any path through the kernel's terminal commit (a
-  failed sibling, the budget, an interrupted driver, as well as a Stop),
+  failed call, the budget, an interrupted driver, as well as a Stop),
   the kernel calls its `run_question_closeout` port after the terminal
   status is stored. The composition binds it to the Stop cleanup
   (`cancel_requests_for_message` for the Run's user message, with a
@@ -1836,10 +1820,6 @@ is recorded in the ledger for a held call.
   best effort: a failed closeout logs `run_question_closeout_failed`, a
   crash after the terminal commit skips it, and an answer to a Question it
   missed is failed when applied (above).
-- A tool batch whose other calls ended beside an Agent question already
-  presented to the model, with no owner Question open and no Agent at work,
-  hands the decision to the model (status `running`) instead of waiting
-  for the owner.
 - `observe_tool` takes a `HeldCallAnswer` only for an entry whose
   `rule_hold` is `asked`, and such an entry takes nothing else. A replayed
   answer is recognised by the recorded observation id before the suspended
@@ -1852,7 +1832,7 @@ is recorded in the ledger for a held call.
   (`agent_call_refused`, one fixed sentence) and `rule_hold` `refused` in one
   checkpoint. Approve writes `rule_hold` `approved`, the entry `pending` and
   the Run `running` in one checkpoint, emits the row's `running` update, and
-  runs the batch again: the approved entry skips join routing and calls
+  runs the batch again: the approved entry calls
   `accept(invocation, rule_approved=True)`, which skips only the rule check
   (the Run fence, authorization and the ledger write still run). The owner's
   answer decides the call even if the rule changed or was deleted meanwhile.
@@ -1865,7 +1845,7 @@ is recorded in the ledger for a held call.
   approved or refused, an ended `request_user_input` or
   `surface_agent_questions` call) writes its own suspend checkpoint
   (`suspend-tool-batch:{message}:{answered questions}`), so an approved call
-  that then parks, or a waiting call that is then held or asked, is stored.
+  that then parks is stored.
 - Stop, a canceled Question and expiry close a held entry like a parked
   `request_user_input` entry: the terminal closure plan closes a parked entry
   that has neither a ledger record id nor an interaction id.
@@ -2102,7 +2082,6 @@ port, or facade port, update the exact method inventory in
 | `_CancellationCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
 | `_ContinuationCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
 | `_DispatchCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
-| `_ModelReplyCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
 | `AccountStore` | `account.protocols` | `account.repository.mongo.MongoAccountRepository` | internal to `account` |
 | `OwnerAccount` | `account.protocols` | `account.service.AccountService` | crosses to `api_gateway` |
 | `AgentRepository` | `agent.facade` | `agent.repository.mongo.AgentMongoRepository` | crosses to composition root |
@@ -3890,8 +3869,7 @@ rejected dispatch) is recorded as an executor-routed terminal observation
 before the ledger CAS. Recovery discards `execute`'s return value, so ingress
 delivers that observation to the suspended Run. A `401`/`403`/`404`
 or invalid Card becomes the non-retryable `AgentCardContractError` and
-terminalizes the call and its `ToolResult` together; for model-reply
-continuation it also abandons the exact interaction. Sanitized Card exceptions
+terminalizes the call and its `ToolResult` together. Sanitized Card exceptions
 sever the provider exception chain. Stream events enter the same durable ingress
 before affecting lifecycle state; deadline, cancellation, and process death close
 the stream and reconcile through inspection.
@@ -4059,16 +4037,15 @@ interaction inventory. The kernel writes a `tool_interaction` transcript message
 (deterministic `interaction:<call_id>:<fingerprint>`), assigns a private
 `presentation_id`, marks the batch entry `presented`, emits a redacted
 `model_decision` (`interaction_received`) event, and continues the same internal
-turn. While another Agent of the Run still works, the Run waits on it
-(`waiting_external`) after the presentation, and the model makes the decision
-once only private decisions remain. The model either answers the Agent from existing evidence (a
-continuation join through `A2AModelReplyCommand` on the same task/context, with
-the durable `command_id` as the remote message id, bounded per interaction
-fingerprint and per Run) or forwards the exact questions with
-`surface_agent_questions`. A terminal join result also terminalizes the parked
-parent call; the kernel publishes that call's `tool_execution_end` before the
-`turn_end` whose inventory lists it. A singleton presentation makes that tool
-argument-free; several presentations expose an enum of current private IDs. A
+turn. The next step of the Run holds the question for its client or forwards it
+exactly with a synthetic `surface_agent_questions` call; the kernel never
+answers an Agent itself. (The bundled orchestrator answers a held question
+through the client's reply route, see Room chat.) The call ledger's
+`model_reply_rounds` and `model_reply_joins` retain per-question reply counts
+and invocation-to-command bindings from the old model loop, not reply content.
+The core no longer uses them. A singleton presentation
+makes the forward argument-free; several presentations expose an enum of
+current private IDs. A
 distinct continuation challenge returns through durable inbox recovery with the
 CAS-winning call record, exact interaction and fingerprint, and complete question
 inventory. Presentation IDs, interaction aliases, fingerprints, and question IDs
@@ -4093,8 +4070,7 @@ fallbacks preserve message metadata when rebuilding tasks.
 
 Only an explicit `surface_agent_questions` call publishes parked questions or
 moves the Run to `awaiting_user`. Publication requires the exact parked
-ledger/HITL owner and an accepted or replayed visibility write; each Assistant
-batch accepts one surface entry, and rejected declarations do not consume it. The
+ledger/HITL owner and an accepted or replayed visibility write. The
 exact target is checkpointed before publication. Ambiguous visibility or
 event-append failures propagate as `RecoverableCheckpointError`; recovery retries
 the same pending entry with stable HITL identities. An answer may be captured
@@ -4102,10 +4078,8 @@ before that acknowledgement, but the continuation coordinator gates
 response/resume projection and remote dispatch on the surface entry leaving
 `pending`; the Kernel is the only publication owner. After one surfaced child
 completes, its ToolResult and surface Tool close; remaining visible input keeps
-the Run `awaiting_user`; without visible input, remote children keep
-`waiting_external`, and only remaining private presentations return to the model.
-Provider failures use the bounded retry path and never substitute automatic
-HITL.
+the Run `awaiting_user`; without visible input, a call still working at its
+Agent keeps it `waiting_external`.
 
 Human answers are durable typed evidence. A user continuation carries a text
 part and `hybro.ai/a2a/interaction-answer` metadata with schema version, exact
@@ -4159,16 +4133,13 @@ generic prompt.
   `repeats_superseded_question` decides it from the port read
   `HITLApplicationPort.abandonment`, wherever the observation is read: a
   continuation's synchronous response, call recovery's or continuation
-  recovery's inspection, the observation ingress, and the model Run's join.
+  recovery's inspection, and the observation ingress.
   The failure is a terminal inbox row `question-repeated-{observation_id}`
   (status `failed`, the code and a fixed message), written with the call's
   CAS as an expired continuation's is; no remote cancel is sent, no answer is
   sent again, and no question record is written. If the observations phase
   takes the failure row before its outcome mark, the site logs
-  `a2a_executor_outcome_row_taken` and goes on with the call's final state. At
-  the join, a transient store error in the failure write or in its finalize
-  returns a suspension, which the kernel retries as a reply it could not
-  confirm, and so does one in finalizing a parent that already ended.
+  `a2a_executor_outcome_row_taken` and goes on with the call's final state.
   `agent_interaction_no_progress` is the answered question returned at once;
   `agent_question_repeated` is a question the agent moved past and came back
   to.
@@ -4325,12 +4296,9 @@ bookkeeping (`projection_state`, `projection_outbox`, `recovery_claim`,
 `state_version`, `updated_at`, `processed_command_ids`); the replay check runs
 first. A pass that is still running when another driver ends the Run, for
 example a sink-delivered answer pass whose Agent call returns after a Stop,
-stops quietly: the kernel checks the Run as it reaches each call of a batch
-before accepting it, once more before the batch's first call or reply to an
-Agent's open task is dispatched, after a batch's Agent calls return, before
-each call or reply to an Agent's open task that starts after another call
-returned (a sequential batch, or a parallel batch waiting on
-`max_parallel_calls`), at each turn close, and when the kernel's own session
+stops quietly: the kernel checks the Run as it reaches a batch's call before
+accepting it, once more before the call is dispatched, after the Agent call
+returns, at each turn close, and when the kernel's own session
 signal or interrupted-call branches reload the Run. (The chat model loop's
 interrupted-call branch still raises `KernelConflict` for an ended Run.) It
 turns the stores' refusal of a checkpoint or of its own terminal commit into

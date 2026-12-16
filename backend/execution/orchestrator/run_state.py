@@ -83,7 +83,6 @@ class KernelRunEnded(RuntimeError):
 
 REQUEST_USER_INPUT_TOOL_NAME = "request_user_input"
 SURFACE_AGENT_QUESTIONS_TOOL_NAME = "surface_agent_questions"
-MAX_CONSECUTIVE_MODEL_JOINS = 4
 # A check rule refused a new Agent call in ``accept``. The text is fixed: no
 # rule text and no exception detail reaches the model.
 AGENT_CALL_DENIED = "agent_call_denied"
@@ -105,27 +104,6 @@ RULE_ASK_TASK_TEXT_LIMIT = 2_000
 RULE_ASK_LABEL_LIMIT = 200
 RULE_ASK_ARGUMENT_NAME_LIMIT = 64
 RULE_ASK_ARGUMENT_NAMES_SHOWN = 10
-# Bounded in-kernel re-dispatch of a model-reply join after a recoverable
-# transport suspension. Exhausting the budget terminalizes the join with a
-# diagnostic failure instead of stalling the Run in waiting_external.
-MAX_JOIN_DISPATCH_RETRIES = 3
-JOIN_DISPATCH_RETRY_BACKOFF_SECONDS = 1.0
-# Join ToolResults carrying one of these codes mean the JOIN ITSELF failed
-# (dispatch failed, limit reached, invalid target, etc.) and the Agent's
-# question is still unanswered. Three-way consumption must NOT terminalize the
-# parked parent entries with such a failure — they must remain eligible for
-# request_user_input / a user answer / abandon closeout.
-_JOIN_FAILURE_ERROR_CODES = frozenset(
-    {
-        "model_reply_dispatch_failed",
-        "tool_execution_failed",
-        "auto_reply_limit_reached",
-        "join_target_not_interactive",
-        "continuation_target_missing",
-        "call_ledger_missing",
-        "invalid_tool_call",
-    }
-)
 
 SURFACE_AGENT_QUESTIONS_TOOL_DEFINITION = ToolDefinition(
     name=SURFACE_AGENT_QUESTIONS_TOOL_NAME,
@@ -1037,16 +1015,6 @@ def _answered_question_count(batch: ToolCallBatch) -> int:
     )
 
 
-def _rule_hold_asked(batch: ToolCallBatch, *, other_than: str) -> bool:
-    """Whether another call of the batch waits on the owner's rule answer."""
-    return any(
-        entry.call_id != other_than
-        and entry.rule_hold is not None
-        and entry.rule_hold.state == "asked"
-        for entry in batch.entries
-    )
-
-
 def _has_waiting_call(batches: list[ToolCallBatch]) -> bool:
     """Whether a call waits, unasked, for an earlier owner Question to end.
 
@@ -1062,15 +1030,6 @@ def _has_waiting_call(batches: list[ToolCallBatch]) -> bool:
         )
         for batch in batches
         if not batch.results_flushed
-        for entry in batch.entries
-    )
-
-
-def _has_working_call(batches: list[ToolCallBatch]) -> bool:
-    """Whether an Agent call of the Run is still at work remotely."""
-    return any(
-        entry.state in {"executing", "waiting_external"}
-        for batch in batches
         for entry in batch.entries
     )
 
@@ -1091,22 +1050,6 @@ def _waiting_call_runs_next(batches: list[ToolCallBatch]) -> bool:
         None,
     )
     return next_batch is not None and _has_waiting_call([next_batch])
-
-
-def _owner_question_open(batch: ToolCallBatch, *, other_than: str) -> bool:
-    """Whether another call of the batch has an owner Question open.
-
-    The Room shows one open Question per turn, so a call a check rule asks
-    about waits unasked while a held call, an ask_user call or a forwarded
-    Agent question of the same batch waits on the owner.
-    """
-    return _rule_hold_asked(batch, other_than=other_than) or any(
-        entry.call_id != other_than
-        and entry.state == "input_required"
-        and entry.tool_name
-        in {REQUEST_USER_INPUT_TOOL_NAME, SURFACE_AGENT_QUESTIONS_TOOL_NAME}
-        for entry in batch.entries
-    )
 
 
 def _passthrough_denied(run: OrchestratorRunState) -> bool:
@@ -1136,40 +1079,6 @@ def _passthrough_call_rejected(run: OrchestratorRunState) -> bool:
         for batch in run.tool_batches
         for entry in batch.entries
     )
-
-
-def _find_join_target(run: OrchestratorRunState, tool_name: str) -> str | None:
-    """Parent call of the most recently presented interaction for a tool.
-
-    A model re-invocation of the same agent+skill while a presented interaction
-    is parked routes as a continuation join on that call rather than opening a
-    new A2A task.
-    """
-    target: str | None = None
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if (
-                entry.tool_name == tool_name
-                and entry.state in {"input_required", "auth_required"}
-                and entry.presented
-                and entry.suspended_call_record_id is not None
-            ):
-                target = entry.suspended_call_record_id
-    return target
-
-
-def _parked_interaction_questions(
-    run: OrchestratorRunState, call_record_id: str
-) -> list[ToolInteractionQuestion]:
-    """Typed questions of a parked interaction on a parent call."""
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if entry.suspended_call_record_id == call_record_id and entry.state in {
-                "input_required",
-                "auth_required",
-            }:
-                return entry.interaction_questions
-    return []
 
 
 def _assistant_text(assistant: AssistantMessage) -> str:
@@ -1428,24 +1337,6 @@ def _flush_batch(
     results_flushed = all(entry.state == "terminal" for entry in batch.entries)
     return [*transcript, *results], batch.model_copy(
         update={"entries": entries, "results_flushed": results_flushed}
-    )
-
-
-def _only_model_decision_remains(
-    run: OrchestratorRunState, batch: ToolCallBatch
-) -> bool:
-    """Whether ``batch`` of ``run`` waits only on the model's decision.
-
-    Every entry ended or is an Agent question already presented to the
-    model; no question is shown to the owner, none waits to be presented,
-    and no Agent still works.
-    """
-    return (
-        _batch_is_parked(batch)
-        and _has_presented_interactions(run)
-        and not _has_visible_input(run)
-        and not _has_presentable_interactions(run)
-        and not _has_working_call(run.tool_batches)
     )
 
 

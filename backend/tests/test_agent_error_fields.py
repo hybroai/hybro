@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from hashlib import sha256
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -26,13 +25,11 @@ from chat.orchestrator.contracts.models import (
 from chat.orchestrator.contracts.transcript import agent_messages_to_model
 from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
 from common.types import Message, MessageRole, Task, TaskState, TextPart
-from execution.orchestrator.a2a_runtime.errors import AgentCardContractError
 from execution.orchestrator.a2a_runtime.ledger import (
     apply_observation,
     transition_call,
 )
 from execution.orchestrator.a2a_runtime.models import (
-    A2ADispatchReceipt,
     AgentCallLedgerRecord,
     NormalizedA2AObservation,
 )
@@ -51,7 +48,7 @@ from execution.orchestrator.public_text import (
 )
 from orchestrator_composition import agent_error_text_policy
 from tests._a2a_task_builders import build_task_status
-from tests._orchestrator_a2a_helpers import invocation, ledger_record
+from tests._orchestrator_a2a_helpers import ledger_record
 from tests._orchestrator_helpers import NOW, NeverCancelled
 from tests.test_orchestrator_direct_client_adapter import (
     FakeSdk,
@@ -535,159 +532,3 @@ async def test_a_passthrough_agent_failure_shows_its_code_in_the_public_frame():
     [payload] = payloads
     assert payload["result_error_code"] == "quota"
     assert payload["result_error_message"] == "No quota."
-
-
-# -- The runtime's rebuilt results keep the fields -----------------------------------
-
-
-def _agent_failed(record: AgentCallLedgerRecord) -> ToolResult:
-    return ToolResult(
-        call_id=record.invocation_id,
-        tool_name=record.tool_name,
-        status="failed",
-        content=[],
-        artifact_refs=[],
-        agent_error_code="quota",
-        agent_error_message="No quota.",
-    )
-
-
-def _parked() -> AgentCallLedgerRecord:
-    return ledger_record(state="input_required").model_copy(
-        update={
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": "fp-1",
-        }
-    )
-
-
-async def test_a_model_reply_to_a_parent_that_failed_keeps_the_agent_fields():
-    from execution.orchestrator.a2a_runtime.models import A2AJoinBinding
-    from tests.test_orchestrator_a2a_runtime import setup
-
-    runtime, ledger, _, _dispatch, _ = await setup()
-    parked = _parked()
-    failed = _agent_failed(parked)
-    terminal = parked.model_copy(
-        update={
-            "state": "failed",
-            "interaction_fingerprint": None,
-            "terminal_at": NOW,
-            "terminal_result": failed,
-            "terminal_result_digest": sha256(
-                failed.model_dump_json().encode()
-            ).hexdigest(),
-            "model_reply_joins": [
-                A2AJoinBinding(
-                    join_invocation_id="join-1",
-                    command_id="model-reply-abc",
-                    interaction_fingerprint=None,
-                    created_at=NOW,
-                )
-            ],
-        }
-    )
-    assert await ledger.insert(terminal) == "accepted"
-
-    result = await runtime.dispatch_model_reply(
-        invocation(call_id="join-1"),
-        parent_call_record_id=terminal.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-
-    assert isinstance(result, ToolResult)
-    assert result.call_id == "join-1"
-    assert (result.agent_error_code, result.agent_error_message) == (
-        "quota",
-        "No quota.",
-    )
-
-
-async def test_a_model_reply_answered_with_an_agent_failure_keeps_the_fields():
-    from tests.test_orchestrator_a2a_runtime import Dispatch, setup
-
-    observation = _observation(
-        observation_id="observation-join",
-        source_identity="direct:event-join",
-        agent_error_code="quota",
-        agent_error_message="No quota.",
-    )
-    dispatch = Dispatch(
-        model_reply_receipt=A2ADispatchReceipt(
-            outcome="terminal", terminal_observation=observation
-        )
-    )
-    runtime, ledger, _, _dispatch, _ = await setup(dispatch=dispatch)
-    parked = _parked()
-    assert await ledger.insert(parked) == "accepted"
-
-    result = await runtime.dispatch_model_reply(
-        invocation(call_id="join-1"),
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-
-    assert isinstance(result, ToolResult)
-    assert result.call_id == "join-1"
-    assert result.status == "failed"
-    assert (result.agent_error_code, result.agent_error_message) == (
-        "quota",
-        "No quota.",
-    )
-    assert result.error_code is None
-
-
-async def test_a_join_lost_to_an_agent_failure_keeps_the_agents_fields():
-    from tests.test_orchestrator_a2a_runtime import (
-        Dispatch,
-        RuntimeFinalizerFaultHITL,
-        setup,
-    )
-
-    dispatch = Dispatch(
-        model_reply_error=AgentCardContractError("Agent Card could not be resolved.")
-    )
-    runtime, ledger, _, _dispatch, _ = await setup(
-        dispatch=dispatch, hitl=RuntimeFinalizerFaultHITL("absent")
-    )
-    parked = _parked()
-    assert await ledger.insert(parked) == "accepted"
-    real_cas = ledger.cas
-
-    async def agent_wins(record, *, expected_state_version):
-        if record.state == "failed" and record.error_code is not None:
-            # The agent's own failure lands first.
-            current = await ledger.load_by_record_id(parked.call_record_id)
-            winner = apply_observation(
-                current,
-                _observation(agent_error_code="quota", agent_error_message="No quota."),
-                recent_limit=8,
-            )
-            assert (
-                await real_cas(winner, expected_state_version=expected_state_version)
-                == "accepted"
-            )
-            return "conflict"
-        return await real_cas(record, expected_state_version=expected_state_version)
-
-    ledger.cas = AsyncMock(side_effect=agent_wins)
-
-    result = await runtime.dispatch_model_reply(
-        invocation(call_id="join-1"),
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-
-    assert isinstance(result, ToolResult)
-    assert result.call_id == "join-1"
-    assert (result.agent_error_code, result.agent_error_message) == (
-        "quota",
-        "No quota.",
-    )
-    assert result.error_code is None

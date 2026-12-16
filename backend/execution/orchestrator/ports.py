@@ -103,15 +103,6 @@ class ToolRuntime(Protocol):
         signal: CancellationSignal,
     ) -> ToolExecutionOutcome: ...
 
-    async def dispatch_model_reply(
-        self,
-        invocation: ToolInvocation,
-        *,
-        parent_call_record_id: str,
-        interaction_fingerprint: str | None,
-        signal: CancellationSignal,
-    ) -> ToolExecutionOutcome: ...
-
     async def record_client_question(
         self,
         *,

@@ -974,19 +974,10 @@ HITL_CONTINUATION_RECOVERY_DEFERRED = define(
 )
 # Writing or finalizing the failure of a call whose Agent asked again a
 # question the call moved past (#332) met a recoverable checkpoint error;
-# call recovery releases the call for a later pass, and a model Run's join
-# returns a suspension. Only the exception's class name is logged.
+# call recovery releases the call for a later pass. Only the exception's
+# class name is logged.
 A2A_QUESTION_REPEATED_FAILURE_DEFERRED = define(
     "a2a_question_repeated_failure_deferred",
-    WARNING,
-    required={"call_record_id", "error_type"},
-)
-# A model Run's join met a recoverable store error: reading whether its
-# response asks again a question the call moved past (#332), or finalizing a
-# parent that already ended; the join returns a suspension. Only the
-# exception's class name is logged.
-A2A_MODEL_REPLY_JOIN_DEFERRED = define(
-    "a2a_model_reply_join_deferred",
     WARNING,
     required={"call_record_id", "error_type"},
 )

@@ -1073,6 +1073,78 @@ async def test_answered_surface_waits_for_the_agent_instead_of_resurfacing():
     assert _final_text(done.run) == "Kyoto plan"
 
 
+async def test_a_question_sent_again_after_its_answer_is_not_shown_again():
+    """The Agent repeats the answered question before it gives its result."""
+    kernel, store, runtime, history, run_id = await make_passthrough_kernel()
+    runtime.answers[AGENT] = [question()]
+    parked = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+    run = parked.run
+    surface = run.tool_batches[1].entries[0]
+    answered = run.tool_batches[1].model_copy(
+        update={
+            "entries": [
+                surface.model_copy(
+                    update={
+                        "state": "terminal",
+                        "buffered_terminal_result": ToolResult(
+                            call_id=surface.call_id,
+                            tool_name=surface.tool_name,
+                            status="completed",
+                            content=[TextPart(text="The user's answers were applied.")],
+                            artifact_refs=[],
+                        ),
+                    }
+                )
+            ]
+        }
+    )
+    written = await store.cas_mutate(
+        run.model_copy(
+            update={
+                "status": "waiting_external",
+                "tool_batches": [run.tool_batches[0], answered],
+                "state_version": run.state_version + 1,
+            }
+        ),
+        expected_state_version=run.state_version,
+        command_id="test:answer-published",
+    )
+    assert written.outcome == "accepted"
+    published = list(runtime.published)
+    entry = _agent_entry(written.run)
+
+    again = await kernel.observe_tool(
+        run_id,
+        ToolObservation(
+            observation_id="obs-repeat",
+            invocation_id=entry.invocation.invocation_id,
+            outcome=question().model_copy(
+                update={"invocation_id": entry.invocation.invocation_id}
+            ),
+            observed_at=NOW,
+        ),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert again.outcome == "waiting_external"
+    assert again.run.status == "waiting_external"
+    assert len(again.run.tool_batches) == 2
+    assert runtime.published == published
+
+    done = await kernel.observe_tool(
+        run_id,
+        _complete(_agent_entry(again.run), "Kyoto plan", observation_id="obs-2"),
+        signal=NeverCancelled(),
+        lifecycle=history.lifecycle,
+    )
+
+    assert done.outcome == "final_answer"
+    assert _final_text(done.run) == "Kyoto plan"
+
+
 async def test_a_follow_up_question_is_forwarded_again_without_a_model():
     kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
     runtime.answers[AGENT] = [question()]
@@ -1282,6 +1354,46 @@ async def test_crash_inside_the_failure_turn_still_fails_the_run():
 
     with pytest.raises(ProcessDied):
         await kernel.run(run_id, signal=NeverCancelled(), lifecycle=die_in_failure_turn)
+
+    recovered = await kernel.run(
+        run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
+    )
+
+    assert recovered.outcome == "failed"
+    assert recovered.run.terminal_reason == "agent_failed"
+    assert history.fold(recovered.run)["state"] == "failed"
+
+
+async def test_a_second_crash_while_recovery_closes_the_turn_still_fails_the_run():
+    """The first restart wrote the aborted message end and died before its state."""
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
+    runtime.answers[AGENT] = [answer("", status="failed", error_code="agent_error")]
+
+    async def die_in_failure_turn(event_type, run, payload):
+        await history.lifecycle(event_type, run, payload)
+        if (
+            event_type == "message_started"
+            and run.tool_batches
+            and run.tool_batches[0].entries[0].state == "terminal"
+        ):
+            raise ProcessDied
+
+    with pytest.raises(ProcessDied):
+        await kernel.run(run_id, signal=NeverCancelled(), lifecycle=die_in_failure_turn)
+
+    ended: list[object] = []
+
+    async def die_after_message_end(event_type, run, payload):
+        await history.lifecycle(event_type, run, payload)
+        if event_type == "message_completed":
+            ended.append(payload.get("disposition"))
+            raise ProcessDied
+
+    with pytest.raises(ProcessDied):
+        await kernel.run(
+            run_id, signal=NeverCancelled(), lifecycle=die_after_message_end
+        )
+    assert ended == ["aborted"]
 
     recovered = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle

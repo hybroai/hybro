@@ -222,9 +222,6 @@ class Agent:
         # test cannot know before the commit.
         return receipt(command) if callable(receipt) else receipt
 
-    async def dispatch_model_reply(self, command):
-        raise AssertionError("a passthrough Run never sends a model reply")
-
     async def inspect_continuation(self, command):
         self.inspected.append(command)
         receipt = self._next(self.inspections, "inspection")

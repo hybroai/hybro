@@ -23,6 +23,8 @@ from execution.orchestrator.models import (
     PendingTermination,
     SessionNotice,
     TextPart,
+    ToolBatchEntry,
+    ToolCall,
     ToolObservation,
     ToolResult,
 )
@@ -30,6 +32,7 @@ from tests._kernel_builder import build_kernel, stored
 from tests._model_loop_runs import stored_run
 from tests._orchestrator_helpers import NOW, NeverCancelled, make_run
 from tests.test_orchestrator_model_first_kernel import InteractionRuntime
+from tests.test_orchestrator_passthrough import question
 
 
 async def _kernel(run):
@@ -135,6 +138,154 @@ async def test_an_observation_or_an_answer_ends_the_parked_run(name, observation
     if observation is _ask_answer:
         # The person's answer is private: the call's end does not carry it.
         assert [payload["result_text"] for payload in ends] == [""]
+
+
+def _held_beside(*siblings: dict[str, object]):
+    """A stored Run whose batch holds the asked call and its siblings."""
+    run = stored_run("fast_rule_hold")
+    batch = run.tool_batches[0]
+    added = [
+        ToolBatchEntry(
+            assistant_message_id=batch.assistant_message_id,
+            source_index=index,
+            tool_name="fake_agent_echo",
+            **sibling,
+        )
+        for index, sibling in enumerate(siblings, start=1)
+    ]
+    calls = [
+        ToolCall(call_id=entry.call_id, tool_name=entry.tool_name, arguments={})
+        for entry in added
+    ]
+    transcript = [
+        item.model_copy(update={"tool_calls": [*item.tool_calls, *calls]})
+        if isinstance(item, AssistantMessage)
+        else item
+        for item in run.transcript
+    ]
+    batch = batch.model_copy(update={"entries": [*batch.entries, *added]})
+    return run.model_copy(update={"transcript": transcript, "tool_batches": [batch]})
+
+
+def _refusal(run) -> ToolObservation:
+    return held_call_answer_observation(run.run_id, "call-1", "Reject", NOW)
+
+
+async def test_a_refusal_beside_a_call_that_waited_for_the_rule_ends_the_run():
+    """The Run does not go back to waiting on the batch's working Agent."""
+    run = _held_beside(
+        {"call_id": "call-2", "state": "pending", "rule_deferred": True},
+        {"call_id": "call-3", "state": "waiting_external"},
+    )
+    kernel, _store, tools = await _kernel(run)
+
+    result = await kernel.observe_tool(
+        run.run_id, _refusal(run), signal=NeverCancelled(), lifecycle=None
+    )
+
+    _assert_interrupted(result, tools)
+
+
+async def test_a_refusal_beside_a_working_agent_leaves_the_run_waiting_on_it():
+    run = _held_beside({"call_id": "call-2", "state": "waiting_external"})
+    kernel, store, tools = await _kernel(run)
+
+    result = await kernel.observe_tool(
+        run.run_id, _refusal(run), signal=NeverCancelled(), lifecycle=None
+    )
+
+    assert result.outcome == "waiting_external"
+    assert (await store.load(run.run_id)).status == "waiting_external"
+    assert tools.accept_log == []
+
+
+def _with_an_earlier_batch(entry_update: dict[str, object]):
+    """A stored Run whose open turn also holds an earlier, unfinished batch."""
+    run = stored_run("0_4_10_fast_waiting_external")
+    batch = run.tool_batches[0]
+    [entry] = batch.entries
+    earlier = batch.model_copy(
+        update={
+            "assistant_message_id": "assistant-0",
+            "entries": [
+                entry.model_copy(
+                    update={
+                        "call_id": "call-0",
+                        "assistant_message_id": "assistant-0",
+                        "invocation": None,
+                        "acceptance": None,
+                        "opaque_public_call_id": "inv_call-0",
+                        **entry_update,
+                    }
+                )
+            ],
+        }
+    )
+    [assistant] = [
+        item for item in run.transcript if isinstance(item, AssistantMessage)
+    ]
+    first = assistant.model_copy(
+        update={
+            "message_id": "assistant-0",
+            "tool_calls": [
+                assistant.tool_calls[0].model_copy(update={"call_id": "call-0"})
+            ],
+        }
+    )
+    return run.model_copy(
+        update={
+            "transcript": [run.transcript[0], first, assistant],
+            "tool_batches": [earlier, batch],
+        }
+    )
+
+
+async def test_a_result_beside_another_working_batch_leaves_the_run_waiting():
+    run = _with_an_earlier_batch({"state": "waiting_external"})
+    kernel, store, tools = await _kernel(run)
+
+    result = await kernel.observe_tool(
+        run.run_id, _late_result(run), signal=NeverCancelled(), lifecycle=None
+    )
+
+    assert result.outcome == "waiting_external"
+    assert (await store.load(run.run_id)).status == "waiting_external"
+    assert tools.accept_log == []
+
+
+def _late_question(run) -> ToolObservation:
+    return ToolObservation(
+        observation_id="late-question-1",
+        invocation_id="call-1",
+        outcome=question().model_copy(
+            update={"invocation_id": "call-1", "call_record_id": "record-1"}
+        ),
+        observed_at=NOW,
+    )
+
+
+@pytest.mark.parametrize("observation", [_late_result, _late_question])
+async def test_an_observation_beside_a_question_the_model_held_ends_the_run(
+    observation,
+):
+    run = _with_an_earlier_batch(
+        {
+            "state": "input_required",
+            "presented": True,
+            "interaction_id": "interaction-0",
+            "interaction_fingerprint": "fp-0",
+            "suspended_call_record_id": "record-0",
+        }
+    )
+    kernel, _store, tools = await _kernel(run)
+    tools.parked_calls["record-0"] = ("call-0", "fake_agent_pause")
+    tools.parked_calls["record-1"] = ("call-1", "fake_agent_pause")
+
+    result = await kernel.observe_tool(
+        run.run_id, observation(run), signal=NeverCancelled(), lifecycle=None
+    )
+
+    _assert_interrupted(result, tools)
 
 
 async def test_a_checkpointed_tool_terminal_is_published_before_the_end():

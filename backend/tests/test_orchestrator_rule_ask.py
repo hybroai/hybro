@@ -974,7 +974,9 @@ async def step_dead_while_failing(dies_at):
     return kernel, store, runtime, room, run_id
 
 
-@pytest.mark.parametrize("dies_at", ["public-close-attempt:", "terminate:"])
+@pytest.mark.parametrize(
+    "dies_at", ["complete-tool-batch:", "public-close-attempt:", "terminate:"]
+)
 async def test_a_restart_of_a_failing_step_still_fails_it(dies_at):
     kernel, _store, runtime, room, run_id = await step_dead_while_failing(dies_at)
     # The next accept would work: the restart must not call the Agent again.

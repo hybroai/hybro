@@ -25,7 +25,6 @@ from execution.orchestrator.models import (
     ToolInteractionMessage,
     ToolInteractionQuestion,
     ToolResult,
-    ToolSuspension,
 )
 from execution.orchestrator.ports import ParkedInteractionCloseout
 from tests._kernel_builder import build_kernel, stored
@@ -115,37 +114,14 @@ def test_surface_tool_schema_uses_singleton_and_multiple_private_presentations()
 
 
 class InteractionRuntime(RecordingFakeToolRuntime):
-    """Fake runtime that closes parked questions and answers replies to them."""
+    """Fake runtime that closes parked questions."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.model_replies: dict[str, ToolResult | ToolSuspension] = {}
-        self.model_reply_calls: list[tuple[str, str, str | None]] = []
         self.published: list[tuple[str, str]] = []
         self.abandoned: list[tuple[str, str]] = []
         self.parked_calls: dict[str, tuple[str, str]] = {}
         self.closeout_winners: dict[str, ParkedInteractionCloseout] = {}
-
-    async def dispatch_model_reply(
-        self,
-        invocation,
-        *,
-        parent_call_record_id: str,
-        interaction_fingerprint: str | None,
-        signal,
-    ):
-        self.model_reply_calls.append(
-            (invocation.invocation_id, parent_call_record_id, interaction_fingerprint)
-        )
-        outcome = self.model_replies.get(invocation.invocation_id)
-        if outcome is not None:
-            return outcome
-        return await super().dispatch_model_reply(
-            invocation,
-            parent_call_record_id=parent_call_record_id,
-            interaction_fingerprint=interaction_fingerprint,
-            signal=signal,
-        )
 
     async def publish_parked_interaction(
         self, *, call_record_id: str, interaction_id: str
@@ -1111,130 +1087,6 @@ async def test_ensure_tool_batch_reconstructs_mixed_presented_batch():
         batch.assistant_message_id == assistant.message_id
         for batch in recovered.tool_batches
     )
-
-
-@pytest.mark.asyncio
-async def test_restart_mid_join_redispatch_is_idempotent():
-    """A join entry checkpointed before dispatch re-dispatches on re-entry.
-
-    The join invocation is durable without an acceptance (join dispatch never
-    goes through ToolRuntime.accept). Re-entering ``_execute_tool_batch`` after
-    a restart must not raise ``KernelConflict`` and must re-dispatch the SAME
-    invocation through ``dispatch_model_reply``.
-    """
-    from execution.orchestrator.models import (
-        AssistantMessage,
-        ToolBatchEntry,
-        ToolCall,
-        ToolCallBatch,
-    )
-
-    runtime = InteractionRuntime()
-    runtime.model_replies["call-2"] = ToolResult(
-        call_id="call-2",
-        tool_name="fake_agent_pause",
-        status="completed",
-        content=[TextPart(text="done")],
-        artifact_refs=[],
-    )
-
-    run = _chat_run()
-    assistant = AssistantMessage(
-        message_id="assistant-join",
-        content=[],
-        tool_calls=[
-            ToolCall(
-                call_id="call-1",
-                tool_name="fake_agent_pause",
-                arguments={"status": "input_required"},
-            ),
-            ToolCall(
-                call_id="call-2",
-                tool_name="fake_agent_pause",
-                arguments={"status": "input_required"},
-            ),
-        ],
-        finish_reason="tool_calls",
-        usage=None,
-        created_at=NOW,
-    )
-    interaction_message = ToolInteractionMessage(
-        message_id="interaction:call-1:fp-1",
-        call_id="call-1",
-        tool_name="fake_agent_pause",
-        interaction_id="interaction-1",
-        interaction_fingerprint="fp-1",
-        questions=[
-            ToolInteractionQuestion(
-                question_id="q1", prompt="Which cloud provider?", answer_kind="text"
-            )
-        ],
-        artifact_refs=[],
-        agent_label="Fake Pausing Agent",
-        created_at=NOW,
-    )
-    join_invocation = _a2a_invocation(run_id=run.run_id, call_id="call-2")
-    run = run.model_copy(
-        update={
-            "transcript": [*run.transcript, assistant, interaction_message],
-            "active_internal_turn_id": "turn-1",
-            "tool_batches": [
-                ToolCallBatch(
-                    assistant_message_id="assistant-join",
-                    internal_turn_id="turn-1",
-                    entries=[
-                        ToolBatchEntry(
-                            call_id="call-1",
-                            assistant_message_id="assistant-join",
-                            source_index=0,
-                            tool_name="fake_agent_pause",
-                            state="input_required",  # type: ignore[arg-type]
-                            presented=True,
-                            suspended_call_record_id="parent-1",
-                            interaction_id="interaction-1",
-                            interaction_fingerprint="fp-1",
-                            opaque_public_call_id="inv_call-1",
-                        ),
-                        ToolBatchEntry(
-                            call_id="call-2",
-                            assistant_message_id="assistant-join",
-                            source_index=1,
-                            tool_name="fake_agent_pause",
-                            state="accepted",  # type: ignore[arg-type]
-                            invocation=join_invocation,
-                            acceptance=None,
-                            opaque_public_call_id="inv_call-2",
-                        ),
-                    ],
-                ),
-            ],
-        }
-    )
-    store = await stored(run)
-    kernel = build_kernel(store, tool_runtime=runtime)
-    loaded = await store.load(run.run_id)
-    assert loaded is not None
-
-    result = await kernel._execute_tool_batch(
-        loaded, assistant, signal=NeverCancelled(), lifecycle=None
-    )
-
-    # No KernelConflict; the join re-dispatches the same invocation.
-    assert runtime.model_reply_calls == [("call-2", "parent-1", None)]
-    assert result is None
-    recovered = await store.load(run.run_id)
-    assert recovered is not None
-    batch = next(
-        b for b in recovered.tool_batches if b.assistant_message_id == "assistant-join"
-    )
-    by_call = {entry.call_id: entry for entry in batch.entries}
-    assert by_call["call-1"].state == "terminal"
-    assert by_call["call-2"].state == "terminal"
-    assert by_call["call-2"].buffered_terminal_result is not None
-    assert by_call["call-2"].buffered_terminal_result.status == "completed"
-
-    # The surface tool did not publish the unknown target; the later no-tool
-    # answer closes the real parked parent without exposing it.
 
 
 # -- A chat Run stored by an earlier version --------------------------------------

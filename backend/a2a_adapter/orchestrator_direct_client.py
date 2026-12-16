@@ -125,22 +125,6 @@ class _ContinuationCommand(Protocol):
     reply_text: str | None
 
 
-class _ModelReplyCommand(Protocol):
-    command_id: str
-    transport_kind: str
-    call_record_id: str
-    binding_id: str
-    binding_digest: str
-    requesting_subject_digest: str
-    task_id: str
-    context_id: str
-    conversation_id: str
-    room_epoch: int
-    message_text: str
-    interaction_fingerprint: str | None
-    created_at: Any
-
-
 class _CancellationCommand(Protocol):
     command_id: str
     transport_kind: str
@@ -1252,20 +1236,6 @@ class OrchestratorDirectA2AClient:
             },
         }
 
-    def _build_model_reply_message(
-        self, command: _ModelReplyCommand, *, address: DirectCallAddress
-    ) -> dict[str, Any]:
-        return {
-            "role": "user",
-            # Durable command id as the remote idempotency key, mirroring
-            # typed-answer continuation delivery.
-            "message_id": command.command_id,
-            "task_id": address.task_id,
-            "context_id": address.context_id,
-            "parts": [{"kind": "text", "text": command.message_text}],
-            "metadata": {"agent_id": address.agent_id},
-        }
-
     # -- DirectA2AClient methods -------------------------------------------
 
     async def send(self, command: _DispatchCommand) -> Any:
@@ -1714,73 +1684,6 @@ class OrchestratorDirectA2AClient:
             task_id=task.id,
             context_id=task.context_id,
             cursor=_reply_cursor(command),
-        )
-
-    async def send_model_reply(self, command: _ModelReplyCommand) -> Any:
-        address = await self._resolve_call(command)
-        if not address.task_id or not address.endpoint_scope:
-            return self._receipt(outcome="delivery_uncertain")
-        card, policy = await self._card(address.endpoint_scope)
-        response = await self._refusal_is_contract_error(
-            self._send_message(
-                card,
-                to_sdk_message(
-                    self._build_model_reply_message(command, address=address)
-                ),
-                registered_url=address.endpoint_scope,
-                policy=policy,
-                accepted_output_modes=self._accepted_output_modes,
-                blocking=True,
-                timeout=self._timeout,
-            )
-        )
-        task = _response_to_task(response, command_message_id=command.command_id)
-        if task is None:
-            return self._receipt(outcome="delivery_uncertain")
-        try:
-            await _materialize_task_artifacts_epoch_fenced(
-                task,
-                epoch_owner=self._epoch_owner,
-                conversation_id=getattr(command, "conversation_id", None),
-                room_epoch=getattr(command, "room_epoch", None),
-                call_record_id=getattr(command, "call_record_id", None),
-                message_id=getattr(command, "command_id", None),
-            )
-        except Exception as exc:
-            if _is_recoverable_materialization_error(exc):
-                raise
-            logger.emit(
-                E.TASK_ARTIFACTS_MATERIALIZATION_FAILED,
-                exc=exc,
-                operation="model_reply",
-                call_record_id=command.call_record_id,
-                task_id=task.id,
-            )
-            kwargs = _failed_materialization_observation_kwargs(
-                source_kind="direct",
-                call_record_id=command.call_record_id,
-                binding_scope=endpoint_scope_digest(address.endpoint_scope),
-                agent_id=address.agent_id,
-                task_id=task.id,
-                context_id=task.context_id,
-                error_message=f"Failed to materialize agent file artifact: {exc}",
-            )
-            obs = self._observation(**kwargs)
-            return self._receipt(
-                outcome="terminal",
-                task_id=task.id,
-                context_id=task.context_id,
-                terminal_observation=obs,
-            )
-        self._remember(command, task_id=task.id, context_id=task.context_id)
-        return self._receipt_from_task(
-            task,
-            source_kind="direct",
-            call_record_id=command.call_record_id,
-            binding_scope=endpoint_scope_digest(address.endpoint_scope),
-            agent_id=address.agent_id,
-            task_id=task.id,
-            context_id=task.context_id,
         )
 
     async def inspect_continuation(self, command: _ContinuationCommand) -> Any:

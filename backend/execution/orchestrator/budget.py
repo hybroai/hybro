@@ -14,29 +14,6 @@ class BudgetExceeded(RuntimeError):
 
 
 class BudgetPolicy:
-    def record_provider_attempt(
-        self,
-        budget: BudgetState,
-        profile: OrchestratorProfile,
-        *,
-        attempt_key: str,
-        retry: bool,
-    ) -> BudgetState:
-        if attempt_key in budget.provider_attempt_keys:
-            return budget
-        retries = budget.provider_retries_used + (1 if retry else 0)
-        if retries > profile.max_provider_retries_total:
-            raise BudgetExceeded("provider_retries")
-        return budget.model_copy(
-            update={
-                "provider_attempt_keys": [
-                    *budget.provider_attempt_keys,
-                    attempt_key,
-                ],
-                "provider_retries_used": retries,
-            }
-        )
-
     def before_tool_call(
         self, budget: BudgetState, profile: OrchestratorProfile, *, now: datetime
     ) -> None:

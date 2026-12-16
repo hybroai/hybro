@@ -164,7 +164,6 @@ def test_protocols_are_narrow_and_explicit():
         ToolRuntime: {
             "accept",
             "execute",
-            "dispatch_model_reply",
             "record_client_question",
             "is_interaction_published",
             "read_pending_interaction",

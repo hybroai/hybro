@@ -338,8 +338,7 @@ class RoomSessionHost:
 
         Each session settles its in-flight Run as ``failed`` with reason
         ``interrupted``; see ``RoomAgentSession.shutdown``.
-        ``RoomAgentSession.abort`` is the user-facing cancellation path and
-        persists ``canceled``; do not call it here.
+        Shutdown is not a user cancellation.
         """
         self._closed = True
         for session in list(self._sessions.values()):
