@@ -492,6 +492,23 @@ async def test_dropping_an_abandoned_room_claim_logs_its_ids(caplog):
     assert (record.conversation_id, record.user_message_id) == ("room-1", "msg-1")
 
 
+async def test_a_repeated_send_takes_over_its_own_abandoned_claim(caplog):
+    facade, deps = _make_facade()
+    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
+    await facade.execute(_request("cr-1"))
+    (abandoned,) = facade._room_claims.values()
+    facade.UNSCHEDULED_CLAIM_SECONDS = 0.0
+
+    with caplog.at_level(logging.WARNING, logger="execution.facade"):
+        ack = await facade.execute(_request("cr-1"))
+
+    assert (ack.success, ack.message_id) == (True, "msg-1")
+    (claim,) = facade._room_claims.values()
+    assert claim is not abandoned
+    [record] = _records(caplog, "room_claim_dropped")
+    assert (record.conversation_id, record.user_message_id) == ("room-1", "msg-1")
+
+
 async def test_run_lookup_failure_after_orchestration_failure_logs_safely(caplog):
     router = _GatedRouter()
     facade, deps = _make_facade(orchestrator_router=router)

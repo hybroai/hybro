@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,15 +35,12 @@ from execution.orchestrator.a2a_runtime.interaction_outcome import (
     emit_hitl_request_events,
 )
 from execution.orchestrator.a2a_runtime.models import NormalizedA2AObservation
-from execution.orchestrator.lifecycle import SessionEvent
 from execution.orchestrator.models import (
     FrozenToolCatalogEntry,
     FrozenToolCatalogSnapshot,
     ToolBindingRef,
     ToolDefinition,
 )
-from execution.orchestrator.public_projection import PublicProjectionTranslator
-from execution.orchestrator.public_summaries import PublicSummaryRegistry
 from execution.orchestrator.public_text import (
     REDACTION,
     PublicTextSanitizer,
@@ -60,6 +58,7 @@ from orchestrator_composition import (
 )
 from tests._orchestrator_a2a_helpers import ledger_record
 from tests._orchestrator_helpers import NOW, NeverCancelled
+from tests._public_row_copies import on_both_copies
 from tests.fakes.llm_runtime import oauth_config
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryHITLApplicationPort,
@@ -437,8 +436,9 @@ async def test_live_and_replaced_provider_keys_are_redacted_in_agent_error_messa
     assert policy(f"Second {gen_secret}") == f"Second {REDACTION}"
 
 
+@on_both_copies
 @pytest.mark.asyncio
-async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path):
+async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path, rows):
     home = tmp_path / "hybro"
     store = RuntimeConfigStore(home)
     key_1 = "fixture-projection-initial-key-1010"
@@ -448,12 +448,12 @@ async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path)
         Settings(), provider_secret_values=provider_runtime.secret_values
     )
 
-    registry = PublicSummaryRegistry(secret_values=live_secrets)
-    translator = PublicProjectionTranslator(
+    registry = rows.PublicSummaryRegistry(secret_values=live_secrets)
+    translator = rows.PublicProjectionTranslator(
         summary_registry=registry, secret_values=live_secrets
     )
 
-    definition = ToolDefinition(
+    definition = rows.ToolDefinition(
         name="agent_helper",
         label="Helper",
         description="Helper Agent",
@@ -464,12 +464,12 @@ async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path)
         execution_mode="parallel",
         side_effect_level="external",
     )
-    catalog = FrozenToolCatalogSnapshot(
+    catalog = rows.FrozenToolCatalogSnapshot(
         catalog_id="cat-proj-1",
         entries=[
-            FrozenToolCatalogEntry(
+            rows.FrozenToolCatalogEntry(
                 definition=definition,
-                binding=ToolBindingRef(
+                binding=rows.ToolBindingRef(
                     binding_id="bind:agent_helper", binding_digest="dig"
                 ),
                 agent_display_name="Helper",
@@ -499,8 +499,8 @@ async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path)
 
     def _session_event(
         sequence: int, event_type: str, payload: dict[str, object]
-    ) -> SessionEvent:
-        return SessionEvent(
+    ) -> Any:
+        return rows.SessionEvent(
             session_id="sess-proj",
             run_id="run-proj",
             causation_id=f"cause-{sequence}",
@@ -557,6 +557,7 @@ async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path)
                 "decision": "delegate",
                 "agent_label": f"Agent-{key_2}",
                 "question_summary": f"Summary {key_2} {key_1}",
+                "source_summary": f"Source {key_2}",
                 "reason": f"Reason {key_2}",
             },
         ),
@@ -566,6 +567,7 @@ async def test_live_rotation_in_public_projection_and_summary_registry(tmp_path)
     assert decision_ev.payload["agent_label"] == f"Agent-{REDACTION}"
     assert decision_ev.payload["question_summary"] == f"Summary {REDACTION} {REDACTION}"
     assert decision_ev.payload["reason"] == f"Reason {REDACTION}"
+    assert decision_ev.payload["source_summary"] == f"Source {REDACTION}"
 
 
 @pytest.mark.asyncio

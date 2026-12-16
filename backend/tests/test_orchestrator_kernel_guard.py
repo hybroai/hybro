@@ -120,13 +120,21 @@ async def test_an_observation_or_an_answer_ends_the_parked_run(name, observation
     """It reaches the Run before the upgrade step does; it starts no turn."""
     run = stored_run(name)
     kernel, store, tools = await _kernel(run)
+    ends: list[dict] = []
+
+    async def record(event_type, _run, payload):
+        if event_type == "tool_execution_completed":
+            ends.append(payload)
 
     result = await kernel.observe_tool(
-        run.run_id, observation(run), signal=NeverCancelled(), lifecycle=None
+        run.run_id, observation(run), signal=NeverCancelled(), lifecycle=record
     )
 
     _assert_interrupted(result, tools)
     assert (await store.load(run.run_id)).status == "failed"
+    if observation is _ask_answer:
+        # The person's answer is private: the call's end does not carry it.
+        assert [payload["result_text"] for payload in ends] == [""]
 
 
 async def test_a_checkpointed_tool_terminal_is_published_before_the_end():

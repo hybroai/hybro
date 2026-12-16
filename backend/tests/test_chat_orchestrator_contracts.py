@@ -15,6 +15,8 @@ from chat.orchestrator.contracts.models import (
     OrchestratorProfile,
     ResolvedModelSnapshot,
     TextPart,
+    ToolBatchEntry,
+    ToolCallBatch,
     ToolDefinition,
     UsageRecord,
 )
@@ -26,12 +28,14 @@ from chat.orchestrator.contracts.profiles import (
     resolve_model_snapshot,
     resolve_profile_snapshot,
 )
+from chat.orchestrator.contracts.run_state import _find_join_target
 from chat.orchestrator.loop.streaming import (
     MalformedToolArgumentsError,
     ModelStreamAssembler,
     ModelStreamAssemblyError,
     TruncatedToolCallError,
 )
+from tests._chat_model_helpers import make_run
 from tests.orchestrator_harness.conformance import (
     ProviderConformanceCase,
     ProviderConformanceError,
@@ -641,3 +645,31 @@ async def test_provider_conformance_rejects_unrelated_assembly_failures(scenario
             _conformance_cases("native"),
             signal=_NeverCancelled(),
         )
+
+
+def test_a_join_goes_to_the_most_recently_presented_question_of_its_tool():
+    def held(number: int) -> ToolBatchEntry:
+        return ToolBatchEntry(
+            call_id=f"call-{number}",
+            assistant_message_id="assistant-1",
+            source_index=number,
+            tool_name="agent_abc",
+            state="input_required",
+            presented=True,
+            suspended_call_record_id=f"parent-{number}",
+            interaction_id=f"interaction-{number}",
+            interaction_fingerprint=f"fp-{number}",
+        )
+
+    run = make_run().model_copy(
+        update={
+            "tool_batches": [
+                ToolCallBatch(
+                    assistant_message_id="assistant-1", entries=[held(1), held(2)]
+                )
+            ]
+        }
+    )
+
+    assert _find_join_target(run, "agent_abc") == "parent-2"
+    assert _find_join_target(run, "other_agent") is None

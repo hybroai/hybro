@@ -175,8 +175,8 @@ class ExecutionFacade:
         self._inflight: set[asyncio.Task] = set()
         # User message ids whose orchestration task has not ended.
         self._orchestrating: dict[str, _PendingOrchestration] = {}
-        # Admitted sends whose orchestration has not ended, by claim key. The
-        # durable active-Run check cannot see a Run that is not created yet.
+        # Admitted sends whose orchestration has not ended, by claim key. A
+        # second send of one request joins the first one's claim.
         self._room_claims: dict[_ClaimKey, _RoomClaim] = {}
 
     def bind_orchestrator_router(self, router: Any) -> None:

@@ -17,6 +17,7 @@ from chat.orchestrator.turns import OPEN_TURN_STATUSES, ChatTurn
 from conversation.agent_call_detail import CanonicalAgentCallDetailService
 from execution.model_loop_upgrade import UpgradeCounts, end_model_loop_runs
 from execution.orchestrator.models import OrchestratorRunState, RecoveryClaim
+from execution.orchestrator.session import execution_owner_id
 from execution.repository.orchestrator.run_store import (
     MongoOrchestratorRunStore,
     _truncate_datetimes_to_bson_precision,
@@ -31,6 +32,7 @@ from tests._model_loop_runs import (
     stored_run,
 )
 from tests._orchestrator_helpers import NeverCancelled
+from tests._reply_harness import ModelLoopWorld
 from tests.fakes.mongo_collection import FakeMongo
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 from tests.test_orchestrator_a2a_mongo_parity import FakeCollection
@@ -145,6 +147,42 @@ async def test_a_finalizing_run_completes_and_closes_its_parked_child():
     assert entry.buffered_terminal_result.error_code == "interaction_abandoned"
     assert events.count("tool_execution_completed") == 1
     assert tools.accept_log == []
+
+
+@pytest.mark.parametrize(
+    ("owner", "status", "reason"),
+    [
+        pytest.param(None, "completed", "completed", id="no driver"),
+        pytest.param(
+            execution_owner_id("session-1"), "failed", "interrupted", id="its driver"
+        ),
+    ],
+)
+async def test_recovery_ends_a_finalizing_run(monkeypatch, owner, status, reason):
+    """A Run its own process was finishing when it stopped is not resumed."""
+    frozen = run_document("0_4_10_ultimate_finalizing")
+    past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    frozen["recovery_claim"].update(
+        owner_id=owner,
+        lease_expires_at=past if owner else None,
+        next_attempt_at=past,
+    )
+    # Recovery needs the Run's catalog, which this fixture was stored without.
+    frozen["tool_catalog"] = run_document("world_agent_question")["tool_catalog"]
+    world = await ModelLoopWorld.holding(
+        monkeypatch,
+        {"run": frozen, "room_log": [], "call": None, "interaction": None},
+    )
+
+    await world.runtime.recovery_cycle.run_once()
+
+    ended = await world.run()
+    assert (ended.status, ended.terminal_reason) == (status, reason)
+    assert all(
+        entry.state == "terminal"
+        for batch in ended.tool_batches
+        for entry in batch.entries
+    )
 
 
 @pytest.mark.parametrize("name", OPEN)

@@ -1,9 +1,7 @@
 """Process-local ``RoomAgentSession`` host.
 
-A model-loop Run's session is keyed by its Room, so a Room has one at a time.
-A ``passthrough`` Run's session is keyed by its Run id: the router creates it,
-and the host drops it when the last pass on it ends, so several ``passthrough``
-Runs of one Room never share a key.
+A session is keyed by its Run id: the router creates it, and the host drops it
+when the last pass on it ends, so several Runs of one Room never share a key.
 
 The host resolves the active Room epoch from the bound epoch store and builds a
 ``RoomAgentSession`` with a frozen profile/catalog/scope snapshot before Run

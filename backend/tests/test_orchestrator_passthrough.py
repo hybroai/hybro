@@ -985,6 +985,25 @@ async def test_owner_answer_resumes_and_completes_without_a_model():
     )
     turn = history.fold(resumed.run)
     assert turn["state"] == "completed"
+    # The room shows the Agent's call working again before its result.
+    call = _agent_entry(resumed.run)
+    public = [record["payload_public"] for record in history.records.values()]
+    rows = [
+        (
+            event["type"],
+            event["payload"].get("update_index"),
+            event["payload"].get("status"),
+        )
+        for event in public
+        if event["type"] in {"tool_execution_update", "tool_execution_end"}
+        and event["payload"]["tool_call_id"] == call.opaque_public_call_id
+    ]
+    assert rows == [
+        ("tool_execution_update", 1, "suspended"),
+        ("tool_execution_update", 2, "running"),
+        ("tool_execution_end", None, None),
+    ]
+    assert call.public_update_index == 2
 
 
 async def test_answered_surface_waits_for_the_agent_instead_of_resurfacing():

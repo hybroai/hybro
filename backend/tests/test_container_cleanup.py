@@ -117,7 +117,7 @@ async def test_cleanup_steps_detach_cancel_resistant_timeout_and_continue_order(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_start_ends_although_one_cleanup_step_hangs(monkeypatch):
+async def test_a_failed_start_ends_although_one_cleanup_step_hangs(monkeypatch, caplog):
     # Without a limit, one step that hangs keeps a failed start from ending.
     assert container.STARTUP_CLEANUP_STEP_SECONDS == 5.0
     monkeypatch.setattr(container, "STARTUP_CLEANUP_STEP_SECONDS", 0.02)
@@ -136,7 +136,15 @@ async def test_a_failed_start_ends_although_one_cleanup_step_hangs(monkeypatch):
     app = SimpleNamespace(state=SimpleNamespace())
 
     with pytest.raises(RuntimeError, match="database unavailable"):
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(3) as deadline:
             await container.startup_runtime(app, runtime)
 
     assert closing.is_set()
+    # The step's own limit ended it, not this test's: a cancelled start raises
+    # the same error.
+    assert not deadline.expired()
+    assert [
+        record.cleanup_step
+        for record in caplog.records
+        if record.getMessage() == "runtime_cleanup_step_timed_out"
+    ] == ["mongo"]

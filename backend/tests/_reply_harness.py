@@ -822,8 +822,13 @@ class ModelLoopWorld:
     @classmethod
     async def start(cls, monkeypatch, name: str) -> ModelLoopWorld:
         """The process that starts after the one that stored the Run stopped."""
+        return await cls.holding(monkeypatch, document(name))
+
+    @classmethod
+    async def holding(cls, monkeypatch, frozen: dict[str, Any]) -> ModelLoopWorld:
+        """``start`` on a document the caller read."""
         world = cls()
-        await world._build(monkeypatch, document(name))
+        await world._build(monkeypatch, frozen)
         return world
 
     async def _build(  # noqa: C901

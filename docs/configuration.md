@@ -145,7 +145,8 @@ format, and the advanced orchestrator, passthrough, session and LLM gateway
 limits. Other keys, such as infrastructure URLs, internal tuning, and
 credentials, are never returned, and a write to one fails with
 `unknown_field`. A write to a retired key is dropped instead, so a form an older
-release rendered still saves. `provider`, `models`, `image_size` and `auth.json` are never
+release rendered still saves. If `config.json` itself held a retired key, that
+form is out of date and must be reloaded first. `provider`, `models`, `image_size` and `auth.json` are never
 touched; the model provider keeps its own setup routes.
 
 A write uses the startup validation rules. Values must have the field's JSON

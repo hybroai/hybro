@@ -1675,17 +1675,18 @@ not been accepted, so the rules are asked again when it is reached. The answer `
 `AgentCallDenied`, each with the deciding `rule_id` and no other text. With
 no rules, or none that matches, the answer is allow.
 
-- Room chat (`fast`, `ultimate`): the kernel ends the call's entry as a
-  refused tool result (`error_code` `agent_call_denied`, one fixed sentence)
-  and returns it to the model on the next turn, the path a schema-invalid
-  declaration takes. The Run goes on; sibling calls in the batch still run.
-  Any locally rejected declaration closes its turn as `error` followed by a
-  `retry_scheduled` row (`error_class` `tool_failure`, attempt 2), because
+- Room chat: each Agent call of a turn is a Step, so a denied call is a Step
+  that ends `denied`, as below. The chat host turns it into a refused tool
+  result (`error_code` `agent_call_denied`, one fixed sentence) and returns it
+  to the model on the next turn. The turn goes on; sibling calls in the batch
+  still run.
+  A declaration the host itself rejects closes its turn as `error` followed by
+  a `retry_scheduled` row (`error_class` `tool_failure`, attempt 2), because
   the model is called again on a new turn; the Room fold settles a completed
-  Run only when every earlier `error` turn has such a row. `passthrough`
-  emits no retry row: the Run ends instead.
-  The Agent-call budget unit is reserved before `accept` and stays spent, so
-  `max_agent_calls` bounds a model that keeps calling a denied agent.
+  Run only when every earlier `error` turn has such a row.
+  The turn's Agent-call budget unit is reserved before the Step is sent and
+  stays spent, so `max_agent_calls` bounds a model that keeps calling a denied
+  agent.
 - `/sessions` (`passthrough`): the Run ends `canceled` with the cause
   `policy` and the terminal reason `agent_call_denied`. The Run records
   `denied_rule_id`, and the `run_settled` payload carries it as `rule_id`
@@ -2600,8 +2601,8 @@ Start options are flags only.
   `/diagnostics/snapshot` over loopback with `X-Hybro-Diagnostics-Token`, a
   10 s timeout and no proxy. It prints one line per section and then the
   problems: provider not configured, MongoDB not connected, an expected Redis
-  connection down, a failed job, failed recovery phases, dead letters, blocked
-  projections, canary breaches, the diagnostics store not ready or failing to
+  connection down, a failed job, failed recovery phases, blocked projections,
+  canary breaches, the diagnostics store not ready or failing to
   write, and every snapshot `errors` entry. `--json` prints the snapshot
   unchanged. Exit status 0 no problems, 1 problems, 2 the check could not run
   (usage, Docker, no or stopped container, no handoff file, API unreachable).
@@ -3042,7 +3043,7 @@ the owner's sign-in, else 401 `not_signed_in`; a missing
 | Route | Behavior |
 |---|---|
 | `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
-| `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_FIELDS`) is dropped, so a form an older release rendered still saves; a body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
+| `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_FIELDS`) is dropped, so a form an older release rendered still saves, unless `config.json` itself held a retired key: that key counted in the old form's revision, so the form is stale (409). A body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
 | `POST "/restart"` | 202 `RestartAccepted` `{restart}`; the helper is launched in a background task after the response. |
 
 Read: every `GET` reads `config.json` again and compares it with what is
@@ -3714,9 +3715,11 @@ bundled orchestrator. The kernel's guard ends such a Run when it is reached:
 after the `canceling`, terminal and pending-termination checks, a Run whose
 profile is not `passthrough` and whose status is not `finalizing` first
 publishes the checkpointed tool terminals of its batches, then ends `failed`
-`interrupted`, with no tool call. A `finalizing` Run goes on to `_complete`; its
-unprocessed context-overflow notice is left unprocessed. `tests/fixtures/
-model_loop_runs/` holds such Runs as releases stored them.
+`interrupted`, with no tool call. A `finalizing` Run that reaches the kernel
+goes on to `_complete`; its unprocessed context-overflow notice is left
+unprocessed. Recovery sends it there only when no process was driving it. A
+`finalizing` Run whose own process stopped ends `failed` `interrupted` instead,
+as every Run whose driver stopped does. `tests/fixtures/model_loop_runs/` holds such Runs as releases stored them.
 
 At every start, after the Run store is bound and before the recovery job
 starts, `execution.model_loop_upgrade.end_model_loop_runs` reads each open

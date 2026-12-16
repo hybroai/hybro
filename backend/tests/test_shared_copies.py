@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import importlib
 import inspect
+from datetime import datetime
 
 import pytest
 from pydantic import BaseModel
 
 from chat.orchestrator.contracts import models as chat_models
 from common.dto import ExecutionRequest
+from common.dto.hitl import HITLAnswerKind, HITLInteractionKind, HITLQuestionSpec
 from execution.orchestrator import models as core_models
 from tests._shared_cases import (
     FINGERPRINT_CASES,
@@ -72,6 +74,33 @@ def test_the_tool_name(module, agent_id, skill_id, expected):
     assert copy.deterministic_tool_name(agent_id, skill_id) == expected
 
 
+ANSWER_COPIES = [
+    "execution.orchestrator_routing",
+    "chat.orchestrator.contracts.answers",
+]
+
+
+@pytest.mark.parametrize("module", ANSWER_COPIES)
+@pytest.mark.parametrize(
+    ("allow_other", "choices", "other"),
+    [(True, ["a"], "c, d"), (False, ["a", "c", "d"], None)],
+)
+def test_a_multi_choice_answers_text(module, allow_other, choices, other):
+    """Without "Other", an unlisted choice stays one, for the check to refuse."""
+    question = HITLQuestionSpec(
+        question_id="q-1",
+        interaction_kind=HITLInteractionKind.QUESTIONNAIRE,
+        prompt="Which dates?",
+        answer_kind=HITLAnswerKind.MULTI_CHOICE,
+        choices=["a", "b"],
+        allow_other=allow_other,
+    )
+
+    answer = importlib.import_module(module)._answer_for_question(question, "a, c,, d")
+
+    assert (answer.choices, answer.other) == (choices, other)
+
+
 # -- stored types ----------------------------------------------------------------
 
 
@@ -104,7 +133,27 @@ def test_a_copied_model_accepts_and_writes_the_same_document(name):
     assert ours.model_config == core.model_config
     assert ours.model_json_schema() == core.model_json_schema()
     assert list(ours.model_fields) == list(core.model_fields)
+    assert _written_defaults(ours) == _written_defaults(core)
     assert _validators(ours) == _validators(core)
+
+
+def _written_defaults(model: type[BaseModel]) -> dict[str, tuple[object, ...]]:
+    """What the JSON schema leaves out: a factory's value and the rule that
+    keeps a field out of the stored document."""
+
+    def value(factory) -> object:
+        made = factory()
+        if isinstance(made, datetime):
+            return datetime
+        return made.model_dump() if isinstance(made, BaseModel) else made
+
+    return {
+        name: (
+            value(field.default_factory) if field.default_factory else None,
+            inspect.getsource(field.exclude_if) if field.exclude_if else None,
+        )
+        for name, field in model.model_fields.items()
+    }
 
 
 def _validators(model: type[BaseModel]) -> dict[str, str]:
