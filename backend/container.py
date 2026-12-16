@@ -86,6 +86,7 @@ from conversation.attachments import AttachmentMetadataReader
 from conversation.membership import RoomMembershipSeedSource
 from conversation.membership_source import RepositoryRoomMembershipSeedSource
 from conversation.repository import RoomQuoteMongoRepository
+from conversation.retired_collections import drop_room_memory_collections
 from delivery.config import DeliveryConfig
 from delivery.event_bus import CrossInstanceEventBus
 from delivery.event_publisher import EventPublisherImpl
@@ -2148,6 +2149,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             from execution.model_loop_upgrade import end_model_loop_runs
 
             await end_model_loop_runs(_orchestrator_runtime.run_store)
+            # Nothing reads or writes the room memory any more.
+            await drop_room_memory_collections(mongo_dal)
 
             # ── The bundled orchestrator (room chat's planner) ──
             # Its managed client and a new token; the token goes only into the

@@ -227,7 +227,9 @@ def test_the_chat_profiles_resolve_before_the_first_change_of_a_start():
     resolved = source.index("chat_profiles = resolve_chat_profiles(")
     failed = source.index("raise OrchestratorCompositionError(", resolved)
 
-    assert composed < resolved < failed < source.index("end_model_loop_runs(")
+    ended = source.index("await end_model_loop_runs(")
+    dropped = source.index("await drop_room_memory_collections(")
+    assert composed < resolved < failed < ended < dropped
 
 
 def test_the_default_origin_is_the_backends_own_address():

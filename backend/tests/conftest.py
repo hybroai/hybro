@@ -529,11 +529,6 @@ def mock_settings():
         mock.mongodb_uri = "mongodb://localhost:27017"
         mock.mongodb_database = "test_db"
         mock.openai_api_key = "test_openai_key"
-        mock.compaction_enabled = True
-        mock.compaction_max_full_turns = 20
-        mock.compaction_max_total_tokens = 80000
-        mock.compaction_preserve_recent = 10
-        mock.compaction_content_ttl_days = 0
         yield mock
 
 

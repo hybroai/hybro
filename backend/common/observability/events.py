@@ -908,6 +908,7 @@ MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
     INFO,
     required={"requested", "already_canceling", "left_finalizing", "skipped"},
 )
+ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
 ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
     "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}
 )

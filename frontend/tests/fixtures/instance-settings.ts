@@ -28,7 +28,7 @@ export function settingsView(overrides: Partial<SettingsView> = {}, fields: Sett
     groups: [
       { id: 'runs_agents', label: 'Runs & agents' },
       { id: 'discovery', label: 'Local agent discovery' },
-      { id: 'chat_memory', label: 'Chat & memory' },
+      { id: 'chat_memory', label: 'Chat' },
       { id: 'logging', label: 'Logging' },
       { id: 'advanced', label: 'Advanced' },
     ],

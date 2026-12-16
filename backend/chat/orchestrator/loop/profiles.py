@@ -30,6 +30,12 @@ _DEFAULT_OPENAI_THINKING_LEVEL: dict[ModelProfileId, str] = {
     "ultimate": "high",
 }
 
+# The stored profile has these fields and a turn uses none of them: ``steps``
+# holds its own parallel limit. They were settings with these defaults.
+_MAX_PARALLEL_CALLS: dict[ModelProfileId, int] = {"fast": 3, "ultimate": 4}
+_MAX_TRANSPORT_RETRIES: dict[ModelProfileId, int] = {"fast": 2, "ultimate": 3}
+_MAX_COMPACTIONS: dict[ModelProfileId, int] = {"fast": 2, "ultimate": 3}
+
 BASE_ORCHESTRATOR_SYSTEM_PROMPT = (
     "You are the Hybro orchestrator. Coordinate the available specialist A2A "
     "Agents to fulfill the user's goal, then synthesize their successful "
@@ -305,23 +311,21 @@ class OrchestratorProfileResolver:
             default_level = _DEFAULT_OPENAI_THINKING_LEVEL[profile_id]
             if default_level in model.supported_thinking_levels:
                 thinking_level = default_level
+        max_agent_calls = self._setting(profile_id, "max_agent_calls", 10)
         return ProfileConfiguration(
             profile_id=profile_id,
             thinking_level=thinking_level,
             max_model_turns=self._setting(profile_id, "max_model_turns", 6),
             grace_model_turns=self._setting(profile_id, "grace_model_turns", 1),
-            max_agent_calls=self._setting(profile_id, "max_agent_calls", 10),
-            max_parallel_calls=self._setting(profile_id, "max_parallel_calls", 3),
-            max_transport_retries_per_call=self._setting(
-                profile_id, "max_transport_retries_per_call", 2
-            ),
-            max_compactions=self._setting(profile_id, "max_compactions", 2),
+            max_agent_calls=max_agent_calls,
+            # The profile refuses a parallel limit above the call limit.
+            max_parallel_calls=min(_MAX_PARALLEL_CALLS[profile_id], max_agent_calls),
+            max_transport_retries_per_call=_MAX_TRANSPORT_RETRIES[profile_id],
+            max_compactions=_MAX_COMPACTIONS[profile_id],
             deadline_seconds=self._setting(profile_id, "deadline_seconds", 300.0),
-            initial_routing=self._setting(
-                profile_id, "initial_routing", "explicit_agent_first"
-            ),
+            initial_routing="explicit_agent_first",
             tool_execution=self._setting(profile_id, "tool_execution", "parallel"),
-            finalization=self._setting(profile_id, "finalization", "pass_through"),
+            finalization="pass_through",
         )
 
     def _model_configuration(

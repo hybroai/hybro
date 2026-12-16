@@ -17,6 +17,9 @@ ran first. Then the app starts:
   partial index;
 - then a message in each chat room is accepted and runs on the new path.
 
+A database from before the retirement of ``context_memory`` also holds its
+two collections: the start drops them, and nothing makes them again.
+
 Cards, ledger calls and remote cancels are the in-process tests'
 (``tests/test_model_loop_upgrade.py``, ``test_model_loop_upgrade_cards.py``).
 """
@@ -302,3 +305,45 @@ async def test_open_model_loop_runs_end_at_the_upgrade(rig):
         assert ack["success"] is True, (kind, ack)
         done = await finished(rig, rooms[kind], request_id, tag)
         assert done.turn["status"] == "completed", kind
+
+
+RETIRED_COLLECTIONS = {"room_memories", "conversation_content"}
+
+
+def _retired_collections(rig, *, seed: bool = False) -> set[str]:
+    """The retired room memory collections that exist; ``seed`` writes both."""
+    from pymongo import MongoClient
+
+    client: MongoClient = MongoClient(rig.mongo_url, serverSelectionTimeoutMS=5000)
+    try:
+        database = client[rig.database]
+        if seed:
+            for name in RETIRED_COLLECTIONS:
+                database[name].insert_one({"room_id": "old-room"})
+        return RETIRED_COLLECTIONS & set(database.list_collection_names())
+    finally:
+        client.close()
+
+
+async def test_the_room_memory_collections_are_dropped_and_stay_gone(rig):
+    agent_id, _ = await rig.add_agent(name="RetiredMemoryAgent")
+    room_id = await rig.create_room([agent_id])
+
+    async def while_down() -> None:
+        seeded = await asyncio.to_thread(_retired_collections, rig, seed=True)
+        assert seeded == RETIRED_COLLECTIONS
+
+    await rig.restart(kill=False, while_down=while_down)
+    assert await asyncio.to_thread(_retired_collections, rig) == set()
+    assert _logged(rig, "room_memory_collections_dropped")
+
+    # A turn writes neither of them, and the next start makes neither.
+    request_id = secrets.token_hex(8)
+    tag = marker("one_call")
+    ack = await rig.send(room_id, f"after {tag}", client_request_id=request_id)
+    assert ack["success"] is True, ack
+    done = await finished(rig, room_id, request_id, tag)
+    assert done.turn["status"] == "completed"
+    assert await asyncio.to_thread(_retired_collections, rig) == set()
+    await rig.restart(kill=False)
+    assert await asyncio.to_thread(_retired_collections, rig) == set()

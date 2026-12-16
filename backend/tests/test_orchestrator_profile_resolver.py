@@ -59,22 +59,12 @@ def test_parameter_table_defaults_are_pinned():
     assert fields["orchestrator_fast_prompt_version"].default == "5"
     assert fields["orchestrator_fast_max_model_turns"].default == 12
     assert fields["orchestrator_fast_max_agent_calls"].default == 10
-    assert fields["orchestrator_fast_max_parallel_calls"].default == 3
-    assert fields["orchestrator_fast_initial_routing"].default == (
-        "explicit_agent_first"
-    )
-    assert fields["orchestrator_fast_finalization"].default == "pass_through"
 
     assert fields["orchestrator_ultimate_model_route"].default == "supervisor_model"
     assert fields["orchestrator_ultimate_prompt_id"].default == "orchestrator_ultimate"
     assert fields["orchestrator_ultimate_prompt_version"].default == "5"
     assert fields["orchestrator_ultimate_max_model_turns"].default == 24
     assert fields["orchestrator_ultimate_max_agent_calls"].default == 20
-    assert fields["orchestrator_ultimate_max_parallel_calls"].default == 4
-    assert fields["orchestrator_ultimate_initial_routing"].default == (
-        "explicit_agent_first"
-    )
-    assert fields["orchestrator_ultimate_finalization"].default == "pass_through"
 
 
 def test_orchestrator_prompts_let_the_model_decide_when_tools_are_needed():
@@ -138,6 +128,8 @@ def test_fast_and_ultimate_profiles_resolve_from_defaults():
     assert fast.max_model_turns == 12
     assert fast.max_agent_calls == 10
     assert fast.max_parallel_calls == 3
+    assert fast.max_transport_retries_per_call == 2
+    assert fast.max_compactions == 2
 
     assert ultimate.profile_id == "ultimate"
     assert ultimate.prompt.prompt_id == "orchestrator_ultimate"
@@ -147,6 +139,35 @@ def test_fast_and_ultimate_profiles_resolve_from_defaults():
     assert ultimate.max_model_turns == 24
     assert ultimate.max_agent_calls == 20
     assert ultimate.max_parallel_calls == 4
+    assert ultimate.max_transport_retries_per_call == 3
+    assert ultimate.max_compactions == 3
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "agent_calls", "parallel_calls"),
+    [
+        ("fast", 1, 1),
+        ("fast", 3, 3),
+        ("fast", 4, 3),
+        ("ultimate", 2, 2),
+        ("ultimate", 4, 4),
+        ("ultimate", 5, 4),
+    ],
+)
+def test_parallel_calls_stay_within_the_call_limit(
+    profile_id, agent_calls, parallel_calls
+):
+    # The profile refuses a parallel limit above the call limit.
+    settings = Settings(**{f"orchestrator_{profile_id}_max_agent_calls": agent_calls})
+    resolver = OrchestratorProfileResolver(
+        model_registry=FakeModelRegistry({"supervisor_model": _route()}),
+        settings_obj=settings,
+    )
+
+    profile = resolver.resolve(profile_id)
+
+    assert profile.max_agent_calls == agent_calls
+    assert profile.max_parallel_calls == parallel_calls
 
 
 def test_default_prompts_share_truth_and_resource_contracts():

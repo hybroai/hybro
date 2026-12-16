@@ -614,13 +614,16 @@ change that builds each of these:
 Since the switch (B7), every agent call that Room chat makes is a Step sent
 through the Client API. The other items wait for the old path's removal.
 
-**Carried from phase 1.** Settled when the model loop moves out:
+**Carried from phase 1.** Settled:
 
-- the unwired context compaction, with its test-only
-  `DeterministicFakeCompactor`, and the `orchestrator_fast_max_compactions`
-  and `orchestrator_ultimate_max_compactions` settings
-- the reserved profile dimensions `initial_routing` and `finalization`
-- `room_summary` and `room_facts` on `room_memories`
+- The unwired context compaction and its test-only
+  `DeterministicFakeCompactor` are gone, and the
+  `orchestrator_fast_max_compactions` and
+  `orchestrator_ultimate_max_compactions` settings are retired.
+- The profile dimensions `initial_routing` and `finalization` are no longer
+  settings. A stored profile keeps both fields, with one value each.
+- `room_summary` and `room_facts` are gone with the `room_memories`
+  collection.
 
 **Carried from phase 3.**
 
@@ -646,7 +649,9 @@ An existing client or owner can notice these changes:
 - `/agents/discovery` leaves out excluded agents.
 - Chat turns open at the upgrade are canceled, and the first turn in an old
   room has no model history from before it (the room still shows every
-  message).
+  message). Every start drops the collections that held it,
+  `room_memories` and `conversation_content`. Going back to a 0.4.x release
+  makes them again, empty: chat there has no history from before either.
 - A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
   300 s by default.
 - The backend refuses to start under gunicorn.
@@ -749,8 +754,6 @@ state that case takes is decided in the same change.
 - The guard that skips run events of retired kinds in `room_events`
   (`delivery/snapshot.py`) stays until those old rows are deleted. No change
   deletes them yet; the data migration of this phase decides it.
-- The compacted full-content store, `conversation_content`: its write stops and
-  the collection is dropped in the same change.
 - `execution/orchestrator/__init__.py` and
   `execution/orchestrator/a2a_runtime/__init__.py` re-export only the target
   modules' public names.

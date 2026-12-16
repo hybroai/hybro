@@ -990,7 +990,9 @@ registered on `events.CATALOG`. Code logs through
   it schedules nothing, so it logs no `gateway_send_message_background_scheduled`.
 - The startup step that ends the old path's open `fast` and `ultimate` Runs
   logs `model_loop_run_upgrade_skipped` (warning: `run_id` through `log_id`,
-  the error class) and `model_loop_runs_ended_at_upgrade` (the counts).
+  the error class) and `model_loop_runs_ended_at_upgrade` (the counts). The
+  step after it logs `room_memory_collections_dropped`, with no fields, when it
+  dropped a collection.
 - `chat.orchestrator` logs `chat_client_api_unavailable` (`reason`:
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
@@ -3053,8 +3055,8 @@ the owner's sign-in, else 401 `not_signed_in`; a missing
 
 | Route | Behavior |
 |---|---|
-| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, `capped_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
-| `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
+| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
+| `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_FIELDS`) is dropped, so a form an older release rendered still saves; a body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
 | `POST "/restart"` | 202 `RestartAccepted` `{restart}`; the helper is launched in a background task after the response. |
 
 Read: every `GET` reads `config.json` again and compares it with what is
@@ -3069,7 +3071,7 @@ form or mark a restart pending. An invalid file returns `revision: null`,
 `config_error`, and the running values. Values of non-registry keys are never
 returned.
 
-Write: unknown keys are refused before any file I/O (`unknown_field`, without
+Write: retired keys are dropped and unknown keys refused before any file I/O (`unknown_field`, without
 echoing the key), then each value's JSON type is checked against its kind
 (`type_mismatch`, `invalid_option`). `RuntimeConfigStore.update_settings` runs
 in a worker thread under the store's lock: it parses the current file (invalid:
@@ -3746,7 +3748,14 @@ waits for Stop (its CAS writes a fresh cancellation claim). A Run whose load or 
 fails the startup. Cancellation recovery closes the Run's calls (a remote
 cancel for one with a task), its `approval` rows, and the call's parked
 question; unlike Stop, it leaves open an interaction outside a call's pending
-one. `RoomAgentSession` is an exactly-once lifecycle facade. The kernel,
+one.
+
+Right after it, `conversation.retired_collections.drop_room_memory_collections`
+drops `room_memories` and `conversation_content`, the room memory of releases
+up to 0.4.x, when either exists. Nothing writes them now, so the step is safe to
+repeat; a failed drop fails the startup and the next start finishes it.
+
+`RoomAgentSession` is an exactly-once lifecycle facade. The kernel,
 session and budget layer import none of A2A, Room, persistence, SSE, or provider
 SDK concerns.
 

@@ -93,17 +93,10 @@ class Settings(BaseModel):
     orchestrator_fast_max_model_turns: int = Field(default=12, le=_MAX_RUN_LIMIT)
     orchestrator_fast_grace_model_turns: int = 1
     orchestrator_fast_max_agent_calls: int = Field(default=10, gt=0, le=_MAX_RUN_LIMIT)
-    orchestrator_fast_max_parallel_calls: int = Field(
-        default=3, gt=0, validate_default=True
-    )
-    orchestrator_fast_max_transport_retries_per_call: int = 2
-    orchestrator_fast_max_compactions: int = 2
     orchestrator_fast_deadline_seconds: float = Field(
         default=300.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
-    orchestrator_fast_initial_routing: str = "explicit_agent_first"
     orchestrator_fast_tool_execution: str = "parallel"
-    orchestrator_fast_finalization: str = "pass_through"
 
     orchestrator_ultimate_model_route: str = "supervisor_model"
     orchestrator_ultimate_prompt_id: str = "orchestrator_ultimate"
@@ -114,17 +107,10 @@ class Settings(BaseModel):
     orchestrator_ultimate_max_agent_calls: int = Field(
         default=20, gt=0, le=_MAX_RUN_LIMIT
     )
-    orchestrator_ultimate_max_parallel_calls: int = Field(
-        default=4, gt=0, validate_default=True
-    )
-    orchestrator_ultimate_max_transport_retries_per_call: int = 3
-    orchestrator_ultimate_max_compactions: int = 3
     orchestrator_ultimate_deadline_seconds: float = Field(
         default=600.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
-    orchestrator_ultimate_initial_routing: str = "explicit_agent_first"
     orchestrator_ultimate_tool_execution: str = "parallel"
-    orchestrator_ultimate_finalization: str = "pass_through"
 
     # Passthrough: zero model turns and one call to the single mentioned Agent.
     # The deadline counts active time only; a suspended Run's clock is stopped.
@@ -192,9 +178,6 @@ class Settings(BaseModel):
     # Host ports this deployment publishes for its own agents; discovery skips
     # them so it does not register those agents a second time over the host URL.
     local_agent_discovery_excluded_ports: frozenset[int] = frozenset()
-
-    # Compaction
-    compaction_concurrency: int = Field(default=5, gt=0)
 
     # Deprecated: Clerk sign-in is off, and the owner account signs in on every
     # install. Still accepted so no configuration fails to load; removed in a
@@ -286,21 +269,6 @@ class Settings(BaseModel):
     redis_reconnect_delay: float = 1.0  # initial reconnect delay (seconds)
     redis_reconnect_max_delay: float = 30.0  # max reconnect delay ceiling (seconds)
     redis_terminal_key_prefix: str = "terminal:"
-
-    # ===========================================
-    # Context & Memory System Settings
-    # See docs/System-Architecture.md for the current architecture
-    # ===========================================
-
-    # Compaction Settings (LOSSLESS - pointer-based, not summarization)
-    compaction_enabled: bool = True  # Enable/disable auto-compaction
-    compaction_max_full_turns: int = 20  # Max turns to keep in FULL representation
-    compaction_max_total_tokens: int = (
-        80000  # Trigger compaction when full turns exceed this
-    )
-    compaction_preserve_recent: int = 10  # Always keep this many recent turns FULL
-    # TTL for stored content (0 = forever); at most 100 years.
-    compaction_content_ttl_days: int = Field(default=0, ge=0, le=36500)
 
     # Local room file storage
     hybro_file_dir: str = ""
@@ -418,23 +386,6 @@ class Settings(BaseModel):
             )
         return value
 
-    @field_validator(
-        "orchestrator_fast_max_parallel_calls",
-        "orchestrator_ultimate_max_parallel_calls",
-    )
-    @classmethod
-    def validate_parallel_calls(cls, value: int, info: ValidationInfo) -> int:
-        # Declared after the matching max_agent_calls, so info.data holds it;
-        # validate_default runs this when only max_agent_calls is set.
-        agent_calls_field = info.field_name.replace(
-            "max_parallel_calls", "max_agent_calls"
-        )
-        agent_calls = info.data.get(agent_calls_field)
-        # Capped, not refused: more parallel calls than calls cannot run anyway.
-        if agent_calls is not None and value > agent_calls:
-            return agent_calls
-        return value
-
     @property
     def is_gunicorn(self) -> bool:
         """Detect gunicorn from server-injected runtime metadata."""
@@ -524,6 +475,22 @@ REMOVED_FIELDS = frozenset(
         "memory_search_max_results",
         "memory_search_max_candidates",
         "memory_search_max_snippet_chars",
+        "orchestrator_fast_max_parallel_calls",
+        "orchestrator_fast_max_transport_retries_per_call",
+        "orchestrator_fast_max_compactions",
+        "orchestrator_fast_initial_routing",
+        "orchestrator_fast_finalization",
+        "orchestrator_ultimate_max_parallel_calls",
+        "orchestrator_ultimate_max_transport_retries_per_call",
+        "orchestrator_ultimate_max_compactions",
+        "orchestrator_ultimate_initial_routing",
+        "orchestrator_ultimate_finalization",
+        "compaction_enabled",
+        "compaction_max_full_turns",
+        "compaction_max_total_tokens",
+        "compaction_preserve_recent",
+        "compaction_content_ttl_days",
+        "compaction_concurrency",
     }
 )
 ROUTE_FIELDS = frozenset(

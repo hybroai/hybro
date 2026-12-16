@@ -40,8 +40,6 @@ EXPECTED_KEYS = {
     "backend.local_agent_discovery_port_start",
     "backend.local_agent_discovery_port_end",
     "frontend.max_message_length",
-    "backend.compaction_enabled",
-    "backend.compaction_content_ttl_days",
     "backend.log_level",
     "backend.log_format",
     *(
@@ -50,7 +48,6 @@ EXPECTED_KEYS = {
         for suffix in (
             "max_model_turns",
             "max_agent_calls",
-            "max_parallel_calls",
             "deadline_seconds",
         )
     ),
@@ -131,6 +128,7 @@ def test_registry_matches_the_models():
         "logging",
         "advanced",
     ]
+    assert {group.id: group.label for group in GROUPS}["chat_memory"] == "Chat"
     for spec in FIELDS:
         model = Settings if spec.section == "backend" else FrontendSettings
         assert spec.key == f"{spec.section}.{spec.name}"
@@ -157,7 +155,6 @@ def test_registry_bounds_come_from_the_models():
     port = field_spec("backend.local_agent_discovery_port_start")
     assert (port.minimum, port.maximum) == (1, 65535)
     # Numbers without a declared lower bound are nonnegative, as startup enforces.
-    assert field_spec("backend.compaction_content_ttl_days").minimum == 0
     assert field_spec("backend.llm_gateway_max_attempts").minimum == 0
     calls = field_spec("backend.orchestrator_fast_max_agent_calls")
     assert (calls.exclusive_minimum, calls.minimum) == (0, None)
@@ -195,13 +192,15 @@ def test_defaults_with_and_without_image_mode():
 
 
 def test_settings_and_restart_revisions_ignore_live_sections():
-    base = RuntimeConfig(backend={"compaction_enabled": False})
+    base = RuntimeConfig(backend={"agent_health_check_enabled": False})
     with_provider = base.model_copy(
         update={"provider": selection().provider, "models": selection().models}
     )
     assert with_provider.settings_revision == base.settings_revision
     assert with_provider.revision != base.revision
-    debug = RuntimeConfig(backend={"compaction_enabled": False, "log_level": "DEBUG"})
+    debug = RuntimeConfig(
+        backend={"agent_health_check_enabled": False, "log_level": "DEBUG"}
+    )
     assert debug.settings_revision != base.settings_revision
     assert debug.restart_revision == base.restart_revision
     image = base.model_copy(update={"image_size": "auto"})
@@ -235,8 +234,8 @@ async def test_view_values_sources_and_notices(tmp_path):
     assert fields["backend.log_level"].source == "config"
     assert fields["frontend.max_message_length"].value == 5000
     assert fields["frontend.max_message_length"].source == "config"
-    compaction = fields["backend.compaction_enabled"]
-    assert (compaction.value, compaction.default, compaction.source) == (
+    health_check = fields["backend.agent_health_check_enabled"]
+    assert (health_check.value, health_check.default, health_check.source) == (
         True,
         True,
         "default",
@@ -273,11 +272,11 @@ async def test_per_field_and_top_level_restart_pending(tmp_path):
     assert view.restart_pending is False
     assert fields_by_key(view)["backend.log_level"].restart_pending is True
 
-    write_config(home, {"version": 1, "backend": {"compaction_enabled": False}})
+    write_config(home, {"version": 1, "backend": {"agent_health_check_enabled": False}})
     view = await instance.view()
     assert view.restart_pending is True
     fields = fields_by_key(view)
-    assert fields["backend.compaction_enabled"].restart_pending is True
+    assert fields["backend.agent_health_check_enabled"].restart_pending is True
     assert fields["backend.log_level"].restart_pending is False
 
     # A non-registry edit such as image_size still needs a restart.
@@ -316,8 +315,8 @@ async def test_frontend_running_value_is_the_startup_document(tmp_path):
 
 async def test_invalid_file_shows_running_values(tmp_path):
     home = tmp_path / "home"
-    startup = RuntimeConfig(backend={"compaction_enabled": False})
-    write_config(home, '{"backend": {"compaction_enabled": "private-marker"')
+    startup = RuntimeConfig(backend={"agent_health_check_enabled": False})
+    write_config(home, '{"backend": {"agent_health_check_enabled": "private-marker"')
     view = await service(home, startup=startup).view()
     assert view.revision is None
     assert view.config_error is not None
@@ -325,8 +324,8 @@ async def test_invalid_file_shows_running_values(tmp_path):
     assert "private-marker" not in view.config_error
     assert view.notices == ()
     assert view.restart_pending is False
-    compaction = fields_by_key(view)["backend.compaction_enabled"]
-    assert (compaction.value, compaction.source, compaction.restart_pending) == (
+    health_check = fields_by_key(view)["backend.agent_health_check_enabled"]
+    assert (health_check.value, health_check.source, health_check.restart_pending) == (
         False,
         "config",
         False,
@@ -443,16 +442,16 @@ def test_update_settings_applies_edits_under_the_lock(tmp_path):
         return document
 
     previous, current = store.update_settings(
-        {("backend", "compaction_enabled"): False, ("frontend", "x"): None},
+        {("backend", "agent_health_check_enabled"): False, ("frontend", "x"): None},
         expected_revision=RuntimeConfig().settings_revision,
         validate=validate,
     )
     assert previous == RuntimeConfig()
-    assert current.backend == {"compaction_enabled": False}
-    assert seen == [{"version": 1, "backend": {"compaction_enabled": False}}]
+    assert current.backend == {"agent_health_check_enabled": False}
+    assert seen == [{"version": 1, "backend": {"agent_health_check_enabled": False}}]
     with pytest.raises(SettingsRevisionConflict):
         store.update_settings(
-            {("backend", "compaction_enabled"): True},
+            {("backend", "agent_health_check_enabled"): True},
             expected_revision=previous.settings_revision,
             validate=validate,
         )
@@ -495,7 +494,7 @@ def test_update_settings_gives_up_when_the_lock_stays_held(tmp_path, monkeypatch
         started = time.monotonic()
         with pytest.raises(RuntimeConfigurationError):
             store.update_settings(
-                {("backend", "compaction_enabled"): False},
+                {("backend", "agent_health_check_enabled"): False},
                 expected_revision=RuntimeConfig().settings_revision,
                 validate=lambda document: document,
             )

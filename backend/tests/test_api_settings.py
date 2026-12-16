@@ -17,7 +17,7 @@ from api_gateway.errors import settings_request_error_handler
 from api_gateway.owner_session import get_current_user
 from api_gateway.routes.settings_routes import router
 from common.auth import ClerkUser
-from common.config.loader import Settings
+from common.config.loader import REMOVED_FIELDS, Settings
 from common.config.runtime_config import (
     ApiKeyCredential,
     RuntimeConfig,
@@ -27,6 +27,7 @@ from common.config.runtime_config import (
 from common.config.runtime_store import RuntimeConfigStore
 from instance_settings import InstanceSettings, SettingsRequestError
 from instance_settings import restart as restart_module
+from instance_settings.registry import FIELDS
 from instance_settings.restart import RestartControl
 
 BASE = "http://fixture/api/v1"
@@ -145,7 +146,7 @@ def field(body: dict, key: str) -> dict:
 @pytest.mark.parametrize(
     ("key", "submitted", "stored"),
     [
-        ("backend.compaction_enabled", False, False),
+        ("backend.agent_health_check_enabled", False, False),
         ("frontend.max_message_length", 8000, 8000),
         ("backend.approval_deadline_hours", 48.5, 48.5),
         (
@@ -189,9 +190,11 @@ async def test_null_resets_a_key_to_its_default(harness):
 
 
 async def test_no_op_edit_writes_nothing(harness):
-    assert (await put(harness, {"backend.compaction_enabled": False})).is_success
+    assert (
+        await put(harness, {"backend.agent_health_check_enabled": False})
+    ).is_success
     before = (harness.store.home / "config.json").read_bytes()
-    response = await put(harness, {"backend.compaction_enabled": False})
+    response = await put(harness, {"backend.agent_health_check_enabled": False})
     assert response.status_code == 200
     assert response.json()["changed"] == []
     assert (harness.store.home / "config.json").read_bytes() == before
@@ -271,36 +274,6 @@ async def test_field_errors_name_the_field(harness, values, expected):
     assert not (harness.store.home / "config.json").exists()
 
 
-@pytest.mark.parametrize("profile", ["fast", "ultimate"])
-async def test_parallel_calls_above_agent_calls_are_capped_with_a_notice(
-    harness, profile
-):
-    agent_calls = f"backend.orchestrator_{profile}_max_agent_calls"
-    parallel = f"backend.orchestrator_{profile}_max_parallel_calls"
-    # Only the agent calls: the default parallel calls are capped.
-    response = await put(harness, {agent_calls: 2})
-    assert response.status_code == 200, response.text
-    view = response.json()["settings"]
-    assert (field(view, parallel)["value"], field(view, parallel)["source"]) == (
-        2,
-        "default",
-    )
-    capped = [n for n in view["notices"] if n["code"] == "capped_fields"]
-    assert [n["fields"] for n in capped] == [[parallel]]
-    # The entered value is kept, so raising the agent calls restores it.
-    response = await put(harness, {parallel: 5})
-    assert response.status_code == 200, response.text
-    assert field(response.json()["settings"], parallel)["value"] == 2
-    profile_values = harness.store.read_config().backend
-    assert profile_values[parallel.removeprefix("backend.")] == 5
-    # The stored value changed even though the capped value did not.
-    response = await put(harness, {parallel: 6})
-    assert response.json()["changed"] == [parallel]
-    view = (await put(harness, {agent_calls: 8})).json()["settings"]
-    assert field(view, parallel)["value"] == 6
-    assert not [n for n in view["notices"] if n["code"] == "capped_fields"]
-
-
 async def test_port_end_is_checked_against_the_files_start(harness):
     assert (
         await put(harness, {"backend.local_agent_discovery_port_start": 9500})
@@ -364,7 +337,7 @@ async def test_errors_never_echo_submitted_strings(harness):
 
 async def test_revision_conflict_after_a_concurrent_edit(harness):
     token = await revision(harness)
-    harness.store.update_config(["backend", "compaction_enabled"], False)
+    harness.store.update_config(["backend", "agent_health_check_enabled"], False)
     response = await put(harness, {"backend.log_level": "DEBUG"}, token=token)
     assert response.status_code == 409
     assert response.json()["code"] == "revision_conflict"
@@ -381,7 +354,9 @@ async def test_setup_save_does_not_conflict(harness):
         ApiKeyCredential(provider="openai", api_key=SecretStr("fixture-key")),
         {},
     )
-    response = await put(harness, {"backend.compaction_enabled": False}, token=token)
+    response = await put(
+        harness, {"backend.agent_health_check_enabled": False}, token=token
+    )
     assert response.status_code == 200, response.text
 
 
@@ -459,11 +434,61 @@ async def test_retired_keys_and_instances_are_dropped_on_save(harness):
     (harness.store.home / "config.json").write_text(
         json.dumps({"version": 1, "instances": {}, "backend": {"mongodb_host": "x"}})
     )
-    response = await put(harness, {"backend.compaction_enabled": False})
+    response = await put(harness, {"backend.agent_health_check_enabled": False})
     assert response.status_code == 200, response.text
     document = json.loads((harness.store.home / "config.json").read_text())
-    assert document == {"version": 1, "backend": {"compaction_enabled": False}}
+    assert document == {"version": 1, "backend": {"agent_health_check_enabled": False}}
     assert response.json()["settings"]["notices"] == []
+
+
+RETIRED_KEYS = [f"backend.{name}" for name in sorted(REMOVED_FIELDS)]
+
+
+async def test_a_retired_key_is_not_in_the_view(harness):
+    view = (await harness.http.get("/settings")).json()
+    shown = {field["key"] for field in view["fields"]}
+    assert not shown & set(RETIRED_KEYS)
+    assert {"id": "chat_memory", "label": "Chat"} in view["groups"]
+
+
+@pytest.mark.parametrize("value", [5, "private-marker", None, True])
+async def test_a_retired_key_of_a_save_is_dropped(harness, value):
+    """A form an older release rendered sends every field it showed."""
+    response = await put(
+        harness, {RETIRED_KEYS[0]: value, "frontend.max_message_length": 8000}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["changed"] == ["frontend.max_message_length"]
+    assert "private-marker" not in response.text
+    document = json.loads((harness.store.home / "config.json").read_text())
+    assert document == {"version": 1, "frontend": {"max_message_length": 8000}}
+
+
+async def test_a_save_of_retired_keys_only_changes_nothing(harness):
+    # Every retired key at once, so the body's length limit allows them too.
+    response = await put(harness, dict.fromkeys(RETIRED_KEYS, 1))
+    assert response.status_code == 200, response.text
+    assert response.json()["changed"] == []
+    assert response.json()["restart_required"] is False
+    assert not (harness.store.home / "config.json").exists()
+
+    stale = await put(harness, dict.fromkeys(RETIRED_KEYS, 1), token="x")
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "revision_conflict"
+
+
+async def test_a_save_may_name_every_field_and_every_retired_key(harness):
+    values = {spec.key: None for spec in FIELDS} | dict.fromkeys(RETIRED_KEYS, 1)
+    assert (await put(harness, values)).status_code == 200
+    refused = await put(harness, values | {"backend.one_too_many": 1})
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "invalid_request"
+
+
+async def test_an_unknown_key_beside_a_retired_one_is_still_refused(harness):
+    response = await put(harness, {RETIRED_KEYS[0]: 1, "backend.not_a_setting": 1})
+    assert field_errors(response) == [(None, "unknown_field")]
+    assert "1 field is not" in response.json()["errors"][0]["message"]
 
 
 async def test_log_level_applies_live_and_never_needs_a_restart(harness):
@@ -491,7 +516,7 @@ async def test_log_level_applies_live_and_never_needs_a_restart(harness):
 async def test_a_hand_edited_log_level_applies_on_the_next_save(harness):
     root = logging.getLogger()
     harness.store.update_config(["backend", "log_level"], "WARNING")
-    response = await put(harness, {"backend.compaction_enabled": False})
+    response = await put(harness, {"backend.agent_health_check_enabled": False})
     assert response.status_code == 200, response.text
     assert root.level == logging.WARNING
     log_level = field(response.json()["settings"], "backend.log_level")
@@ -503,7 +528,7 @@ async def test_a_hand_edited_log_level_applies_on_the_next_save(harness):
 async def test_two_saves_with_one_revision_conflict(harness):
     token = await revision(harness)
     responses = await asyncio.gather(
-        put(harness, {"backend.compaction_enabled": False}, token=token),
+        put(harness, {"backend.agent_health_check_enabled": False}, token=token),
         put(harness, {"frontend.max_message_length": 9}, token=token),
     )
     assert sorted(r.status_code for r in responses) == [200, 409]
