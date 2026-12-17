@@ -133,7 +133,12 @@ from orchestrator_composition import (
 )
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
-from session import MongoSessionRepository, SessionFacade, SessionWaiter
+from session import (
+    MongoSessionRepository,
+    OwnerWait,
+    SessionFacade,
+    SessionWaiter,
+)
 from session.protocols import RoomManagement, RoomMessageStore, RoomRegistry
 
 if TYPE_CHECKING:
@@ -1274,6 +1279,15 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 lambda: getattr(app.state, "orchestrator_runtime", None)
             )
 
+            # The masks of every text a question shows the owner.
+            question_secrets = public_secret_values_getter(
+                runtime.settings,
+                provider_secret_values=(
+                    _provider_runtime.secret_values
+                    if _provider_runtime is not None
+                    else ()
+                ),
+            )
             hitl_manager = create_hitl_service(
                 persistence=hitl_runtime_store,
                 delivery=HITLDeliveryAdapter(_delivery_deps.event_publisher),
@@ -1287,14 +1301,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 canonical_run_state_reader=read_canonical_run_state,
                 supervisor_resume=resume_supervisor_hitl_port,
                 canonical_cancellation_requester=request_canonical_hitl_cancellation_port,
-                public_secret_values=public_secret_values_getter(
-                    runtime.settings,
-                    provider_secret_values=(
-                        _provider_runtime.secret_values
-                        if _provider_runtime is not None
-                        else ()
-                    ),
-                ),
+                public_secret_values=question_secrets,
                 public_text_sanitizer=sanitize_public_text,
                 approval_deadline_hours=runtime.settings.approval_deadline_hours,
             )
@@ -1473,14 +1480,24 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             _leader, lock_name=AGENT_HEALTH_CHECKER
         )
         stale_task_checker.set_leader_election(_leader)
+        # Before the first stale-task check: the unstarted sweep reads the
+        # Steps that wait for the owner.
+        session_repository = MongoSessionRepository(mongo_dal)
+        await session_repository.ensure_indexes()
+        # Before any route serves: existing sessions' steps move to their own
+        # collection, once; a failure stops startup.
+        await session_repository.copy_requests_to_steps()
         if _execution_deps is not None:
             from execution.repository.user_message_runs import UserMessageRunReader
             from execution.unstarted_sends import UnstartedSendSweep
             from jobs.stale_task_checker import StaleHITLDeps
 
+            user_message_runs = UserMessageRunReader(mongo_dal)
+            execution_facade.bind_user_message_runs(user_message_runs)
             unstarted_sends = UnstartedSendSweep(
                 sends=_room_event_store,
-                runs=UserMessageRunReader(mongo_dal),
+                runs=user_message_runs,
+                holds=session_repository,
                 event_publisher=_delivery_deps.event_publisher,
                 client_request_id_resolver=execution_client_request_id_resolver,
                 is_orchestration_pending=execution_facade.is_orchestration_pending,
@@ -1517,11 +1534,19 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         # Sessions bind to the conversation container, Execution (engine and
         # approvals), and the durable room event log for the bounded wait.
-        session_repository = MongoSessionRepository(mongo_dal)
-        await session_repository.ensure_indexes()
-        # Before any route serves: existing sessions' steps move to their own
-        # collection, once; a failure stops startup.
-        await session_repository.copy_requests_to_steps()
+        session_waiter = SessionWaiter(
+            _room_event_store,
+            start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
+        )
+        owner_wait = OwnerWait(
+            store=session_repository,
+            engine=_execution_deps.execution_engine,
+            rules=app.state.policy_rules,
+            questions=hitl_manager,
+            waiter=session_waiter,
+            sanitize=sanitize_public_text,
+            secrets=question_secrets,
+        )
         session_facade = SessionFacade(
             store=session_repository,
             rooms=_room_deps.room_management,
@@ -1530,10 +1555,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             messages=_room_deps.room_message_store,
             engine=_execution_deps.execution_engine,
             approvals=_execution_deps.hitl_manager,
-            waiter=SessionWaiter(
-                _room_event_store,
-                start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
-            ),
+            waiter=session_waiter,
             clients=app.state.client_registry,
             grants=app.state.client_registry,
             containers=room_deletion,
@@ -1541,10 +1563,13 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             wakeups=_delivery_facade.sse_transport,
             # A Session's files are its container's room files.
             files=file_storage,
+            owner_wait=owner_wait,
         )
-        # Finishes the closes and deletes a crash or a refusal left pending.
+        # Finishes the closes, deletes and owner waits left pending.
         _session_close_sweep = SessionCloseSweep(
-            session_facade.finish_closes, finish_deletes=session_facade.finish_deletes
+            session_facade.finish_closes,
+            finish_deletes=session_facade.finish_deletes,
+            finish_owner_waits=owner_wait.finish_due,
         )
         _session_close_sweep.set_leader_election(_leader)
 

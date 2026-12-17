@@ -6,8 +6,9 @@ It implements the subset the session store uses: equality, ``$ne``, ``$in``,
 update operators ``$set``, ``$setOnInsert``, ``$max``, ``$inc`` and ``$unset``,
 upserts, sorting, limits, and unique indexes (a duplicate raises
 ``DuplicateKeyError`` as the server does). A ``$set`` path may name one
-level of a nested document (``files.<key>``), and a projection one level of a
-nested document or of each document of an array (``calls.tool_name``).
+level of a nested document (``files.<key>``), as may ``$unset``, a filter and a
+sort, and a projection one level of a nested document or of each document of an
+array (``calls.tool_name``).
 """
 
 from __future__ import annotations
@@ -25,7 +26,17 @@ _MISSING = object()
 
 
 def _value(doc: dict[str, Any], key: str) -> Any:
-    return doc.get(key, _MISSING)
+    head, dot, rest = key.partition(".")
+    if not dot:
+        return doc.get(key, _MISSING)
+    nested = doc.get(head)
+    return _value(nested, rest) if isinstance(nested, dict) else _MISSING
+
+
+def _unset(doc: dict[str, Any], key: str) -> bool:
+    head, dot, rest = key.partition(".")
+    target = (doc.get(head) or {}) if dot else doc
+    return target.pop(rest or head, _MISSING) is not _MISSING
 
 
 def _present(value: Any) -> bool:
@@ -158,7 +169,7 @@ class FakeCollection:
     async def find(self, query: dict, **kwargs: Any) -> list[dict]:
         rows = [row for row in self.rows if matches(row, query)]
         for key, direction in reversed(kwargs.get("sort") or []):
-            rows.sort(key=lambda row: row.get(key), reverse=direction < 0)
+            rows.sort(key=lambda row, key=key: _value(row, key), reverse=direction < 0)
         limit = kwargs.get("limit")
         if limit:
             rows = rows[:limit]
@@ -211,9 +222,7 @@ class FakeCollection:
             row[key] = row.get(key, 0) + value
             changed = True
         for key in update.get("$unset", {}):
-            if key in row:
-                del row[key]
-                changed = True
+            changed |= _unset(row, key)
         return changed
 
     async def _update(

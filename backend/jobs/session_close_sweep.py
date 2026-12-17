@@ -4,10 +4,11 @@ Session Close Sweep Job
 A close marks its Session closed with ``close_pending_at`` and then cancels
 every step; a crash or a failed cancel leaves ``close_pending_at`` set. A
 delete marks its Session ``deleting_at`` and keeps it while a Run is active
-or the container's deletion is refused. This leader-held job finishes those
-closes, then those deletes, each cycle through the session module's
-``finish_closes`` and ``finish_deletes``, so the client does not have to
-retry.
+or the container's deletion is refused. A Step that waits for the owner keeps
+``pending_at`` on its hold while work is due. This leader-held job finishes
+those closes, then those deletes, then those holds, each cycle through the
+session module's ``finish_closes``, ``finish_deletes`` and ``finish_due``, so
+the client does not have to retry.
 """
 
 from __future__ import annotations
@@ -28,18 +29,18 @@ DEFAULT_INTERVAL_SECONDS = 60
 
 
 class SessionCloseSweep:
-    """Background job that finishes closes and deletes left pending."""
+    """Background job that finishes closes, deletes and owner waits left pending."""
 
     def __init__(
         self,
         finish_closes: Callable[[], Awaitable[int]],
         *,
         finish_deletes: Callable[[], Awaitable[int]],
+        finish_owner_waits: Callable[[], Awaitable[int]],
         interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     ) -> None:
         self.interval_seconds = interval_seconds
-        self._finish_closes = finish_closes
-        self._finish_deletes = finish_deletes
+        self._passes = (finish_closes, finish_deletes, finish_owner_waits)
         self._running = False
         self._task: asyncio.Task | None = None
         self._leader: LeaderGate | None = None
@@ -84,19 +85,17 @@ class SessionCloseSweep:
                 await asyncio.sleep(60)
 
     async def _finish(self) -> None:
-        # A failed close pass still lets the deletes run; its error is raised.
-        # A cancel (the job stopping) skips the deletes.
+        # A failed pass still lets the next ones run; the last error is raised,
+        # with the earlier one as its cause. A cancel (the job stopping) skips
+        # the rest.
         failure: Exception | None = None
-        try:
-            await self._finish_closes()
-        except Exception as exc:
-            failure = exc
-        try:
-            await self._finish_deletes()
-        except Exception as exc:
-            if failure is not None:
-                raise exc from failure
-            raise
+        for finish in self._passes:
+            try:
+                await finish()
+            except Exception as exc:
+                if failure is not None:
+                    exc.__cause__ = failure
+                failure = exc
         if failure is not None:
             raise failure
 

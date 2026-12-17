@@ -1,12 +1,15 @@
 from typing import Protocol, runtime_checkable
 
-from common.dto import DeliveryEvent
+from common.dto import DeliveryEmitStatus, DeliveryEvent
 from common.protocols.json_types import JsonValue
 
 
 @runtime_checkable
 class DeliveryEventPublisher(Protocol):
     async def emit(self, event: DeliveryEvent) -> bool | None: ...
+
+    # ``emit`` reads False for an event the log already had; this names it.
+    async def emit_checked(self, event: DeliveryEvent) -> DeliveryEmitStatus: ...
 
 
 # Short alias for the public delivery-only contract.

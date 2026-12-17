@@ -2249,6 +2249,7 @@ port, or facade port, update the exact method inventory in
 | `AsyncMongoCollection` | `execution.repository.orchestrator.stores` | the raw Motor collection (`MongoCollectionAdapter.raw_collection`, third-party) | crosses to `dal` |
 | `AcceptedSendLog` | `execution.unstarted_sends` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
 | `UserMessageRuns` | `execution.unstarted_sends` | `execution.repository.user_message_runs.UserMessageRunReader` | internal to `execution` |
+| `StepHolds` | `execution.unstarted_sends` | `session.repository.mongo.MongoSessionRepository` | crosses to composition root; `session` |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `LeaderGate` | `jobs.cleanup_orphaned_uploads` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
 | `LeaderGate` | `jobs.leader_gate` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
@@ -2277,6 +2278,9 @@ port, or facade port, update the exact method inventory in
 | `SessionStore` | `session.protocols` | `session.repository.mongo.MongoSessionRepository` | internal to `session` |
 | `ClientDirectory` | `session.protocols` | `client.service.ClientService` | crosses to composition root; `client` |
 | `AnswerGrants` | `session.protocols` | `client.service.ClientService` | crosses to composition root; `client` |
+| `CallRules` | `session.protocols` | `policy.service.PolicyService` | crosses to composition root; `policy` |
+| `RuleAnswer` | `session.protocols` | `policy.evaluate.RuleDecision` | crosses to `policy` |
+| `OwnerQuestions` | `session.protocols` | `approval.service.HITLService` | crosses to composition root; `approval` |
 | `SessionContainerDeletion` | `session.protocols` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
 | `SessionFiles` | `session.protocols` | `room_files.service.RoomFiles` | crosses to composition root; `room_files` |
 | `ClientRegistry` | `client.protocols` | `client.service.ClientService` | crosses to `api_gateway`; `session` |
@@ -3459,7 +3463,9 @@ from the root.
    and each is swept as an accepted send). A `run_started` frame counts as a
    started Run, since a turn of a client of the Client API has no Run record;
    it is asked last, so only a send that would otherwise fail pays for the
-   read. The durable checks decide on their own,
+   read. A message whose Step waits for the owner is left alone
+   (`StepHolds.has_unfinished_hold`, read last): `session` ends or starts it.
+   The durable checks decide on their own,
    so the sweep is safe with several workers, and the logged `failed` status
    is how a later sweep skips the message. A retry with the same
    `client_request_id` then replays the failed message and does not start it;
@@ -5970,10 +5976,10 @@ leader election prevents duplicate execution across workers.
   started only when `orchestrator_canary_enabled` is set.
 - `stale_task_checker`: the HITL lifecycle reconciliation passes, then the
   unstarted-send sweep; each pass runs even when the other fails.
-- `session_close_sweep`: finishes Session closes, then Session deletes, left
-  pending (`SessionFacade.finish_closes` and `finish_deletes`; the deletes run
-  even when the close pass fails; see
-  [Sessions](#sessions)).
+- `session_close_sweep`: finishes Session closes, then Session deletes, then
+  Steps that wait for the owner, left pending (`SessionFacade.finish_closes`
+  and `finish_deletes`, `OwnerWait.finish_due`; a failed pass still lets the
+  next ones run; see [Sessions](#sessions)).
 - `orphaned_upload_cleaner`: `RoomFiles.recover`.
 - `AgentHealthService`: periodic agent health and liveness.
 

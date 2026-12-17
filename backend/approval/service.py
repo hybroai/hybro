@@ -1034,6 +1034,32 @@ class HITLService:
             await self.reconcile_terminal_interaction(terminal)
         return True
 
+    async def is_interaction_open(self, interaction_id: str) -> bool:
+        interaction = await self._open_interaction(interaction_id)
+        return interaction is not None
+
+    async def log_open_interaction(self, interaction_id: str) -> None:
+        """Write the room event of an open question whose write was lost.
+
+        A claim left by a writer that died holds it back for two minutes, and
+        this call then writes nothing and raises nothing: the caller checks
+        the log.
+        """
+        interaction = await self._open_interaction(interaction_id)
+        if interaction is not None:
+            await self.recover_open_interaction_projection(interaction)
+
+    async def _open_interaction(self, interaction_id: str) -> dict[str, Any] | None:
+        if self._lifecycle is None:
+            raise HITLRoutingFailedError("HITL lifecycle persistence is required")
+        interaction = await self._lifecycle.get_interaction_strict(interaction_id)
+        if interaction is None or interaction.get("status") not in {
+            HITLInteractionStatus.OPEN.value,
+            HITLInteractionStatus.PARTIALLY_ANSWERED.value,
+        }:
+            return None
+        return interaction
+
     async def _log_lost_responses(self, request_ids: list[str]) -> None:
         """Log the answers of a Step's question that ended before they were.
 

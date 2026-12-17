@@ -382,6 +382,9 @@ async def test_ensure_indexes_creates_the_step_indexes():
     assert [index["name"] for index in SESSION_STEP_INDEXES] == [
         "session_step_unique",
         "session_step_order",
+        "session_step_open_hold",
+        "session_step_open_hold_message",
+        "session_step_hold_pending",
     ]
 
 
@@ -398,7 +401,7 @@ async def test_record_step_inserts_the_step_and_moves_the_activity_forward():
     assert written.session.last_activity_at == later
     [row] = mongo.collection("session_steps").rows
     assert {key: value for key, value in row.items() if key != "_id"} == (
-        _step(sent_at=later).model_dump()
+        _step(sent_at=later).model_dump(exclude={"hold"})
     )
 
 

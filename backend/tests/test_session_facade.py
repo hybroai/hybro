@@ -12,6 +12,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,7 +34,8 @@ from common.dto import (
 from common.errors import AppError, ConflictError, NotFoundError
 from models.session import SessionMessageRequest
 from session.facade import SessionFacade, SessionOwner
-from session.models import RecordedStep, SessionRecord, SessionStepRecord
+from session.models import RecordedStep, SessionRecord, SessionStepRecord, StepHold
+from session.owner_wait import OwnerWait
 from session.steps import label_skill
 from session.waiter import SessionWaiter
 from tests.fakes.room_events import InMemoryRoomEventStore
@@ -144,8 +146,125 @@ class FakeSessionStore:
         return [
             s
             for s in self.steps_by_session.get(session_id, [])
-            if s.user_message_id in user_message_ids or s.sent_at >= sent_since
+            if s.user_message_id in user_message_ids
+            or s.sent_at >= sent_since
+            or (s.hold is not None and s.hold.open)
         ]
+
+    def _set_hold(
+        self, session_id: str, step_id: str, matches, hold, **fields: Any
+    ) -> SessionStepRecord | None:
+        steps = self.steps_by_session.get(session_id, [])
+        for index, step in enumerate(steps):
+            if step.step_id == step_id and matches(step):
+                steps[index] = step.model_copy(
+                    update={"hold": hold(step.hold), **fields}
+                )
+                return steps[index]
+        return None
+
+    async def add_hold(
+        self, session_id: str, step_id: str, hold: StepHold
+    ) -> SessionStepRecord | None:
+        return self._set_hold(
+            session_id,
+            step_id,
+            lambda s: s.hold is None and s.client_canceled_at is None,
+            lambda _none: hold,
+        )
+
+    async def move_hold(
+        self,
+        session_id: str,
+        step_id: str,
+        expected: str,
+        state: str,
+        *,
+        at: datetime,
+        answer: str | None = None,
+        reason: str | None = None,
+        client_canceled_at: datetime | None = None,
+    ) -> SessionStepRecord | None:
+        values = {"answer": answer, "reason": reason}
+        canceled = {"client_canceled_at": client_canceled_at}
+        return self._set_hold(
+            session_id,
+            step_id,
+            lambda s: s.hold is not None and s.hold.state == expected,
+            lambda hold: hold.model_copy(
+                update={
+                    "state": state,
+                    "open": state in ("waiting", "approved"),
+                    "pending_at": at,
+                    "changed_at": at,
+                    **{k: v for k, v in values.items() if v is not None},
+                }
+            ),
+            **(canceled if client_canceled_at is not None else {}),
+        )
+
+    async def clear_hold_pending(self, step: SessionStepRecord, *, open: bool) -> bool:
+        read = step.hold
+        cleared = self._set_hold(
+            step.session_id,
+            step.step_id,
+            lambda s: (
+                s.hold is not None
+                and (s.hold.state, s.hold.pending_at) == (read.state, read.pending_at)
+            ),
+            lambda hold: hold.model_copy(update={"open": open, "pending_at": None}),
+        )
+        return cleared is not None
+
+    async def mark_hold_pending(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        at: datetime,
+        expected: datetime | None = None,
+    ) -> None:
+        self._set_hold(
+            session_id,
+            step_id,
+            lambda s: s.hold is not None and (expected in (None, s.hold.pending_at)),
+            lambda hold: hold.model_copy(update={"pending_at": at}),
+        )
+
+    def _holds(self) -> list[SessionStepRecord]:
+        return [s for steps in self.steps_by_session.values() for s in steps if s.hold]
+
+    async def holds_due(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionStepRecord]:
+        due = [
+            s
+            for s in self._holds()
+            if s.hold.pending_at is not None and s.hold.pending_at <= before
+        ]
+        return sorted(due, key=lambda s: s.hold.pending_at)[:limit]
+
+    async def held_steps(self, session_id: str) -> list[SessionStepRecord]:
+        return [
+            s
+            for s in self._holds()
+            if s.session_id == session_id
+            and (s.hold.open or s.hold.pending_at is not None)
+        ]
+
+    async def sessions_waiting(
+        self, session_ids: list[str], *, limit: int
+    ) -> list[str]:
+        waiting = [
+            s.session_id
+            for s in self._holds()
+            if s.session_id in session_ids and s.hold.state == "waiting"
+        ]
+        return list(dict.fromkeys(waiting[:limit]))
+
+    async def delete_step(self, session_id: str, step_id: str) -> None:
+        steps = self.steps_by_session.get(session_id, [])
+        steps[:] = [s for s in steps if s.step_id != step_id]
 
     async def steps(self, session_id: str) -> list[SessionStepRecord]:
         return list(self.steps_by_session.get(session_id, []))
@@ -416,7 +535,34 @@ class FakeEngine:
     step_result_map: dict[str, StepResult] = field(default_factory=dict)
     step_results_error: Exception | None = None
     step_result_reads: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Messages whose Run is stored, and what the owner's wait asked for.
+    run_messages: set[str] = field(default_factory=set)
+    ended_unstarted: list[tuple[str, str, str]] = field(default_factory=list)
+    released: list[str] = field(default_factory=list)
     _message_counter: int = 0
+
+    async def has_run(self, conversation_id: str, message_id: str) -> bool:
+        return message_id in self.run_messages
+
+    async def end_unstarted(
+        self, conversation_id: str, message_id: str, client_request_id: str, status: str
+    ) -> None:
+        self.release_unstarted(conversation_id, message_id, client_request_id)
+        self.ended_unstarted.append((message_id, client_request_id, status))
+        await self.events.append(
+            conversation_id=conversation_id,
+            kind="processing_status",
+            payload_public={
+                "message_id": message_id,
+                "client_request_id": client_request_id,
+                "status": status,
+            },
+        )
+
+    def release_unstarted(
+        self, conversation_id: str, message_id: str, client_request_id: str
+    ) -> None:
+        self.released.append(message_id)
 
     async def execute(self, request: ExecutionRequest) -> ExecutionAck:
         self.executed.append(request)
@@ -619,6 +765,45 @@ class FakeApprovals:
         return HITLResponse(request_id=interaction_id, status="ok")
 
 
+class FakeOwnerQuestions:
+    """OwnerQuestions with no question; ``tests/test_session_owner_wait.py``
+    uses the real ``approval`` service."""
+
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+        self.withdrawn: list[str] = []
+
+    async def request_interaction(self, **values: Any) -> list[str]:
+        self.created.append(values)
+        return [values["interaction_id"]]
+
+    async def withdraw_interaction(self, interaction_id: str) -> bool:
+        self.withdrawn.append(interaction_id)
+        return any(q["interaction_id"] == interaction_id for q in self.created)
+
+    async def is_interaction_open(self, interaction_id: str) -> bool:
+        return False
+
+    async def log_open_interaction(self, interaction_id: str) -> None:
+        return None
+
+
+class FakeRules:
+    """The owner's check rules: one answer for every agent."""
+
+    def __init__(self, answer: str = "allow") -> None:
+        self.answer = answer
+        self.asked: list[str] = []
+        self.error: Exception | None = None
+
+    async def check_agent_call(self, agent_id: str) -> SimpleNamespace:
+        self.asked.append(agent_id)
+        if self.error is not None:
+            raise self.error
+        rule_id = None if self.answer == "allow" else "rule_1"
+        return SimpleNamespace(answer=self.answer, rule_id=rule_id)
+
+
 class FakeClients:
     """ClientDirectory over the identities a test uses."""
 
@@ -797,6 +982,8 @@ class Harness:
     resolver: FakeResolver
     containers: FakeContainers
     wakeups: FakeWakeups
+    rules: FakeRules
+    owner_wait: OwnerWait
 
     async def send(self, client: ClientIdentity = CLIENT, **values: Any):
         data = {
@@ -838,6 +1025,18 @@ def make_harness(
     containers = FakeContainers()
     wakeups = FakeWakeups()
     waiter = SessionWaiter(events, start_grace_seconds=start_grace_seconds)
+    rules = FakeRules()
+    now = lambda: NOW + timedelta(seconds=clock.now)  # noqa: E731
+    owner_wait = OwnerWait(
+        store=store,
+        engine=engine,
+        rules=rules,
+        questions=FakeOwnerQuestions(),
+        waiter=waiter,
+        sanitize=lambda text, *, secret_values: text,
+        secrets=lambda: (),
+        now=now,
+    )
     facade = SessionFacade(
         store=store,
         rooms=rooms,
@@ -852,7 +1051,8 @@ def make_harness(
         containers=containers,
         wakeups=wakeups,
         files=files if files is not None else NoFiles(),
-        now=lambda: NOW + timedelta(seconds=clock.now),
+        owner_wait=owner_wait,
+        now=now,
         monotonic=clock,
         stream_wait=clock.wait_for,
         id_factory=iter(f"sess-{n}" for n in range(1, 100)).__next__,
@@ -869,6 +1069,8 @@ def make_harness(
         resolver=resolver or FakeResolver(),
         containers=containers,
         wakeups=wakeups,
+        rules=rules,
+        owner_wait=owner_wait,
     )
 
 

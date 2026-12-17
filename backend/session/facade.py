@@ -98,7 +98,13 @@ from session.models import (
     SessionStepRecord,
     new_session_id,
 )
-from session.projection import CLIENT_CANCELED, final_message_id, resolve_state
+from session.owner_wait import OwnerWait
+from session.projection import (
+    CLIENT_CANCELED,
+    denied_reason,
+    final_message_id,
+    resolve_state,
+)
 from session.protocols import (
     AnswerGrants,
     CallerCheck,
@@ -122,6 +128,7 @@ from session.questions import (
     UNCONFIRMED,
     PermissionQuestions,
 )
+from session.rule_question import step_question_id
 from session.steps import (
     duration_ms,
     finished_at,
@@ -254,6 +261,7 @@ class SessionFacade:
         containers: SessionContainerDeletion,
         wakeups: ConversationWakeups,
         files: SessionFiles,
+        owner_wait: OwnerWait,
         now: Callable[[], datetime] = utcnow,
         id_factory: Callable[[], str] = new_session_id,
         monotonic: Callable[[], float] = time.monotonic,
@@ -271,6 +279,7 @@ class SessionFacade:
         self._containers = containers
         self._wakeups = wakeups
         self._files = files
+        self._owner_wait = owner_wait
         self._monotonic = monotonic
         self._stream_wait = stream_wait
         self._questions = PermissionQuestions(
@@ -336,7 +345,7 @@ class SessionFacade:
             agent_questions=record.agent_questions,
             state=state,
             created_at=record.opened_at,
-            updated_at=self._updated_at(record, [r.outcome for r in resolved]),
+            updated_at=self._updated_at(record, resolved),
         )
 
     async def send(
@@ -668,12 +677,19 @@ class SessionFacade:
         the cancel. A step already marked whose Run has not settled is asked
         for again (the engine's cancel is idempotent), so a retry recovers a
         cancel that failed after the mark.
+
+        A step that waits for the owner's answer to a check rule has no Run:
+        its wait ends instead. When the answer came first, the step keeps what
+        the answer made of it, and an approved one is canceled as any other.
         """
         record = await self._reachable(session_id, owner, client)
         step = await self._session_step(record, step_id)
         status, outcome = await self._step_status(record, step, client)
         if record.status == "closed" or outcome.settlement is not None:
             return status
+        if step.hold is not None and step.hold.state == "waiting":
+            step = await self._cancel_waiting(record, step)
+            status, outcome = await self._step_status(record, step, client)
         if step.client_canceled_at is None and (
             status.state not in ("working", "waiting_on_owner", "waiting_on_client")
             or outcome.question_canceled
@@ -701,6 +717,20 @@ class SessionFacade:
                 step = await self._mark_canceled(record, step)
         status, _outcome = await self._step_status(record, step, client)
         return status
+
+    async def _cancel_waiting(
+        self, record: SessionRecord, step: SessionStepRecord
+    ) -> SessionStepRecord:
+        try:
+            return await self._owner_wait.cancel_waiting(record, step)
+        except Exception as exc:
+            logger.emit(
+                E.SESSION_STEP_CANCEL_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+                step_id=log_id(step.step_id),
+            )
+            raise _error("execution_error", "The step could not be canceled") from exc
 
     async def _cancel_step_run(
         self, record: SessionRecord, step: SessionStepRecord, owner: SessionOwner
@@ -1631,7 +1661,9 @@ class SessionFacade:
         The steps are those whose message triggers an active Run, and those
         whose orchestration task runs or that are within their start grace and
         that their client did not cancel, and the Room's Runs and starts that
-        have no step record. A Run that is gone is skipped. A
+        have no step record. A step that waits for the owner is ended by
+        ``OwnerWait``, and one whose wait ended has no Run to cancel, unless
+        its message has one after all. A Run that is gone is skipped. A
         step with no Run that the engine does not find may still be starting
         in another process, so it keeps the close pending for the sweep, which
         reads it again after its grace. Returns whether the close is finished.
@@ -1639,6 +1671,7 @@ class SessionFacade:
         conversation_id = record.conversation_id
         if not conversation_id:
             return True
+        finished = await self._owner_wait.stop(record)
         # Pending is read before the Runs: a task that ends between the two
         # reads has created its Run by then.
         pending = self._engine.pending_orchestration_message_ids(conversation_id)
@@ -1655,13 +1688,15 @@ class SessionFacade:
             step.user_message_id
             for step in steps
             if step.user_message_id in triggers | pending
-            or step.client_canceled_at is None
+            or (
+                step.client_canceled_at is None
+                and not (step.hold is not None and step.hold.ended)
+            )
         ]
         # A Run, or a start of this Room, with no step record (its send's step
         # write failed) is canceled too.
         recorded = {step.user_message_id for step in steps}
         message_ids.extend(sorted((triggers | pending) - recorded))
-        finished = True
         for message_id in message_ids:
             result = await self._cancel_for_close(record, message_id)
             if result in ("failed", "pending") or (
@@ -1930,7 +1965,8 @@ class SessionFacade:
             )
             agent_id = _target_agent(user)
             agent_name = names.get(agent_id) if agent_id else None
-            label = outcome.agent_label if outcome is not None else None
+            label = _label(request, outcome)
+            hold = request.hold
             steps.append(
                 SessionStep(
                     step_id=request.step_id,
@@ -1949,7 +1985,9 @@ class SessionFacade:
                         else request.sent_at
                     ),
                     started_at=outcome.started_at if outcome is not None else None,
-                    finished_at=finished_at(outcome),
+                    finished_at=finished_at(outcome)
+                    # With no Run, when its hold ended it.
+                    or (hold.changed_at if hold is not None and hold.ended else None),
                     duration_ms=duration_ms(outcome),
                     questions=self._with_client_questions(
                         outcome,
@@ -2103,16 +2141,20 @@ class SessionFacade:
 
         The page is the most recently active sessions, and a run parking on
         the owner does not touch the session record. Every active Run of the
-        open rooms counts, not only each room's latest.
+        open rooms counts, not only each room's latest, and so does a step
+        with no Run that waits for the owner's answer to a check rule.
         """
         listed = {record.session_id for record in records}
-        missing = [
+        waiting = [
             open_rooms[conversation_id]
             for conversation_id, room_runs in runs.items()
             if any(_state_value(run) == "awaiting_input" for run in room_runs)
             and conversation_id in open_rooms
-            and open_rooms[conversation_id] not in listed
         ]
+        unlisted = [sid for sid in open_rooms.values() if sid not in listed]
+        if unlisted:
+            waiting += await self._store.sessions_waiting(unlisted, limit=_LIST_LIMIT)
+        missing = [sid for sid in dict.fromkeys(waiting) if sid not in listed]
         found = await asyncio.gather(*(self._store.get(sid) for sid in missing))
         # A session can start deleting after the open rooms were read.
         return [
@@ -2450,17 +2492,36 @@ class SessionFacade:
         *,
         closed: bool,
     ) -> tuple[SessionState, str | None]:
-        """A step's state: its client's cancel first, then the close, then
-        the log.
+        """A step's state: a hold that ended it first, then its client's
+        cancel, the close, an open hold, and the log.
 
         The client's cancel is read before the log because canceling the step
         also cancels its question, which the log reads as a rejection, and a
         cancel before the Run leaves nothing in the log. A Run that settled
         another way (it completed, failed, or a check rule or the owner
         refused it) before the cancel reached it keeps its own outcome.
+
+        A hold ends a Step with no Run, so nothing in the log says why. An
+        approved Step follows the log as soon as that shows its start: the
+        hold itself is closed only by a later sweep.
         """
+        hold = step.hold
+        if hold is not None and hold.state == "denied":
+            return "denied", denied_reason(hold.rule_id)
+        if hold is not None and hold.state == "refused":
+            return "rejected", None
+        if hold is not None and hold.state == "failed":
+            return "failed", hold.reason
         if step.client_canceled_at is not None and _client_cancel_holds(outcome):
             return "failed", CLIENT_CANCELED
+        if hold is not None and hold.open and not closed:
+            if hold.state == "waiting":
+                # "working" until the owner has the question: a client told to
+                # wait for an owner with no card would wait for nothing.
+                asked = _question_with_owner(step, outcome)
+                return ("waiting_on_owner" if asked else "working"), None
+            if outcome is None or not (outcome.seen or outcome.not_started):
+                return "working", None
         return self._resolve(
             outcome,
             sent_at=step.sent_at,
@@ -2502,8 +2563,8 @@ class SessionFacade:
 
         A closed Session reads its latest step only. Otherwise the steps read
         are those whose message triggers an active Run or still has its
-        orchestration task running, those within their start grace, and the
-        latest; their outcomes come from one pass of the log from the smallest
+        orchestration task running, those within their start grace, those
+        whose hold is open, and the latest; their outcomes come from one pass of the log from the smallest
         ``event_seq`` among them. With ``read``, the steps already read, they
         are picked from it, so the state matches what else that read shows.
         ``pending``, the messages whose task runs, is read before ``runs``: a
@@ -2532,7 +2593,9 @@ class SessionFacade:
                 active = [
                     step
                     for step in read
-                    if step.user_message_id in triggers or step.sent_at >= since
+                    if step.user_message_id in triggers
+                    or step.sent_at >= since
+                    or (step.hold is not None and step.hold.open)
                 ]
             steps = _with_latest(active, latest)
         outcomes = await self._waiter.outcomes(
@@ -2548,10 +2611,14 @@ class SessionFacade:
         return resolved
 
     def _updated_at(
-        self, record: SessionRecord, outcomes: list[CorrelatedOutcome | None]
+        self, record: SessionRecord, resolved: list[_ResolvedStep]
     ) -> datetime:
         times = [record.last_activity_at]
-        times.extend(o.last_event_at for o in outcomes if o and o.last_event_at)
+        times.extend(
+            r.outcome.last_event_at for r in resolved if r.outcome.last_event_at
+        )
+        # A Step with no Run logs no run event when it ends.
+        times.extend(r.step.hold.changed_at for r in resolved if r.step.hold)
         return max(times)
 
     async def _owner_record(
@@ -2584,7 +2651,7 @@ class SessionFacade:
             status=record.status,
             conversation_id=record.conversation_id,
             opened_at=record.opened_at,
-            last_activity_at=self._updated_at(record, [r.outcome for r in resolved]),
+            last_activity_at=self._updated_at(record, resolved),
             closed_at=record.closed_at,
         )
 
@@ -2603,7 +2670,7 @@ class SessionFacade:
             agents=agents,
             created_at=record.opened_at,
             updated_at=max(
-                [self._updated_at(record, [r.outcome for r in resolved])]
+                [self._updated_at(record, resolved)]
                 + [entry.replied_at for entry in history if entry.replied_at]
             ),
             history=history,
@@ -2653,7 +2720,7 @@ class SessionFacade:
                     ),
                     agent_id=agent_id,
                     agent_name=(names.get(agent_id) if agent_id else None)
-                    or _agent_name(outcome),
+                    or _agent_name(_label(request, outcome)),
                     state=state,
                     reason=reason,
                     reply=_message_text(reply) or None,
@@ -2823,7 +2890,7 @@ class SessionFacade:
             text=_message_text(user),
             agent_id=agent_id,
             agent_name=(names.get(agent_id) if agent_id else None)
-            or _agent_name(outcome),
+            or _agent_name(_label(step, outcome)),
             state=state,
             reason=reason,
             reply=_message_text(reply) or None,
@@ -3075,6 +3142,26 @@ def _with_latest(
     return [*steps[:newer], latest, *steps[newer:]]
 
 
+def _question_with_owner(
+    step: SessionStepRecord, outcome: CorrelatedOutcome | None
+) -> bool:
+    """Whether the log shows the owner's question of a waiting Step, open."""
+    track = (
+        outcome.question_tracks.get(step_question_id(step.user_message_id))
+        if outcome is not None
+        else None
+    )
+    return track is not None and track.status == "with_owner"
+
+
+def _label(step: SessionStepRecord, outcome: CorrelatedOutcome | None) -> str | None:
+    """The called agent's label, "Agent - skill": from the Run, else from the
+    question of a Step with no Run."""
+    if outcome is not None and outcome.agent_label is not None:
+        return outcome.agent_label
+    return step.hold.agent_label if step.hold is not None else None
+
+
 def _client_cancel_holds(outcome: CorrelatedOutcome | None) -> bool:
     """Whether a step its client marked reads the client's cancel.
 
@@ -3222,8 +3309,7 @@ def _target_agent(message: object | None) -> str | None:
     return None
 
 
-def _agent_name(outcome: CorrelatedOutcome | None) -> str | None:
-    label = outcome.agent_label if outcome is not None else None
+def _agent_name(label: str | None) -> str | None:
     return label.split(" - ", 1)[0] if label else None
 
 

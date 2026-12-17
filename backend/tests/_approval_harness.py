@@ -10,6 +10,7 @@ raises nothing, as the real one does.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +20,8 @@ from approval.factory import create_hitl_service
 from approval.reconciler import HITLLifecycleReconciler
 from approval.repository import HITLLifecycleStore, HITLRequestStore
 from common.dto import DeliveryEmitStatus
+from delivery.config import DeliveryConfig
+from delivery.sse.deduplication import TerminalStatusDeduplicator
 from execution.orchestrator.public_text import sanitize_public_text
 from tests._in_memory_mongo import collection
 from tests.fakes.room_events import InMemoryRoomEventStore
@@ -31,7 +34,11 @@ class LossyPublisher:
     """The real publisher; each ``lose`` entry makes one write fail."""
 
     def __init__(self, room_events: InMemoryRoomEventStore) -> None:
-        self._publisher = make_publisher(room_events=room_events, single_instance=True)
+        self._publisher = make_publisher(
+            room_events=room_events,
+            dedup=TerminalStatusDeduplicator(config=DeliveryConfig()),
+            single_instance=True,
+        )
         self.lose: list[str] = []
 
     async def emit_checked(self, event) -> DeliveryEmitStatus:
@@ -75,8 +82,9 @@ async def approval_world(
     events = room_events or InMemoryRoomEventStore()
     publisher = LossyPublisher(events)
     rows = collection("hitl_requests")
+    interactions = collection("hitl_interactions")
     lifecycle = HITLLifecycleStore(
-        interactions=collection("hitl_interactions"),
+        interactions=interactions,
         resume_commands=collection("hitl_resume_commands"),
         hitl_requests=rows,
     )
@@ -113,6 +121,20 @@ async def approval_world(
     async def interaction(interaction_id: str) -> dict[str, Any] | None:
         return await lifecycle.get_interaction_strict(interaction_id)
 
+    async def interaction_of(message_id: str) -> dict[str, Any] | None:
+        return await interactions.find_one({"user_message_id": message_id})
+
+    async def expire_leases() -> None:
+        """The process that was applying an answer died long ago."""
+        await interactions.update_one(
+            {"status": "applying"},
+            {
+                "$set": {
+                    "application_lease_expires_at": datetime(2020, 1, 1, tzinfo=UTC)
+                }
+            },
+        )
+
     async def row(interaction_id: str) -> dict[str, Any]:
         found = await rows.find_one({"interaction_id": interaction_id})
         assert found is not None
@@ -138,6 +160,8 @@ async def approval_world(
         events=events,
         log=log,
         interaction=interaction,
+        interaction_of=interaction_of,
+        expire_leases=expire_leases,
         row=row,
         respond=respond,
     )

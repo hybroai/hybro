@@ -1148,6 +1148,27 @@ SESSION_FILE_ADD_FAILED = define(
 SESSION_STEP_CANCEL_FAILED = define(
     "session_step_cancel_failed", WARNING, required={"session_id", "step_id"}
 )
+# The check rules could not be read for a step; the step ends failed and no
+# agent is called.
+SESSION_RULE_CHECK_FAILED = define(
+    "session_rule_check_failed",
+    ERROR,
+    required={"session_id", "client_request_id", "agent_id"},
+)
+# The owner's question of a waiting step was not created, or not withdrawn;
+# the sweep tries again.
+SESSION_RULE_ASK_FAILED = define(
+    "session_rule_ask_failed",
+    ERROR,
+    required={"session_id", "client_request_id"},
+)
+# The start or the end of a step the owner's rules held failed; the sweep
+# tries again.
+SESSION_OWNER_WAIT_FAILED = define(
+    "session_owner_wait_failed",
+    WARNING,
+    required={"session_id", "client_request_id"},
+)
 # A client with the owner's grant answered a permission question as the owner.
 SESSION_QUESTION_ANSWERED = define(
     "session_question_answered",

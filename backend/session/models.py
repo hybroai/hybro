@@ -6,14 +6,69 @@ import secrets
 from datetime import datetime
 from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from common.dto.hitl import ClientQuestionKind
 from common.utils.time import ensure_utc
 
 
 def new_session_id() -> str:
     """An opaque, unguessable session handle."""
     return secrets.token_urlsafe(24)
+
+
+HoldState = Literal["waiting", "approved", "denied", "refused", "failed", "canceled"]
+
+
+class HoldStart(BaseModel):
+    """The part of a Step's start request that no other record keeps."""
+
+    model_config = ConfigDict(frozen=True)
+
+    skill_id: str | None = None
+    time_limit_seconds: int | None = None
+    client_question_kinds: list[ClientQuestionKind] = Field(default_factory=list)
+
+
+class StepHold(BaseModel):
+    """Why a Step has no Run yet, or never gets one.
+
+    A check rule answered anything but "allow". ``waiting``: the owner is
+    asked. ``approved``: the owner approved, so the Run starts. The other
+    states have ended, with no Run: ``denied`` by a rule, ``refused`` by the
+    owner, ``failed`` (the rules were unreadable, or the question was not
+    answered or not created in time), ``canceled`` by the client or the close.
+
+    ``answer`` is what the owner said. ``question`` is the finished, masked
+    text: creating the same question again needs the same bytes. ``open`` is
+    true while the Step waits, and while it is approved and its Run is not
+    confirmed; only the sweep, the close and the delete read it.
+    ``pending_at`` is set while some work is due and absent otherwise; the
+    sweep finishes the work a crash or a failure left. ``changed_at`` is when
+    ``state`` last changed: the end time once the hold has ended.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    state: HoldState
+    answer: Literal["approve", "reject"] | None = None
+    rule_id: str | None = None
+    reason: str | None = None
+    question: str | None = None
+    agent_label: str | None = None
+    start: HoldStart = Field(default_factory=HoldStart)
+    open: bool
+    pending_at: datetime | None = None
+    changed_at: datetime
+
+    @field_validator("pending_at", "changed_at")
+    @classmethod
+    def _utc(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
+
+    @property
+    def ended(self) -> bool:
+        return self.state not in ("waiting", "approved")
 
 
 class SessionStepRecord(BaseModel):
@@ -27,7 +82,8 @@ class SessionStepRecord(BaseModel):
     copied from before steps had one; ``client_id`` is null on a step from
     before clients. ``client_canceled_at`` is when the client's cancel of this
     step was applied, null otherwise; it records that the client asked, which
-    the log cannot say when no Run exists.
+    the log cannot say when no Run exists. ``hold`` is set when the owner's
+    check rules did not simply allow the call.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -40,6 +96,7 @@ class SessionStepRecord(BaseModel):
     sent_at: datetime
     event_seq: int = 0
     client_canceled_at: datetime | None = None
+    hold: StepHold | None = None
 
     @field_validator("sent_at", "client_canceled_at")
     @classmethod
@@ -112,4 +169,12 @@ class RecordedStep(NamedTuple):
     created: bool
 
 
-__all__ = ["RecordedStep", "SessionRecord", "SessionStepRecord", "new_session_id"]
+__all__ = [
+    "HoldStart",
+    "HoldState",
+    "RecordedStep",
+    "SessionRecord",
+    "SessionStepRecord",
+    "StepHold",
+    "new_session_id",
+]

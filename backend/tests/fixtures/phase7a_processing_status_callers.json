@@ -53,6 +53,24 @@
     "terminal_status": true
   },
   {
+    "call_id": "execution.facade.ExecutionFacade.end_unstarted.status",
+    "path": "execution/facade.py",
+    "function_or_method": "ExecutionFacade.end_unstarted",
+    "line": 656,
+    "conversation_id_expression": "conversation_id",
+    "status_expression": "status",
+    "sse_message_id_expression": "message_id",
+    "lifecycle_message_id_expression": "message_id",
+    "client_request_id_expression": "client_request_id",
+    "details_expression": "START_FAILED_DETAILS if status == 'failed' else None",
+    "delivery_expression": "self._event_publisher",
+    "recording_kind": "transport_only",
+    "requires_recording": false,
+    "expects_run_event_sse": false,
+    "transport_only_reason": "Closes a session Step that ended before any Run existed",
+    "terminal_status": true
+  },
+  {
     "call_id": "execution.unstarted_sends.UnstartedSendSweep._fail_if_unstarted.failed",
     "path": "execution/unstarted_sends.py",
     "function_or_method": "UnstartedSendSweep._fail_if_unstarted",

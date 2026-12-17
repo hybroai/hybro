@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from common.dto import ProcessingStatusEvent
+from common.dto import DeliveryEmitStatus, ProcessingStatusEvent
 from common.observability import events as E
 from common.observability import get_logger
 from common.protocols import EventPublisher
@@ -83,22 +83,35 @@ async def emit_processing_status(
     details: dict[str, Any] | None = None,
     error_message: str | None = None,
     agents: list[dict] | None = None,
+    must_log: bool = False,
 ) -> None:
+    """Emit the status; with ``must_log``, raise when the log did not take it.
+
+    The publisher reports a failed write and raises nothing, so a caller that
+    repeats a lost write has to ask for the error.
+    """
     status_value = _normalize_processing_status(status)
     frontend_message_id = _require_frontend_message_id(message_id)
-    await event_publisher.emit(
-        ProcessingStatusEvent(
-            conversation_id=conversation_id,
-            message_id=frontend_message_id,
-            status=status_value,
-            related_message_id=lifecycle_message_id,
-            details=_typed_processing_status_details(details, error_message),
-            client_request_id=await _resolve_processing_status_client_request_id(
-                client_request_id_resolver, message_id, client_request_id
-            ),
-            agents=agents,
-        )
+    event = ProcessingStatusEvent(
+        conversation_id=conversation_id,
+        message_id=frontend_message_id,
+        status=status_value,
+        related_message_id=lifecycle_message_id,
+        details=_typed_processing_status_details(details, error_message),
+        client_request_id=await _resolve_processing_status_client_request_id(
+            client_request_id_resolver, message_id, client_request_id
+        ),
+        agents=agents,
     )
+    if not must_log:
+        await event_publisher.emit(event)
+        return
+    stored = await event_publisher.emit_checked(event)
+    if stored not in (
+        DeliveryEmitStatus.DELIVERED,
+        DeliveryEmitStatus.ALREADY_DELIVERED,
+    ):
+        raise RuntimeError("The processing status was not stored in the room log")
 
 
 def _room_processing_status_details(
@@ -139,6 +152,7 @@ async def emit_room_processing_status(
     details: dict[str, Any] | str | None = None,
     error_message: str | None = None,
     agents: list[dict] | None = None,
+    must_log: bool = False,
 ) -> None:
     normalized_error = _room_processing_status_error_message(
         status, details, error_message
@@ -154,4 +168,5 @@ async def emit_room_processing_status(
         details=_room_processing_status_details(details, normalized_error),
         error_message=normalized_error,
         agents=agents,
+        must_log=must_log,
     )
