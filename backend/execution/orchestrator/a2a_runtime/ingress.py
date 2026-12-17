@@ -252,6 +252,10 @@ class A2AObservationIngress(NormalizedObservationRecorder):
                 and record.outcome_digest is None
             ):
                 return
+            if record.delivery_route == "observation_sink":
+                # Another pass already sent the question to the Run. That route
+                # finishes the row, even if a pass holds it again.
+                return
             updated = record.model_copy(
                 update={
                     "state": "ledger_applied",
@@ -331,22 +335,31 @@ class A2AObservationProcessor:
         self.policy = policy or A2ARuntimePolicy()
         self.worker_id = worker_id
 
-    async def process(self, observation_id: str) -> str:
+    async def process(
+        self, observation_id: str, *, claim_token: str | None = None
+    ) -> str:
+        """Run one pass over a row.
+
+        A caller that may have to defer the row afterwards passes its own
+        ``claim_token``, so ``defer_poison`` gives back this pass's claim only.
+        """
         try:
-            return await self._process(observation_id)
+            return await self._process(observation_id, claim_token=claim_token)
         except RecoverableAdapterError:
             return "retryable"
         except _ObservationEpochConsumed:
             return "accepted"
 
-    async def _process(self, observation_id: str) -> str:  # noqa: C901
+    async def _process(  # noqa: C901
+        self, observation_id: str, *, claim_token: str | None
+    ) -> str:
         current = await self.inbox.load(observation_id)
         if current is None:
             raise KeyError(observation_id)
         if current.state in {"completed", "quarantined"}:
             return "replayed"
         now = datetime.now(UTC)
-        token = _stable(
+        token = claim_token or _stable(
             "inbox-claim",
             observation_id,
             str(current.state_version),
@@ -422,9 +435,7 @@ class A2AObservationProcessor:
                             _to_tool_observation(record, claimed.observation),
                         )
                     except KernelConflict:
-                        return await self._defer_kernel_conflict(
-                            record.run_id, claimed.observation_id
-                        )
+                        return await self._defer_kernel_conflict(record.run_id, claimed)
                     checkpointed = await self.outcome_reader.is_outcome_checkpointed(
                         record.run_id,
                         record.invocation_id,
@@ -780,9 +791,7 @@ class A2AObservationProcessor:
             try:
                 await self.sink.deliver(record.run_id, tool_observation)
             except KernelConflict:
-                return await self._defer_kernel_conflict(
-                    record.run_id, claimed.observation_id
-                )
+                return await self._defer_kernel_conflict(record.run_id, claimed)
             claimed = await self._renew_and_verify_epoch(claimed, record)
             if claimed is None:
                 return "conflict"
@@ -907,12 +916,18 @@ class A2AObservationProcessor:
         )
 
     async def defer_poison(
-        self, observation_id: str, *, error: str, now: datetime
+        self,
+        observation_id: str,
+        *,
+        claim_token: str | None,
+        error: str,
+        now: datetime,
     ) -> str:
+        """Give back the row a pass failed on, unless it lost its claim."""
         current = await self.inbox.load(observation_id)
         if current is None:
             return "error"
-        if current.state != "claimed" or current.claim_owner != self.worker_id:
+        if current.state != "claimed" or current.claim_token != claim_token:
             return "conflict"
         quarantine = current.attempt_count >= self.policy.max_transport_attempts
         backoff = min(
@@ -927,7 +942,9 @@ class A2AObservationProcessor:
             last_error=error[:500],
         )
 
-    async def _defer_kernel_conflict(self, run_id: str, observation_id: str) -> str:
+    async def _defer_kernel_conflict(
+        self, run_id: str, claimed: A2AObservationInboxRecord
+    ) -> str:
         """Defer an observation the kernel refused.
 
         A Run that is running, not suspended, refuses every observation until
@@ -938,12 +955,15 @@ class A2AObservationProcessor:
         now = datetime.now(UTC)
         if not await self.outcome_reader.is_run_running(run_id):
             return await self.defer_poison(
-                observation_id, error=_kernel_conflict_marker(), now=now
+                claimed.observation_id,
+                claim_token=claimed.claim_token,
+                error=_kernel_conflict_marker(),
+                now=now,
             )
-        current = await self.inbox.load(observation_id)
+        current = await self.inbox.load(claimed.observation_id)
         if current is None:
             return "error"
-        if current.state != "claimed" or current.claim_owner != self.worker_id:
+        if current.state != "claimed" or current.claim_token != claimed.claim_token:
             return "conflict"
         # The claim counted this attempt; give it back.
         uncounted = current.model_copy(

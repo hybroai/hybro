@@ -3843,7 +3843,10 @@ row until it is quarantined.
 After its park, the pass that received the response marks the row
 `ledger_applied` on the executor route (`mark_ledger_applied`). The mark reads
 the row again after a lost write, and clears the claim of a pass that held the
-row, so the row is due at once and not when that lease ends.
+row, so the row is due at once and not when that lease ends. A row that
+another pass already sent to the Run (the `observation_sink` route) is left as
+it is. A pass that fails after it lost its claim defers nothing:
+`defer_poison` gives back the row only under the claim token of that pass.
 
 A streaming Agent's frames are recorded as pending inbox rows, so a
 `working` or `artifact` frame received before the Agent's question can still

@@ -918,7 +918,7 @@ class NoProgressProcessor:
     def __init__(self, outcome):
         self.outcome = outcome
 
-    async def process(self, observation_id):
+    async def process(self, observation_id, **kwargs):
         return self.outcome
 
     async def defer_poison(self, *args, **kwargs):

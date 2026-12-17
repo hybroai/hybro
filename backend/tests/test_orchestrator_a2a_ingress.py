@@ -573,16 +573,7 @@ async def test_mark_ledger_applied_clears_the_claim_it_writes_over():
         event_kind="input_required", status=None, interaction_spec=interaction_spec()
     )
     _, inbox, _, _, _, ingress = await setup_processor(item)
-    row = await inbox.load(item.observation_id)
-    now = datetime.now(UTC)
-    assert await inbox.claim(
-        item.observation_id,
-        expected_state_version=row.state_version,
-        owner_id="a2a-observation",
-        claim_token="another-pass",
-        lease_expires_at=now + timedelta(seconds=30),
-        claimed_at=now,
-    )
+    await claim_as_another_pass(inbox, item.observation_id)
 
     await ingress.mark_ledger_applied(item.observation_id)
 
@@ -608,6 +599,106 @@ async def test_mark_ledger_applied_gives_up_when_every_write_is_lost():
 
     with pytest.raises(ObservationIngressError, match="ledger checkpoint failed"):
         await ingress.mark_ledger_applied(item.observation_id)
+
+
+class RecordedLaterOutcomes(Outcomes):
+    """The Run does not yet show the first delivery of a question."""
+
+    def __init__(self):
+        self.recorded = False
+
+    async def has_processed_observation(self, *args):
+        return self.recorded
+
+    async def is_outcome_checkpointed(self, *args):
+        # A question is never a terminal outcome.
+        return False
+
+
+@pytest.mark.parametrize("claimed_again", [False, True])
+async def test_mark_ledger_applied_leaves_a_row_already_sent_to_the_run(claimed_again):
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    outcomes = RecordedLaterOutcomes()
+    processor, inbox, _, sink, _, ingress = await setup_processor(
+        item, outcomes=outcomes
+    )
+    await processor.process(item.observation_id)
+    sent = await inbox.load(item.observation_id)
+    assert (sent.state, sent.delivery_route) == ("session_applied", "observation_sink")
+    if claimed_again:
+        sent = await claim_as_another_pass(inbox, item.observation_id)
+
+    await ingress.mark_ledger_applied(item.observation_id)
+
+    assert await inbox.load(item.observation_id) == sent
+    if not claimed_again:
+        outcomes.recorded = True
+        await processor.process(item.observation_id)
+        assert (await inbox.load(item.observation_id)).state == "completed"
+        assert len(sink.values) == 2
+
+
+class DisplacedPassSink(Sink):
+    """The mark frees the row and another pass claims it during a delivery."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+        self.inbox = None
+        self.ingress = None
+        self.newer_claim = None
+
+    async def deliver(self, run_id, observation):
+        await self.ingress.mark_ledger_applied(observation.observation_id)
+        self.newer_claim = await claim_as_another_pass(
+            self.inbox, observation.observation_id
+        )
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "run_running"),
+    [
+        (KernelConflict("refused"), False),
+        (KernelConflict("refused"), True),
+        (ValueError("refused"), False),
+    ],
+)
+async def test_a_displaced_pass_leaves_the_newer_claim(error, run_running):
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    outcomes = RunningRunOutcomes()
+    outcomes.running = run_running
+    sink = DisplacedPassSink(error)
+    policy = A2ARuntimePolicy(max_transport_attempts=1)
+    processor, inbox, _, _, _, ingress = await setup_processor(
+        item, outcomes=outcomes, sink=sink, policy=policy
+    )
+    sink.inbox, sink.ingress = inbox, ingress
+    recovery = A2AInboxRecoveryService(processor=processor, inbox=inbox, policy=policy)
+
+    assert await recovery.recover_due(due_at=datetime.now(UTC)) == 0
+
+    assert sink.newer_claim is not None
+    assert await inbox.load(item.observation_id) == sink.newer_claim
+
+
+async def claim_as_another_pass(inbox, observation_id):
+    row = await inbox.load(observation_id)
+    now = datetime.now(UTC)
+    claimed = await inbox.claim(
+        observation_id,
+        expected_state_version=row.state_version,
+        owner_id="a2a-observation",
+        claim_token="another-pass",
+        lease_expires_at=now + timedelta(seconds=30),
+        claimed_at=now,
+    )
+    assert claimed is not None
+    return claimed
 
 
 async def setup_processor(
