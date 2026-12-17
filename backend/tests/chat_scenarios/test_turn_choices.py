@@ -124,6 +124,40 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
     assert done.turn["calls"][0]["result"]["error_code"] == "interaction_abandoned"
 
 
+@pytest.mark.parametrize(
+    ("question", "phase"),
+    [("first", "calls"), ("second", "calls"), ("second", "observations")],
+)
+async def test_a_question_survives_a_recovery_pass_inside_its_park(
+    rig, question, phase
+):
+    """#350: another pass meets the call while it moves to the question. A first
+    question's observations pass is left out: it is returned to the Run by the
+    pass that asked, so that pass has nothing to lose."""
+
+    agent_id, _agent = await rig.add_agent(
+        asks=[{"question": "Which city?"}, {"question": "Which district?"}]
+    )
+    room_id = await rig.create_room([agent_id])
+    tag = marker("surface")
+    try:
+        if question == "first":
+            rig.arm("park", phase)
+        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+        card = await _card(rig, room_id)
+        if question == "second":
+            rig.arm("park", phase)
+        response = await _answer(rig, room_id, card, "Paris")
+        assert response.status_code == 200, response.text
+        done = await finished(rig, room_id, request_id, tag)
+        assert not rig.armed("park", phase)
+    finally:
+        rig.disarm("park")
+
+    assert len(await _decisions(done, "interaction_received")) == 2
+    assert done.turn["status"] == "completed"
+
+
 # -- 5: reply -----------------------------------------------------------------------
 
 

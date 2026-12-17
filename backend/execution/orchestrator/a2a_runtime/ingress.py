@@ -64,6 +64,9 @@ ObservationNormalizer = Callable[
 ]
 
 
+_LEDGER_APPLIED_ATTEMPTS = 10
+
+
 class InvocationOutcomeCheckpointReader(Protocol):
     async def is_run_terminal(self, run_id: str) -> bool: ...
 
@@ -239,37 +242,33 @@ class A2AObservationIngress(NormalizedObservationRecorder):
 
     async def mark_ledger_applied(self, observation_id: str) -> None:
         """Checkpoint a direct interactive observation already applied to its call."""
-        record = await self.inbox.load(observation_id)
-        if record is None:
-            raise KeyError(observation_id)
-        if record.state in {"completed", "quarantined"} or (
-            record.delivery_route == "executor"
-            and record.delivery_state == "checkpointed"
-            and record.outcome_digest is None
-        ):
-            return
-        updated = record.model_copy(
-            update={
-                "state": "ledger_applied",
-                "delivery_route": "executor",
-                "delivery_state": "checkpointed",
-                "state_version": record.state_version + 1,
-            }
-        )
-        outcome = await self.inbox.cas(
-            updated, expected_state_version=record.state_version
-        )
-        if outcome in {"accepted", "replayed"}:
-            return
-        winner = await self.inbox.load(observation_id)
-        if winner is not None and (
-            winner.state in {"claimed", "completed", "quarantined"}
-            or (
-                winner.delivery_route == "executor"
-                and winner.delivery_state == "checkpointed"
+        for _attempt in range(_LEDGER_APPLIED_ATTEMPTS):
+            record = await self.inbox.load(observation_id)
+            if record is None:
+                raise KeyError(observation_id)
+            if record.state in {"completed", "quarantined"} or (
+                record.delivery_route == "executor"
+                and record.delivery_state == "checkpointed"
+                and record.outcome_digest is None
+            ):
+                return
+            updated = record.model_copy(
+                update={
+                    "state": "ledger_applied",
+                    "delivery_route": "executor",
+                    "delivery_state": "checkpointed",
+                    "claim_owner": None,
+                    "claim_token": None,
+                    "claim_expires_at": None,
+                    "state_version": record.state_version + 1,
+                }
             )
-        ):
-            return
+            outcome = await self.inbox.cas(
+                updated, expected_state_version=record.state_version
+            )
+            if outcome in {"accepted", "replayed"}:
+                return
+            # A pass that held the row renewed or released it: read it again.
         raise ObservationIngressError("interaction ledger checkpoint failed")
 
     async def mark_executor_outcome(
@@ -586,7 +585,10 @@ class A2AObservationProcessor:
                 delivery_state="completed",
                 outcome_digest=conflict.persisted_digest,
             )
-        if changed != record:
+        base_version = record.state_version
+        if interaction is not None and changed.state == "continuation_pending":
+            record = changed
+        elif changed != record:
             try:
                 winner = await self._cas_or_load_call_winner(
                     changed, expected_state_version=record.state_version
@@ -676,15 +678,20 @@ class A2AObservationProcessor:
                 pending_interaction_id=interaction_id,
                 interaction_revision=1,
                 interaction_fingerprint=fingerprint,
+                claim_owner=None,
+                claim_expires_at=None,
             )
+            required = required.model_copy(update={"state_version": base_version + 1})
             try:
                 winner = await self._cas_or_load_call_winner(
-                    required, expected_state_version=record.state_version
+                    required, expected_state_version=base_version
                 )
             except RecoverableAdapterError:
                 await self._release_inbox(claimed, state="pending")
                 raise
             if winner.state in TERMINAL_AGENT_CALL_STATES:
+                # The ended call may still name the question before this one.
+                await self._close_terminal_interaction_or_retry(claimed, winner)
                 await self._close_interaction_or_retry(
                     claimed,
                     interaction_id=interaction_id,

@@ -35,6 +35,7 @@ import uvicorn
 
 from execution.orchestrator.a2a_runtime.models import TERMINAL_AGENT_CALL_STATES
 from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
+from tests.chat_scenarios.faults import PARK_PHASES
 from tests.chat_scenarios.proxy import FaultProxy
 from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
@@ -694,14 +695,20 @@ class Rig:
     def arm(self, point: str, action: str = "kill", *, content: str = "") -> None:
         """Make the app exit (``kill``) or raise (``raise``) at ``point``
         (``tests/chat_scenarios/faults.py``); ``content`` is what a point
-        reads from its file, such as ``event_commit``'s room."""
+        reads from its file, such as ``event_commit``'s room. ``park``'s action
+        is the recovery phase to run there."""
 
         directory = self.home / "faults"
         directory.mkdir(exist_ok=True)
         (directory / f"{point}.{action}").write_text(content)
 
+    def armed(self, point: str, action: str) -> bool:
+        """Whether the app has not reached the armed ``point`` yet."""
+
+        return (self.home / "faults" / f"{point}.{action}").exists()
+
     def disarm(self, point: str) -> None:
-        for action in ("kill", "raise"):
+        for action in ("kill", "raise", *PARK_PHASES):
             (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
 
     async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:

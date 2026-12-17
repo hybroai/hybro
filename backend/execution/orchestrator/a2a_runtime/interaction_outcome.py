@@ -425,11 +425,15 @@ async def _typed_waiting(
         if observation.event_kind in {"input_required", "auth_required"}
         else "input_required"
     )
-    if (
-        call.state == waiting_state
-        and call.pending_interaction_id == interaction.interaction_id
-        and call.interaction_fingerprint == fingerprint
-    ):
+
+    def parked_on_question(record: AgentCallLedgerRecord) -> bool:
+        return (
+            record.state == waiting_state
+            and record.pending_interaction_id == interaction.interaction_id
+            and record.interaction_fingerprint == fingerprint
+        )
+
+    if parked_on_question(call):
         activated = await hitl.activate(
             interaction.interaction_id,
             call_record_id=call.call_record_id,
@@ -447,18 +451,24 @@ async def _typed_waiting(
         recent_limit=call.runtime_policy.recent_observation_id_limit,
     )
     pending = pending.model_copy(update={"claim_owner": None, "claim_expires_at": None})
-    persisted = await cas(pending, call.state_version)
-    if persisted != pending:
-        return persisted
-    call = persisted
-
-    interaction_id = await hitl.create_or_replay(
-        call=call,
-        interaction=interaction,
-        interaction_fingerprint=fingerprint,
-    )
+    if pending.state != "continuation_pending":
+        # Already applied, or a cancel owns the call: the version check
+        # refuses this write and returns the stored call.
+        return await cas(pending, call.state_version)
+    # One write parks the call, so no pass can see it half parked.
+    try:
+        interaction_id = await hitl.create_or_replay(
+            call=pending,
+            interaction=interaction,
+            interaction_fingerprint=fingerprint,
+        )
+    except ValueError:
+        # The Agent reused a question id. Retrying cannot help: leave the call
+        # to its deadline instead of raising again in every recovery cycle.
+        await cas(pending, call.state_version)
+        raise
     waiting = transition_call(
-        call,
+        pending,
         to_state=waiting_state,
         updated_at=datetime.now(UTC),
         pending_interaction_id=interaction_id,
@@ -467,8 +477,11 @@ async def _typed_waiting(
         claim_owner=None,
         claim_expires_at=None,
     )
+    waiting = waiting.model_copy(update={"state_version": call.state_version + 1})
     persisted = await cas(waiting, call.state_version)
-    if persisted != waiting:
+    # A pass that parked the call on this question first may stop before it
+    # activates the question, so this one activates it too.
+    if not parked_on_question(persisted):
         return persisted
 
     activated = await hitl.activate(
