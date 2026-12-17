@@ -89,6 +89,14 @@ function isStepNotFound(error: unknown): boolean {
   return detail?.code === 'step_not_found'
 }
 
+// Only this code means the delete started; the route's other 503s (the
+// owner's account or the owner not known yet) deleted nothing.
+function isDeleteIncomplete(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 503) return false
+  const detail = (error.details as { detail?: { code?: unknown } } | undefined)?.detail
+  return detail?.code === 'session_delete_incomplete'
+}
+
 const recordKey = (sessionId: string) => ['session-record', sessionId] as const
 const stepsKey = (sessionId: string) => ['session-steps', sessionId] as const
 const pendingKey = (conversationId: string) => ['session-pending', conversationId] as const
@@ -481,7 +489,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
       {record.status === 'open' ? (
         <AlertDialog>
           <AlertDialogTrigger asChild>
-            <Button variant="secondary" disabled={closing} className="w-full">
+            <Button variant="secondary" disabled={closing || deleting} className="w-full">
               {closing ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
               Close session
             </Button>
@@ -502,7 +510,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
       ) : null}
       <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="danger" disabled={deleting} className="w-full">
+          <Button variant="danger" disabled={deleting || closing} className="w-full">
             {deleting ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
             Delete session
           </Button>
@@ -533,6 +541,9 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   const backHref = useSyncExternalStore(noSubscription, listHref, () => routes.sessions)
   const cardRef = useRef<HTMLDivElement>(null)
   const scrolledToCard = useRef(false)
+  // While a delete runs the reads stop: a deleting session reads as not
+  // found, which would show the error state before the page leaves.
+  const [removing, setRemoving] = useState(false)
 
   const record = useQuery({
     queryKey: recordKey(sessionId),
@@ -542,6 +553,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       return state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client' ? ACTIVE_POLL_MS : IDLE_POLL_MS
     },
     retry: false,
+    enabled: !removing,
   })
   const conversationId = record.data?.conversation_id ?? null
   const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
@@ -595,7 +607,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       }
       return { ...response, mode }
     },
-    enabled: Boolean(conversationId),
+    enabled: Boolean(conversationId) && !removing,
     refetchInterval: pollMs,
     // Leaving the ticket drops its Steps: a new mount starts from the newest.
     gcTime: 0,
@@ -603,7 +615,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   const pending = useQuery({
     queryKey: pendingKey(conversationId ?? ''),
     queryFn: () => fetchPendingHitlRequests(conversationId as string, getToken),
-    enabled: Boolean(conversationId) && record.data?.status === 'open',
+    enabled: Boolean(conversationId) && record.data?.status === 'open' && !removing,
     refetchInterval: pollMs,
   })
 
@@ -700,8 +712,8 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   })
 
   // The session reads as gone from the start of the delete, also when it
-  // finishes in the background (503) or another delete finished it (404),
-  // so each goes back to the list.
+  // finishes in the background (503 session_delete_incomplete) or another
+  // delete finished it (404), so each goes back to the list.
   const leave = (message: string) => {
     toast.success(message)
     void queryClient.invalidateQueries({ queryKey: ['sessions'] })
@@ -709,13 +721,22 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   }
   const remove = useMutation({
     mutationFn: () => deleteSession(sessionId, getToken),
+    onMutate: async () => {
+      setRemoving(true)
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: recordKey(sessionId) }),
+        queryClient.cancelQueries({ queryKey: stepsKey(sessionId) }),
+        conversationId ? queryClient.cancelQueries({ queryKey: pendingKey(conversationId) }) : null,
+      ])
+    },
     onSuccess: () => leave('Session deleted.'),
     onError: error => {
-      if (error instanceof ApiError && error.status === 503) {
+      if (isDeleteIncomplete(error)) {
         leave('The session is being deleted. The delete will finish in the background.')
       } else if (error instanceof ApiError && error.status === 404) {
         leave('The session was already deleted.')
       } else {
+        setRemoving(false)
         toast.error("The session couldn't be deleted. Try again.")
       }
     },

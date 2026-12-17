@@ -1090,7 +1090,10 @@ segment.
   `DELETE /sessions/{id}/record` (`deleteSession`)). After a delete the page
   returns to the list with a toast; a 503 `session_delete_incomplete` says the
   delete will finish in the background, and a 404 that it was already
-  deleted, and both return to the list too. The client column
+  deleted, and both return to the list too. Any other error, another 503
+  included, keeps the page with an error toast. While the delete runs the
+  page stops polling the record, Steps and questions, and Close and Delete
+  are disabled while the other runs. The client column
   names the session's client (`sessionClientName`; "No token" for a session
   opened without a token). Its `client_label`, when it differs, shows beside
   it in quotes as text the client gave, marked not verified (`ClientLabel`,
