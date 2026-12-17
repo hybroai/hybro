@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from llm_gateway.model_registry import ModelRouteInfo
 from orchestrator_composition import (
     OrchestratorCompositionError,
     create_orchestrator_runtime,
@@ -16,44 +15,20 @@ from orchestrator_composition import (
 from tests.orchestrator_harness.a2a_in_memory import InMemoryRoomEpochStore
 
 
-def _route_info() -> ModelRouteInfo:
-    return ModelRouteInfo(
-        logical_name="orchestrator_fast",
-        provider="openai",
-        model_id="gpt-test",
-        api="chat_completions",
-        supports_native_tools=True,
-        supports_provider_strict_schema=True,
-        supports_local_structured_action=False,
-        context_window=8192,
-        max_output_tokens=1024,
-        default_temperature=0.0,
-        timeout_seconds=60.0,
-        max_provider_retries=2,
-        supported_thinking_levels=[],
-    )
-
-
-def _deps(*, route=None):
+def _deps(**settings_fields):
     mongo = MagicMock()
     mongo.collection.return_value = MagicMock()
     settings = SimpleNamespace(
-        orchestrator_fast_model_route="orchestrator_fast",
-        orchestrator_ultimate_model_route="orchestrator_ultimate",
-        orchestrator_fast_prompt_id="orchestrator_fast",
-        orchestrator_ultimate_prompt_id="orchestrator_ultimate",
+        orchestrator_passthrough_deadline_seconds=120.0,
+        orchestrator_passthrough_max_transport_retries_per_call=2,
         a2a_push_callback_base_url="",
         api_prefix="/api/v1",
     )
-    model_registry = MagicMock()
-    if route is None:
-        model_registry.get_route_configuration.return_value = _route_info()
-    else:
-        model_registry.get_route_configuration.side_effect = route
+    for name, value in settings_fields.items():
+        setattr(settings, name, value)
     return SimpleNamespace(
         mongo=mongo,
         settings=settings,
-        model_registry=model_registry,
         llm_gateway=MagicMock(),
         agent_registry=MagicMock(),
         exclusion_reader=MagicMock(),
@@ -69,7 +44,6 @@ def test_composition_binds_the_full_graph_without_io():
         mongo=deps.mongo,
         settings_obj=deps.settings,
         llm_gateway=deps.llm_gateway,
-        model_registry=deps.model_registry,
         agent_registry=deps.agent_registry,
         exclusion_reader=deps.exclusion_reader,
         room_ownership_reader=deps.room_ownership_reader,
@@ -79,11 +53,9 @@ def test_composition_binds_the_full_graph_without_io():
     )
 
     assert validate_orchestrator_runtime(runtime) == []
-    assert set(runtime.profiles) == {"fast", "ultimate", "passthrough"}
+    assert set(runtime.profiles) == {"passthrough"}
     assert runtime.profiles["passthrough"].model is None
     assert runtime.profiles["passthrough"].max_model_turns == 0
-    assert runtime.profiles["fast"].initial_routing == "explicit_agent_first"
-    assert runtime.profiles["fast"].finalization == "pass_through"
     assert runtime.session_host is not None
     assert runtime.observation_sink is not None
     assert runtime.dispatch is not None
@@ -92,16 +64,13 @@ def test_composition_binds_the_full_graph_without_io():
     assert runtime.tool_runtime.hitl is not None
 
 
-def test_profile_resolution_failure_degrades_to_composition_error():
-    from llm_gateway.errors import LLMModelRoutingError
-
-    deps = _deps(route=LLMModelRoutingError("missing route"))
+def test_a_bad_passthrough_setting_is_a_composition_error():
+    deps = _deps(orchestrator_passthrough_deadline_seconds=0)
     with pytest.raises(OrchestratorCompositionError, match="profile resolution"):
         create_orchestrator_runtime(
             mongo=deps.mongo,
             settings_obj=deps.settings,
             llm_gateway=deps.llm_gateway,
-            model_registry=deps.model_registry,
             agent_registry=deps.agent_registry,
             exclusion_reader=deps.exclusion_reader,
             room_ownership_reader=deps.room_ownership_reader,

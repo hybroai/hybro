@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '../../utils/test-utils'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../utils/test-utils'
+import { render as renderPlain } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { ApiError } from '@/lib/api-client'
 
 const api = vi.hoisted(() => ({
   record: {
@@ -43,8 +48,6 @@ vi.mock('@/lib/api/hitl', () => ({
 }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ getToken: async () => null }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-import { toast } from 'sonner'
-import { ApiError } from '@/lib/api-client'
 vi.mock('next/link', () => ({
   default: ({ children, href, ...props }: React.ComponentProps<'a'>) => <a href={String(href)} {...props}>{children}</a>,
 }))
@@ -69,6 +72,7 @@ function question(overrides: Record<string, unknown> = {}) {
     answered_by: null,
     answered_by_client_id: null,
     answered_by_person: null,
+    replies: [],
     ...overrides,
   }
 }
@@ -98,6 +102,25 @@ function settledAt(overrides: Record<string, unknown>) {
   return step({ finished_at: '2026-10-14T09:02:00Z', ...overrides })
 }
 
+type StepsQuery = { limit?: number; since?: string }
+
+// The backend's steps read over the in-test list: the newest `limit`, or from
+// the step `since`, which is step_not_found when the list has no such step.
+function stepsPage(id: string, options?: StepsQuery) {
+  const all = api.steps
+  let steps = all
+  if (options?.limit !== undefined) {
+    steps = all.slice(Math.max(0, all.length - options.limit))
+  } else if (options?.since !== undefined) {
+    const index = all.findIndex(item => item.step_id === options.since)
+    if (index < 0) {
+      throw new ApiError(404, 'Step not found', { detail: { code: 'step_not_found', message: 'Step not found', step_id: options.since } })
+    }
+    steps = all.slice(index)
+  }
+  return { session_id: id, steps, total_steps: all.length }
+}
+
 beforeEach(() => {
   api.record = { ...DEFAULT_RECORD }
   api.steps = [step()]
@@ -107,7 +130,7 @@ beforeEach(() => {
     interaction_id: 'int-1', interaction_version: 3, client_request_id: 'cr-1',
   }]
   api.getSessionRecord.mockImplementation(async () => api.record)
-  api.getSessionSteps.mockImplementation(async (id: string) => ({ session_id: id, steps: api.steps }))
+  api.getSessionSteps.mockImplementation(async (id: string, _token: unknown, _signal: unknown, options?: StepsQuery) => stepsPage(id, options))
   api.fetchPendingHitlRequests.mockImplementation(async () => ({ requests: api.pending }))
 })
 
@@ -572,6 +595,49 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('asked you')).toBeNull()
   })
 
+  it('shows a question the client replied to, with its replies', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'working',
+      questions: [question({ outcome: 'replied', replies: ['Paris, if it is cheaper.'] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('replied')).toBeInTheDocument()
+    expect(within(record).getByText('Paris, if it is cheaper.')).toBeInTheDocument()
+    expect(within(record).queryByText('got no answer')).toBeNull()
+    expect(within(record).queryByText('asked you')).toBeNull()
+  })
+
+  it('shows that the client replied when its replies could not be read', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'working',
+      questions: [question({ outcome: 'replied', replies: [] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).getByText('replied')).toBeInTheDocument()
+  })
+
+  it('shows the earlier replies of a question the agent asked again', async () => {
+    api.pending = []
+    api.steps = [settledAt({
+      state: 'waiting_on_client',
+      questions: [question({ outcome: 'with_client', replies: ['Paris', 'Rome'] })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('has the question')).toBeInTheDocument()
+    expect(within(record).getByText('Paris')).toBeInTheDocument()
+    expect(within(record).getByText('Rome')).toBeInTheDocument()
+  })
+
   it('shows a dropped question without saying the agent asked you', async () => {
     api.pending = []
     api.steps = [settledAt({
@@ -587,5 +653,321 @@ describe('SessionRecordView', () => {
     expect(within(record).queryByText('canceled the step')).toBeNull()
     expect(within(record).queryByText('asked you')).toBeNull()
     expect(within(record).queryByText('got no answer')).toBeNull()
+  })
+})
+
+// -- The newest Steps first, earlier ones on request -------------------------
+
+function numbered(count: number, from = 0, id: (index: number) => string = index => `cr-${index}`) {
+  return Array.from({ length: count }, (_, offset) => settledAt({
+    step_id: id(from + offset),
+    prompt: `Prompt ${from + offset}`,
+    state: 'completed',
+    result: null,
+    questions: [],
+  }))
+}
+
+const stepCalls = () => api.getSessionSteps.mock.calls.map(call => call[3] ?? null)
+const prompts = () => within(screen.getByRole('list', { name: 'Session record' }))
+  .getAllByText(/^Prompt \d+$/)
+  .map(element => element.textContent)
+const earlierButton = () => screen.queryByRole('button', { name: /Show earlier steps/ })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+async function poll() {
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
+}
+
+describe('SessionRecordView steps paging', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    api.record = { ...DEFAULT_RECORD, state: 'working', paused_agent_id: null }
+    api.pending = []
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('opens on the newest 50, then polls from the oldest loaded step and adds new ones at the end', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    expect(await screen.findByText('Prompt 59')).toBeInTheDocument()
+    expect(stepCalls()).toEqual([{ limit: 50 }])
+    expect(prompts()[0]).toBe('Prompt 10')
+
+    api.steps = [...api.steps, ...numbered(1, 60)]
+    await poll()
+
+    expect(await screen.findByText('Prompt 60')).toBeInTheDocument()
+    expect(stepCalls()).toEqual([{ limit: 50 }, { since: 'cr-10' }])
+    expect(prompts()).toHaveLength(51)
+    expect(prompts()[0]).toBe('Prompt 10')
+  })
+
+  it('shows earlier steps above on request, then every step past 200 and no button', async () => {
+    api.steps = numbered(260)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 259')
+
+    fireEvent.click(earlierButton()!)
+    expect(await screen.findByText('Prompt 160')).toBeInTheDocument()
+    expect(stepCalls().at(-1)).toEqual({ limit: 100 })
+    expect(prompts()).toEqual(Array.from({ length: 100 }, (_, index) => `Prompt ${160 + index}`))
+
+    await poll()
+    expect(stepCalls().at(-1)).toEqual({ since: 'cr-160' })
+
+    fireEvent.click(earlierButton()!)
+    await screen.findByText('Prompt 110')
+    fireEvent.click(earlierButton()!)
+    await screen.findByText('Prompt 60')
+    expect(stepCalls().slice(-2)).toEqual([{ limit: 150 }, { limit: 200 }])
+
+    const all = deferred<ReturnType<typeof stepsPage>>()
+    api.getSessionSteps.mockImplementationOnce(() => all.promise)
+    fireEvent.click(earlierButton()!)
+    await waitFor(() => expect(earlierButton()).toBeDisabled())
+    expect(earlierButton()!.querySelector('.animate-spin')).not.toBeNull()
+    expect(stepCalls().at(-1)).toBeNull()
+
+    await act(async () => { all.resolve(stepsPage('sess-1')) })
+    expect(await screen.findByText('Prompt 0')).toBeInTheDocument()
+    expect(earlierButton()).toBeNull()
+    expect(prompts()).toHaveLength(260)
+
+    await poll()
+    // Every read from now on is the whole list.
+    expect(stepCalls().at(-1)).toBeNull()
+    // It renders up to 260 Steps several times over.
+  }, 20_000)
+
+  it('shows no button when every step is loaded', async () => {
+    api.steps = numbered(50)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 49')
+    expect(earlierButton()).toBeNull()
+  })
+
+  it('keeps the anchor and the loaded steps when the earlier read misses it', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    // More than 50 steps arrive before the click; the newest 100 miss cr-10.
+    api.steps = [...api.steps, ...numbered(120, 60)]
+
+    fireEvent.click(earlierButton()!)
+
+    expect(await screen.findByText('Prompt 179')).toBeInTheDocument()
+    expect(stepCalls().slice(-2)).toEqual([{ limit: 100 }, { since: 'cr-10' }])
+    expect(prompts()[0]).toBe('Prompt 10')
+    expect(prompts()).toHaveLength(170)
+    expect(earlierButton()).not.toBeNull()
+    await poll()
+    expect(stepCalls().at(-1)).toEqual({ since: 'cr-10' })
+  })
+
+  it('keeps the loaded steps through a failed poll and says it retries', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    api.getSessionSteps.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+
+    await poll()
+
+    expect(await screen.findByText("Couldn't refresh. Retrying.")).toBeInTheDocument()
+    expect(prompts()).toHaveLength(50)
+    expect(screen.queryByText(/The record couldn.t load/)).toBeNull()
+    await poll()
+    await waitFor(() => expect(screen.queryByText("Couldn't refresh. Retrying.")).toBeNull())
+  })
+
+  it('keeps the steps and the button and says so when an earlier read fails', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    api.getSessionSteps.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+
+    fireEvent.click(earlierButton()!)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Earlier steps couldn't load. Try again."))
+    expect(screen.getByText("Couldn't refresh. Retrying.")).toBeInTheDocument()
+    expect(prompts()).toHaveLength(50)
+    expect(earlierButton()).toBeEnabled()
+    await poll()
+    expect(stepCalls().at(-1)).toEqual({ since: 'cr-10' })
+  })
+
+  it('shows the full error only when nothing has loaded', async () => {
+    api.steps = numbered(3)
+    api.getSessionSteps.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    expect(await screen.findByText('The record couldn\'t load. It refreshes automatically.')).toBeInTheDocument()
+    expect(screen.queryByText("Couldn't refresh. Retrying.")).toBeNull()
+  })
+
+  it('reads the newest again when the anchor step is gone', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    api.steps = api.steps.slice(11)
+
+    await poll()
+    await poll()
+
+    expect(stepCalls()).toEqual([{ limit: 50 }, { since: 'cr-10' }, { limit: 50 }])
+  })
+
+  it('writes no anchor from a poll the earlier read canceled', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    // The poll in flight ignores its signal and answers late.
+    const held = deferred<ReturnType<typeof stepsPage>>()
+    api.getSessionSteps.mockImplementationOnce(() => held.promise)
+    await poll()
+    expect(stepCalls().at(-1)).toEqual({ since: 'cr-10' })
+
+    fireEvent.click(earlierButton()!)
+    expect(await screen.findByText('Prompt 0')).toBeInTheDocument()
+    await act(async () => { held.resolve(stepsPage('sess-1', { since: 'cr-10' })) })
+    await poll()
+
+    expect(stepCalls().slice(-2)).toEqual([{ limit: 100 }, { since: 'cr-0' }])
+  })
+
+  it('reads the newest again when the earlier read\'s anchor is gone', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    api.steps = numbered(150, 100)
+
+    fireEvent.click(earlierButton()!)
+    await waitFor(() => expect(stepCalls().slice(-2)).toEqual([{ limit: 100 }, { since: 'cr-10' }]))
+    await waitFor(() => expect(earlierButton()).toBeEnabled())
+    await poll()
+
+    expect(stepCalls().at(-1)).toEqual({ limit: 50 })
+    // The read already went back to the newest; nothing is left to retry.
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('keeps the reader\'s place when earlier steps load above', async () => {
+    const id = (index: number) => `cr-"${index}\\`
+    api.steps = numbered(60, 0, id)
+    // Each step sits 100 px below the one before it.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const list = this.parentElement
+      const top = this.tagName === 'LI' && list?.getAttribute('aria-label') === 'Session record'
+        ? Array.from(list.children).indexOf(this) * 100
+        : 0
+      return { top, bottom: top + 100, left: 0, right: 0, width: 0, height: 100, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+    })
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => undefined)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    expect(scrollBy).not.toHaveBeenCalled()
+
+    fireEvent.click(earlierButton()!)
+    await screen.findByText('Prompt 0')
+
+    // Ten steps came in above the one the reader was at.
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+    expect(scrollBy).toHaveBeenCalledWith(0, 1_000)
+    vi.restoreAllMocks()
+  })
+
+  it('counts every step of the session under Requests', async () => {
+    api.steps = numbered(60)
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    const panel = screen.getByRole('complementary', { name: 'Details' })
+    expect(prompts()).toHaveLength(50)
+    expect(within(panel).getByText('Requests').nextElementSibling).toHaveTextContent('60')
+  })
+
+  it('shows no requests and no button for a session without a step', async () => {
+    api.steps = []
+    render(<SessionRecordView sessionId="sess-1" />)
+    expect(await screen.findByText('No requests yet.')).toBeInTheDocument()
+    expect(earlierButton()).toBeNull()
+    await poll()
+    expect(stepCalls()).toEqual([{ limit: 50 }, { limit: 50 }])
+  })
+
+  it('retries an earlier read as the same read, then says it failed', async () => {
+    api.steps = numbered(60)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } })
+    api.getSessionSteps.mockImplementation(async (id: string, _token: unknown, _signal: unknown, options?: StepsQuery) => {
+      if (options?.limit === 100) throw new ApiError(503, 'unavailable')
+      return stepsPage(id, options)
+    })
+    renderPlain(<QueryClientProvider client={client}><SessionRecordView sessionId="sess-1" /></QueryClientProvider>)
+    await screen.findByText('Prompt 59')
+
+    fireEvent.click(earlierButton()!)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Earlier steps couldn't load. Try again."))
+    expect(stepCalls().slice(1)).toEqual([{ limit: 100 }, { limit: 100 }])
+    await poll()
+    expect(stepCalls().at(-1)).toEqual({ since: 'cr-10' })
+  })
+
+  it('opens on the newest again after leaving, with no steps from before', async () => {
+    api.steps = numbered(60)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function Toggle() {
+      const [shown, setShown] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setShown(value => !value)}>Toggle ticket</button>
+          {shown ? <SessionRecordView sessionId="sess-1" /> : null}
+        </>
+      )
+    }
+    const toggle = () => fireEvent.click(screen.getByRole('button', { name: 'Toggle ticket' }))
+    renderPlain(<QueryClientProvider client={client}><Toggle /></QueryClientProvider>)
+    await screen.findByText('Prompt 59')
+    fireEvent.click(earlierButton()!)
+    await screen.findByText('Prompt 0')
+
+    toggle()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const reopened = deferred<ReturnType<typeof stepsPage>>()
+    api.getSessionSteps.mockImplementationOnce(() => reopened.promise)
+    toggle()
+
+    await waitFor(() => expect(stepCalls().at(-1)).toEqual({ limit: 50 }))
+    expect(screen.queryByText('Prompt 0')).toBeNull()
+    await act(async () => { reopened.resolve(stepsPage('sess-1', { limit: 50 })) })
+    expect(await screen.findByText('Prompt 59')).toBeInTheDocument()
+    expect(screen.queryByText('Prompt 0')).toBeNull()
+  })
+
+  it('says nothing about an earlier read the owner left before it ended', async () => {
+    api.steps = numbered(60)
+    const view = render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByText('Prompt 59')
+    api.getSessionSteps.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    await poll()
+    await screen.findByText("Couldn't refresh. Retrying.")
+    const held = deferred<ReturnType<typeof stepsPage>>()
+    api.getSessionSteps.mockImplementationOnce(() => held.promise)
+
+    fireEvent.click(earlierButton()!)
+    await waitFor(() => expect(stepCalls().at(-1)).toEqual({ limit: 100 }))
+    view.unmount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { held.resolve(stepsPage('sess-1', { limit: 100 })) })
+
+    expect(toast.error).not.toHaveBeenCalled()
   })
 })

@@ -224,6 +224,8 @@ class ClientEvents:
             replied_at=status.replied_at,
             reply_files=status.reply_files,
             error=status.error,
+            question_states=status.question_states,
+            question_states_partial=status.question_states_partial,
         )
 
     async def step_for(self, request_id: str) -> SessionStepRecord | None:
@@ -388,6 +390,10 @@ class SessionEventStream:
         self._read_record = read_record
         self._idle = idle
         self._read_questions = read_questions
+        # Per request id, the (interaction, round) a ``held`` record held
+        # last, until its reply or pass on, ``run_waiting_input`` or the
+        # Step's end, in log order (R19).
+        self._held_pairs: dict[str, tuple[object, object]] = {}
         self._events = events
         self._wakeups = wakeups
         self._still_current = still_current
@@ -626,9 +632,23 @@ class SessionEventStream:
         if not isinstance(request_id, str) or not request_id:
             return []
         if kind == "client_question":
-            if payload.get("action") != "held":
-                return []
+            action = payload.get("action")
             interaction_id = payload.get("interaction_id")
+            round_ = payload.get("round", 0)
+            pair = (interaction_id, round_)
+            if action in {"replied", "passed_on"}:
+                # The waiter's rule, in log order (R19): only the record of
+                # the pair held last for this request clears it, and a reply
+                # then sends ``working`` (R17). No question is read.
+                if self._held_pairs.get(request_id) != pair:
+                    return []
+                del self._held_pairs[request_id]
+                if action == "passed_on":
+                    return []
+                return await self._replied_frames(record, request_id, room_seq)
+            if action != "held":
+                return []
+            self._held_pairs[request_id] = pair
             questions = await self._questions(request_id)
             if questions is None:
                 return []
@@ -637,7 +657,13 @@ class SessionEventStream:
                 None,
             )
             frames: list[ClientFrame] = []
-            if question is not None and question.status == "held":
+            if (
+                question is not None
+                and question.status == "held"
+                and question.round == round_
+            ):
+                # The record's round and the list's agree: the question
+                # offered is the one this record holds.
                 frames.append(ClientFrame(QUESTION, question.model_dump(mode="json")))
             step = await self._mapper.step_for(request_id)
             if step is not None:
@@ -655,6 +681,12 @@ class SessionEventStream:
                     )
                 )
             return frames
+        if kind == _RUN_EVENT and payload.get("type") in {
+            "run_waiting_input",
+            "run_settled",
+        }:
+            # The question went to the owner, or the Step ended.
+            self._held_pairs.pop(request_id, None)
         if kind == _RUN_EVENT and payload.get("type") == "run_waiting_input":
             nested = payload.get("payload")
             interaction_id = payload.get("interaction_id") or (
@@ -671,6 +703,26 @@ class SessionEventStream:
                 if item.status == "with_owner" and item.question_id == interaction_id
             ]
         return []
+
+    async def _replied_frames(
+        self, record: dict[str, Any], request_id: str, room_seq: int
+    ) -> list[ClientFrame]:
+        step = await self._mapper.step_for(request_id)
+        if step is None:
+            return []
+        return [
+            ClientFrame(
+                STEP_STATE,
+                SessionStepEvent(
+                    session_id=self.session_id,
+                    step_id=step.step_id,
+                    client_request_id=request_id,
+                    state="working",
+                    at=record.get("ts"),
+                ).model_dump(mode="json"),
+                id=room_seq,
+            )
+        ]
 
     async def _questions(self, request_id: str) -> list[SessionClientQuestion] | None:
         assert self._read_questions is not None

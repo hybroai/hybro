@@ -1,15 +1,18 @@
+"""A chat turn's model-turn, token and retry limits."""
+
 from __future__ import annotations
 
 from datetime import timedelta
 
 import pytest
 
-from execution.orchestrator.budget import (
+from chat.orchestrator.contracts.budget import (
     BudgetExceeded,
     BudgetPolicy,
 )
-from execution.orchestrator.models import BudgetState
-from tests._orchestrator_helpers import NOW, profile
+from chat.orchestrator.contracts.models import BudgetState
+from tests._chat_model_helpers import profile
+from tests._orchestrator_helpers import NOW
 
 
 def budget(**updates):
@@ -30,7 +33,7 @@ def budget(**updates):
 )
 def test_model_turn_limits_fail_typed(updates, reason):
     with pytest.raises(BudgetExceeded) as caught:
-        BudgetPolicy().before_model_turn(budget(**updates), profile(), now=NOW)
+        BudgetPolicy().before_model_turn(budget(**updates), profile("fast"), now=NOW)
     assert caught.value.reason == reason
 
 
@@ -39,21 +42,12 @@ def test_wrap_up_is_idempotent_and_disables_new_tools_during_grace():
     wrapped = policy.request_wrap_up(budget())
     assert policy.request_wrap_up(wrapped) is wrapped
     with pytest.raises(BudgetExceeded, match="grace_tools_disabled"):
-        policy.before_tool_call(wrapped, profile(), now=NOW)
+        policy.before_tool_call(wrapped, profile("fast"), now=NOW)
 
 
-def test_compaction_uses_its_own_budget_without_incrementing_normal_turns():
+def test_a_turns_reschedule_and_gateway_attempts_share_idempotent_retry_budget():
     policy = BudgetPolicy()
-    compacted = policy.record_compaction(budget())
-    assert compacted.compactions_used == 1
-    assert compacted.model_turns_used == 0
-    with pytest.raises(BudgetExceeded, match="compactions"):
-        policy.before_model_turn(compacted, profile(), now=NOW, purpose="compaction")
-
-
-def test_kernel_reschedule_and_gateway_attempts_share_idempotent_retry_budget():
-    policy = BudgetPolicy()
-    configured = profile().model_copy(update={"max_provider_retries_total": 2})
+    configured = profile("fast").model_copy(update={"max_provider_retries_total": 2})
     current = policy.record_provider_attempt(
         budget(), configured, attempt_key="turn:assistant:1", retry=False
     )

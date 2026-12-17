@@ -29,10 +29,7 @@ from execution.orchestrator.a2a_runtime.ingress import (
     A2AObservationIngress,
     RejectExternalIngressAuthenticator,
 )
-from execution.orchestrator.a2a_runtime.ledger import (
-    apply_observation,
-    transition_call,
-)
+from execution.orchestrator.a2a_runtime.ledger import apply_observation, transition_call
 from execution.orchestrator.a2a_runtime.models import (
     A2ARuntimePolicy,
     NormalizedA2AObservation,
@@ -40,16 +37,7 @@ from execution.orchestrator.a2a_runtime.models import (
 from execution.orchestrator.a2a_runtime.recovery import A2ACallRecoveryService
 from execution.orchestrator.models import TextPart
 from tests._orchestrator_a2a_helpers import ledger_record
-from tests._orchestrator_helpers import (
-    NOW,
-    NeverCancelled,
-    ScriptedModelRuntime,
-    drain_pass_end_hooks,
-    final_events,
-    make_kernel,
-    tool_events,
-    user_message,
-)
+from tests._orchestrator_helpers import NOW, NeverCancelled, drain_pass_end_hooks
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryAgentCallLedgerStore,
     InMemoryHITLApplicationPort,
@@ -58,13 +46,20 @@ from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryRoomEpochStore,
 )
 from tests.test_orchestrator_a2a_recovery import Checkpoints, Dispatch
+from tests.test_orchestrator_passthrough import (
+    AGENT,
+    AgentRuntime,
+    answer,
+    make_passthrough_kernel,
+    question,
+    waiting,
+)
 from tests.test_orchestrator_remote_cancellation import (
     RecordingDispatch,
     _coordinator,
     _settle,
 )
-from tests.test_orchestrator_rule_ask import PAUSE, room_chat
-from tests.test_orchestrator_wait_semantics import _composed, _pause
+from tests.test_orchestrator_wait_semantics import _agent, _composed_step, _prompt
 
 SIGNAL = NeverCancelled()
 CLOSEOUT_FAILED = "run_call_closeout_failed"
@@ -87,16 +82,39 @@ class Closeout:
 # -- The kernel hands every final ending to the call closeout -------------------
 
 
-async def test_a_completed_run_closes_its_calls():
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    kernel.run_call_closeout = closeout = Closeout()
-    run_id = next(iter(store.runs))
+async def _step(*answers, closeout=None):
+    runtime = AgentRuntime()
+    runtime.answers[AGENT] = list(answers)
+    kernel, store, _, history, run_id = await make_passthrough_kernel(runtime=runtime)
+    kernel.run_call_closeout = closeout = closeout or Closeout()
 
-    result = await kernel.run(run_id, signal=SIGNAL)
+    async def drive():
+        return await kernel.run(run_id, signal=SIGNAL, lifecycle=history.lifecycle)
+
+    return kernel, store, closeout, run_id, drive
+
+
+async def _request_stop(store, run_id, at=NOW):
+    requested = await store.request_cancellation(
+        run_id,
+        expected_state_version=(await store.load(run_id)).state_version,
+        command_id=f"cancel:{run_id}:user_requested",
+        cause="user_requested",
+        requested_at=at,
+    )
+    assert requested.outcome == "accepted"
+    return requested.run
+
+
+async def test_a_completed_step_closes_its_call():
+    _, _, closeout, run_id, drive = await _step(answer("done"))
+
+    result = await drive()
 
     assert result.outcome == "final_answer"
-    assert [run.status for run in closeout.runs] == ["completed"]
-    assert closeout.runs[0].run_id == run_id
+    assert [(run.run_id, run.status) for run in closeout.runs] == [
+        (run_id, "completed")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -108,10 +126,8 @@ async def test_a_completed_run_closes_its_calls():
     ],
     ids=["failed", "interrupted", "deadline"],
 )
-async def test_a_run_ended_by_terminalize_closes_its_calls(status, reason):
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    kernel.run_call_closeout = closeout = Closeout()
-    run_id = next(iter(store.runs))
+async def test_a_step_ended_by_terminalize_closes_its_call(status, reason):
+    kernel, _, closeout, run_id, _ = await _step()
 
     result = await kernel.terminalize(run_id, status=status, reason=reason)
 
@@ -119,19 +135,9 @@ async def test_a_run_ended_by_terminalize_closes_its_calls(status, reason):
     assert [run.status for run in closeout.runs] == [status]
 
 
-async def test_a_stopped_run_closes_its_calls():
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    kernel.run_call_closeout = closeout = Closeout()
-    run_id = next(iter(store.runs))
-    run = store.runs[run_id]
-    requested = await store.request_cancellation(
-        run_id,
-        expected_state_version=run.state_version,
-        command_id=f"cancel:{run_id}:user_requested",
-        cause="user_requested",
-        requested_at=NOW,
-    )
-    assert requested.outcome == "accepted"
+async def test_a_stopped_step_closes_its_call():
+    kernel, store, closeout, run_id, _ = await _step()
+    await _request_stop(store, run_id)
 
     result = await kernel.terminalize(
         run_id,
@@ -144,22 +150,22 @@ async def test_a_stopped_run_closes_its_calls():
     assert [run.status for run in closeout.runs] == ["canceled"]
 
 
-async def test_a_run_that_waits_on_an_agent_keeps_its_calls():
-    kernel, store, _model, _tools, _port, room, run_id = await room_chat(
-        [tool_events(("call-1", PAUSE, '{"status":"waiting_external"}'))], ask={}
-    )
-    kernel.run_call_closeout = closeout = Closeout()
+@pytest.mark.parametrize(
+    ("pause", "outcome"),
+    [(waiting, "waiting_external"), (question, "awaiting_user")],
+    ids=["working", "asked"],
+)
+async def test_a_step_that_waits_keeps_its_call(pause, outcome):
+    _, _, closeout, _, drive = await _step(pause())
 
-    result = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
+    result = await drive()
 
-    assert result.outcome == "waiting_external"
+    assert result.outcome == outcome
     assert closeout.runs == []
 
 
-async def test_a_failed_closeout_is_logged_and_the_run_still_ends(caplog):
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    kernel.run_call_closeout = Closeout(fail=True)
-    run_id = next(iter(store.runs))
+async def test_a_steps_failed_closeout_is_logged_and_its_run_still_ends(caplog):
+    kernel, store, _, run_id, _ = await _step(closeout=Closeout(fail=True))
     caplog.set_level(logging.WARNING)
 
     result = await kernel.terminalize(run_id, status="failed", reason="tool_failure")
@@ -168,6 +174,18 @@ async def test_a_failed_closeout_is_logged_and_the_run_still_ends(caplog):
     assert store.runs[run_id].status == "failed"
     (record,) = [r for r in caplog.records if r.getMessage() == CLOSEOUT_FAILED]
     assert record.run_id == run_id
+
+
+async def test_a_step_a_stop_reached_first_is_not_closed_by_another_ending():
+    kernel, store, closeout, run_id, _ = await _step()
+    await _request_stop(store, run_id)
+
+    result = await kernel.terminalize(run_id, status="failed", reason="tool_failure")
+
+    # The Stop settles the Run later, and that ending runs the closeout.
+    assert result.outcome == "cancellation_pending"
+    assert store.runs[run_id].status == "canceling"
+    assert closeout.runs == []
 
 
 # -- The closeout uses the owner's cancel ------------------------------------------
@@ -337,22 +355,6 @@ def _record_cancels(runtime) -> list[tuple[str, dict]]:
     return calls
 
 
-async def test_the_composed_kernel_closes_the_calls_when_a_run_ends(monkeypatch):
-    model = ScriptedModelRuntime([final_events("done")])
-    runtime, _store, _clock, constructed, _events = await _composed(monkeypatch, model)
-    cancels = _record_cancels(runtime)
-
-    ended = await runtime.session_host.prompt(
-        "room-1", user_message(), client_request_id="request-1"
-    )
-
-    assert ended.run.status == "completed"
-    assert constructed[-1].run_call_closeout is not None
-    assert cancels == [
-        (ended.run.run_id, {"reason": "run_ended", "notify_remote": True}),
-    ]
-
-
 async def test_the_composed_call_recovery_closes_calls_of_ended_runs(monkeypatch):
     built: list[A2ACallRecoveryService] = []
 
@@ -361,37 +363,36 @@ async def test_the_composed_call_recovery_closes_calls_of_ended_runs(monkeypatch
         return built[-1]
 
     monkeypatch.setattr(orchestrator_composition, "A2ACallRecoveryService", capture)
-    model = ScriptedModelRuntime([final_events("done")])
-    runtime, *_ = await _composed(monkeypatch, model)
+    world = await _composed_step(monkeypatch, _agent())
 
     (service,) = built
-    assert service.cancellation is runtime.cancellation_coordinator
+    assert service.cancellation is world.runtime.cancellation_coordinator
     assert service.run_store is not None
 
 
-async def test_recovery_of_a_stopped_run_tells_the_agents_to_stop(monkeypatch):
-    model = ScriptedModelRuntime([_pause("input_required"), final_events("done")])
-    runtime, store, clock, _constructed, _events = await _composed(monkeypatch, model)
-    paused = await runtime.session_host.prompt(
-        "room-1", user_message(), client_request_id="request-1"
-    )
-    run_id = paused.run.run_id
-    runtime.session_host.drop_session("room-1")
-    parked = await store.load(run_id)
-    requested = await store.request_cancellation(
-        run_id,
-        expected_state_version=parked.state_version,
-        command_id=f"cancel:{run_id}:user_requested",
-        cause="user_requested",
-        requested_at=clock.value,
-    )
-    assert requested.outcome == "accepted"
-    cancels = _record_cancels(runtime)
+async def test_the_composed_kernel_closes_a_steps_call_when_its_run_ends(monkeypatch):
+    world = await _composed_step(monkeypatch, _agent(answer("done")))
+    cancels = _record_cancels(world.runtime)
 
-    await dict(runtime.recovery_cycle.phases)["generic_runs"]()
+    ended = await _prompt(world)
 
-    assert (await store.load(run_id)).status == "canceled"
-    # Recovery cancels the calls before it settles the Run; the closeout of
+    assert ended.run.status == "completed"
+    assert world.constructed[-1].run_call_closeout is not None
+    assert cancels == [
+        (ended.run.run_id, {"reason": "run_ended", "notify_remote": True}),
+    ]
+
+
+async def test_recovery_of_a_stopped_step_tells_its_agent_to_stop(monkeypatch):
+    world = await _composed_step(monkeypatch, _agent(question()))
+    run_id = (await _prompt(world)).run.run_id
+    await _request_stop(world.store, run_id, world.clock.value)
+    cancels = _record_cancels(world.runtime)
+
+    await dict(world.runtime.recovery_cycle.phases)["generic_runs"]()
+
+    assert (await world.store.load(run_id)).status == "canceled"
+    # Recovery cancels the call before it settles the Run; the closeout of
     # the ending then finds nothing open.
     assert cancels == [
         (run_id, {"reason": "cancellation_recovery", "notify_remote": True}),
@@ -700,102 +701,57 @@ async def test_a_closeout_that_fails_twice_keeps_both_errors():
 # -- End to end: a kernel ending with the real closeout -----------------------------
 
 
-async def test_an_ended_run_cancels_its_open_call_on_the_ledger():
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    run_id = next(iter(store.runs))
+async def test_an_ended_step_cancels_its_open_call_on_the_ledger():
+    kernel, _, _, run_id, drive = await _step(answer("done"))
     open_call = _working(run_id, "call-1")
     service, ledger, remote = await _recovery([open_call], {})
     kernel.run_call_closeout = orchestrator_composition.run_call_closeout(
         service.cancellation
     )
 
-    result = await kernel.run(run_id, signal=SIGNAL)
+    result = await drive()
     await _settle()
 
     assert result.outcome == "final_answer"
-    stored = await ledger.load_by_record_id(open_call.call_record_id)
-    assert stored.state == "canceled"
-    assert stored.cancellation_reason == "run_ended"
+    record = await ledger.load_by_record_id(open_call.call_record_id)
+    assert record.state == "canceled"
+    assert record.cancellation_reason == "run_ended"
     assert [c.call_record_id for c in remote.commands] == [open_call.call_record_id]
-
-
-async def test_a_run_a_stop_reached_first_is_not_closed_by_another_ending():
-    kernel, store, _model, _tools = await make_kernel([final_events()])
-    kernel.run_call_closeout = closeout = Closeout()
-    run_id = next(iter(store.runs))
-    run = store.runs[run_id]
-    requested = await store.request_cancellation(
-        run_id,
-        expected_state_version=run.state_version,
-        command_id=f"cancel:{run_id}:user_requested",
-        cause="user_requested",
-        requested_at=NOW,
-    )
-    assert requested.outcome == "accepted"
-
-    result = await kernel.terminalize(run_id, status="failed", reason="tool_failure")
-
-    # The Stop settles the Run later, and that ending runs the closeout.
-    assert result.outcome == "cancellation_pending"
-    assert store.runs[run_id].status == "canceling"
-    assert closeout.runs == []
 
 
 # -- A Stop's end is projected at once -----------------------------------------
 
 
-async def _stopped_parked_run(monkeypatch):
+@pytest.mark.parametrize(
+    ("recovered", "reports"),
+    # Once from the cancellation inside recovery's claim, once after it.
+    [(False, 1), (True, 2)],
+    ids=["at_the_stop", "by_recovery"],
+)
+async def test_a_stop_of_a_parked_step_projects_it_and_reports_it(
+    monkeypatch, recovered, reports
+):
     ended: list[str] = []
 
     async def pass_ended(run_id: str) -> None:
         ended.append(run_id)
 
-    model = ScriptedModelRuntime([_pause("input_required"), final_events("done")])
-    runtime, store, clock, _constructed, _events = await _composed(
-        monkeypatch, model, run_pass_ended=pass_ended
+    world = await _composed_step(
+        monkeypatch, _agent(question()), run_pass_ended=pass_ended
     )
-    paused = await runtime.session_host.prompt(
-        "room-1", user_message(), client_request_id="request-1"
-    )
-    run_id = paused.run.run_id
-    runtime.session_host.drop_session("room-1")
-    await drain_pass_end_hooks(runtime.pass_end_hooks)
+    run_id = (await _prompt(world)).run.run_id
+    await drain_pass_end_hooks(world.runtime.pass_end_hooks)
     ended.clear()
-    parked = await store.load(run_id)
-    requested = await store.request_cancellation(
-        run_id,
-        expected_state_version=parked.state_version,
-        command_id=f"cancel:{run_id}:user_requested",
-        cause="user_requested",
-        requested_at=clock.value,
-    )
-    assert requested.outcome == "accepted"
-    _record_cancels(runtime)
-    return runtime, store, requested.run, ended
+    stopped = await _request_stop(world.store, run_id, world.clock.value)
+    _record_cancels(world.runtime)
 
+    if recovered:
+        await dict(world.runtime.recovery_cycle.phases)["generic_runs"]()
+    else:
+        await world.host.reconcile_cancellation(stopped)
+    await drain_pass_end_hooks(world.runtime.pass_end_hooks)
 
-async def test_a_stop_of_a_parked_run_projects_it_and_reports_it_once(monkeypatch):
-    runtime, store, run, ended = await _stopped_parked_run(monkeypatch)
-
-    await runtime.session_host.reconcile_cancellation(run)
-    await drain_pass_end_hooks(runtime.pass_end_hooks)
-
-    canceled = await store.load(run.run_id)
+    canceled = await world.store.load(run_id)
     assert canceled.status == "canceled"
     assert canceled.projection_state == "settled"
-    assert ended == [run.run_id]
-
-
-async def test_recovery_of_a_stopped_run_projects_it_and_reports_it_twice(
-    monkeypatch,
-):
-    runtime, store, run, ended = await _stopped_parked_run(monkeypatch)
-
-    await dict(runtime.recovery_cycle.phases)["generic_runs"]()
-    await drain_pass_end_hooks(runtime.pass_end_hooks)
-
-    canceled = await store.load(run.run_id)
-    assert canceled.status == "canceled"
-    assert canceled.projection_state == "settled"
-    # Once from the cancellation inside recovery's claim, once after it.
-    assert ended == [run.run_id, run.run_id]
+    assert ended == [run_id] * reports

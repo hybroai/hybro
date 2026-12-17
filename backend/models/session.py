@@ -45,6 +45,9 @@ AgentQuestions = Literal["owner", "client"]
 SessionIdentifier = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
 ]
+# A client id in the owner's list filter: every client id (``client_`` and 24
+# hex, ``no_token``, ``hybro_orchestrator``) matches.
+ClientIdFilter = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 ClientRequestId = Annotated[
     str,
     StringConstraints(
@@ -209,7 +212,9 @@ class SessionStepError(BaseModel):
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
     when the agent does not take one of the Step's files, ``skill_not_found``
-    when the agent's card has no skill the Step names, or another of
+    when the agent's card has no skill the Step names,
+    ``agent_question_repeated`` when the agent asked again a question it had
+    already asked in this Step (start a new Step), or another of
     Hybro's codes when Hybro could not complete the call. The list may grow:
     treat an unknown ``code`` as a failure with no special meaning.
     One exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's
@@ -363,7 +368,7 @@ class SessionClientItem(BaseModel):
 
 
 SessionClientQuestionStatus = Literal["held", "passed_on", "with_owner"]
-SessionClientAction = Literal["pass_on", "answer"]
+SessionClientAction = Literal["pass_on", "answer", "reply"]
 
 
 class SessionClientQuestion(BaseModel):
@@ -379,6 +384,70 @@ class SessionClientQuestion(BaseModel):
     agent_name: str | None = None
     items: list[SessionClientItem] = Field(default_factory=list)
     actions: list[SessionClientAction] = Field(default_factory=list)
+    round: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="The question's round: 0 when first asked, one more each "
+        "time the agent asks it again after a reply.",
+    )
+
+
+SessionQuestionStatusValue = Literal[
+    "held",
+    "passing_on",
+    "passed_on",
+    "with_owner",
+    "replied",
+    "answered",
+    "canceled",
+    "expired",
+]
+
+
+class SessionQuestionState(BaseModel):
+    """What became of one question of a Step, at its latest round.
+
+    Read from the Step's event log, and from the Step's Run for a pass on
+    the log does not show yet. ``held``: the question waits for its client.
+    ``passing_on``: the client passed it on and Hybro is publishing it.
+    ``passed_on``: published to the owner after a pass on; ``with_owner``:
+    published to the owner without being held. ``replied``: the client
+    replied in its own words. ``answered``, ``canceled``, ``expired``: how
+    it ended. A status never moves back within a round; a later round starts
+    over. An answer's text is never included.
+    """
+
+    question_id: str
+    round: int = Field(
+        ge=0,
+        le=100,
+        description="The question's round: 0 when first asked, one more each "
+        "time the agent asks it again after a reply.",
+    )
+    asked_by: Literal["agent", "system"]
+    status: SessionQuestionStatusValue
+    decision: Literal["approve", "reject"] | None = Field(
+        default=None,
+        description="A check rule's question answered by the owner or a "
+        "client: its Approve or Reject. Absent otherwise.",
+        exclude_if=lambda value: value is None,
+    )
+    answered_by: Literal["owner", "client"] | None = Field(
+        default=None,
+        description="Who answered an `answered` question. Absent otherwise.",
+        exclude_if=lambda value: value is None,
+    )
+    seq: int | None = Field(
+        default=None,
+        description="The event log record that set the status; null when the "
+        "status was read from the Step's Run ahead of the log.",
+    )
+    at: datetime | None = Field(
+        default=None, description="That record's time; null with `seq`."
+    )
+
+    _utc_times = field_validator("at")(_utc)
 
 
 class SessionStatus(BaseModel):
@@ -412,7 +481,12 @@ class SessionStepStatus(BaseModel):
     """The client's view of one Step of its session.
 
     ``reason`` is ``canceled:client_canceled`` for a Step its client canceled.
-    It never carries the owner's decisions.
+    On an opted-in Session, ``question_states`` says what became of each of
+    the Step's questions the client may read: one held for it, always, and a
+    check rule's question only with the permission-answer grant. So a granted
+    client reads the owner's Approve or Reject of a check rule's question,
+    and every client reads whether a question it passed on was answered, and
+    by whom. No answer text is ever included.
     """
 
     step_id: str = Field(description="The Step: its client_request_id.")
@@ -444,6 +518,19 @@ class SessionStepStatus(BaseModel):
         description="The Step's questions on an opted-in Session; absent when empty.",
         exclude_if=lambda value: not value,
     )
+    question_states: list[SessionQuestionState] = Field(
+        default_factory=list,
+        description="What became of each question of the Step on an opted-in "
+        "Session, in the order asked; absent when empty. Read the items from "
+        "`questions` and the fate from here.",
+        exclude_if=lambda value: not value,
+    )
+    question_states_partial: bool = Field(
+        default=False,
+        description="True when part of `question_states` could not be read; "
+        "treat what is missing as undecided and read again. Absent when false.",
+        exclude_if=lambda value: not value,
+    )
 
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
 
@@ -468,7 +555,12 @@ class SessionStepEvent(BaseModel):
 
 class SessionStepEnded(SessionStepEvent):
     """A ``step_state`` event of a Step that ended: its Step read at that
-    point of the log, without its question."""
+    point of the log, without its question.
+
+    On an opted-in Session it carries ``question_states`` as a Step read at
+    that point lists them, so a granted client also reads the owner's
+    decision on a check rule's question here.
+    """
 
     text: str
     agent_id: str | None = None
@@ -483,6 +575,19 @@ class SessionStepEnded(SessionStepEvent):
     error: SessionStepError | None = Field(
         default=None,
         description="Why the Step's call to its agent did not succeed; null otherwise.",
+    )
+    question_states: list[SessionQuestionState] = Field(
+        default_factory=list,
+        description="What became of each question of the Step on an opted-in "
+        "Session, as the Step read lists them at this point of the log; absent "
+        "when empty.",
+        exclude_if=lambda value: not value,
+    )
+    question_states_partial: bool = Field(
+        default=False,
+        description="True when part of `question_states` could not be read; "
+        "read the Step. Absent when false.",
+        exclude_if=lambda value: not value,
     )
 
     _utc_ended_times = field_validator("sent_at", "replied_at")(_utc)
@@ -554,6 +659,44 @@ class SessionQuestionAnswer(BaseModel):
         return self
 
 
+# A reply is sent to the agent unchanged, up to this many characters.
+SESSION_REPLY_MAX_CHARS = 10_000
+
+
+class SessionQuestionReply(BaseModel):
+    """A client's reply to a held question, in its own words.
+
+    The text is sent to the agent unchanged. ``reply_id`` is the client's
+    idempotency key, unique within the Step: a retry with the same id and
+    text gets the same receipt and sends nothing again.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    reply_id: SessionIdentifier
+    text: Annotated[
+        str, StringConstraints(min_length=1, max_length=SESSION_REPLY_MAX_CHARS)
+    ]
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("text is blank")
+        return value
+
+
+class SessionQuestionReplied(BaseModel):
+    """The reply is committed to the agent's call; the Step shows what follows."""
+
+    session_id: str
+    step_id: str
+    question_id: str
+    reply_id: str
+    client_request_id: str
+    status: Literal["replied"] = "replied"
+
+
 class SessionQuestionPassedOn(BaseModel):
     """A held question was released to the owner."""
 
@@ -607,7 +750,11 @@ class SessionSummary(BaseModel):
 
 
 class SessionListResponse(BaseModel):
+    """The owner's session list; ``has_more`` is true when more sessions match
+    than the 100 most recently active listed."""
+
     sessions: list[SessionSummary] = Field(default_factory=list)
+    has_more: bool = False
 
 
 class SessionOwnerRecord(BaseModel):
@@ -638,6 +785,7 @@ QuestionOutcome = Literal[
     "unanswered",
     "with_client",
     "dropped",
+    "replied",
 ]
 
 
@@ -657,7 +805,9 @@ class SessionStepQuestion(BaseModel):
     of "no" to an approval question), ``canceled``, ``expired`` or ``error``.
     ``pending`` waits for an answer. ``unanswered`` is not recorded: the Step
     ended before anyone answered, and the Step's ``state`` and ``reason`` say
-    why.
+    why. ``replied``: the Step's client replied to the question in its own
+    words, in the question's latest round; ``replies`` lists every reply. A
+    later round of the same question has its own outcome.
     """
 
     question_id: str
@@ -672,6 +822,11 @@ class SessionStepQuestion(BaseModel):
     outcome: QuestionOutcome
     resolved_at: datetime | None = None
     answers: list[SessionStepItem] = Field(default_factory=list)
+    replies: list[str] = Field(
+        default_factory=list,
+        description="The client's replies to the question, in order, as "
+        "sanitized summaries; a sign-in reply is a fixed label.",
+    )
     answered_by: Literal["owner", "client"] | None = Field(
         default=None,
         description="Who answered an answered question: ``owner``, or "
@@ -717,10 +872,15 @@ class SessionStep(BaseModel):
 
 
 class SessionSteps(BaseModel):
-    """The owner's view of a session's Steps, oldest first."""
+    """The owner's view of a session's Steps, oldest first.
+
+    ``total_steps`` counts every Step of the session; the Steps a response
+    leaves out are older than the ones it holds.
+    """
 
     session_id: str
     steps: list[SessionStep] = Field(default_factory=list)
+    total_steps: int = 0
 
 
 class SessionErrorDetail(BaseModel):
@@ -774,6 +934,8 @@ __all__ = [
     "SessionQuestionAnswered",
     "SessionQuestionItemAnswer",
     "SessionQuestionPassedOn",
+    "SessionQuestionReplied",
+    "SessionQuestionReply",
     "SessionReceiptStatus",
     "QuestionOutcome",
     "SessionStep",

@@ -5,7 +5,6 @@ Keep this list in sync with the ``release_all`` call in ``main.py``.
 """
 
 STALE_TASK_CHECKER = "stale_task_checker"
-COMPACTION_SWEEP = "compaction_sweep"
 ORPHANED_UPLOAD_CLEANER = "orphaned_upload_cleaner"
 AGENT_HEALTH_CHECKER = "agent_health_checker"
 ORCHESTRATOR_RECOVERY = "orchestrator_recovery"
@@ -15,7 +14,6 @@ SESSION_CLOSE_SWEEP = "session_close_sweep"
 
 ALL_JOB_NAMES: list[str] = [
     STALE_TASK_CHECKER,
-    COMPACTION_SWEEP,
     ORPHANED_UPLOAD_CLEANER,
     AGENT_HEALTH_CHECKER,
     ORCHESTRATOR_RECOVERY,

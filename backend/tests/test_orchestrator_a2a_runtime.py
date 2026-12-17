@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -33,7 +33,6 @@ from execution.orchestrator.a2a_runtime.ledger import (
 )
 from execution.orchestrator.a2a_runtime.models import (
     A2ADispatchReceipt,
-    A2AJoinBinding,
     A2AOwnershipAlias,
     MaterializedResourcePart,
     NormalizedA2AObservation,
@@ -110,7 +109,7 @@ class InteractionCasLoserLedger(InMemoryAgentCallLedgerStore):
         self.lost_interaction_cas = False
 
     async def cas(self, record, *, expected_state_version):
-        if record.state == "continuation_pending" and not self.lost_interaction_cas:
+        if record.state == "input_required" and not self.lost_interaction_cas:
             self.lost_interaction_cas = True
             return "conflict"
         return await super().cas(record, expected_state_version=expected_state_version)
@@ -174,15 +173,11 @@ class Dispatch:
         self,
         receipt=None,
         error=False,
-        model_reply_error=None,
-        model_reply_receipt=None,
     ):
         self.receipt = receipt or A2ADispatchReceipt(
             outcome="accepted", task_id="task-1", context_id="context-1"
         )
         self.error = error
-        self.model_reply_error = model_reply_error
-        self.model_reply_receipt = model_reply_receipt
         self.commands = []
 
     async def dispatch(self, command):
@@ -196,12 +191,6 @@ class Dispatch:
 
     async def continue_task(self, command):
         return self.receipt
-
-    async def dispatch_model_reply(self, command):
-        self.commands.append(command)
-        if self.model_reply_error is not None:
-            raise self.model_reply_error
-        return self.model_reply_receipt or self.receipt
 
     async def inspect_continuation(self, command):
         return self.receipt
@@ -1630,6 +1619,110 @@ async def test_runtime_terminal_finalizer_programming_defect_surfaces():
         await runtime.execute(invocation(), acceptance, signal=NeverCancelled())
 
 
+async def test_a_recovery_cycle_before_the_acceptance_checkpoint_leaves_the_call_to_its_owner():
+    # A cycle between a call's ledger acceptance and the Run's checkpoint of
+    # it must not schedule the call away from its live owner.
+    runtime, ledger, _, dispatch, _ = await setup(checkpointed=False)
+    tool_invocation = invocation()
+    accepted = await runtime.accept(tool_invocation)
+    before = await ledger.load("run-1", "call-1")
+    assert before is not None
+
+    await _run_production_recovery_cycle(
+        runtime, ledger, tool_invocation, due_at=before.accepted_at
+    )
+
+    assert await ledger.load("run-1", "call-1") == before
+    runtime.checkpoint_reader.accepted = True
+    outcome = await runtime.execute(tool_invocation, accepted, signal=NeverCancelled())
+    assert isinstance(outcome, ToolSuspension)
+    assert len(dispatch.commands) == 1
+    assert (await ledger.load("run-1", "call-1")).state == "working"
+
+
+class RowTakenInbox(InMemoryObservationInboxStore):
+    """An inbox whose first executor outcome mark loses its row: the
+    observations phase claims the row just before the mark's
+    compare-and-set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.taken: list[str] = []
+
+    async def cas(self, record, *, expected_state_version, **kwargs):
+        if (
+            not self.taken
+            and record.delivery_route == "executor"
+            and record.delivery_state == "checkpointed"
+        ):
+            # Marked before the claim, which writes through this store too.
+            self.taken.append(record.observation_id)
+            now = datetime.now(UTC)
+            assert await self.claim(
+                record.observation_id,
+                expected_state_version=expected_state_version,
+                owner_id="observations-phase",
+                claim_token="token",
+                lease_expires_at=now + timedelta(seconds=30),
+                claimed_at=now,
+            )
+        return await super().cas(
+            record, expected_state_version=expected_state_version, **kwargs
+        )
+
+
+@pytest.mark.parametrize(
+    "receipt,status",
+    [
+        (
+            A2ADispatchReceipt(
+                outcome="terminal",
+                terminal_observation=NormalizedA2AObservation(
+                    observation_id="observation-1",
+                    source_kind="direct",
+                    source_identity="direct:event-1",
+                    binding_scope="endpoint",
+                    event_kind="terminal",
+                    status="completed",
+                    observed_at=NOW,
+                    task_id="task-1",
+                    context_id="context-1",
+                ),
+            ),
+            "completed",
+        ),
+        # No terminal observation: the runtime records its own (``_terminal``).
+        (A2ADispatchReceipt(outcome="rejected"), "rejected"),
+    ],
+    ids=["dispatched_terminal", "runtime_terminal"],
+)
+async def test_a_terminal_answer_survives_the_observations_phase_taking_its_row(
+    caplog, receipt, status
+):
+    runtime, ledger, _, _, ingress = await setup(dispatch=Dispatch(receipt))
+    inbox = RowTakenInbox()
+    ingress.inbox = inbox
+    accepted = await runtime.accept(invocation())
+
+    with caplog.at_level("WARNING"):
+        outcome = await runtime.execute(invocation(), accepted, signal=NeverCancelled())
+
+    assert isinstance(outcome, ToolResult)
+    assert outcome.status == status
+    persisted = await ledger.load("run-1", "call-1")
+    assert persisted.state == status
+    assert persisted.terminal_result == outcome
+    [taken] = inbox.taken
+    row = await inbox.load(taken)
+    assert row.state == "claimed"
+    assert row.claim_owner == "observations-phase"
+    [record] = [
+        r for r in caplog.records if r.getMessage() == "a2a_executor_outcome_row_taken"
+    ]
+    assert record.call_record_id == persisted.call_record_id
+    assert record.observation_id == taken
+
+
 async def test_inline_terminal_evidence_is_inboxed_before_result():
     observation = NormalizedA2AObservation(
         observation_id="observation-1",
@@ -1655,327 +1748,6 @@ async def test_inline_terminal_evidence_is_inboxed_before_result():
     assert inbox is not None
     assert inbox.delivery_route == "executor"
     assert (await ledger.load("run-1", "call-1")).state == "completed"
-
-
-async def test_dispatch_model_reply_bounds_fingerprint_none_and_dedupes_replay():
-    runtime, ledger, _, dispatch, _ = await setup()
-    parked = ledger_record(state="input_required").model_copy(
-        update={
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": None,
-        }
-    )
-    assert await ledger.insert(parked) == "accepted"
-    inv1 = invocation(call_id="join-1")
-    inv2 = invocation(call_id="join-2")
-    inv3 = invocation(call_id="join-3")
-
-    first = await runtime.dispatch_model_reply(
-        inv1,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(first, ToolSuspension)
-    assert dispatch.commands
-    persisted = await ledger.load_by_record_id(parked.call_record_id)
-    assert persisted.model_reply_rounds == {"": 1}
-    assert len(persisted.model_reply_joins) == 1
-
-    second = await runtime.dispatch_model_reply(
-        inv2,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(second, ToolSuspension)
-    persisted = await ledger.load_by_record_id(parked.call_record_id)
-    assert persisted.model_reply_rounds == {"": 2}
-
-    third = await runtime.dispatch_model_reply(
-        inv3,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(third, ToolResult)
-    assert third.error_code == "auto_reply_limit_reached"
-
-    # Replaying a prior invocation re-dispatches idempotently without
-    # re-checking the bound or double-counting the join.
-    before = await ledger.load_by_record_id(parked.call_record_id)
-    commands_before = len(dispatch.commands)
-    replay = await runtime.dispatch_model_reply(
-        inv2,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(replay, ToolSuspension)
-    assert len(dispatch.commands) == commands_before + 1
-    after = await ledger.load_by_record_id(parked.call_record_id)
-    assert after.model_reply_rounds == before.model_reply_rounds
-    assert len(after.model_reply_joins) == len(before.model_reply_joins)
-
-
-async def test_model_reply_transport_suspension_carries_metadata_and_redispatch():
-    observation = NormalizedA2AObservation(
-        observation_id="observation-join",
-        source_kind="direct",
-        source_identity="direct:event-join",
-        binding_scope="endpoint",
-        event_kind="terminal",
-        status="completed",
-        observed_at=NOW,
-        task_id="task-1",
-        context_id="context-1",
-    )
-    dispatch = Dispatch(
-        model_reply_error=RecoverableTransportError("temporarily unavailable"),
-        model_reply_receipt=A2ADispatchReceipt(
-            outcome="terminal", terminal_observation=observation
-        ),
-    )
-    runtime, ledger, _, dispatch, _ = await setup(dispatch=dispatch)
-    parked = ledger_record(state="input_required").model_copy(
-        update={
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": "fp-1",
-        }
-    )
-    assert await ledger.insert(parked) == "accepted"
-    inv = invocation(call_id="join-1")
-
-    # Recoverable transport failure → suspension keeps the parent call identity
-    # and parked-interaction metadata so the kernel can re-dispatch.
-    suspension = await runtime.dispatch_model_reply(
-        inv,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(suspension, ToolSuspension)
-    assert suspension.status == "waiting_external"
-    assert suspension.delivery_state == "transport_uncertain"
-    assert suspension.call_record_id == parked.call_record_id
-    assert suspension.interaction_id == "interaction-1"
-    assert suspension.interaction_fingerprint == "fp-1"
-
-    # Re-dispatching the SAME invocation is idempotent: the join binding is
-    # reused (no double counter/binding) and the durable command id is stable.
-    dispatch.model_reply_error = None
-    before = await ledger.load_by_record_id(parked.call_record_id)
-    result = await runtime.dispatch_model_reply(
-        inv,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(result, ToolResult)
-    assert result.status == "completed"
-    persisted = await ledger.load_by_record_id(parked.call_record_id)
-    assert persisted.model_reply_rounds == before.model_reply_rounds
-    assert len(persisted.model_reply_joins) == len(before.model_reply_joins)
-    command_ids = {command.command_id for command in dispatch.commands}
-    assert len(command_ids) == 1
-
-
-async def test_model_reply_card_contract_failure_terminalizes_parent_and_replay_is_safe():
-    dispatch = Dispatch(
-        model_reply_error=AgentCardContractError("Agent Card could not be resolved.")
-    )
-    owner = RuntimeFinalizerFaultHITL("absent")
-    runtime, ledger, _, dispatch, _ = await setup(dispatch=dispatch, hitl=owner)
-    parked = ledger_record(state="input_required").model_copy(
-        update={
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": "fp-1",
-        }
-    )
-    assert await ledger.insert(parked) == "accepted"
-    join = invocation(call_id="join-1")
-
-    result = await runtime.dispatch_model_reply(
-        join,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    terminal = await ledger.load_by_record_id(parked.call_record_id)
-
-    assert isinstance(result, ToolResult)
-    assert result.call_id == join.invocation_id
-    assert result.status == "failed"
-    assert result.error_code == "agent_card_contract_error"
-    assert terminal is not None
-    assert terminal.state == "failed"
-    assert terminal.terminal_result is not None
-    assert terminal.terminal_result.call_id == parked.invocation_id
-    assert terminal.terminal_result.error_code == result.error_code
-    assert terminal.pending_interaction_id == "interaction-1"
-    assert owner.abandon_calls == 1
-    assert len(dispatch.commands) == 1
-
-    replay = await runtime.dispatch_model_reply(
-        join,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert replay == result
-    assert len(dispatch.commands) == 1
-    assert (await ledger.load_by_record_id(parked.call_record_id)).terminal_result == (
-        terminal.terminal_result
-    )
-
-
-async def test_model_reply_card_contract_failure_retries_interaction_finalizer_only():
-    dispatch = Dispatch(
-        model_reply_error=AgentCardContractError("Agent Card could not be resolved.")
-    )
-    owner = RuntimeFinalizerFaultHITL("outage")
-    runtime, ledger, _, dispatch, _ = await setup(dispatch=dispatch, hitl=owner)
-    parked = ledger_record(state="input_required").model_copy(
-        update={
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": "fp-1",
-        }
-    )
-    assert await ledger.insert(parked) == "accepted"
-    join = invocation(call_id="join-1")
-
-    first = await runtime.dispatch_model_reply(
-        join,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(first, ToolSuspension)
-    assert (await ledger.load_by_record_id(parked.call_record_id)).state == "failed"
-    assert len(dispatch.commands) == 1
-
-    replay = await runtime.dispatch_model_reply(
-        join,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(replay, ToolResult)
-    assert replay.error_code == "agent_card_contract_error"
-    assert owner.abandon_calls == 2
-    assert len(dispatch.commands) == 1
-
-
-async def test_model_reply_accepted_receipt_suspends_without_retry_discriminator():
-    """A bare accepted acknowledgement is not a transport failure.
-
-    The Agent accepted the reply and is still working; the response observation
-    will arrive asynchronously. ``dispatch_model_reply`` must return a
-    ``waiting_external`` suspension with ``delivery_state="accepted"`` so the
-    kernel does NOT re-send the delivered message.
-    """
-    dispatch = Dispatch(
-        model_reply_receipt=A2ADispatchReceipt(
-            outcome="accepted", task_id="task-1", context_id="context-1"
-        )
-    )
-    runtime, ledger, _, dispatch, _ = await setup(dispatch=dispatch)
-    parked = ledger_record(state="input_required").model_copy(
-        update={
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": "fp-1",
-        }
-    )
-    assert await ledger.insert(parked) == "accepted"
-    inv = invocation(call_id="join-1")
-
-    suspension = await runtime.dispatch_model_reply(
-        inv,
-        parent_call_record_id=parked.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-
-    assert isinstance(suspension, ToolSuspension)
-    assert suspension.status == "waiting_external"
-    assert suspension.delivery_state == "accepted"
-    assert suspension.call_record_id == parked.call_record_id
-    assert suspension.interaction_id == "interaction-1"
-    assert suspension.interaction_fingerprint == "fp-1"
-    # The Agent is still working: the parent call stays parked (not resuming),
-    # the join binding is durable, and exactly one remote message was sent.
-    persisted = await ledger.load_by_record_id(parked.call_record_id)
-    assert persisted.state == "input_required"
-    assert persisted.model_reply_rounds == {"fp-1": 1}
-    assert len(persisted.model_reply_joins) == 1
-    assert len(dispatch.commands) == 1
-
-
-async def test_model_reply_redispatch_returns_persisted_outcome_without_resend():
-    runtime, ledger, _, dispatch, _ = await setup()
-    result_content = ToolResult(
-        call_id="call-1",
-        tool_name="agent_abc",
-        status="completed",
-        content=[TextPart(text="done")],
-        artifact_refs=[],
-        error_code=None,
-        error_message=None,
-    )
-    terminal = ledger_record(state="input_required").model_copy(
-        update={
-            "state": "completed",
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "context-1",
-            "pending_interaction_id": "interaction-1",
-            "interaction_revision": 1,
-            "interaction_fingerprint": None,
-            "terminal_at": NOW,
-            "terminal_result": result_content,
-            "terminal_result_digest": sha256(
-                result_content.model_dump_json().encode()
-            ).hexdigest(),
-            "model_reply_joins": [
-                A2AJoinBinding(
-                    join_invocation_id="join-1",
-                    command_id="model-reply-abc",
-                    interaction_fingerprint=None,
-                    created_at=NOW,
-                )
-            ],
-        }
-    )
-    assert await ledger.insert(terminal) == "accepted"
-    inv = invocation(call_id="join-1")
-
-    commands_before = len(dispatch.commands)
-    result = await runtime.dispatch_model_reply(
-        inv,
-        parent_call_record_id=terminal.call_record_id,
-        interaction_fingerprint=None,
-        signal=NeverCancelled(),
-    )
-    assert isinstance(result, ToolResult)
-    assert result.status == "completed"
-    assert result.error_code is None
-    assert result.content == [TextPart(text="done")]
-    # The parent already resolved: no remote message was sent.
-    assert len(dispatch.commands) == commands_before
 
 
 @pytest.mark.parametrize(

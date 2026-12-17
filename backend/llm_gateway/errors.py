@@ -40,6 +40,15 @@ _UNAVAILABLE_MESSAGES: dict[str, str] = {
 }
 
 
+def provider_unavailable_message(code: str | None) -> str | None:
+    """The owner-facing text for an unusable-Provider code, else ``None``.
+
+    The text directs the owner to Settings, Model provider.
+    """
+
+    return _UNAVAILABLE_MESSAGES.get(code) if code is not None else None
+
+
 class ProviderNotConfigured(LLMProviderConfigurationError):
     """No working Provider pair: unconfigured, or a credential that cannot be used.
 

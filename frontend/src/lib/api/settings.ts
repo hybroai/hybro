@@ -37,7 +37,7 @@ export interface RestartStatus {
 }
 
 export interface SettingsNotice {
-  code: 'removed_fields' | 'instances_ignored' | 'unlisted_fields' | 'capped_fields'
+  code: 'removed_fields' | 'instances_ignored' | 'unlisted_fields'
   fields: string[]
   message: string
 }

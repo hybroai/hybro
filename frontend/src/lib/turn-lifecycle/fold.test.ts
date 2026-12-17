@@ -932,6 +932,14 @@ describe('a non-success settlement after a completed internal Turn', () => {
       code: 'budget_exhausted',
     },
     {
+      status: 'failed' as const,
+      payload: {
+        failure_code: 'provider_error',
+        error_summary: 'No model provider is configured; open Settings, Model provider.',
+      },
+      code: 'provider_error',
+    },
+    {
       status: 'canceled' as const,
       payload: { cancellation_code: 'user_requested' },
       code: 'user_requested',
@@ -949,6 +957,9 @@ describe('a non-success settlement after a completed internal Turn', () => {
     const turn = result.turns['run-1']
     expect(turn.state).toBe(status)
     expect(turn.terminalCode).toBe(code)
+    expect(turn.terminalSummary).toBe(
+      status === 'failed' ? (payload as { error_summary: string }).error_summary : undefined,
+    )
     expect(turn.internalTurns.map((item) => item.status)).toEqual(['completed'])
     expect(validateProjectionClosure(turn)).toBeNull()
   })
@@ -988,5 +999,187 @@ describe('a non-success settlement after a completed internal Turn', () => {
         failure_code: 'internal_error', error_summary: 'The run could not be completed.',
       }),
     }).ok).toBe(false)
+  })
+})
+
+describe('a canceled or failed settlement of a Turn that still shows a question', () => {
+  // The same rows as the backend fold tests: a Run parked on a shown Agent
+  // question and then stopped writes no hitl_response for it, so the Turn's
+  // active question pointer is still set when run_settled arrives.
+  const CALL = 'inv_agent_0001'
+  const target = { name: 'Travel Agent' }
+  type FoldEvent = Parameters<typeof foldCanonicalEvent>[2]
+  const run = (roomSeq: number, type: CanonicalRunEventData['type'], payload: Record<string, unknown>): FoldEvent => ({
+    kind: 'run_event', data: runEvent(roomSeq, type, payload),
+  })
+  const runStarted = (roomSeq: number) => run(roomSeq, 'run_started', {
+    hybro_turn_id: 'run-1', user_message_id: 'user-1', started_at: TS, mode: 'ultimate',
+  })
+  const turnStart = (roomSeq: number, internal = 'turn-1') => run(roomSeq, 'turn_start', {
+    internal_turn_id: internal, attempt: 1,
+  })
+  const messageStart = (roomSeq: number, messageId: string, internal = 'turn-1') => run(roomSeq, 'message_start', {
+    internal_turn_id: internal, message_id: messageId, role: 'assistant',
+  })
+  const messageEnd = (roomSeq: number, messageId: string, text: string, final = false, internal = 'turn-1') => run(roomSeq, 'message_end', {
+    internal_turn_id: internal, message_id: messageId, text,
+    stop_reason: final ? 'stop' : 'tool_use', disposition: final ? 'final' : 'commentary',
+  })
+  const toolStart = (roomSeq: number) => run(roomSeq, 'tool_execution_start', {
+    internal_turn_id: 'turn-1', tool_call_id: CALL, tool_name: 'Travel Agent', input: {},
+    execution_kind: 'agent', target, request_summary: '',
+  })
+  const toolSuspended = (roomSeq: number) => run(roomSeq, 'tool_execution_update', {
+    internal_turn_id: 'turn-1', tool_call_id: CALL, tool_name: 'Travel Agent', update_index: 1,
+    status: 'suspended', partial_result: '', execution_kind: 'agent', target,
+  })
+  const toolEnd = (roomSeq: number, outcome: 'canceled' | 'completed' = 'canceled') => run(roomSeq, 'tool_execution_end', {
+    internal_turn_id: 'turn-1', tool_call_id: CALL, tool_name: 'Travel Agent', outcome,
+    result: outcome === 'completed' ? 'Sunny' : '', is_error: false, duration_ms: 0,
+    failure_reason: null, execution_kind: 'agent', target, detail_available: false,
+  })
+  const turnEnd = (
+    roomSeq: number,
+    status: 'aborted' | 'completed',
+    messageId: string | null = null,
+    calls: string[] = [CALL],
+    internal = 'turn-1',
+  ) => run(roomSeq, 'turn_end', {
+    internal_turn_id: internal, message_id: messageId, tool_call_ids: calls, status,
+  })
+  const question = {
+    run_id: 'run-1', request_id: 'q1', message_id: `orchestrator:run-1:${CALL}`,
+    interaction_id: 'interaction-1', related_user_message_id: 'user-1',
+    client_request_id: 'client-1', question_index: 0, question_count: 1,
+    source: 'agent' as const,
+  }
+  const questionRequest = (roomSeq: number): FoldEvent => ({
+    kind: 'hitl_request',
+    data: {
+      ...question, room_seq: roomSeq, prompt: 'Which island?', prompt_type: 'text',
+      agent_label: 'Travel Agent',
+    },
+  } as FoldEvent)
+  const questionResponse = (roomSeq: number): FoldEvent => ({
+    kind: 'hitl_response', data: { ...question, room_seq: roomSeq, status: 'responded' },
+  } as FoldEvent)
+  const waitingInput = (roomSeq: number) => run(roomSeq, 'run_waiting_input', {
+    interaction_id: 'interaction-1', request_ids: ['q1'], requested_at: TS,
+  })
+  const resumed = (roomSeq: number) => run(roomSeq, 'run_resumed', {
+    interaction_id: 'interaction-1', resolved_request_ids: ['q1'], resumed_at: TS,
+  })
+  const finalResponse = (roomSeq: number): FoldEvent => ({
+    kind: 'agent_response',
+    data: {
+      room_seq: roomSeq, message_id: 'assistant-2', agent_id: 'orchestrator', content: 'Done',
+      related_message_id: 'user-1', client_request_id: 'client-1',
+    },
+  } as FoldEvent)
+  const settled = (roomSeq: number, status: 'canceled' | 'failed' | 'completed') => run(roomSeq, 'run_settled', {
+    status, started_at: TS, settled_at: TS, duration_ms: 1000,
+    ...(status === 'canceled' ? { cancellation_code: 'user_requested' } : {}),
+    ...(status === 'failed' ? { failure_code: 'budget_exhausted', error_summary: 'The run used its budget.' } : {}),
+    ...(status === 'completed' ? { final_message_id: 'assistant-2' } : {}),
+  })
+  // L: a Run parked on a shown Agent question, then stopped.
+  const shownQuestionLog = (): FoldEvent[] => [
+    runStarted(1), turnStart(2), toolStart(3), toolSuspended(4),
+    questionRequest(5), waitingInput(6), toolEnd(7), turnEnd(8, 'aborted'),
+  ]
+  // P: L's rows 1-6 with a commentary message in t1.
+  const shownQuestionPrefix = (): FoldEvent[] => [
+    runStarted(1), turnStart(2), messageStart(3, 'assistant-1'),
+    messageEnd(4, 'assistant-1', 'Asking the agent.'), toolStart(5), toolSuspended(6),
+    questionRequest(7), waitingInput(8),
+  ]
+  const completedAfter = (prefix: FoldEvent[], answered: boolean): FoldEvent[] => {
+    const rows = [...prefix]
+    if (answered) rows.push(questionResponse(rows.length + 1), resumed(rows.length + 2))
+    const seq = rows.length
+    return [
+      ...rows,
+      toolEnd(seq + 1, 'completed'),
+      turnEnd(seq + 2, 'completed', 'assistant-1'),
+      turnStart(seq + 3, 'turn-2'),
+      messageStart(seq + 4, 'assistant-2', 'turn-2'),
+      messageEnd(seq + 5, 'assistant-2', 'Done', true, 'turn-2'),
+      finalResponse(seq + 6),
+      turnEnd(seq + 7, 'completed', 'assistant-2', [], 'turn-2'),
+      settled(seq + 8, 'completed'),
+    ]
+  }
+  const foldAll = (events: FoldEvent[]): TurnProjectionMap => events.reduce<TurnProjectionMap>((turns, event) => {
+    const result = foldCanonicalEvent(turns, 'room-1', event)
+    expect(result.ok, JSON.stringify(event)).toBe(true)
+    return result.ok ? result.turns : turns
+  }, {})
+
+  it.each(['canceled', 'failed'] as const)('a %s settlement clears the active question', (status) => {
+    const turns = foldAll([...shownQuestionLog(), settled(9, status)])
+    const turn = turns['run-1']
+    expect(turn.state).toBe(status)
+    expect(turn.activeInteractionId).toBeUndefined()
+    expect(turn.hitlInteractions[0].state).toBe('awaiting_input')
+    expect(turn.hitlInteractions[0].requests[0].status).toBe('requested')
+    expect(validateProjectionClosure(turn)).toBeNull()
+  })
+
+  it.each([
+    ['answered', true],
+    ['still shown', false],
+  ])('a completed settlement with an active question is refused: %s', (_name, answered) => {
+    const events = completedAfter(shownQuestionPrefix(), answered)
+    const turns = foldAll(events.slice(0, -1))
+    const result = foldCanonicalEvent(turns, 'room-1', events[events.length - 1])
+    expect(result.ok).toBe(answered)
+    if (answered) {
+      expect(result.ok && result.turns['run-1'].state).toBe('completed')
+    } else {
+      expect(turns['run-1']).toMatchObject({ state: 'awaiting_input', activeInteractionId: 'interaction-1' })
+    }
+  })
+
+  it.each([
+    ['an open Assistant message', () => [
+      ...shownQuestionLog().slice(0, -1),
+      messageStart(8, 'assistant-9'),
+      turnEnd(9, 'aborted', 'assistant-9'),
+    ]],
+    ['an active internal Turn', () => [...shownQuestionLog(), turnStart(9, 'turn-2')]],
+  ])('another open child still refuses the settlement: %s', (_name, build) => {
+    const events = build()
+    const turns = foldAll(events)
+    const result = foldCanonicalEvent(turns, 'room-1', settled(events.length + 1, 'canceled'))
+    expect(result).toMatchObject({ ok: false, violation: 'run_settled arrived with open child lifecycle state' })
+    expect(turns['run-1']).toMatchObject({ state: 'awaiting_input', activeInteractionId: 'interaction-1' })
+  })
+  it('another open child still refuses the settlement: a running Tool', () => {
+    // The backend takes a Tool start on the closed t1 after its turn_end; the
+    // live fold refuses it, so a running Tool outside an active internal Turn
+    // is built on the projection directly to pin the Tool clause by itself.
+    const turns = foldAll(shownQuestionLog())
+    const lateStart = run(9, 'tool_execution_start', {
+      internal_turn_id: 'turn-1', tool_call_id: 'inv_late_tool_0001',
+      tool_name: 'surface_agent_questions', input: {}, execution_kind: 'tool', request_summary: '',
+    })
+    expect(foldCanonicalEvent(turns, 'room-1', lateStart)).toMatchObject({
+      ok: false, violation: 'tool_execution_start references a closed internal Turn',
+    })
+    const turn = structuredClone(turns['run-1'])
+    turn.internalTurns[0].toolCallIds.push('inv_late_tool_0001')
+    turn.activity.push({
+      kind: 'tool', id: 'inv_late_tool_0001', internalTurnId: 'turn-1',
+      toolCallId: 'inv_late_tool_0001', label: 'surface_agent_questions', input: {},
+      partialResult: '', updateIndex: 0, status: 'running', executionKind: 'tool',
+      requestSummary: '', detailAvailable: false, order: 9,
+    })
+    expect(turn.internalTurns.every((item) => item.status !== 'active')).toBe(true)
+    const running = { 'run-1': turn }
+
+    const result = foldCanonicalEvent(running, 'room-1', settled(10, 'canceled'))
+
+    expect(result).toMatchObject({ ok: false, violation: 'run_settled arrived with open child lifecycle state' })
+    expect(running['run-1']).toMatchObject({ state: 'awaiting_input', activeInteractionId: 'interaction-1' })
   })
 })

@@ -5,12 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 from api_gateway.routes.room_routes import send_message
-from common.dto import ExecutionAck
 from common.dto.execution import ExecutionRequest
 from execution.idempotency import (
     IDEMPOTENCY_FINGERPRINT_VERSION,
     execution_request_fingerprint_payload,
 )
+from tests.conftest import FakeChatOrchestrator
 
 
 def test_request_uses_canonical_mode_and_mention_scope() -> None:
@@ -83,7 +83,7 @@ async def test_saved_group_rejects_reserved_group_ids(group_id: str) -> None:
         request,
         MagicMock(user_id="user-1"),
         store=MagicMock(),
-        engine=MagicMock(),
+        orchestrator=FakeChatOrchestrator(),
     )
 
     assert response.status_code == 400
@@ -100,7 +100,7 @@ async def test_saved_group_rejects_reserved_group_ids(group_id: str) -> None:
         {"source": "saved_group", "group_id": "group-1"},
     ],
 )
-async def test_send_message_schedules_each_canonical_scope(agent_scope) -> None:
+async def test_send_message_hands_each_canonical_scope_to_accept(agent_scope) -> None:
     request = MagicMock()
     request.json = AsyncMock(
         return_value={
@@ -116,65 +116,15 @@ async def test_send_message_schedules_each_canonical_scope(agent_scope) -> None:
             return_value=SimpleNamespace(room_owner_id="user-1")
         )
     )
-    engine = SimpleNamespace(
-        execute=AsyncMock(
-            return_value=ExecutionAck(
-                success=True,
-                message_id="message-1",
-                should_start_orchestration=True,
-            )
-        ),
-        schedule_orchestration=MagicMock(),
-    )
+    orchestrator = FakeChatOrchestrator()
 
-    response = await send_message("room-1", request, user, store=store, engine=engine)
+    response = await send_message(
+        "room-1", request, user, store=store, orchestrator=orchestrator
+    )
 
     assert response.success is True
-    execution_request = engine.execute.await_args.args[0]
+    (execution_request,) = orchestrator.accepted
     assert execution_request.agent_scope.model_dump() == agent_scope
-    engine.schedule_orchestration.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_send_message_replay_does_not_schedule_again() -> None:
-    request = MagicMock()
-    request.json = AsyncMock(
-        return_value={
-            "message": {"message_content": {"message_text": "hello"}},
-            "client_request_id": "request-replay",
-            "mode": "direct",
-            "agent_scope": {"source": "room_default"},
-        }
-    )
-    user = SimpleNamespace(user_id="user-1", username="User", email=None)
-    store = SimpleNamespace(
-        get_room_by_room_id=AsyncMock(
-            return_value=SimpleNamespace(room_owner_id="user-1")
-        )
-    )
-    engine = SimpleNamespace(
-        execute=AsyncMock(
-            return_value=ExecutionAck(
-                success=True,
-                message_id="message-1",
-                should_start_orchestration=False,
-            )
-        ),
-        schedule_orchestration=MagicMock(),
-    )
-
-    rooms = SimpleNamespace(update_room_default_mode=AsyncMock(return_value=True))
-    response = await send_message(
-        "room-1",
-        request,
-        user,
-        store=store,
-        engine=engine,
-        rooms=rooms,
-    )
-
-    assert response.message_id == "message-1"
-    engine.schedule_orchestration.assert_not_called()
 
 
 def test_mention_scope_must_be_non_empty_and_debate_is_not_a_mode() -> None:

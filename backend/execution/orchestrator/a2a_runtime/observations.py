@@ -14,13 +14,22 @@ from common.observability.tracing import traced_create_task
 from ..budget import resumed_deadline_at
 from ..kernel import KernelLifecycle, KernelRunResult, OrchestratorKernel, SystemClock
 from ..lifecycle import LifecycleEmitter, SessionEvent, SessionEventListener
-from ..models import OrchestratorRunState, ToolObservation
-from ..persistence import SUSPENDED_RUN_STATUSES
+from ..models import OrchestratorRunState, ToolObservation, ToolSuspension
+from ..persistence import SUSPENDED_RUN_STATUSES, TERMINAL_RUN_STATUSES
 from ..ports import CancellationSignal, OrchestratorRunStore
+from ..run_state import KernelRunBusy
 from ..session import SessionConflict, schedule_run_recovery
 from .errors import RecoverableAdapterError
 
 logger = get_logger(__name__)
+
+
+# A pass that has parked its Run lets it go a few writes later. A delivery
+# waits that long at most, then leaves its row for the next cycle.
+_DRIVER_WAIT_SECONDS = 0.05
+_DRIVER_WAITS = 40
+# How often it moves the watchdog when other passes keep writing theirs.
+_REARMS = 4
 
 
 class SessionShuttingDown(SessionConflict):
@@ -89,9 +98,9 @@ class RunPassEndHooks:
     def close(self) -> None:
         """Start no more hooks (shutdown, before it settles in-flight Runs).
 
-        A hook already running is not waited for: cancelling it would not
-        stop a pass it started, and a pass through a live session is
-        settled as interrupted by the session's shutdown.
+        A hook already running is not waited for. A pass it started runs in
+        the run-addressed sink and holds no lease, so after a restart
+        recovery resumes its Run.
         """
         self._stopped = True
 
@@ -128,6 +137,33 @@ SignalFactory = Callable[[], CancellationSignal]
 LifecycleFactory = Callable[[OrchestratorRunState], KernelLifecycle | None]
 
 
+def _held_question(
+    run: OrchestratorRunState, observation: ToolObservation
+) -> str | None:
+    """The question the observed call holds."""
+    for batch in run.tool_batches:
+        for entry in batch.entries:
+            if (
+                entry.invocation is not None
+                and entry.invocation.invocation_id == observation.invocation_id
+            ):
+                return entry.interaction_id
+    return None
+
+
+def _meets_another_question(
+    run: OrchestratorRunState, observation: ToolObservation
+) -> bool:
+    """Whether the call now holds a question the observed row does not carry.
+
+    A progress row carries none, and would clear the question.
+    """
+    if not isinstance(observation.outcome, ToolSuspension):
+        return False
+    held = _held_question(run, observation)
+    return held is not None and held != observation.outcome.interaction_id
+
+
 class RunAddressedToolObservationSink:
     def __init__(
         self,
@@ -151,23 +187,96 @@ class RunAddressedToolObservationSink:
         self.clock = clock or SystemClock()
         self.pass_end_hooks = pass_end_hooks or RunPassEndHooks()
 
-    async def deliver(self, run_id: str, observation: ToolObservation) -> None:
-        if self.closed():
-            raise SessionShuttingDown("the runtime is shutting down")
-        run = await self.run_store.load(run_id)
-        if run is None:
-            raise KeyError(run_id)
-        if self.closed():
-            raise SessionShuttingDown("the runtime is shutting down")
-        if run.status in SUSPENDED_RUN_STATUSES:
-            # No driver owns this re-entry. Re-arm the dormant watchdog at the
-            # deadline the resume extends to, so a crash after re-entry is
-            # still recovered.
+    async def _enter(
+        self, run_id: str, observation: ToolObservation
+    ) -> OrchestratorRunState:
+        """Load the Run for a pass, once no other pass holds its lease.
+
+        A pass that parked the Run lets it go a few writes later, so a
+        suspended Run is worth a short wait. An expired lease still blocks:
+        generic recovery is due for it at once and clears it. A pass under it
+        would be settled as interrupted.
+
+        A pass writes a schedule of its own when it releases the lease, also
+        when it came and went between two reads here. So only the stored
+        schedule says that the watchdog is armed.
+
+        The inbox checked the order of the call's rows before this pass. After
+        a wait, or once the call's question changed between two reads here, a
+        question or progress row that meets another question goes back to be
+        checked again.
+        """
+        first: OrchestratorRunState | None = None
+        waits = rearms = 0
+        while True:
+            if self.closed():
+                raise SessionShuttingDown("the runtime is shutting down")
+            run = await self.run_store.load(run_id)
+            if run is None:
+                raise KeyError(run_id)
+            if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+                return run
+            claim = run.recovery_claim
+            if claim.owner_id is None:
+                first = first or run
+                if _meets_another_question(run, observation) and (
+                    waits
+                    or _held_question(run, observation)
+                    != _held_question(first, observation)
+                ):
+                    break
+                if run.status not in SUSPENDED_RUN_STATUSES or (
+                    rearms and self._armed(run)
+                ):
+                    return run
+                if rearms == _REARMS:
+                    break
+                rearms += 1
+                await self._rearm(run)
+                continue
+            if (
+                run.status not in SUSPENDED_RUN_STATUSES
+                or claim.lease_expires_at is None
+                or claim.lease_expires_at <= self.clock.now()
+                or waits == _DRIVER_WAITS
+            ):
+                break
+            waits += 1
+            await asyncio.sleep(_DRIVER_WAIT_SECONDS)
+        raise KernelRunBusy("another pass holds the Run")
+
+    def _armed(self, run: OrchestratorRunState) -> bool:
+        """Whether recovery wakes by the deadline the resume extends to.
+
+        Recovery never claims a quarantined Run, so nothing can arm it.
+        """
+        claim = run.recovery_claim
+        return (
+            claim.quarantined_at is not None
+            or claim.next_attempt_at is None
+            or claim.next_attempt_at
+            <= resumed_deadline_at(run.budget, now=self.clock.now())
+        )
+
+    async def _rearm(self, run: OrchestratorRunState) -> None:
+        """Move the dormant watchdog to the deadline the resume extends to.
+
+        No driver owns this re-entry; a crash after it is still recovered.
+        """
+        try:
             await schedule_run_recovery(
                 self.run_store,
-                run_id,
+                run.run_id,
                 next_attempt_at=resumed_deadline_at(run.budget, now=self.clock.now()),
+                only_suspended=True,
             )
+        except SessionConflict as exc:
+            raise KernelRunBusy("the Run keeps moving") from exc
+
+    async def deliver(self, run_id: str, observation: ToolObservation) -> None:
+        run = await self._enter(run_id, observation)
+        if self.closed():
+            raise SessionShuttingDown("the runtime is shutting down")
         built = self.kernel_factory(run)
         kernel = await built if hasattr(built, "__await__") else built
         lifecycle = self.lifecycle_factory(run) if self.lifecycle_factory else None

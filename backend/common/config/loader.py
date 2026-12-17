@@ -50,13 +50,13 @@ class Settings(BaseModel):
 
     openai_api_key: str = ""
     openai_base_url: str = ""
-    lead_ai_model: str = "gpt-5-mini"
-    classifier_ai_model: str = "gpt-4o-mini"
+    lead_ai_model: str = "gpt-6.1-terra"
+    classifier_ai_model: str = "gpt-6-luna"
     embedding_model: str = "text-embedding-3-small"
     supervisor_model: str | None = None
 
     deepseek_api_key: str = ""
-    deepseek_model_name: str = "deepseek-v4-flash"
+    deepseek_model_name: str = "deepseek-flash"
 
     # Rejection-only migration sentinels. Gemini is not a supported provider.
     google_api_key: str = ""
@@ -81,11 +81,8 @@ class Settings(BaseModel):
     llm_gateway_default_embedding_model: str = "embedding_model"
     llm_gateway_default_supervisor_model: str = "supervisor_model"
 
-    # Orchestrator runtime profile parameters (Fast/Ultimate). Fast and Ultimate
-    # share one Kernel and differ only in these resolved parameters. The
-    # initial_routing dimension is pinned to explicit_agent_first (the API
-    # pre-filters the candidate scope) and finalization to pass_through until
-    # those reserved dimensions are consumed by the kernel.
+    # Profile parameters of a chat turn (Fast/Ultimate). Both run on the bundled
+    # orchestrator's one model loop and differ only in these values.
     orchestrator_fast_model_route: str = "supervisor_model"
     orchestrator_fast_prompt_id: str = "orchestrator_fast"
     orchestrator_fast_prompt_version: str = "5"
@@ -93,17 +90,10 @@ class Settings(BaseModel):
     orchestrator_fast_max_model_turns: int = Field(default=12, le=_MAX_RUN_LIMIT)
     orchestrator_fast_grace_model_turns: int = 1
     orchestrator_fast_max_agent_calls: int = Field(default=10, gt=0, le=_MAX_RUN_LIMIT)
-    orchestrator_fast_max_parallel_calls: int = Field(
-        default=3, gt=0, validate_default=True
-    )
-    orchestrator_fast_max_transport_retries_per_call: int = 2
-    orchestrator_fast_max_compactions: int = 2
     orchestrator_fast_deadline_seconds: float = Field(
         default=300.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
-    orchestrator_fast_initial_routing: str = "explicit_agent_first"
     orchestrator_fast_tool_execution: str = "parallel"
-    orchestrator_fast_finalization: str = "pass_through"
 
     orchestrator_ultimate_model_route: str = "supervisor_model"
     orchestrator_ultimate_prompt_id: str = "orchestrator_ultimate"
@@ -114,17 +104,10 @@ class Settings(BaseModel):
     orchestrator_ultimate_max_agent_calls: int = Field(
         default=20, gt=0, le=_MAX_RUN_LIMIT
     )
-    orchestrator_ultimate_max_parallel_calls: int = Field(
-        default=4, gt=0, validate_default=True
-    )
-    orchestrator_ultimate_max_transport_retries_per_call: int = 3
-    orchestrator_ultimate_max_compactions: int = 3
     orchestrator_ultimate_deadline_seconds: float = Field(
         default=600.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
-    orchestrator_ultimate_initial_routing: str = "explicit_agent_first"
     orchestrator_ultimate_tool_execution: str = "parallel"
-    orchestrator_ultimate_finalization: str = "pass_through"
 
     # Passthrough: zero model turns and one call to the single mentioned Agent.
     # The deadline counts active time only; a suspended Run's clock is stopped.
@@ -193,9 +176,6 @@ class Settings(BaseModel):
     # them so it does not register those agents a second time over the host URL.
     local_agent_discovery_excluded_ports: frozenset[int] = frozenset()
 
-    # Compaction
-    compaction_concurrency: int = Field(default=5, gt=0)
-
     # Deprecated: Clerk sign-in is off, and the owner account signs in on every
     # install. Still accepted so no configuration fails to load; removed in a
     # later release. ``clerk_secret_key`` is ignored. ``auth_mode`` decides
@@ -252,15 +232,6 @@ class Settings(BaseModel):
     redis_dead_letter_channel: str = "delivery:dead_letter"
     dead_letter_memory_maxlen: int = 1000
 
-    # Internal eventing (separate Redis client and lifecycle).
-    eventing_redis_channel: str = "internal:global"
-    eventing_redis_dead_letter_channel: str = "eventing:dead_letter"
-    eventing_redis_io_timeout_seconds: float = 5.0
-    eventing_handler_queue_maxsize: int = 1000
-    eventing_auxiliary_task_maxsize: int = Field(default=128, gt=0)
-    eventing_enqueue_timeout_seconds: float = 1.0
-    eventing_shutdown_timeout_seconds: float = 5.0
-    eventing_dead_letter_memory_maxlen: int = 1000
     redis_subscription_reserved_connections: int = 10
     redis_room_subscription_production_limit: int = 40
     redis_room_subscription_ready_timeout_seconds: float = 5.0
@@ -286,21 +257,6 @@ class Settings(BaseModel):
     redis_reconnect_delay: float = 1.0  # initial reconnect delay (seconds)
     redis_reconnect_max_delay: float = 30.0  # max reconnect delay ceiling (seconds)
     redis_terminal_key_prefix: str = "terminal:"
-
-    # ===========================================
-    # Context & Memory System Settings
-    # See docs/System-Architecture.md for the current architecture
-    # ===========================================
-
-    # Compaction Settings (LOSSLESS - pointer-based, not summarization)
-    compaction_enabled: bool = True  # Enable/disable auto-compaction
-    compaction_max_full_turns: int = 20  # Max turns to keep in FULL representation
-    compaction_max_total_tokens: int = (
-        80000  # Trigger compaction when full turns exceed this
-    )
-    compaction_preserve_recent: int = 10  # Always keep this many recent turns FULL
-    # TTL for stored content (0 = forever); at most 100 years.
-    compaction_content_ttl_days: int = Field(default=0, ge=0, le=36500)
 
     # Local room file storage
     hybro_file_dir: str = ""
@@ -418,23 +374,6 @@ class Settings(BaseModel):
             )
         return value
 
-    @field_validator(
-        "orchestrator_fast_max_parallel_calls",
-        "orchestrator_ultimate_max_parallel_calls",
-    )
-    @classmethod
-    def validate_parallel_calls(cls, value: int, info: ValidationInfo) -> int:
-        # Declared after the matching max_agent_calls, so info.data holds it;
-        # validate_default runs this when only max_agent_calls is set.
-        agent_calls_field = info.field_name.replace(
-            "max_parallel_calls", "max_agent_calls"
-        )
-        agent_calls = info.data.get(agent_calls_field)
-        # Capped, not refused: more parallel calls than calls cannot run anyway.
-        if agent_calls is not None and value > agent_calls:
-            return agent_calls
-        return value
-
     @property
     def is_gunicorn(self) -> bool:
         """Detect gunicorn from server-injected runtime metadata."""
@@ -524,6 +463,30 @@ REMOVED_FIELDS = frozenset(
         "memory_search_max_results",
         "memory_search_max_candidates",
         "memory_search_max_snippet_chars",
+        "orchestrator_fast_max_parallel_calls",
+        "orchestrator_fast_max_transport_retries_per_call",
+        "orchestrator_fast_max_compactions",
+        "orchestrator_fast_initial_routing",
+        "orchestrator_fast_finalization",
+        "orchestrator_ultimate_max_parallel_calls",
+        "orchestrator_ultimate_max_transport_retries_per_call",
+        "orchestrator_ultimate_max_compactions",
+        "orchestrator_ultimate_initial_routing",
+        "orchestrator_ultimate_finalization",
+        "compaction_enabled",
+        "compaction_max_full_turns",
+        "compaction_max_total_tokens",
+        "compaction_preserve_recent",
+        "compaction_content_ttl_days",
+        "compaction_concurrency",
+        "eventing_redis_channel",
+        "eventing_redis_dead_letter_channel",
+        "eventing_redis_io_timeout_seconds",
+        "eventing_handler_queue_maxsize",
+        "eventing_auxiliary_task_maxsize",
+        "eventing_enqueue_timeout_seconds",
+        "eventing_shutdown_timeout_seconds",
+        "eventing_dead_letter_memory_maxlen",
     }
 )
 ROUTE_FIELDS = frozenset(

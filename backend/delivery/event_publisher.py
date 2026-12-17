@@ -351,7 +351,7 @@ class EventPublisherImpl:
         if isinstance(event, HITLResolvedEvent):
             return f"{event.request_id}:{event.status}"
         if isinstance(event, ClientQuestionEvent):
-            return f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
+            return _client_question_identity(event)
         message_id = getattr(event, "message_id", None)
         if message_id:
             return str(message_id)
@@ -388,8 +388,7 @@ class EventPublisherImpl:
         if isinstance(event, ClientQuestionEvent):
             return (
                 f"client_question:{event.conversation_id}:"
-                f"{event.interaction_id}:{event.interaction_revision}:"
-                f"{event.action}"
+                f"{_client_question_identity(event)}"
             )
         stable = self._persisted_event_id(event)
         if stable is not None and isinstance(
@@ -415,7 +414,7 @@ class EventPublisherImpl:
         if isinstance(event, HITLResolvedEvent):
             return f"{event.request_id}:{event.status}"
         if isinstance(event, ClientQuestionEvent):
-            return f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
+            return _client_question_identity(event)
         message_id = getattr(event, "message_id", None)
         if message_id:
             return str(message_id)
@@ -467,3 +466,13 @@ class EventPublisherImpl:
 
 
 __all__ = ["EventPublisherImpl"]
+
+
+def _client_question_identity(event: ClientQuestionEvent) -> str:
+    """Interaction, revision and action; the round only above 0.
+
+    Round 0 keeps the keys records were written with before replies had
+    rounds, so a replayed write finds its stored record.
+    """
+    identity = f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
+    return f"{identity}:{event.round}" if event.round > 0 else identity

@@ -46,6 +46,8 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionQuestionPassedOn,
+    SessionQuestionReplied,
+    SessionQuestionReply,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -143,6 +145,9 @@ class SessionAccess(Protocol):
     async def pass_on(
         self, session_id: str, question_id: str
     ) -> SessionQuestionPassedOn: ...
+    async def reply(
+        self, session_id: str, question_id: str, request: SessionQuestionReply
+    ) -> SessionQuestionReplied: ...
     async def follow(
         self,
         session_id: str,
@@ -154,9 +159,13 @@ class SessionAccess(Protocol):
 
 @runtime_checkable
 class OwnerSessionAccess(Protocol):
-    async def list_sessions(self) -> SessionListResponse: ...
+    async def list_sessions(
+        self, *, client_ids: list[str] | None = None
+    ) -> SessionListResponse: ...
     async def get_record(self, session_id: str) -> SessionOwnerRecord: ...
-    async def get_steps(self, session_id: str) -> SessionSteps: ...
+    async def get_steps(
+        self, session_id: str, *, limit: int | None = None, since: str | None = None
+    ) -> SessionSteps: ...
     async def close(self, session_id: str) -> SessionClosed: ...
     async def delete(self, session_id: str) -> SessionDeleted: ...
 
@@ -280,6 +289,15 @@ class SessionService(Protocol):
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionQuestionPassedOn: ...
+    async def reply(
+        self,
+        session_id: str,
+        question_id: str,
+        request: SessionQuestionReply,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionReplied: ...
     async def follow(
         self,
         session_id: str,
@@ -289,12 +307,19 @@ class SessionService(Protocol):
         owner: SessionOwner,
         client: ClientIdentity,
     ) -> SessionEventStream: ...
-    async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse: ...
+    async def list_for_owner(
+        self, *, owner: SessionOwner, client_ids: list[str] | None = None
+    ) -> SessionListResponse: ...
     async def record_for_owner(
         self, session_id: str, *, owner: SessionOwner
     ) -> SessionOwnerRecord: ...
     async def steps_for_owner(
-        self, session_id: str, *, owner: SessionOwner
+        self,
+        session_id: str,
+        *,
+        owner: SessionOwner,
+        limit: int | None = None,
+        since: str | None = None,
     ) -> SessionSteps: ...
     async def close_for_owner(
         self, session_id: str, *, owner: SessionOwner
@@ -317,6 +342,13 @@ class SessionStore(Protocol):
     async def record_step(self, step: SessionStepRecord) -> RecordedStep: ...
     async def step(self, session_id: str, step_id: str) -> SessionStepRecord | None: ...
     async def steps(self, session_id: str) -> list[SessionStepRecord]: ...
+    async def newest_steps(
+        self, session_id: str, limit: int
+    ) -> list[SessionStepRecord]: ...
+    async def steps_since(
+        self, session_id: str, step_id: str
+    ) -> list[SessionStepRecord] | None: ...
+    async def count_steps(self, session_id: str) -> int: ...
     async def latest_step(self, session_id: str) -> SessionStepRecord | None: ...
     async def active_steps(
         self,
@@ -345,9 +377,15 @@ class SessionStore(Protocol):
     ) -> list[SessionRecord]: ...
     async def delete(self, session_id: str) -> None: ...
     async def list_for_owner(
-        self, owner_user_id: str, limit: int = 100
+        self,
+        owner_user_id: str,
+        limit: int = 100,
+        *,
+        client_ids: list[str] | None = None,
     ) -> list[SessionRecord]: ...
-    async def list_open_conversations(self, owner_user_id: str) -> dict[str, str]: ...
+    async def list_open_conversations(
+        self, owner_user_id: str, *, client_ids: list[str] | None = None
+    ) -> dict[str, str]: ...
 
 
 @runtime_checkable

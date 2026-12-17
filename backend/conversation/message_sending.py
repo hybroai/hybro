@@ -381,7 +381,6 @@ class RoomMessageSender:
         try:
             persistence = await self._persist_user_message(
                 user_message,
-                room_agent_set=room.room_agent_set if room else {},
                 idempotency_fingerprint=idempotency_fingerprint,
                 idempotency_fingerprint_version=idempotency_fingerprint_version,
             )
@@ -556,14 +555,12 @@ class RoomMessageSender:
         self,
         user_message: RoomUserMessage,
         *,
-        room_agent_set: dict[str, str] | None = None,
         idempotency_fingerprint: str | None = None,
         idempotency_fingerprint_version: int | None = None,
     ) -> UserMessageInsertResult:
         return await self._require_user_message_commit().commit(
             UserMessageCommitCommand(
                 message=user_message,
-                room_agent_set=room_agent_set or {},
                 idempotency_fingerprint=idempotency_fingerprint,
                 idempotency_fingerprint_version=idempotency_fingerprint_version,
             )

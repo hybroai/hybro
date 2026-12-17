@@ -69,23 +69,6 @@ class TestHealthStatus:
         assert result["body"]["delivery_pubsub_connected"] is False
         assert result["body"]["delivery_kv_connected"] is True
 
-    def test_health_status_reports_eventing_independently(self):
-        from main import compute_health_status
-
-        result = compute_health_status(
-            delivery_pubsub_connected=True,
-            eventing_connected=False,
-            delivery_kv_connected=True,
-            redis_runtime_connected=True,
-            redis_url="redis://localhost:6379/0",
-            agent_search_index_ready=True,
-        )
-
-        assert result["body"]["delivery_pubsub_connected"] is True
-        assert result["body"]["eventing_connected"] is False
-        assert result["body"]["status"] == "degraded"
-        assert result["status_code"] == 503
-
     def test_health_status_ok_when_all_expected_services_connected(self):
         from main import compute_health_status
 
@@ -102,6 +85,7 @@ class TestHealthStatus:
         assert result["body"]["broker_connected"] is True
         assert result["body"]["redis_runtime_connected"] is True
         assert result["body"]["redis_service_connected"] is True
+        assert "eventing_connected" not in result["body"]
 
     def test_health_status_degraded_when_agent_search_index_is_unready(self):
         from main import compute_health_status

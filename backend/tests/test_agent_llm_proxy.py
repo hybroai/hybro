@@ -82,7 +82,7 @@ async def test_one_selection_serves_ceiling_label_and_turn():
     from llm_gateway.catalog import validate_models
     from tests.fakes.llm_runtime import runtime_state
 
-    entry = validate_models(runtime_state("deepseek", "deepseek-v4-flash").config)
+    entry = validate_models(runtime_state("deepseek", "deepseek-flash").config)
     app, gateway, requests, _ = make_app(
         [GatewayTurnEvent(kind="finish", finish_reason="stop")]
     )
@@ -97,7 +97,7 @@ async def test_one_selection_serves_ceiling_label_and_turn():
         response = await http.post(
             BASE + "/chat/completions", json=body, headers=headers
         )
-    assert response.json()["model"] == "deepseek-v4-flash"
+    assert response.json()["model"] == "deepseek-flash"
     assert requests[0].max_output_tokens == 8192
     assert gateway.select_text.await_count == 1
 

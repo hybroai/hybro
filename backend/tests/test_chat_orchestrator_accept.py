@@ -18,13 +18,12 @@ from chat.orchestrator.accept import (
     AcceptDeps,
     accept,
 )
+from chat.orchestrator.contracts.status_events import START_FAILED_DETAILS
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import LiveTurns
-from common.dto import ExecutionRequest, MessageRecord, RoomInfo
+from chat.orchestrator.turns import TurnQuestion
+from common.dto import ExecutionAck, ExecutionRequest, MessageRecord, RoomInfo
 from common.dto.execution import MentionAgentScope
-from execution.events import START_FAILED_DETAILS
-from execution.facade import ExecutionFacade
-from execution.orchestrator_routing import MODE_PROFILE_MAP
 from models.response import RoomCenterUserMessageResponse
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
@@ -38,7 +37,7 @@ OWNER = "owner-1"
 
 
 class Conversation:
-    """The conversation runtime as ``accept`` and today's facade call it."""
+    """The conversation runtime as ``accept`` calls it."""
 
     def __init__(self) -> None:
         self.stored: dict[
@@ -222,6 +221,7 @@ async def _wired(**overrides) -> Wired:
         "event_publisher": publisher,
         "request_ids": request_ids,
         "live": live,
+        "deleting": set(),
         "driver_id": "driver-1",
         "start": start,
         "now": lambda: NOW,
@@ -243,20 +243,46 @@ async def _wired(**overrides) -> Wired:
     )
 
 
-def _today(wired: Wired) -> ExecutionFacade:
-    """Today's facade over the same conversation runtime and reads."""
+# -- what the old chat facade answered -------------------------------------------------
+# Recorded at ``c4946d881`` from ``ExecutionFacade.execute`` over the same
+# conversation runtime and reads. The web app reads these.
 
-    engine = ExecutionFacade(
-        room_center=wired.conversation,
-        hitl_manager=wired.pending,
-        hitl_message_cancellation=SimpleNamespace(
-            cancel_requests_for_message=AsyncMock()
-        ),
-        event_publisher=wired.publisher,
-        client_request_id_resolver=wired.deps.request_ids,
+
+def _expected_ack(outcome: str) -> ExecutionAck:
+    ready, failed = outcome == "ready", outcome == "failed"
+    return ExecutionAck(
+        success=not failed,
+        conversation_id=ROOM,
+        message_id="user-1",
+        dispatch_root_message_id="user-1" if ready else None,
+        should_start_orchestration=ready,
+        status_code=200,
+        error="No agent can take it." if failed else None,
+        preflight_outcome=outcome,
+        preflight_details=None if ready else {"message": f"preflight {outcome}"},
     )
-    engine.bind_active_run_reader(wired.active)
-    return engine
+
+
+def _expected_statuses(outcome: str) -> list[dict[str, Any]]:
+    statuses = [("processing", None)]
+    if outcome != "ready":
+        statuses.append((outcome, {"message": f"preflight {outcome}"}))
+    return [
+        {
+            "event_type": "processing_status",
+            "conversation_id": ROOM,
+            "message_id": "user-1",
+            "related_message_id": "user-1",
+            "client_request_id": "request-1",
+            "status": status,
+            "details": details,
+            "agent_id": None,
+            "agents": None,
+            "delivery_id": None,
+            "trace_id": None,
+        }
+        for status, details in statuses
+    ]
 
 
 # -- the accepted send ---------------------------------------------------------------
@@ -284,25 +310,34 @@ async def test_an_accepted_send_stores_the_message_and_starts_the_turn(caplog):
     assert record.turn_id == turn.turn_id
 
 
-async def test_the_ack_and_statuses_equal_todays():
-    today = await _wired()
-    expected = await _today(today).execute(_request())
+async def test_the_ack_the_statuses_and_the_stored_message_equal_the_facades():
     wired = await _wired()
 
     ack = await accept(_request(), wired.deps)
 
-    assert ack == expected
-    assert _bodies(wired.publisher) == _bodies(today.publisher)
-    request, group, mentioned = wired.conversation.persisted[0]
-    expected_request, expected_group, expected_mentioned = today.conversation.persisted[
-        0
-    ]
-
-    def comparable(stored):
-        return stored.model_dump(exclude={"message": {"message_created_at"}})
-
-    assert comparable(request) == comparable(expected_request)
-    assert (group, mentioned) == (expected_group, expected_mentioned)
+    assert ack == _expected_ack("ready")
+    assert _bodies(wired.publisher) == _expected_statuses("ready")
+    stored, group, mentioned = wired.conversation.persisted[0]
+    assert (group, mentioned) == ("room_team", None)
+    assert stored.model_dump(exclude_none=True, exclude={"message"}) == {
+        "conversation_id": ROOM,
+        "user_id": OWNER,
+        "user_name": "Owner",
+        "client_request_id": "request-1",
+        "extend_info": {
+            "execution_mode": "direct",
+            "agent_scope": {"source": "room_default"},
+        },
+    }
+    assert stored.message.model_dump(
+        exclude_none=True, exclude={"message_created_at"}
+    ) == {
+        "conversation_id": ROOM,
+        "message_id": "client-message-id",
+        "message_type": "user",
+        "user_id": OWNER,
+        "message_content": {"message_text": "hello"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -314,9 +349,8 @@ async def test_the_ack_and_statuses_equal_todays():
         ({"source": "saved_group", "group_id": "group-1"}, "group-1", None),
     ],
 )
-async def test_scope_routing_matches_the_facade(scope, group, mentioned):
-    """Expected values from ``execution/facade.py``'s ``_scope_routing``,
-    read directly; the facade's own method gives the same."""
+async def test_scope_routing_matches_the_facades(scope, group, mentioned):
+    """Expected values from the old facade's ``_scope_routing``."""
 
     request = _request(agent_scope=scope)
     wired = await _wired()
@@ -325,11 +359,10 @@ async def test_scope_routing_matches_the_facade(scope, group, mentioned):
 
     _request_, actual_group, actual_mentioned = wired.conversation.persisted[0]
     assert (actual_group, actual_mentioned) == (group, mentioned)
-    assert ExecutionFacade._scope_routing(request) == (group, mentioned)  # noqa: SLF001
 
 
 @pytest.mark.parametrize("mode", ["direct", "supervisor"])
-async def test_extend_info_matches_the_facade(mode):
+async def test_extend_info_matches_the_facades(mode):
     request = _request(
         mode=mode,
         agent_scope=MentionAgentScope(source="mention", agent_ids=["agent-a"]),
@@ -339,13 +372,14 @@ async def test_extend_info_matches_the_facade(mode):
     await accept(request, wired.deps)
 
     stored, _, _ = wired.conversation.persisted[0]
-    assert stored.extend_info == ExecutionFacade._room_request_extend_info(request)  # noqa: SLF001
-
-
-def test_the_mode_profiles_equal_the_cores():
-    assert MODE_PROFILES == {
-        mode: MODE_PROFILE_MAP[mode] for mode in ("direct", "supervisor")
+    assert stored.extend_info == {
+        "execution_mode": mode,
+        "agent_scope": {"source": "mention", "agent_ids": ["agent-a"]},
     }
+
+
+def test_the_mode_profiles():
+    assert MODE_PROFILES == {"direct": "fast", "supervisor": "ultimate"}
 
 
 def test_the_chat_room_text_equals_the_routes():
@@ -522,6 +556,36 @@ async def test_the_room_busy_body_when_another_turn_is_open():
     assert len(wired.conversation.persisted) == 1
 
 
+@pytest.mark.parametrize("status", ["shown", "queued"])
+async def test_an_open_turn_with_a_shown_card_refuses_room_waiting(status):
+    wired = await _wired()
+    await accept(_request(), wired.deps)
+    stored = await wired.store.get_by_request(ROOM, "request-1")
+    assert stored is not None
+    card = TurnQuestion(
+        interaction_id="q",
+        source="step",
+        kind="information",
+        status=status,  # type: ignore[arg-type]
+        created_at=stored.created_at,
+    )
+    changed = stored.model_copy(
+        update={"questions": [card], "state_version": stored.state_version + 1}
+    )
+    assert await wired.store.replace(changed, stored.state_version)
+
+    ack = await accept(_request("second", client_request_id="request-2"), wired.deps)
+
+    # A shown card refuses with the question's text (4.13); a queued one
+    # is not visible yet, so the room is only busy.
+    expected = (
+        "Room is waiting for your input before it can process another message."
+        if status == "shown"
+        else "Room is already processing another message."
+    )
+    assert (ack.status_code, ack.error) == (409, expected)
+
+
 async def test_a_lost_index_runs_the_replay():
     wired = await _wired()
     first = await accept(_request(), wired.deps)
@@ -679,17 +743,14 @@ async def test_a_refused_store_deletes_the_turn_and_reraises():
 
 
 @pytest.mark.parametrize("outcome", ["failed", "canceled", "completed"])
-async def test_a_terminal_preflight_ends_the_turn_with_todays_statuses(outcome):
-    today = await _wired()
-    today.conversation.outcome = outcome
-    expected = await _today(today).execute(_request())
+async def test_a_terminal_preflight_ends_the_turn_with_its_statuses(outcome):
     wired = await _wired()
     wired.conversation.outcome = outcome
 
     ack = await accept(_request(), wired.deps)
 
-    assert ack == expected
-    assert _bodies(wired.publisher) == _bodies(today.publisher)
+    assert ack == _expected_ack(outcome)
+    assert _bodies(wired.publisher) == _expected_statuses(outcome)
     turn = await wired.store.get_by_request(ROOM, "request-1")
     assert turn is not None
     assert turn.status == outcome
@@ -912,6 +973,7 @@ async def test_ids_in_accept_logs_go_through_log_id(caplog):
 
 async def _orchestrator(scripts=None, **wire_kwargs):
     from chat.orchestrator.facade import ChatOrchestrator
+    from chat.orchestrator.recovery import RecoveryDeps
     from tests._chat_orchestrator_helpers import make_turn
     from tests._chat_turn_harness import wire
 
@@ -928,6 +990,10 @@ async def _orchestrator(scripts=None, **wire_kwargs):
     conversation = Conversation()
     orchestrator = ChatOrchestrator(
         turn_deps=wired.deps,
+        recovery=RecoveryDeps(
+            statuses=SimpleNamespace(has_status=AsyncMock(return_value=False)),  # type: ignore[arg-type]
+            find_message=AsyncMock(return_value=None),
+        ),
         conversation=conversation,  # type: ignore[arg-type]
         get_messages=conversation.get_messages_by_ids,
         pending_questions=SimpleNamespace(
@@ -938,6 +1004,7 @@ async def _orchestrator(scripts=None, **wire_kwargs):
             read_active=AsyncMock(return_value=SimpleNamespace(epoch=1))
         ),
         driver_id="driver-1",
+        interval_seconds=30,
         now=lambda: NOW,
     )
     return orchestrator, wired
@@ -951,7 +1018,7 @@ def test_the_orchestrator_is_the_port():
 
 
 async def test_accept_runs_the_turn_to_its_answer():
-    from tests._orchestrator_helpers import final_events
+    from tests._chat_model_helpers import final_events
 
     orchestrator, wired = await _orchestrator([final_events("The answer.")])
 
@@ -977,6 +1044,8 @@ async def test_the_task_holds_the_live_set_until_it_ends(monkeypatch):
     async def body(task, notes, deps):
         seen.append((task.turn.turn_id, task.turn.status, deps))
         await release.wait()
+        # An ended turn: the check after the runner releases the hold.
+        await task.write({"status": "completed"})
 
     monkeypatch.setattr(facade, "run_turn", body)
     orchestrator, wired = await _orchestrator()
@@ -991,14 +1060,24 @@ async def test_the_task_holds_the_live_set_until_it_ends(monkeypatch):
     assert set(orchestrator._tasks) == {turn_id}  # noqa: SLF001
     release.set()
     await asyncio.wait(set(orchestrator._runners))  # noqa: SLF001
+    await _checked(orchestrator)
     assert turn_id not in orchestrator.live
     assert orchestrator._tasks == {}  # noqa: SLF001
+
+
+async def _checked(orchestrator) -> None:
+    """Wait for the stored-turn checks that follow ended runners."""
+
+    checks = set(orchestrator.recoveries._checks)  # noqa: SLF001
+    if checks:
+        await asyncio.wait(checks)
 
 
 async def test_a_body_that_raises_is_logged_and_released(monkeypatch, caplog):
     from chat.orchestrator import facade
 
     async def body(task, notes, deps):
+        await task.write({"status": "failed"})
         raise RuntimeError("boom")
 
     monkeypatch.setattr(facade, "run_turn", body)
@@ -1006,6 +1085,7 @@ async def test_a_body_that_raises_is_logged_and_released(monkeypatch, caplog):
 
     await orchestrator.accept(_request())
     await asyncio.wait(set(orchestrator._runners))  # noqa: SLF001
+    await _checked(orchestrator)
 
     (record,) = events(caplog, "chat_turn_failed")
     assert record.error_class == "RuntimeError"

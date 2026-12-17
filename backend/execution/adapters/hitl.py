@@ -35,6 +35,7 @@ from execution.orchestrator.a2a_runtime.models import (
     HITLRouteSnapshotV2,
     VerifiedAuthReferenceBinding,
 )
+from execution.orchestrator.a2a_runtime.ports import HITLAbandonment
 
 
 class HITLApplicationStore(Protocol):
@@ -245,6 +246,21 @@ class DurableHITLApplicationPort:
         """The stored published flag, also for abandoned or ineligible rows."""
         stored = await self._hitl_store.load_interaction(interaction_id)
         return stored is not None and stored.published
+
+    async def abandonment(self, interaction_id: str) -> HITLAbandonment | None:
+        """The abandoned row's call, fingerprint and reason; None otherwise.
+
+        None for a missing row and for a row that is not abandoned, including
+        one created but never activated.
+        """
+        stored = await self._hitl_store.load_interaction(interaction_id)
+        if stored is None or stored.abandoned is None:
+            return None
+        return HITLAbandonment(
+            call_record_id=stored.route.call_record_id,
+            fingerprint=stored.fingerprint,
+            reason=stored.abandoned[1],
+        )
 
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str:
         stored = await self._hitl_store.load_interaction(interaction_id)

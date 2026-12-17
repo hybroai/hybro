@@ -32,7 +32,7 @@ class GroupSpec:
 GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec("runs_agents", "Runs & agents"),
     GroupSpec("discovery", "Local agent discovery"),
-    GroupSpec("chat_memory", "Chat & memory"),
+    GroupSpec("chat_memory", "Chat"),
     GroupSpec("logging", "Logging"),
     GroupSpec("advanced", "Advanced"),
 )
@@ -129,16 +129,6 @@ def _profile_fields(profile: Literal["fast", "ultimate"]) -> tuple[FieldSpec, ..
         ),
         _spec(
             "backend",
-            f"{prefix}_max_parallel_calls",
-            "advanced",
-            "advanced",
-            "integer",
-            f"{title}: parallel agent calls",
-            f"Most agent calls a {title} Run makes at once; at most the agent "
-            "calls per Run.",
-        ),
-        _spec(
-            "backend",
             f"{prefix}_deadline_seconds",
             "advanced",
             "advanced",
@@ -231,24 +221,6 @@ FIELDS: tuple[FieldSpec, ...] = (
         "integer",
         "Maximum message length",
         "Most characters in one chat message.",
-    ),
-    _spec(
-        "backend",
-        "compaction_enabled",
-        "chat_memory",
-        "basic",
-        "boolean",
-        "Compact long conversations",
-        "Keep older turns as references so long conversations fit the model.",
-    ),
-    _spec(
-        "backend",
-        "compaction_content_ttl_days",
-        "chat_memory",
-        "basic",
-        "integer",
-        "Compacted content retention (days)",
-        "How long compacted content is kept; 0 keeps it forever.",
     ),
     _spec(
         "backend",

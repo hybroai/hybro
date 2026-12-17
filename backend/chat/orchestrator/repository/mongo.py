@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
 from pymongo.errors import DuplicateKeyError
 
 from chat.orchestrator.turns import (
+    CHAT_FILE_ID,
     OPEN_TURN_STATUSES,
+    CancelCause,
     ChatTurn,
+    QuestionDecision,
     RoomSessionLink,
     TurnMemory,
     TurnRequestTaken,
@@ -21,8 +24,11 @@ from common.protocols import MongoDAL
 
 CHAT_TURNS_COLLECTION = "chat_turns"
 CHAT_ROOM_SESSIONS_COLLECTION = "chat_room_sessions"
+CHAT_QUESTION_DECISIONS_COLLECTION = "chat_question_decisions"
 
 _PROJECTION = {"_id": 0}
+# The open statuses a cancel request may be stored on.
+_CANCELABLE_STATUSES = tuple(s for s in OPEN_TURN_STATUSES if s != "settling")
 _MEMORY_PROJECTION = {
     "_id": 0,
     "turn_id": 1,
@@ -31,6 +37,15 @@ _MEMORY_PROJECTION = {
     "memory_answer_text": 1,
     "room_epoch": 1,
     "created_at": 1,
+    # B6's earlier files: what the turn offered, what its calls returned and
+    # who returned them; never the transcript, a task or a send body.
+    "session_id": 1,
+    "files": 1,
+    "calls.tool_name": 1,
+    "calls.reply_files": 1,
+    "tool_targets.tool_name": 1,
+    "tool_targets.label": 1,
+    "tool_targets.agent_name": 1,
 }
 # The history window keeps at most 10 messages, so 10 turns at most.
 MAX_TRANSCRIPT_TURNS = 10
@@ -69,6 +84,20 @@ CHAT_TURN_INDEXES = (
     _Index("chat_turn_user_message", (("room_id", 1), ("user_message_id", 1))),
     _Index("chat_turn_room_created", (("room_id", 1), ("created_at", 1))),
     _Index("chat_turn_status_driver", (("status", 1), ("driver_id", 1))),
+    # The recovery pass pages the open turns by turn id.
+    _Index("chat_turn_status_turn", (("status", 1), ("turn_id", 1))),
+    # The port finds a card's turn by its interaction id, in the room or in
+    # any room (to tell another room's card from an unknown one).
+    _Index(
+        "chat_turn_question",
+        (("questions.interaction_id", 1), ("room_id", 1)),
+    ),
+)
+
+CHAT_QUESTION_DECISION_INDEXES = (
+    # The first decision of a card wins.
+    _Index("chat_question_decision_unique", (("interaction_id", 1),), unique=True),
+    _Index("chat_question_decision_room", (("room_id", 1),)),
 )
 
 CHAT_ROOM_SESSION_INDEXES = (
@@ -146,13 +175,41 @@ class MongoChatTurnStore:
         """Write ``turn`` whole if the stored version is ``expected_version``.
 
         ``turn`` already carries the new version; no ``$inc`` beside the
-        ``$set``, which MongoDB refuses for the same path.
+        ``$set``, which MongoDB refuses for the same path. The cancel request
+        is left out: its one writer is ``request_cancel``, so a stale copy
+        cannot clear it.
         """
 
         return await self._turns.update_one(
             {"turn_id": turn.turn_id, "state_version": expected_version},
-            {"$set": turn.model_dump()},
+            {"$set": turn.model_dump(exclude={"cancel_requested"})},
         )
+
+    async def request_cancel(self, turn_id: str, cause: CancelCause) -> bool:
+        """Store a cancel request on an open turn not ``settling``; the first
+        cause is kept. The version and ``updated_at`` stay, so no task's
+        write loses its check. Whether this call set it."""
+
+        return await self._turns.update_one(
+            {
+                "turn_id": turn_id,
+                "status": {"$in": list(_CANCELABLE_STATUSES)},
+                # Matches a turn stored without the field too.
+                "cancel_requested": None,
+            },
+            {"$set": {"cancel_requested": cause}},
+        )
+
+    async def cancel_requested(self, turn_id: str) -> CancelCause | None:
+        """The turn's stored cancel request, or ``None`` (none, or no turn)."""
+
+        document = await self._turns.find_one(
+            {"turn_id": turn_id}, projection={"_id": 0, "cancel_requested": 1}
+        )
+        cause = None if document is None else document.get("cancel_requested")
+        if cause is not None and cause not in get_args(CancelCause):
+            raise ValueError("the turn's stored cancel request is not a cause")
+        return cause
 
     async def delete(self, turn_id: str, expected_version: int) -> bool:
         """Delete a turn whose message was never stored, if it is unchanged.
@@ -167,6 +224,91 @@ class MongoChatTurnStore:
                 "state_version": expected_version,
                 "user_message_id": None,
             }
+        )
+
+    async def open_page(self, after: str | None, limit: int) -> list[dict[str, Any]]:
+        """Up to ``limit`` open turns after the turn id ``after``, in turn-id
+        order, as raw documents: the recovery pass validates each on its own.
+        """
+
+        query: dict[str, Any] = {"status": {"$in": list(OPEN_TURN_STATUSES)}}
+        if after is not None:
+            query["turn_id"] = {"$gt": after}
+        return await self._turns.find(
+            query, projection=_PROJECTION, sort=[("turn_id", 1)], limit=limit
+        )
+
+    async def open_in_rooms(self, room_ids: list[str]) -> list[ChatTurn]:
+        """The open turn of each room in ``room_ids``: at most one per room
+        (the ``chat_turn_open_room_unique`` index)."""
+
+        if not room_ids:
+            return []
+        documents = await self._turns.find(
+            {
+                "room_id": {"$in": list(room_ids)},
+                "status": {"$in": list(OPEN_TURN_STATUSES)},
+            },
+            projection=_PROJECTION,
+            limit=len(room_ids),
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
+    async def claim(
+        self, turn: ChatTurn, driver_id: str, now: datetime
+    ) -> ChatTurn | None:
+        """Write ``driver_id`` on ``turn`` if its stored version is unchanged;
+        the claimed copy, or ``None`` when another writer moved it."""
+
+        claimed = ChatTurn.model_validate(
+            {
+                **turn.model_dump(),
+                "driver_id": driver_id,
+                "state_version": turn.state_version + 1,
+                "updated_at": now,
+            }
+        )
+        if not await self.replace(claimed, turn.state_version):
+            return None
+        return claimed
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete every turn of a room being deleted."""
+
+        return await self._turns.delete_many({"room_id": room_id})
+
+    async def with_question(self, room_id: str, interaction_id: str) -> list[ChatTurn]:
+        """The room's turns that hold a card with ``interaction_id``, at most
+        a few: the id is the core's question id or a turn's own."""
+
+        documents = await self._turns.find(
+            {"room_id": room_id, "questions.interaction_id": interaction_id},
+            projection=_PROJECTION,
+            limit=10,
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
+    async def with_question_anywhere(self, interaction_id: str) -> list[ChatTurn]:
+        """Any turn that holds a card with ``interaction_id``, to tell another
+        room's card from an unknown one. At most a few."""
+
+        documents = await self._turns.find(
+            {"questions.interaction_id": interaction_id},
+            projection=_PROJECTION,
+            limit=10,
+        )
+        return [ChatTurn.model_validate(document) for document in documents]
+
+    async def end_frameless_raw(self, turn_id: str, now: datetime) -> bool:
+        """End an open turn ``failed`` ``interrupted`` without reading it.
+
+        Only for a stored document that no longer validates as a
+        ``ChatTurn`` and has reached the recovery cap.
+        """
+
+        return await self._turns.update_one(
+            {"turn_id": turn_id, "status": {"$in": list(OPEN_TURN_STATUSES)}},
+            {"$set": {"status": "failed", "reason": "interrupted", "updated_at": now}},
         )
 
     async def history(
@@ -252,10 +394,72 @@ class MongoRoomSessionLinkStore:
             {"$set": link.model_dump()},
         )
 
+    async def set_file(
+        self, room_id: str, session_id: str, chat_file_id: str, copy_id: str
+    ) -> bool:
+        """Record ``copy_id`` as the copy of ``chat_file_id`` in the open
+        link's Session ``session_id``; whether the link matched.
+
+        One conditional update that also bumps the version, so a writer that
+        read the link before it loses its check instead of writing back a
+        stale map. A link that is closed, moved or being deleted matches
+        nothing.
+        """
+
+        if not CHAT_FILE_ID.fullmatch(chat_file_id):
+            raise ValueError("a file map key is a chat file id")
+        return await self._links.update_one(
+            {"room_id": room_id, "session_id": session_id, "state": "open"},
+            {
+                "$set": {f"files.{chat_file_id}": copy_id},
+                "$inc": {"state_version": 1},
+            },
+        )
+
+    async def delete(self, room_id: str) -> bool:
+        """Delete the link of a room being deleted."""
+
+        return await self._links.delete_one({"room_id": room_id})
+
+
+class MongoQuestionDecisionStore:
+    """The decisions of ``request_user_input`` cards (plan 4.2, 4.11)."""
+
+    def __init__(self, mongo: MongoDAL) -> None:
+        self._decisions = mongo.collection(CHAT_QUESTION_DECISIONS_COLLECTION)
+
+    async def ensure_indexes(self) -> None:
+        await _create(self._decisions, CHAT_QUESTION_DECISION_INDEXES)
+
+    async def insert(self, decision: QuestionDecision) -> QuestionDecision:
+        """Insert ``decision``; the stored decision wins when one exists."""
+
+        try:
+            await self._decisions.insert_one(decision.model_dump())
+        except DuplicateKeyError:
+            stored = await self.get(decision.interaction_id)
+            if stored is None:
+                raise
+            return stored
+        return decision
+
+    async def get(self, interaction_id: str) -> QuestionDecision | None:
+        document = await self._decisions.find_one(
+            {"interaction_id": interaction_id}, projection=_PROJECTION
+        )
+        return None if document is None else QuestionDecision.model_validate(document)
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete every decision of a room being deleted."""
+
+        return await self._decisions.delete_many({"room_id": room_id})
+
 
 __all__ = [
+    "CHAT_QUESTION_DECISIONS_COLLECTION",
     "CHAT_ROOM_SESSIONS_COLLECTION",
     "CHAT_TURNS_COLLECTION",
     "MongoChatTurnStore",
+    "MongoQuestionDecisionStore",
     "MongoRoomSessionLinkStore",
 ]

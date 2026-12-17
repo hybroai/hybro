@@ -11,9 +11,9 @@ from conversation.agent_call_detail import (
     CanonicalAgentCallDetail,
     CanonicalAgentCallDetailService,
 )
+from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import five_second_limit  # noqa: F401
 from tests._chat_turn_harness import ROOM, FakeCore, task_call, wire
-from tests._orchestrator_helpers import final_events, tool_events
 
 
 class _Core:
@@ -172,3 +172,55 @@ async def test_the_dispatcher_sends_other_ids_to_the_core():
         ("get", ROOM, "run-abc", "inv_1"),
         ("exists", ROOM, "run-abc", "inv_1"),
     ]
+
+
+# -- B6: returned files (3.8) --------------------------------------------------------
+
+
+async def test_the_detail_lists_a_calls_returned_files():
+    from models.session import SessionFile
+
+    wired, turn, public_id = await _finished_turn(
+        reply="Here.",
+        reply_files=[
+            SessionFile(
+                file_id="ret-1", name="out.csv", mime_type="text/csv", size_bytes=8
+            ),
+            SessionFile(
+                file_id="ret-2", name="chart.png", mime_type="image/png", size_bytes=99
+            ),
+        ],
+    )
+    reader = TurnCallDetailReader(wired.store)
+
+    detail = await reader.get(
+        conversation_id=ROOM, run_id=turn.turn_id, public_call_id=public_id
+    )
+
+    assert detail is not None
+    assert [artifact.model_dump() for artifact in detail.artifacts] == [
+        {
+            "artifact_ref": "/api/v1/files/ret-1/content",
+            "file_id": "ret-1",
+            "name": "out.csv",
+            "mime_type": "text/csv",
+            "size_bytes": 8,
+        },
+        {
+            "artifact_ref": "/api/v1/files/ret-2/content",
+            "file_id": "ret-2",
+            "name": "chart.png",
+            "mime_type": "image/png",
+            "size_bytes": 99,
+        },
+    ]
+
+
+async def test_a_call_with_no_returned_file_lists_none():
+    wired, turn, public_id = await _finished_turn(reply="Here.")
+
+    detail = await TurnCallDetailReader(wired.store).get(
+        conversation_id=ROOM, run_id=turn.turn_id, public_call_id=public_id
+    )
+
+    assert detail is not None and detail.artifacts == []

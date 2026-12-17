@@ -505,3 +505,42 @@ describe('useRoomActions HITL deferred ACK authority', () => {
     expectConfirmedAnswer()
   })
 })
+
+// The bundled orchestrator answers `accepted` for every chat card.
+describe('useRoomActions HITL accepted ACK', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useMessageStore.getState().setRoom('room-1')
+    useRoomUiStore.getState().resetAll()
+    useTurnStore.getState().clear()
+  })
+
+  it('resolves a request_user_input card and starts processing', async () => {
+    // Its frames come after the response: the turn's task writes them.
+    const { lifecycle, acknowledge } = await setupDeferredAck()
+    await acknowledge('accepted')
+
+    expectConfirmedAnswer()
+    expect(processingState()).toBe(true)
+    expect(lifecycle.isSendGuardActive()).toBe(true)
+    expect(lifecycle.getMessageId()).toBe('user-1')
+    expect(lifecycle.getPendingRunEventAck()).toBe('client-1')
+  })
+
+  it('keeps a Step card resolved when its frames came before the response', async () => {
+    const { acknowledge, resume } = await setupDeferredAck()
+    await resume()
+    await acknowledge('accepted')
+
+    expectConfirmedAnswer()
+    expect(processingState()).toBe(true)
+  })
+
+  it('resolves an old-path agent question card', async () => {
+    const { lifecycle, acknowledge } = await setupDeferredAck(false)
+    await acknowledge('accepted')
+
+    expectConfirmedAnswer()
+    expect(lifecycle.getMessageId()).toBe('user-1')
+  })
+})

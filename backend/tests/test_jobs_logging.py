@@ -18,9 +18,7 @@ from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleaner,
     OrphanedUploadCleanerDeps,
 )
-from jobs.compaction_sweep import CompactionSweep, CompactionSweepDeps
 from jobs.constants import (
-    COMPACTION_SWEEP,
     ORCHESTRATOR_CANARY,
     ORCHESTRATOR_PROJECTION,
     ORCHESTRATOR_RECOVERY,
@@ -54,11 +52,6 @@ class _FailingRoomFiles:
         raise _DepsFailed
 
 
-class _UnusedCompaction:
-    async def compact_if_needed(self, conversation_id: str) -> None:
-        del conversation_id
-
-
 def _recovery(*, fast: bool) -> OrchestratorRecoveryJob:
     job = OrchestratorRecoveryJob(interval_seconds=0 if fast else 30)
     job.set_recovery_deps(OrchestratorRecoveryDeps(recover_once=_raise))
@@ -86,18 +79,6 @@ def _stale(*, fast: bool) -> StaleTaskChecker:
     return job
 
 
-def _compaction(*, fast: bool) -> CompactionSweep:
-    job = CompactionSweep(interval_minutes=0 if fast else 30)
-    job.set_sweep_deps(
-        CompactionSweepDeps(
-            list_room_ids_with_memory=_raise,
-            get_room_ids_with_non_terminal_runs=_raise,
-            context_compaction=_UnusedCompaction(),
-        )
-    )
-    return job
-
-
 def _close_sweep(*, fast: bool) -> SessionCloseSweep:
     return SessionCloseSweep(
         _raise, finish_deletes=_raise, interval_seconds=0 if fast else 60
@@ -117,7 +98,6 @@ JOBS: list[tuple[Callable[..., Any], str, int]] = [
     (_projection, ORCHESTRATOR_PROJECTION, 30),
     (_canary, ORCHESTRATOR_CANARY, 30),
     (_stale, STALE_TASK_CHECKER, 300),
-    (_compaction, COMPACTION_SWEEP, 1800),
     (_cleaner, ORPHANED_UPLOAD_CLEANER, 86400),
     (_close_sweep, SESSION_CLOSE_SWEEP, 60),
 ]
@@ -141,9 +121,6 @@ def _enable_flagged_jobs(monkeypatch):
     monkeypatch.setattr(
         "jobs.orchestrator_workers.settings",
         SimpleNamespace(orchestrator_canary_enabled=True),
-    )
-    monkeypatch.setattr(
-        "jobs.compaction_sweep.settings", SimpleNamespace(compaction_enabled=True)
     )
 
 
@@ -342,10 +319,6 @@ async def _noop(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
-async def _no_rooms() -> list[str]:
-    return []
-
-
 class _RecoveredRoomFiles:
     async def recover(self, *, max_age_hours: int) -> int:
         del max_age_hours
@@ -395,18 +368,6 @@ def _ok_stale() -> StaleTaskChecker:
     return job
 
 
-def _ok_compaction() -> CompactionSweep:
-    job = CompactionSweep(interval_minutes=30)
-    job.set_sweep_deps(
-        CompactionSweepDeps(
-            list_room_ids_with_memory=_no_rooms,
-            get_room_ids_with_non_terminal_runs=_no_rooms,
-            context_compaction=_UnusedCompaction(),
-        )
-    )
-    return job
-
-
 def _ok_cleaner() -> OrphanedUploadCleaner:
     job = OrphanedUploadCleaner(interval_hours=24)
     job.set_cleanup_deps(OrphanedUploadCleanerDeps(room_files=_RecoveredRoomFiles()))
@@ -424,7 +385,6 @@ OK_JOBS: list[tuple[Callable[[], Any], str, str]] = [
     (_ok_projection, ORCHESTRATOR_PROJECTION, "jobs."),
     (_ok_canary, ORCHESTRATOR_CANARY, "jobs."),
     (_ok_stale, STALE_TASK_CHECKER, "jobs."),
-    (_ok_compaction, COMPACTION_SWEEP, "jobs."),
     (_ok_cleaner, ORPHANED_UPLOAD_CLEANER, "jobs."),
     (_ok_health, "agent_health_checker", "agent."),
 ]

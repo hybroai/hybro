@@ -86,8 +86,6 @@ MOVED_TO_CONSUMER = {
         "execution.orchestrator.a2a_runtime.hitl",
     ),
     "AgentMessageMatcher": ("common.protocols.agent_protocols", "agent.matcher"),
-    "ProjectionPort": ("common.protocols", "context_memory.events"),
-    "CompactionPort": ("common.protocols", "jobs.compaction_sweep"),
     # C9: single-consumer ports moved out of common.protocols.
     "AgentCallCounter": (
         "common.protocols.agent_protocols",
@@ -98,15 +96,7 @@ MOVED_TO_CONSUMER = {
         "common.protocols.platform_protocols",
         "conversation.attachments",
     ),
-    "ContentStorageRepository": (
-        "common.protocols.repository_protocols",
-        "context_memory.ports",
-    ),
     "LLMProviderAdapter": ("common.protocols.llm_protocols", "llm_gateway.gateway"),
-    "MemoryRepository": (
-        "common.protocols.repository_protocols",
-        "context_memory.ports",
-    ),
     "MessageRepository": (
         "common.protocols.repository_protocols",
         "conversation.facade",
@@ -116,7 +106,6 @@ MOVED_TO_CONSUMER = {
         "common.protocols.room_protocols",
         "conversation.membership",
     ),
-    "RoomMemoryCleanupPort": ("common.protocols", "conversation.deletion"),
     "RoomMessageStore": ("common.protocols.room_protocols", "session.protocols"),
     "RoomRegistry": ("common.protocols.room_protocols", "session.protocols"),
     "RoomStateOwner": ("common.protocols.room_protocols", "room_files.service"),
@@ -167,8 +156,8 @@ def test_unconsumed_orchestrator_ports_are_gone():
 def test_other_unconsumed_protocols_are_gone():
     import common.observability as observability
     import common.observability.tracing as tracing
-    import context_memory.resources as resources
     import delivery.types as delivery_types
+    import execution.resource_catalog as resources
 
     assert not hasattr(tracing, "TracingProvider")
     assert "TracingProvider" not in observability.__all__

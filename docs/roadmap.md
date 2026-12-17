@@ -466,9 +466,10 @@ flowchart TB
 
 **Status.** Now (tracking issue #289). The work has three stages, one for
 each item below. Each change of stage A merges on its own. No release ships
-until Phase 4 is finished. Stage B builds the new path in several changes,
-not reachable from chat; its switch change wires chat to it, and the next
-change removes the old path. Stage C is part of stage B.
+until Phase 4 is finished. Stage B built the new path in several changes,
+and its switch change (B7) wired chat to it: room chat runs on the bundled
+orchestrator. The last one (B8) removed the old path. What is left is the rest
+of stage C: the check's caller moves into `session`.
 
 **Work.**
 
@@ -490,9 +491,11 @@ change removes the old path. Stage C is part of stage B.
      owner when it opted in with `agent_questions: "client"`. It passes a
      question on to the owner, answers it item by item with the person mark,
      and drops one by canceling its Step. A client that did not opt in keeps
-     today's behaviour. The reply to an agent, in its own words, lands
-     before the orchestrator answers agents' questions (stage B's questions
-     change).
+     today's behaviour. A client also replies to a held question in its own
+     words (`POST .../reply`): done, ahead of the orchestrator answering
+     agents' questions (stage B's questions change). The agent may answer
+     with the same question again, held as a new round; a question takes
+     at most two replies in all.
    - **Files and pointers.** A client adds a file to its Session, a step
      points at files and earlier results, and a step's result carries its
      files and the agent's error detail. Done (A4): a client adds a file
@@ -534,11 +537,42 @@ change removes the old path. Stage C is part of stage B.
    - Scenario tests drive the new path in the real app, and the functional
      tests run chat end to end on the switch.
    - The Sessions page filters by client and pages a Session's steps, since
-     every chat room becomes a long Session.
+     every chat room becomes a long Session: done (BS). The owner's list
+     takes `client_id` (repeatable, up to 100) and says `has_more`; a
+     Session's steps take `limit` or `since` and say `total_steps`; the
+     Inbox asks the server for the chosen clients, and the ticket opens on
+     the newest Steps and loads earlier ones on request.
+   - A turn's lifecycle: done (B4). A turn can be canceled, and the cancel
+     is stored, so it survives a failed recovery and a restart; a restart
+     resumes a turn that waits on its steps and ends every other open turn
+     as its stored state says; a Session closed under a room moves the
+     room's next turn to a new Session; and deleting a room deletes its
+     turns and Sessions.
+   - Questions: done (B5). An agent's question reaches the chat as a card,
+     or the model answers it, drops it or asks the person itself; a rule's
+     ask shows as a card; a card is answered or canceled in the chat or the
+     Inbox.
+   - Files: done (B6). A chat message's attachments and an agent's returned
+     files reach later calls as files of the room's Session.
+   - The switch: done (B7). Room chat runs on the orchestrator; chat turns
+     open at the upgrade are canceled.
+   - The removal: done (B8). The model loop lives in `chat/orchestrator/`, and
+     `execution` runs `passthrough` Steps only. `context_memory`, its
+     compaction job, its two collections and its settings are gone, and so is
+     the internal event bus, which had no publisher and no listener left. The
+     bus's response fields, `eventing_connected` in `GET /health`, and
+     `health.eventing_connected` and `eventing` in the diagnostics snapshot,
+     are removed with no deprecated release, an exception to the deprecation
+     rule in "How we move", for fields that releases contain: without Redis
+     the field of `/health` was always `true`; in this repository only
+     `hybro doctor` read any of them, and it ships in the same image; and
+     `/health` keeps its `status` and its HTTP code. A chat Run an older
+     release left open is still ended at the start, until the next major
+     release.
 3. **Stage C: Room chat switches over** in stage B's last two changes: one
-   wires chat to the orchestrator and ends chat Runs open at the upgrade, one
-   removes the old path. The check's caller then moves into `session`, a
-   change of its own.
+   wires chat to the orchestrator and ends chat Runs open at the upgrade
+   (done, B7), one removes the old path (done, B8). The check's caller then moves into
+   `session`, a change of its own.
 
 **Where this phase departs from the design.** `design.md` is updated by the
 change that builds each of these:
@@ -557,12 +591,11 @@ change that builds each of these:
 - **A sign-in request can reach a client:** one that holds the grant and
   opted in. For every other client it stays with the owner.
 - **New Client API actions:** pass a Question on, cancel a Step to drop the
-  questions its work leaves open, add a file, and delete a Session's data.
-  A reply to an agent with text lands before the orchestrator answers
-  agents' questions (stage B's questions change); a client's cancel of a
-  permission question is out.
+  questions its work leaves open, add a file, delete a Session's data, and
+  reply to a held question with text. A client's cancel of a permission
+  question is out.
 - **A Question has more states** than pending, answered and canceled, among
-  them with client and dropped; it has no superseded state.
+  them with client, dropped and replied; it has no superseded state.
 - **An answer can carry a mark that a person gave it.** It is the client's
   own claim. On a Session that opted in, the core refuses an answer to a
   check rule's ask without it.
@@ -591,13 +624,20 @@ change that builds each of these:
 - The old Room chat path is gone.
 - The check rules of phase 3 cover every call through the one path.
 
-**Carried from phase 1.** Settled when the model loop moves out:
+Since the switch (B7), every agent call that Room chat makes is a Step sent
+through the Client API. The removal (B8) settles the one way to run a call, the
+imports and the old path.
 
-- the unwired context compaction, with its test-only
-  `DeterministicFakeCompactor`, and the `orchestrator_fast_max_compactions`
-  and `orchestrator_ultimate_max_compactions` settings
-- the reserved profile dimensions `initial_routing` and `finalization`
-- `room_summary` and `room_facts` on `room_memories`
+**Carried from phase 1.** Settled:
+
+- The unwired context compaction and its test-only
+  `DeterministicFakeCompactor` are gone, and the
+  `orchestrator_fast_max_compactions` and
+  `orchestrator_ultimate_max_compactions` settings are retired.
+- The profile dimensions `initial_routing` and `finalization` are no longer
+  settings. A stored profile keeps both fields, with one value each.
+- `room_summary` and `room_facts` are gone with the `room_memories`
+  collection.
 
 **Carried from phase 3.**
 
@@ -623,14 +663,19 @@ An existing client or owner can notice these changes:
 - `/agents/discovery` leaves out excluded agents.
 - Chat turns open at the upgrade are canceled, and the first turn in an old
   room has no model history from before it (the room still shows every
-  message).
+  message). Every start drops the collections that held it,
+  `room_memories` and `conversation_content`. Going back to a 0.4.x release
+  makes them again, empty: chat there has no history from before either.
 - A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
   300 s by default.
 - The backend refuses to start under gunicorn.
-- The retired chat settings are ignored in `config.json` and on
+- The retired chat and event bus settings are ignored in `config.json` and on
   `PUT /settings`, with a startup warning.
+- `GET /health` and the diagnostics snapshot lose the event bus's fields.
 - Each chat room is listed on the Sessions page as a Session of "Hybro
-  Orchestrator Agent".
+  Orchestrator Agent". Closing it there fails a turn whose step was already
+  accepted, and the room's next turn opens a new Session; deleting the room
+  deletes its Sessions.
 
 Chat after the switch: a call is retried at most twice on a transport
 error; a call carries at most 10,000 characters and 10 files; the person's
@@ -641,7 +686,41 @@ time past its deadline; a call behind an acknowledged task starts later in
 a batch over the limit; a denied call shows as a failed card; a rule's ask
 canceled in the Inbox reads as Reject; the oldest history entry is sent in
 full where compaction showed a summary; sibling calls can finish in another
-order; and an acknowledged task sends no `suspended` update.
+order; and an acknowledged task sends no `suspended` update. An agent's
+data parts reach the model and the detail card as text. The core's reply
+limits (two replies per question, 100 per call) apply beside the
+orchestrator's four joins in a row. A question held for the orchestrator
+never expires in the core. After an answer whose delivery was unclear, a
+different answer is refused until a read decides, and a card restored by
+recovery whose earlier answer may have landed closes answered with no answer
+text. An answer while the turn has no running task gets a plain 503 "try
+again", and the card stays answerable. A step whose question mixes kinds,
+or an information question the orchestrator does not hold, is canceled and
+the model gets `agent_question_unsupported`; an agent that asks again a
+question already answered ends its step failed with
+`agent_question_repeated`. An agent gets a copied file's id as its name;
+returned files of a closed Session are not offered, and a call that names
+one fails `file_not_found`; attachments of earlier Sessions are copied into
+the current one on use; a call with over 25 MiB of files fails
+`files_too_large`; and a message of attachments only runs.
+
+The switch (B7) adds: the room list and `active-runs` show a turn whose card
+is shown as `awaiting_input`. Stop on a message whose turn has ended answers
+`already_terminal` with the turn's status, a turn that is writing its
+outcome included (a turn ended `canceled` answers `canceled`). An answer to
+a chat card whose body names another
+`client_request_id` than the card's turn is refused with 409, and a chat
+`request_user_input` card's answer says `accepted` where it said `applied`.
+At the upgrade, a chat Run that was `finalizing` ends failed, or completes
+when a recovery owner held its claim, as after any restart; a chat Run that
+a background pass resumes before the upgrade step ends failed `interrupted`;
+a `canceling` Run whose recovery is quarantined keeps its room busy until
+Stop, and a dormant Run whose cancel was skipped until Stop or the next
+start; an
+interaction outside a call's pending one stays open and may keep the room
+refused until its card is canceled; and an old-path message stored with no
+Run is failed by the unstarted-send sweep after ten minutes, and a resend of
+it no longer starts it.
 
 **The main risk.** This is the largest change in the roadmap. The scenario
 tests, the functional tests on the switch, and a smoke run on the dev
@@ -690,8 +769,6 @@ state that case takes is decided in the same change.
 - The guard that skips run events of retired kinds in `room_events`
   (`delivery/snapshot.py`) stays until those old rows are deleted. No change
   deletes them yet; the data migration of this phase decides it.
-- The compacted full-content store, `conversation_content`: its write stops and
-  the collection is dropped in the same change.
 - `execution/orchestrator/__init__.py` and
   `execution/orchestrator/a2a_runtime/__init__.py` re-export only the target
   modules' public names.

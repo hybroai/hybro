@@ -45,17 +45,11 @@ class _Mongo:
 
 def _owners(mongo: _Mongo):
     from approval.repository import HITLLifecycleStore, HITLRequestStore
-    from context_memory.repository import (
-        ContentStorageMongoRepository,
-        MemoryMongoRepository,
-    )
     from conversation.repository import MessageMongoRepository, RoomQuoteMongoRepository
 
     return {
         "conversation.messages": MessageMongoRepository(mongo),
         "conversation.quotes": RoomQuoteMongoRepository(mongo),
-        "context_memory.memories": MemoryMongoRepository(mongo=mongo),
-        "context_memory.content": ContentStorageMongoRepository(mongo=mongo),
         "approval.requests": HITLRequestStore(
             hitl_requests=mongo.collection("hitl_requests"), message_writer=object()
         ),
@@ -70,8 +64,6 @@ def _owners(mongo: _Mongo):
 OWNED = {
     "conversation.messages": ("room_user_messages", "room_agent_messages"),
     "conversation.quotes": ("room_quotes",),
-    "context_memory.memories": ("room_memories",),
-    "context_memory.content": ("conversation_content",),
     "approval.requests": ("hitl_requests",),
     "approval.lifecycle": ("hitl_interactions", "hitl_resume_commands"),
 }
@@ -213,3 +205,21 @@ def test_container_wires_room_files_with_the_conversation_repository():
 
     assert "room_lifecycle=RoomMongoRepository(mongo_dal)" in call
     assert '"rooms"' not in call
+
+
+def test_the_chat_owner_is_bound_first_and_attached_before_the_start():
+    """B4 2.8: a forwarding owner, bound first, waits for the attach; the
+    attach comes before the recovery pass starts; a failed startup releases
+    its wait."""
+
+    source = (BACKEND / "container.py").read_text()
+    start = source.index("bind_room_state_owners(")
+    bound = source[start : source.index("\n            )\n", start)]
+    owners = bound.split("(", 2)[2]
+    assert owners.lstrip().startswith("chat_room_state_owner,")
+
+    attach = source.index("chat_room_state_owner.attach(")
+    first_pass = source.index("chat_orchestrator.start()")
+    assert attach < first_pass
+    rollback = source.index("except BaseException:", first_pass)
+    assert "chat_room_state_owner.fail()" in source[rollback : rollback + 600]

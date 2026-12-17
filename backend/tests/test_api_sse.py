@@ -23,7 +23,9 @@ from api_gateway.routes.sse_routes import (
     get_room_sse_status,
     stream_room_messages,
 )
+from common.dto import CancellationAck
 from common.errors import NotFoundError
+from tests.conftest import FakeChatOrchestrator
 
 
 def _request(**state):
@@ -322,6 +324,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         assert result["success"] is True
@@ -354,6 +357,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         assert result == {
@@ -382,6 +386,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         assert result["outcome"] == "canceled"
@@ -413,6 +418,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         assert result["status"] == "completed"
@@ -440,6 +446,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         assert result == {
@@ -460,7 +467,11 @@ class TestCancelMessage:
 
         with pytest.raises(HTTPException) as exc_info:
             await cancel_message(
-                "nonexistent-message", mock_user, db=mock_db_service, engine=engine
+                "nonexistent-message",
+                mock_user,
+                db=mock_db_service,
+                engine=engine,
+                orchestrator=FakeChatOrchestrator(),
             )
 
         assert exc_info.value.status_code == 404
@@ -484,6 +495,7 @@ class TestCancelMessage:
                 mock_user,
                 db=mock_db_service,
                 engine=engine,
+                orchestrator=FakeChatOrchestrator(),
             )
 
         assert exc_info.value.status_code == 404
@@ -507,6 +519,7 @@ class TestCancelMessage:
                 mock_user_2,
                 db=mock_db_service,
                 engine=engine,
+                orchestrator=FakeChatOrchestrator(),
             )
 
         assert exc_info.value.status_code == 403
@@ -529,6 +542,7 @@ class TestCancelMessage:
                 mock_user,
                 db=deps["db_service"],
                 engine=deps["execution_engine"],
+                orchestrator=deps["chat_orchestrator"],
             )
 
         assert exc_info.value.status_code == 500
@@ -554,6 +568,7 @@ class TestCancelMessage:
                 mock_user,
                 db=deps["db_service"],
                 engine=deps["execution_engine"],
+                orchestrator=deps["chat_orchestrator"],
             )
 
         assert exc_info.value.status_code == 404
@@ -577,6 +592,7 @@ class TestCancelMessage:
                 mock_user,
                 db=deps["db_service"],
                 engine=deps["execution_engine"],
+                orchestrator=deps["chat_orchestrator"],
             )
 
         assert exc_info.value.status_code == 500
@@ -598,6 +614,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         deps["execution_engine"].cancel.assert_awaited_once_with(
@@ -622,6 +639,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         deps["sse_transport"].cancel_message_and_broadcast.assert_not_called()
@@ -653,6 +671,7 @@ class TestCancelMessage:
             mock_user,
             db=deps["db_service"],
             engine=deps["execution_engine"],
+            orchestrator=deps["chat_orchestrator"],
         )
 
         assert result["success"] is True
@@ -661,3 +680,179 @@ class TestCancelMessage:
             message_id=sample_user_message.message_id,
             requested_by_user_id=mock_user.user_id,
         )
+
+
+class _TurnCancel(FakeChatOrchestrator):
+    """A port that holds a chat turn for the message."""
+
+    def __init__(self, ack=None, error: Exception | None = None) -> None:
+        super().__init__()
+        self.ack = ack
+        self.error = error
+        self.cancels: list[tuple[str, str, str]] = []
+
+    async def cancel(
+        self,
+        conversation_id,
+        message_id,
+        *,
+        requested_by_user_id,
+        cause="user_requested",
+    ):
+        self.cancels.append((conversation_id, message_id, requested_by_user_id))
+        if self.error is not None:
+            raise self.error
+        return self.ack
+
+
+class TestCancelMessageOnTheChatPath:
+    """A message with a chat turn is canceled by the bundled orchestrator."""
+
+    @pytest.mark.parametrize(
+        ("ack", "status", "outcome"),
+        [
+            (
+                CancellationAck(
+                    status="canceled", cancellation_applied=True, reconciled=True
+                ),
+                "canceled",
+                "canceled",
+            ),
+            (
+                CancellationAck(
+                    status="cancellation_pending",
+                    cancellation_applied=True,
+                    reconciled=False,
+                ),
+                "cancellation_pending",
+                "pending_reconciliation",
+            ),
+            (
+                CancellationAck(
+                    status="completed", cancellation_applied=False, reconciled=True
+                ),
+                "completed",
+                "already_terminal",
+            ),
+            (
+                CancellationAck(
+                    status="failed", cancellation_applied=False, reconciled=True
+                ),
+                "failed",
+                "already_terminal",
+            ),
+            (
+                CancellationAck(
+                    status="budget_exhausted",
+                    cancellation_applied=False,
+                    reconciled=True,
+                ),
+                "failed",
+                "already_terminal",
+            ),
+        ],
+    )
+    async def test_a_turns_cancel_maps_to_todays_body(
+        self,
+        mock_user,
+        sample_room,
+        sample_user_message,
+        patch_sse_deps,
+        ack,
+        status,
+        outcome,
+    ):
+        deps = patch_sse_deps
+        deps[
+            "db_service"
+        ].get_room_user_message_by_message_id.return_value = sample_user_message
+        deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(ack)
+
+        result = await cancel_message(
+            sample_user_message.message_id,
+            mock_user,
+            db=deps["db_service"],
+            engine=deps["execution_engine"],
+            orchestrator=orchestrator,
+        )
+
+        assert result["success"] is True
+        assert result["message_id"] == sample_user_message.message_id
+        assert (result["status"], result["outcome"]) == (status, outcome)
+        assert orchestrator.cancels == [
+            (
+                sample_user_message.conversation_id,
+                sample_user_message.message_id,
+                mock_user.user_id,
+            )
+        ]
+        deps["execution_engine"].cancel.assert_not_awaited()
+
+    async def test_a_message_without_a_turn_goes_to_the_engine(
+        self, mock_user, sample_room, sample_user_message, patch_sse_deps
+    ):
+        deps = patch_sse_deps
+        deps[
+            "db_service"
+        ].get_room_user_message_by_message_id.return_value = sample_user_message
+        deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(None)
+
+        result = await cancel_message(
+            sample_user_message.message_id,
+            mock_user,
+            db=deps["db_service"],
+            engine=deps["execution_engine"],
+            orchestrator=orchestrator,
+        )
+
+        assert result["outcome"] == "canceled"
+        assert len(orchestrator.cancels) == 1
+        deps["execution_engine"].cancel.assert_awaited_once()
+
+    async def test_a_port_error_is_the_fixed_500(
+        self, mock_user, sample_room, sample_user_message, patch_sse_deps
+    ):
+        deps = patch_sse_deps
+        deps[
+            "db_service"
+        ].get_room_user_message_by_message_id.return_value = sample_user_message
+        deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(error=RuntimeError("mongodb://internal-host down"))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await cancel_message(
+                sample_user_message.message_id,
+                mock_user,
+                db=deps["db_service"],
+                engine=deps["execution_engine"],
+                orchestrator=orchestrator,
+            )
+
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == "Failed to cancel message"
+        deps["execution_engine"].cancel.assert_not_awaited()
+
+    async def test_a_session_room_message_is_refused_before_the_port(
+        self, mock_user, sample_room, sample_user_message, patch_sse_deps
+    ):
+        deps = patch_sse_deps
+        session_room = sample_room.model_copy(update={"owner_product": "session"})
+        deps[
+            "db_service"
+        ].get_room_user_message_by_message_id.return_value = sample_user_message
+        deps["db_service"].get_room_by_room_id.return_value = session_room
+        orchestrator = _TurnCancel(None)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await cancel_message(
+                sample_user_message.message_id,
+                mock_user,
+                db=deps["db_service"],
+                engine=deps["execution_engine"],
+                orchestrator=orchestrator,
+            )
+
+        assert exc_info.value.status_code == 409
+        assert orchestrator.cancels == []

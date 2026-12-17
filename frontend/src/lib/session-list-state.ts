@@ -54,6 +54,9 @@ export const TIME_RANGES: { value: SessionTimeRange; label: string }[] = [
 export const SESSION_LIST_QUERY_STORAGE_KEY = 'hybro:sessions-list-query'
 
 const SORT_FIELDS: SessionSortField[] = ['name', 'status', 'client', 'created', 'updated']
+// The client ids the list route accepts, and how many at once.
+const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+export const MAX_CLIENT_FILTER = 100
 const UNTITLED = 'Untitled session'
 
 export function sessionName(session: Pick<SessionSummary, 'title'>): string {
@@ -73,8 +76,10 @@ export function parseSessionListState(params: URLSearchParams): SessionListState
     q: params.get('q') ?? '',
     name: params.get('name') ?? '',
     status,
-    // One client id per parameter.
-    client: params.getAll('client').filter(Boolean),
+    // One client id per parameter, each once; a value the server would refuse
+    // is left out, so a hand-edited URL never makes a list request that cannot
+    // succeed.
+    client: [...new Set(params.getAll('client').filter(value => CLIENT_ID_PATTERN.test(value)))].slice(0, MAX_CLIENT_FILTER),
     created: timeRange(params.get('created')),
     updated: timeRange(params.get('updated')),
     sort: SORT_FIELDS.includes(sort as SessionSortField) ? sort as SessionSortField : 'updated',

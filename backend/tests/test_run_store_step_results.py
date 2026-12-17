@@ -226,7 +226,7 @@ async def test_unsettled_and_model_runs_are_left_out(store_kind):
 
     [failed, *_rest] = await _runs()
     running = failed.model_copy(update={"run_id": "run-running", "status": "running"})
-    model_run = make_run().model_copy(
+    model_run = make_run(profile_id="fast").model_copy(
         update={"run_id": "run-model", "status": "completed"}
     )
     if store_kind == "mongo":

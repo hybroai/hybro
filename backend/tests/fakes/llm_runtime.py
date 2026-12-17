@@ -50,7 +50,7 @@ def oauth_config() -> RuntimeConfig:
     )
 
 
-def runtime_state(provider="openai", model="gpt-4o-mini") -> RuntimeState:
+def runtime_state(provider="openai", model="gpt-6-luna") -> RuntimeState:
     return RuntimeState(
         RuntimeConfig(
             provider=RuntimeProvider(id=provider, auth="api_key"),

@@ -10,6 +10,7 @@ from .models import (
     ACTIVE_AGENT_CALL_STATES,
     AGENT_CALL_STATES,
     TERMINAL_AGENT_CALL_STATES,
+    A2AContinuationCommand,
     A2AOwnershipAlias,
     AgentCallLedgerRecord,
     AgentCallState,
@@ -143,6 +144,13 @@ def transition_call(
             claim_expires_at=None,
             next_attempt_at=None,
         )
+        command = updates.get("continuation_command", record.continuation_command)
+        if isinstance(command, A2AContinuationCommand) and command.reply_text:
+            # Nothing reads a reply's text after the call ends; the binding
+            # keeps its digest and summary.
+            updates["continuation_command"] = command.model_copy(
+                update={"reply_text": None}
+            )
     if not terminal:
         updates["terminal_at"] = None
     return record.model_copy(

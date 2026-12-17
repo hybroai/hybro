@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
 from api_gateway.dependencies import (
+    get_chat_orchestrator,
     get_execution_engine,
     get_sse_store,
     get_sse_transport,
@@ -13,6 +14,7 @@ from api_gateway.dependencies import (
 from api_gateway.errors import require_chat_room
 from api_gateway.owner_session import get_current_user
 from api_gateway.registry import mark_declared_owner as _mark_declared_owner
+from chat.protocols import ChatOrchestratorPort
 from common.auth import ClerkUser
 from common.dto import CancellationAck
 from common.errors import NotFoundError
@@ -264,15 +266,40 @@ def _unapplied_cancellation_response(
     return None
 
 
+async def _cancel_through_owner(
+    orchestrator: ChatOrchestratorPort,
+    engine: ExecutionEngine,
+    *,
+    conversation_id: str,
+    message_id: str,
+    requested_by_user_id: str,
+) -> bool | CancellationAck:
+    """Cancel a message's chat turn, or, with none, its pre-switch Run."""
+    ack = await orchestrator.cancel(
+        conversation_id, message_id, requested_by_user_id=requested_by_user_id
+    )
+    if ack is not None:
+        return ack
+    return await engine.cancel(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        requested_by_user_id=requested_by_user_id,
+    )
+
+
 @router.post("/sse/message/{message_id}/cancel")
 async def cancel_message(
     message_id: str = Path(..., description="Message ID to cancel"),
     user: ClerkUser = Depends(get_current_user),
     db: SSEStateReader = Depends(get_sse_store),
     engine: ExecutionEngine = Depends(get_execution_engine),
+    orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
 ):
     """
     Cancel an ongoing message processing workflow.
+
+    A message with a chat turn is canceled by the bundled orchestrator; a
+    message with none (one sent before it) by today's execution engine.
 
     This marks the message as cancelled, which will be detected at the next
     checkpoint in the workflow, causing it to stop gracefully.
@@ -317,7 +344,9 @@ async def cancel_message(
                 "outcome": "already_terminal",
             }
 
-        success = await engine.cancel(
+        success = await _cancel_through_owner(
+            orchestrator,
+            engine,
             conversation_id=message.conversation_id,
             message_id=message_id,
             requested_by_user_id=user.user_id,

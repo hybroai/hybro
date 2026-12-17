@@ -1058,6 +1058,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
       "get_execution_engine"
@@ -1077,7 +1078,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.ExecutionEngine"
+      "common.protocols.ExecutionEngine",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1165,6 +1167,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
       "get_execution_engine",
@@ -1187,7 +1190,8 @@
     "streaming_response": null,
     "supporting_protocols": [
       "common.protocols.ExecutionEngine",
-      "common.protocols.RoomRouteReader"
+      "common.protocols.RoomRouteReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1223,6 +1227,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_execution_engine",
       "get_room_store"
@@ -1243,7 +1248,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomRouteReader"
+      "common.protocols.RoomRouteReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1276,6 +1282,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1296,7 +1303,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader"
+      "common.protocols.RoomOwnershipReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1304,6 +1312,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1324,7 +1333,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader"
+      "common.protocols.RoomOwnershipReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1332,6 +1342,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_hitl_manager",
       "get_room_ownership_reader"
@@ -1352,7 +1363,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader"
+      "common.protocols.RoomOwnershipReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -1388,9 +1400,9 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
-      "get_execution_engine",
       "get_room_store"
     ],
     "methods": [
@@ -1402,7 +1414,7 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.ExecutionEngine",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/messages",
     "response_class": null,
     "response_model": "RoomCenterUserMessageResponse",
@@ -1560,6 +1572,7 @@
       "200",
       "401",
       "403",
+      "422",
       "503"
     ],
     "owning_protocol": "session.protocols.OwnerSessionAccess",
@@ -2508,6 +2521,7 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_chat_orchestrator",
       "get_current_user",
       "get_execution_engine",
       "get_sse_store"
@@ -2528,7 +2542,8 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.SSEStateReader"
+      "common.protocols.SSEStateReader",
+      "chat.protocols.ChatOrchestratorPort"
     ]
   },
   {
@@ -2738,6 +2753,35 @@
     "response_class": null,
     "response_model": "SessionQuestionPassedOn",
     "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "reply_session_question",
+    "openapi_response_codes": [
+      "202",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "413",
+      "422",
+      "429",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/reply",
+    "response_class": null,
+    "response_model": "SessionQuestionReplied",
+    "status_code": 202,
     "streaming_response": null
   }
 ]

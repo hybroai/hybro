@@ -135,10 +135,11 @@ async def _answer(h, *, client: ClientIdentity = CI, body=None):
 @pytest.mark.parametrize(
     ("kinds", "held", "published", "granted", "expected"),
     [
-        (["questionnaire"], True, False, False, ["pass_on", "answer"]),
-        (["policy_decision"], True, False, True, ["pass_on", "answer"]),
+        (["questionnaire"], True, False, False, ["pass_on", "answer", "reply"]),
+        (["policy_decision"], True, False, True, ["pass_on", "answer", "reply"]),
         (["policy_decision"], True, False, False, ["pass_on"]),
-        (["auth_challenge"], True, False, True, ["pass_on"]),
+        (["auth_challenge"], True, False, True, ["pass_on", "reply"]),
+        (["auth_challenge"], True, False, False, ["pass_on"]),
         (["questionnaire"], False, True, False, ["answer"]),
         (["policy_decision"], False, True, True, ["answer"]),
         (["policy_decision"], False, True, False, []),

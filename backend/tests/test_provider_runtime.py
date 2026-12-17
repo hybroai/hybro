@@ -20,6 +20,13 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from api_gateway.errors import provider_not_configured_handler
+from chat.orchestrator.contracts.models import (
+    ModelMessage,
+    ModelTextPart,
+    ModelTurnRequest,
+)
+from chat.orchestrator.loop.model_runtime import GatewayModelRuntime
+from chat.orchestrator.loop.streaming import ModelStreamAssembler
 from common.config.loader import Settings
 from common.config.runtime_config import (
     ApiKeyCredential,
@@ -30,29 +37,16 @@ from common.config.runtime_config import (
 )
 from common.config.runtime_store import RuntimeConfigStore
 from common.dto import LLMResponse
-from execution.model_loop.model_runtime import GatewayModelRuntime
-from execution.model_loop.streaming import ModelStreamAssembler
-from execution.orchestrator.models import (
-    ModelMessage,
-    ModelStreamEvent,
-    ModelTextPart,
-    ModelTurnRequest,
-)
 from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.gateway import LLMGatewayImpl
 from llm_gateway.image_types import GatewayImageRequest
 from llm_gateway.provider_runtime import ProviderRuntime
 from llm_gateway.turn_types import GatewayTurnRequest
-from tests._orchestrator_helpers import (
-    NOW,
-    NeverCancelled,
-    final_events,
-    make_kernel,
-    profile,
-)
+from tests._chat_model_helpers import profile
+from tests._orchestrator_helpers import NOW, NeverCancelled
 from tests.fakes.llm_runtime import oauth_config, oauth_credential
 
-MODELS = {"openai": "gpt-4o-mini", "deepseek": "deepseek-v4-flash"}
+MODELS = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
 CODES = ("provider_not_configured", "credential_invalid")
 
 
@@ -166,8 +160,8 @@ def test_application_boots_with_an_empty_config_directory(tmp_path):
         "import main\n"
         "from common.config.loader import get_settings\n"
         "from common.config.runtime_store import current_store\n"
-        "from execution.model_loop.profiles import (\n"
-        "    OrchestratorProfileResolver, PromptAssetRegistry)\n"
+        "from chat.orchestrator.loop import resolve_chat_profiles\n"
+        "from execution.orchestrator.profiles import resolve_passthrough_profile\n"
         "from llm_gateway import LLMGatewayImpl, ModelRegistryImpl\n"
         "from llm_gateway.config import LLMGatewayConfig\n"
         "from llm_gateway.provider_runtime import ProviderRuntime\n"
@@ -177,10 +171,10 @@ def test_application_boots_with_an_empty_config_directory(tmp_path):
         "LLMGatewayImpl(model_registry=registry,\n"
         "    config=LLMGatewayConfig.from_settings(settings),\n"
         "    settings_obj=settings, provider_runtime=runtime)\n"
-        "resolver = OrchestratorProfileResolver(model_registry=registry,\n"
-        "    prompt_registry=PromptAssetRegistry(), settings_obj=settings)\n"
-        "for profile_id in ('fast', 'ultimate', 'passthrough'):\n"
-        "    resolver.resolve(profile_id)\n"
+        "resolve_passthrough_profile(settings)\n"
+        "profiles = resolve_chat_profiles(registry, settings)\n"
+        "for profile_id in ('fast', 'ultimate'):\n"
+        "    profiles(profile_id)\n"
         "print(runtime.current.state)\n"
     )
     env = {
@@ -210,16 +204,16 @@ async def test_save_then_call_uses_the_new_provider_without_restart(store, adapt
 
     save(store, "openai", "key-a")
     first = await text(gateway)
-    assert (first.content, first.model) == ("openai:key-a", "gpt-4o-mini")
+    assert (first.content, first.model) == ("openai:key-a", "gpt-6-luna")
     await text(gateway)
     assert len(adapters.built) == 1  # One client per pair, not per call.
 
     save(store, "deepseek", "key-b")
     second = await text(gateway)
-    assert (second.content, second.model) == ("deepseek:key-b", "deepseek-v4-flash")
+    assert (second.content, second.model) == ("deepseek:key-b", "deepseek-flash")
     route = gateway._model_registry.get_route_configuration("supervisor_model")
     assert route.provider == "deepseek"
-    assert (await gateway.select_text()).model.model_id == "deepseek-v4-flash"
+    assert (await gateway.select_text()).model.model_id == "deepseek-flash"
 
 
 async def test_timer_picks_up_another_process_edit_without_a_model_call(store):
@@ -234,7 +228,7 @@ async def test_timer_picks_up_another_process_edit_without_a_model_call(store):
         "from common.config.runtime_store import RuntimeConfigStore\n"
         "RuntimeConfigStore(Path(sys.argv[1])).save(RuntimeConfig(\n"
         "    provider=RuntimeProvider(id='deepseek', auth='api_key'),\n"
-        "    models=RuntimeModels(text='deepseek-v4-flash')),\n"
+        "    models=RuntimeModels(text='deepseek-flash')),\n"
         "    ApiKeyCredential(provider='deepseek', api_key=SecretStr('other')), {})\n"
     )
     await runtime.start()
@@ -270,14 +264,14 @@ async def test_concurrent_calls_during_a_swap_each_see_one_pair(store, adapters)
     done_before = await asyncio.gather(*before)
 
     assert {(r.content, r.model) for r in done_before} == {
-        ("openai:key-a", "gpt-4o-mini")
+        ("openai:key-a", "gpt-6-luna")
     }
     assert {(r.content, r.model) for r in done_after} == {
-        ("deepseek:key-b", "deepseek-v4-flash")
+        ("deepseek:key-b", "deepseek-flash")
     }
     openai, deepseek = adapters.built
-    assert set(openai.models) == {"gpt-4o-mini"}
-    assert set(deepseek.models) == {"deepseek-v4-flash"}
+    assert set(openai.models) == {"gpt-6-luna"}
+    assert set(deepseek.models) == {"deepseek-flash"}
 
 
 async def test_oauth_refresh_survives_restart_only_edits(store):
@@ -415,6 +409,45 @@ def test_invalid_config_still_fails_at_boot(store, document):
         ProviderRuntime(store)
 
 
+@pytest.mark.parametrize(
+    ("provider", "retired_models", "expected_models"),
+    [
+        (
+            "openai",
+            {"text": "gpt-5-mini", "image": "gpt-image-1"},
+            RuntimeModels(text="gpt-6-luna", image="gpt-image-2.5-flare"),
+        ),
+        (
+            "deepseek",
+            {"text": "deepseek-v4-flash"},
+            RuntimeModels(text="deepseek-flash"),
+        ),
+    ],
+)
+def test_retired_saved_models_boot_as_configured(
+    store, provider, retired_models, expected_models
+):
+    store.home.mkdir(mode=0o700)
+    (store.home / "config.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "provider": {"id": provider, "auth": "api_key"},
+                "models": retired_models,
+            }
+        )
+    )
+    auth_path = store.home / "auth.json"
+    auth_path.write_text(
+        json.dumps({"provider": provider, "auth": "api_key", "api_key": "fixture-key"})
+    )
+    auth_path.chmod(0o600)
+
+    runtime = ProviderRuntime(store)
+    assert runtime.current.state == "configured"
+    assert runtime.current.config.models == expected_models
+
+
 @pytest.mark.parametrize("code", CODES)
 def test_api_maps_provider_not_configured_to_409(code):
     app = FastAPI()
@@ -450,7 +483,7 @@ async def test_model_runtime_reports_the_code_without_retrying(code):
     gateway = Gateway()
     request = ModelTurnRequest(
         turn_id="turn-1",
-        model=profile().model,
+        model=profile("fast").model,
         system_prompt="system",
         messages=[ModelMessage(role="user", content=[ModelTextPart(text="hi")])],
         tools=[],
@@ -473,44 +506,6 @@ async def test_model_runtime_reports_the_code_without_retrying(code):
         assembler.accept(event)
     outcome = assembler.build_outcome(message_id="m", created_at=NOW)
     assert (outcome.kind, outcome.error_code) == ("provider_error", code)
-
-
-def _terminal_failure(code: str) -> list[ModelStreamEvent]:
-    return [
-        ModelStreamEvent(kind="attempt_started", attempt=1),
-        ModelStreamEvent(
-            kind="attempt_failed",
-            attempt=1,
-            error_class="unknown",
-            retryable=False,
-            error_code=code,
-        ),
-        ModelStreamEvent(
-            kind="error",
-            attempt=1,
-            error_class="unknown",
-            retryable=False,
-            error_code=code,
-        ),
-    ]
-
-
-@pytest.mark.parametrize("code", CODES)
-async def test_run_fails_at_once_with_the_reason(code):
-    kernel, store, model_runtime, _ = await make_kernel([_terminal_failure(code)])
-    result = await kernel.run(next(iter(store.runs)), signal=NeverCancelled())
-    assert (result.run.status, result.run.terminal_reason) == ("failed", code)
-    assert len(model_runtime.requests) == 1
-    assert result.run.budget.provider_retries_used == 0
-
-
-async def test_other_provider_errors_keep_the_kernel_retry():
-    kernel, store, model_runtime, _ = await make_kernel(
-        [_terminal_failure("provider_failure"), final_events("done")]
-    )
-    result = await kernel.run(next(iter(store.runs)), signal=NeverCancelled())
-    assert result.outcome == "final_answer"
-    assert len(model_runtime.requests) == 2
 
 
 async def test_listeners_hear_each_swap_and_a_failing_one_does_not_block_it(store):

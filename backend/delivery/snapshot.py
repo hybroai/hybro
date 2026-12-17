@@ -903,9 +903,8 @@ class RoomEventFold:
             turn["state"] = "active"
             turn["active_interaction_id"] = None
         elif sub_type == "run_settled":
-            open_children = (
+            other_open_children = (
                 turn.get("current_assistant") is not None
-                or turn.get("active_interaction_id") is not None
                 or any(
                     item.get("status") == "active" for item in turn["internal_turns"]
                 )
@@ -915,8 +914,22 @@ class RoomEventFold:
                     for item in turn["activity"]
                 )
             )
-            if open_children:
+            if other_open_children:
                 return False
+            if turn.get("active_interaction_id") is not None:
+                # A Stop or a recovery cancel of a Run parked on a shown
+                # question writes no response for it. A canceled or failed
+                # settlement closes the Turn over it; a completed one cannot.
+                if payload.get("status") not in {"canceled", "failed"}:
+                    return False
+                logger.emit(
+                    E.ROOM_SNAPSHOT_SETTLEMENT_CLOSED_QUESTION,
+                    conversation_id=log_id(record.get("room_id")),
+                    run_id=log_id(run_id),
+                    room_seq=room_seq,
+                    interaction_id=log_id(turn["active_interaction_id"]),
+                )
+                turn["active_interaction_id"] = None
             internal_turns = turn.get("internal_turns") or []
             settlement_status = payload.get("status")
             if settlement_status == "completed":

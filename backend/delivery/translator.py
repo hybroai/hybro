@@ -277,6 +277,8 @@ def to_sse_frame(
             "request_ids": list(event.request_ids),
             "action": event.action,
             "client_request_id": event.client_request_id,
+            "round": event.round,
+            "reply_summary": event.reply_summary,
         }
         _add_trace_id(data, event.trace_id)
         return _frame(

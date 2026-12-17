@@ -22,9 +22,9 @@ async function mockSetup(page: Page, initial: Status) {
     if (path === 'models') {
       const choice = `${url.searchParams.get('provider')}/${url.searchParams.get('auth')}`
       const models: Record<string, { text: string[]; image: string[] }> = {
-        'openai/api_key': { text: ['gpt-5-mini', 'gpt-4o-mini'], image: ['gpt-image-1'] },
+        'openai/api_key': { text: ['gpt-6.1-terra', 'gpt-6-luna'], image: ['gpt-image-2.5-flare'] },
         'openai/oauth': { text: ['gpt-6.1-sol', 'gpt-6-astra'], image: [] },
-        'deepseek/api_key': { text: ['deepseek-v4-flash'], image: [] },
+        'deepseek/api_key': { text: ['deepseek-flash'], image: [] },
         'anthropic/api_key': { text: ['claude-haiku-4-5-20251001'], image: [] },
       }
       return json(route, models[choice])
@@ -77,7 +77,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await page.screenshot({ path: testInfo.outputPath(`model-provider-${viewport.width}.png`), fullPage: true })
 
     await dialog.getByRole('radio', { name: 'DeepSeek' }).click()
-    await expect(dialog.getByLabel('Text model')).toHaveValue('deepseek-v4-flash')
+    await expect(dialog.getByLabel('Text model')).toHaveValue('deepseek-flash')
     await expect(dialog.getByLabel('Image model')).toBeDisabled()
     await dialog.getByLabel('DeepSeek API key').fill('sk-e2e-fixture')
     await dialog.getByRole('button', { name: 'Check and save' }).click()
@@ -86,7 +86,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(dialog.getByTestId('model-provider-status')).toContainText('DeepSeek · API key')
     await expect(dialog.getByTestId('setup-connected')).toContainText('API key saved')
     const save = posted.find(entry => entry.path === 'api-key')!
-    expect(save.body).toEqual({ provider: 'deepseek', api_key: 'sk-e2e-fixture', text_model: 'deepseek-v4-flash', image_model: null })
+    expect(save.body).toEqual({ provider: 'deepseek', api_key: 'sk-e2e-fixture', text_model: 'deepseek-flash', image_model: null })
     expect(save.url).not.toContain('sk-e2e-fixture')
 
     await page.goto('/')

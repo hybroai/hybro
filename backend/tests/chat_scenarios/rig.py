@@ -4,12 +4,20 @@ test's event loop.
 
 The subprocess gets a fresh ``HYBRO_HOME`` and its own database, no model
 provider, no bundled agents and no Redis. The rig reads only that home's
-``run/machine.json``, and only its token, never ``~/.hybro``.
+``run/machine.json``, and only its token, never ``~/.hybro``. The app's
+bundled orchestrator reaches its own port through the rig's fault proxy
+(``proxy.py``); ``restart`` stops the app and starts it again on the same
+home, database, port and agents.
+
+The rig sets the server parameter ``transactionLifetimeLimitSeconds`` of its
+MongoDB to a few seconds, for the whole server until it stops: one more reason
+that server must be a throwaway.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -18,14 +26,24 @@ import signal
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 import uvicorn
 
+from execution.orchestrator.a2a_runtime.models import TERMINAL_AGENT_CALL_STATES
+from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
+from tests.chat_scenarios.faults import PARK_PHASES
+from tests.chat_scenarios.proxy import FaultProxy
+from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
-from tests.fakes.a2a_v1_agent import A2A10AgentStub, completed_task_payload
+from tests.fakes.a2a_v1_agent import (
+    A2A10AgentStub,
+    completed_task_payload,
+    input_required_task_payload,
+)
 
 BACKEND = Path(__file__).resolve().parents[2]
 API_PREFIX = "/api/v1"
@@ -33,9 +51,54 @@ READY_SECONDS = 60.0
 STOP_SECONDS = 10.0
 PROVIDER_KEYS = ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY")
 LOG_TAIL_BYTES = 20_000
+# The most of a scenario's own app log a failure dump holds.
+LOG_DUMP_BYTES = 2_000_000
 SCRIPT_MODULE = "tests.chat_scenarios.scripts"
 TURN_END_SECONDS = 60.0
 OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
+# The core's worker and the chat recovery pass run this often in the rig.
+WORKER_INTERVAL_SECONDS = 2
+HOLD_SECONDS = 30.0
+# MongoDB keeps a transaction whose client died, and its locks, until the
+# transaction outlives this limit (60 s by default). A scenario that kills the
+# app inside a room event's append would leave the room's next events waiting
+# for that long.
+RIG_TRANSACTION_LIFETIME_SECONDS = 5
+
+
+_CALL_FIELDS = (
+    "call_record_id",
+    "run_id",
+    "invocation_id",
+    "state",
+    "state_version",
+    "claim_owner",
+    "claim_expires_at",
+    "next_attempt_at",
+    "accepted_at",
+    "updated_at",
+)
+_RUN_FIELDS = (
+    "run_id",
+    "client_request_id",
+    "status",
+    "state_version",
+    "recovery_claim",
+    "created_at",
+    "updated_at",
+)
+_INBOX_FIELDS = (
+    "observation_id",
+    "call_record_id",
+    "state",
+    "state_version",
+    "delivery_route",
+    "delivery_state",
+    "claim_owner",
+    "claim_expires_at",
+    "next_attempt_at",
+    "attempt_count",
+)
 
 
 def free_port() -> int:
@@ -61,7 +124,18 @@ class ScenarioAgent(A2A10AgentStub):
     ``fail`` ends the task ``failed`` with that text instead. ``acknowledge``
     makes a non-streaming agent whose send answers a working task; the task
     completes on ``GetTask`` once ``gate`` is set. ``open_now`` and ``open_most`` count requests waiting;
-    ``shared`` counts them across agents.
+    ``shared`` counts them across agents. ``files`` (``(name, mime, bytes)``)
+    adds one file artifact each to a completed task; ``received_files(i)``
+    gives request ``i``'s file parts.
+
+    ``asks`` makes the agent ask: each request, and each follow-up (a
+    message naming its task: an answer or a reply), takes the next ask and
+    leaves the task ``input-required`` with it; with none left the task
+    completes with ``reply``. An ask is ``{"question": text}`` (a free-text
+    question) and optional ``"metadata"`` (the status message's metadata,
+    for Hybro's interaction spec) and optional ``"message_id"`` (the status
+    message's id, else a fresh one); ``"sign_in": True`` leaves the task
+    ``auth-required`` (with an ``auth_challenge`` spec in the metadata). Follow-ups' texts are in ``follow_ups``.
     """
 
     def __init__(
@@ -74,9 +148,15 @@ class ScenarioAgent(A2A10AgentStub):
         fail: str | None = None,
         acknowledge: bool = False,
         shared: Concurrency | None = None,
+        files: list[tuple[str, str, bytes]] | None = None,
+        asks: list[dict[str, Any]] | None = None,
         **stub_options: Any,
     ) -> None:
         super().__init__(**stub_options)
+        self.asks = list(asks or [])
+        self.follow_ups: list[str] = []
+        # Each task's latest state, for ``GetTask``.
+        self._tasks: dict[str, dict[str, Any]] = {}
         self.reply = reply
         self.echo = echo
         self.delay = delay
@@ -84,9 +164,12 @@ class ScenarioAgent(A2A10AgentStub):
         self.fail = fail
         self.acknowledge = acknowledge
         self.shared = shared
+        self.files = list(files or [])
         self.open_now = 0
         self.open_most = 0
         self.received: list[str] = []
+        # Each request's message parts, in the order ``received`` has them.
+        self.received_parts: list[list[dict[str, Any]]] = []
         self.started: list[str] = []
         self._contexts: dict[str, str] = {}
 
@@ -94,10 +177,33 @@ class ScenarioAgent(A2A10AgentStub):
         body = await request.json()
         method = body.get("method")
         request_id = body.get("id")
+        task_of = _task_id(body)
+        if method in {"SendStreamingMessage", "SendMessage"} and task_of is not None:
+            # A follow-up to a task that asked: an answer or a reply.
+            self.requests.append(body)
+            self.follow_ups.append(_message_text(body))
+            context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
+            task = self._next(task_of, context_id)
+            payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
+            if method == "SendMessage":
+                return _json(payload)
+            from starlette.responses import StreamingResponse
+
+            return StreamingResponse(
+                _one_frame(payload), media_type="text/event-stream"
+            )
+        if method == "GetTask" and not self.acknowledge:
+            task_id = str((body.get("params") or {}).get("id") or "")
+            if task_id in self._tasks:
+                self.requests.append(body)
+                return _json(
+                    {"jsonrpc": "2.0", "id": request_id, "result": self._tasks[task_id]}
+                )
         if method == "SendStreamingMessage":
             self.requests.append(body)
             text = _message_text(body)
             self.received.append(text)
+            self.received_parts.append(_message_parts(body))
             # Each request is its own task, as a real agent's is.
             task_id = f"task-{secrets.token_hex(8)}"
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
@@ -111,6 +217,7 @@ class ScenarioAgent(A2A10AgentStub):
             self.requests.append(body)
             text = _message_text(body)
             self.received.append(text)
+            self.received_parts.append(_message_parts(body))
             self.started.append(text)
             task_id = f"task-{secrets.token_hex(8)}"
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
@@ -137,6 +244,37 @@ class ScenarioAgent(A2A10AgentStub):
             return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         return await super()._rpc(request)
 
+    def received_files(self, index: int) -> list[tuple[str, str, bytes]]:
+        """Request ``index``'s file parts as ``(name, mime, bytes)``."""
+
+        return [
+            (
+                str(part.get("filename") or ""),
+                str(part.get("mediaType") or ""),
+                base64.b64decode(part["raw"]),
+            )
+            for part in self.received_parts[index]
+            if "raw" in part
+        ]
+
+    def _completed(self, task_id: str, context_id: str, text: str) -> dict[str, Any]:
+        task = completed_task_payload(task_id=task_id, context_id=context_id, text=text)
+        for position, (name, mime, content) in enumerate(self.files):
+            task["artifacts"].append(
+                {
+                    "artifactId": f"file-{position}",
+                    "name": name,
+                    "parts": [
+                        {
+                            "raw": base64.b64encode(content).decode("ascii"),
+                            "filename": name,
+                            "mediaType": mime,
+                        }
+                    ],
+                }
+            )
+        return task
+
     async def _reply(self, request_id: Any, text: str, task_id: str, context_id: str):
         self.started.append(text)
         self.open_now += 1
@@ -153,17 +291,50 @@ class ScenarioAgent(A2A10AgentStub):
                 await self.gate.wait()
             if self.fail is not None:
                 task = _failed(task_id, context_id, self.fail)
+            elif self.asks:
+                task = self._next(task_id, context_id)
             else:
                 reply = text if self.echo else self.reply
-                task = completed_task_payload(
-                    task_id=task_id, context_id=context_id, text=reply
-                )
+                task = self._completed(task_id, context_id, reply)
         finally:
             self.open_now -= 1
             if shared is not None:
                 shared.now -= 1
         payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
         yield f"data: {json.dumps(payload)}\n\n"
+
+    def _next(self, task_id: str, context_id: str) -> dict[str, Any]:
+        """The task after one more exchange: the next ask, else completed."""
+
+        if self.asks:
+            ask = self.asks.pop(0)
+            task = input_required_task_payload(
+                task_id=task_id,
+                context_id=context_id,
+                question=ask["question"],
+                metadata=ask.get("metadata"),
+            )
+            # Each round's status message is its own message, unless the
+            # ask names one: the same id and text ask the same question.
+            task["status"]["message"]["messageId"] = (
+                ask.get("message_id") or f"ask-{secrets.token_hex(6)}"
+            )
+            if ask.get("sign_in"):
+                task["status"]["state"] = "TASK_STATE_AUTH_REQUIRED"
+        else:
+            task = self._completed(task_id, context_id, self.reply)
+        self._tasks[task_id] = task
+        return task
+
+
+async def _one_frame(payload: dict[str, Any]):
+    yield f"data: {json.dumps(payload)}\n\n"
+
+
+def _task_id(body: dict[str, Any]) -> str | None:
+    message = (body.get("params") or {}).get("message") or {}
+    value = message.get("taskId")
+    return value if isinstance(value, str) and value else None
 
 
 def _context_id(body: dict[str, Any]) -> str | None:
@@ -207,12 +378,27 @@ def _turn_summary(turn: dict[str, Any] | None) -> str:
     )
 
 
+def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
+    """A Step's Run document without its transcript and catalog."""
+
+    return {
+        key: value
+        for key, value in run.items()
+        if key not in {"transcript", "tool_catalog", "projection_outbox"}
+    }
+
+
 def _working(task_id: str, context_id: str) -> dict[str, Any]:
     return {
         "id": task_id,
         "contextId": context_id,
         "status": {"state": "TASK_STATE_WORKING"},
     }
+
+
+def _message_parts(body: dict[str, Any]) -> list[dict[str, Any]]:
+    message = (body.get("params") or {}).get("message") or {}
+    return [part for part in message.get("parts") or [] if isinstance(part, dict)]
 
 
 def _message_text(body: dict[str, Any]) -> str:
@@ -268,10 +454,13 @@ class Rig:
         self.record_path = home / "model-requests.jsonl"
         self.port = free_port()
         self.origin = f"http://127.0.0.1:{self.port}"
+        self.proxy = FaultProxy(self.port, free_port())
         self.api_prefix = API_PREFIX
         self.api_url = self.origin + API_PREFIX
         self.database = f"hybro_rig_{secrets.token_hex(8)}"
         self.log_path = home / "app.log"
+        # Where the running scenario's lines start in the module's app log.
+        self.log_mark = 0
         self.client_token = ""
         self._machine_token = ""
         self.owner: httpx.AsyncClient | None = None
@@ -282,8 +471,31 @@ class Rig:
     # -- lifecycle -------------------------------------------------------------------
 
     async def start(self) -> None:
+        await asyncio.to_thread(self._limit_transaction_lifetime)
         self._write_home()
+        await self.proxy.start()
         self._log_file = self.log_path.open("wb")
+        await self._launch()
+        await self._set_up()
+
+    async def restart(
+        self,
+        *,
+        kill: bool,
+        while_down: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        """Stop the app (SIGKILL when ``kill``, else SIGTERM and its graceful
+        window) and start it again with the same home, database, port and
+        agents; the owner stays signed in. ``while_down`` runs between the
+        two, for a write the app finds when it starts."""
+
+        await self._stop_process(kill=kill)
+        if while_down is not None:
+            await while_down()
+        (self.home / "run" / "machine.json").unlink(missing_ok=True)
+        await self._launch()
+
+    async def _launch(self) -> None:
         self._process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -294,13 +506,29 @@ class Rig:
             SCRIPT_MODULE,
             "--record",
             str(self.record_path),
+            "--orchestrator-origin",
+            self.proxy.origin,
             cwd=BACKEND,
             env=self._environment(),
             stdout=self._log_file,
             stderr=asyncio.subprocess.STDOUT,
         )
         await self._wait_ready()
-        await self._set_up()
+
+    async def _stop_process(self, *, kill: bool) -> None:
+        process = self._process
+        if process is None or process.returncode is not None:
+            return
+        process.send_signal(signal.SIGKILL if kill else signal.SIGTERM)
+        try:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+
+    @property
+    def process(self) -> asyncio.subprocess.Process | None:
+        return self._process
 
     async def stop(self) -> None:
         for agent in self._agents:
@@ -312,14 +540,8 @@ class Rig:
         if self.owner is not None:
             await self.owner.aclose()
             self.owner = None
-        process = self._process
-        if process is not None and process.returncode is None:
-            process.send_signal(signal.SIGTERM)
-            try:
-                await asyncio.wait_for(process.wait(), STOP_SECONDS)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
+        await self._stop_process(kill=False)
+        await self.proxy.stop()
         if self._log_file is not None:
             self._log_file.close()
             self._log_file = None
@@ -332,12 +554,241 @@ class Rig:
             return "(no app log)"
         return data[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
 
+    def mark_log(self) -> None:
+        """Note where the next scenario's lines start in the app log, which
+        the module's scenarios share."""
+
+        try:
+            self.log_mark = self.log_path.stat().st_size
+        except OSError:
+            self.log_mark = 0
+
+    def failure_dump(self) -> str:
+        """What a failed scenario leaves for its diagnosis: for the last turn
+        and every turn with a failed call, each call's result code and
+        message, its Step's Run document, and the proxy's requests that name
+        the turn's Session; the core's open Agent calls, open Runs and open
+        inbox rows, which show where a Step that never ran stopped; then the
+        scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end, since
+        pytest removes older temporary folders and the log with them."""
+
+        lines = [f"whole app log: {self.log_path}"]
+        try:
+            self._dump_turns(lines)
+        except Exception as exc:
+            lines.append(f"(dump stopped: {type(exc).__name__})")
+        try:
+            self._dump_open_work(lines)
+        except Exception as exc:
+            lines.append(f"(open work dump stopped: {type(exc).__name__})")
+        lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
+        try:
+            own = self.log_path.read_bytes()[self.log_mark :]
+            log = own[-LOG_DUMP_BYTES:].decode("utf-8", errors="replace")
+        except OSError as exc:
+            log = f"(no app log: {type(exc).__name__})"
+        lines.extend(["-- the scenario's app log --", log])
+        return "\n".join(lines)
+
+    def _dump_turns(self, lines: list[str]) -> None:
+        turns = self._find("chat_turns", {})
+        turns.sort(key=lambda turn: str(turn.get("updated_at")))
+        failed = [
+            turn
+            for turn in turns
+            if any(
+                isinstance(call.get("result"), dict)
+                and call["result"].get("error_code")
+                for call in turn.get("calls") or []
+            )
+        ]
+        chosen = {turn["turn_id"]: turn for turn in [*failed[-4:], *turns[-1:]]}
+        for turn in chosen.values():
+            lines.append(f"turn {_turn_summary(turn)}")
+            for call in turn.get("calls") or []:
+                result = call.get("result") or {}
+                lines.append(
+                    f"  call {call.get('call_id')} step {call.get('step_id')} "
+                    f"state={call.get('step_state')} "
+                    f"error_code={result.get('error_code')} "
+                    f"error_message={str(result.get('error_message'))[:500]!r}"
+                )
+                if result.get("error_code"):
+                    runs = self._find(
+                        "orchestrator_runs",
+                        {"client_request_id": call.get("step_id")},
+                    )
+                    for run in runs[:2]:
+                        lines.append(
+                            "    step run "
+                            + json.dumps(_run_summary(run), default=str)[:12000]
+                        )
+            session_id = turn.get("session_id")
+            if session_id:
+                seen = [
+                    f"{method} {path}"
+                    for method, path in self.proxy.requests
+                    if session_id in path
+                ]
+                lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
+
+    def _dump_open_work(self, lines: list[str]) -> None:
+        calls = self._find(
+            "orchestrator_agent_calls",
+            {"state": {"$nin": sorted(TERMINAL_AGENT_CALL_STATES)}},
+        )
+        lines.append(f"open agent calls ({len(calls)}):")
+        for call in calls[:50]:
+            lines.append(
+                "  "
+                + json.dumps({key: call.get(key) for key in _CALL_FIELDS}, default=str)
+            )
+        runs = self._find(
+            "orchestrator_runs", {"status": {"$in": list(NON_TERMINAL_RUN_STATUSES)}}
+        )
+        lines.append(f"open runs ({len(runs)}):")
+        for run in runs[:50]:
+            entries = [
+                {
+                    "call_id": entry.get("call_id"),
+                    "state": entry.get("state"),
+                    "accepted": entry.get("acceptance") is not None,
+                }
+                for batch in run.get("tool_batches") or []
+                for entry in batch.get("entries") or []
+            ]
+            summary = {key: run.get(key) for key in _RUN_FIELDS}
+            summary["entries"] = entries
+            lines.append("  " + json.dumps(summary, default=str)[:4000])
+        rows = self._find(
+            "orchestrator_a2a_observations",
+            {"state": {"$nin": ["completed", "quarantined"]}},
+        )
+        lines.append(f"open inbox rows ({len(rows)}):")
+        for row in rows[:50]:
+            lines.append(
+                "  "
+                + json.dumps({key: row.get(key) for key in _INBOX_FIELDS}, default=str)
+            )
+
+    # -- the scripted model's holds ------------------------------------------------
+
+    async def held(self, marker: str, *, seconds: float = HOLD_SECONDS) -> None:
+        """Wait until the model holds the send marked ``marker``."""
+
+        held = self.record_path.parent / "holds" / f"{hold_key(marker)}.held"
+        deadline = time.monotonic() + seconds
+        while not held.exists():
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    f"the model never held {marker}\n{self.log_tail()}"
+                )
+            await asyncio.sleep(0.05)
+
+    def release(self, marker: str) -> None:
+        holds = self.record_path.parent / "holds"
+        holds.mkdir(exist_ok=True)
+        (holds / f"{hold_key(marker)}.go").touch()
+
+    # -- faults ----------------------------------------------------------------------
+
+    def arm(self, point: str, action: str = "kill", *, content: str = "") -> None:
+        """Make the app exit (``kill``) or raise (``raise``) at ``point``
+        (``tests/chat_scenarios/faults.py``); ``content`` is what a point
+        reads from its file, such as ``event_commit``'s room. ``park``'s action
+        is the recovery phase to run there."""
+
+        directory = self.home / "faults"
+        directory.mkdir(exist_ok=True)
+        (directory / f"{point}.{action}").write_text(content)
+
+    def armed(self, point: str, action: str) -> bool:
+        """Whether the app has not reached the armed ``point`` yet."""
+
+        return (self.home / "faults" / f"{point}.{action}").exists()
+
+    def disarm(self, point: str) -> None:
+        for action in ("kill", "raise", "write", *PARK_PHASES):
+            (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
+
+    async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:
+        """Wait until the app's process ended by itself (a ``kill`` fault)."""
+
+        process = self._process
+        assert process is not None
+        try:
+            await asyncio.wait_for(process.wait(), seconds)
+        except TimeoutError:
+            raise AssertionError(
+                f"the app did not exit within {seconds:.0f} s\n{self.log_tail()}"
+            ) from None
+
+    async def update_turn(
+        self, room_id: str, client_request_id: str, change: dict[str, Any]
+    ) -> None:
+        """Change a stored turn while the app is down (a seeded state)."""
+
+        await asyncio.to_thread(
+            self._update,
+            "chat_turns",
+            {"room_id": room_id, "client_request_id": client_request_id},
+            change,
+        )
+
+    async def update_link(self, room_id: str, change: dict[str, Any]) -> None:
+        """Change a room's stored Session link."""
+
+        await asyncio.to_thread(
+            self._update, "chat_room_sessions", {"room_id": room_id}, change
+        )
+
+    async def link(self, room_id: str) -> dict[str, Any] | None:
+        found = await self.find("chat_room_sessions", {"room_id": room_id})
+        return found[0] if found else None
+
+    async def close_session(self, session_id: str) -> None:
+        """The owner closes a Session, as the Panel does."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/sessions/{session_id}/record/close"
+        )
+        response.raise_for_status()
+
+    async def delete_room(self, room_id: str) -> int:
+        """Delete a room through the owner's route; the HTTP status."""
+
+        assert self.owner is not None
+        response = await self.owner.delete(
+            f"{self.api_url}/rooms/{room_id}", timeout=120.0
+        )
+        return response.status_code
+
+    async def remove(self, name: str, query: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._delete, name, query)
+
+    async def update(
+        self, name: str, query: dict[str, Any], change: dict[str, Any]
+    ) -> None:
+        await asyncio.to_thread(self._update, name, query, change)
+
+    async def insert(self, name: str, document: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._insert, name, document)
+
+    async def find(self, name: str, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._find, name, query)
+
     # -- agents ----------------------------------------------------------------------
 
     async def add_agent(
-        self, *, name: str = "TestAgent", **options: Any
+        self,
+        *,
+        name: str = "TestAgent",
+        input_modes: list[str] | None = None,
+        **options: Any,
     ) -> tuple[str, ScenarioAgent]:
-        """Serve a fake agent on a loopback port and register it as the owner."""
+        """Serve a fake agent on a loopback port and register it as the owner;
+        ``input_modes`` are its card's default input modes (``text``)."""
 
         assert self.owner is not None
         port = free_port()
@@ -348,6 +799,7 @@ class Rig:
                 url=url,
                 # An acknowledging agent answers the plain send.
                 capabilities={"streaming": not options.get("acknowledge")},
+                default_input_modes=input_modes,
             ),
             **options,
         )
@@ -392,6 +844,7 @@ class Rig:
                 "mongodb_db_name": self.database,
                 "frontend_origins": [self.origin],
                 "bundled_agents_manifest": "",
+                "orchestrator_worker_interval_seconds": WORKER_INTERVAL_SECONDS,
                 # Room files stay in the rig's home, not the user-data dir.
                 "hybro_file_dir": str(self.home / "files"),
             },
@@ -489,8 +942,13 @@ class Rig:
         scope: dict[str, Any] | None = None,
         client_request_id: str | None = None,
         extra: dict[str, Any] | None = None,
+        attachments: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Send through the test route; the acknowledgement's body."""
+        """Send through the rooms route; the acknowledgement's body.
+
+        ``attachments`` are uploaded file ids, sent as the chat page sends
+        them: a top-level ``attachments`` list of ``{"file_id": id}``.
+        """
 
         assert self.owner is not None
         message = {
@@ -500,16 +958,118 @@ class Rig:
             "message_content": {"message_text": text},
             **(extra or {}),
         }
+        body: dict[str, Any] = {
+            "message": message,
+            "client_request_id": client_request_id or secrets.token_hex(8),
+            "mode": mode,
+            "agent_scope": scope or {"source": "room_default"},
+        }
+        if attachments:
+            body["attachments"] = [{"file_id": file_id} for file_id in attachments]
         response = await self.owner.post(
-            f"{self.api_url}/test/chat/rooms/{room_id}/messages",
-            json={
-                "message": message,
-                "client_request_id": client_request_id or secrets.token_hex(8),
-                "mode": mode,
-                "agent_scope": scope or {"source": "room_default"},
-            },
+            f"{self.api_url}/rooms/{room_id}/messages", json=body
         )
         return {"http_status": response.status_code, **response.json()}
+
+    async def upload(self, room_id: str, name: str, mime: str, content: bytes) -> str:
+        """Upload a file to the room as the owner (``POST /files/upload``);
+        its chat file id."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/files/upload",
+            data={"conversation_id": room_id},
+            files={"file": (name, content, mime)},
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        return response.json()["file_id"]
+
+    async def session_files(self, session_id: str) -> list[dict[str, Any]]:
+        """The ``room_files`` documents of the Session's container."""
+
+        sessions = await self.find("sessions", {"session_id": session_id})
+        assert sessions, session_id
+        container = sessions[0].get("conversation_id")
+        if not container:
+            return []
+        return await self.find("room_files", {"room_id": container})
+
+    async def cancel(self, room_id: str, message_id: str) -> dict[str, Any]:
+        """Stop, through ``POST /sse/message/{id}/cancel``; its status and
+        body (``success``, ``message_id``, ``status``, ``outcome``)."""
+
+        assert self.owner is not None
+        response = await self.owner.post(
+            f"{self.api_url}/sse/message/{message_id}/cancel", timeout=30.0
+        )
+        return {"http_status": response.status_code, **response.json()}
+
+    async def active(self, room_ids: list[str]) -> list[dict[str, Any]]:
+        """Each room's ``GET /rooms/{id}/active-runs``, in order."""
+
+        assert self.owner is not None
+        refs: list[dict[str, Any]] = []
+        for room_id in room_ids:
+            response = await self.owner.get(
+                f"{self.api_url}/rooms/{room_id}/active-runs"
+            )
+            response.raise_for_status()
+            refs.extend(response.json()["active_runs"])
+        return refs
+
+    async def badges(self) -> dict[str, str]:
+        """The room list's status of each of the owner's rooms."""
+
+        assert self.owner is not None
+        response = await self.owner.get(f"{self.api_url}/rooms")
+        response.raise_for_status()
+        return {
+            item["conversation_id"]: item["status"] for item in response.json()["items"]
+        }
+
+    # -- cards, through the rooms HITL routes ----------------------------------------
+
+    async def cards(self, room_id: str) -> list[dict[str, Any]]:
+        """``GET /rooms/{id}/hitl/pending``'s requests."""
+
+        assert self.owner is not None
+        response = await self.owner.get(f"{self.api_url}/rooms/{room_id}/hitl/pending")
+        response.raise_for_status()
+        return response.json()["requests"]
+
+    async def answer_card(
+        self,
+        room_id: str,
+        interaction_id: str,
+        answers: list[dict[str, Any]],
+        client_request_id: str | None,
+    ) -> httpx.Response:
+        """``POST /rooms/{id}/hitl/respond-batch``."""
+
+        assert self.owner is not None
+        body: dict[str, Any] = {"interaction_id": interaction_id, "answers": answers}
+        if client_request_id is not None:
+            body["client_request_id"] = client_request_id
+        return await self.owner.post(
+            f"{self.api_url}/rooms/{room_id}/hitl/respond-batch", json=body
+        )
+
+    async def cancel_card(
+        self, room_id: str, interaction_id: str, expected_interaction_version: int
+    ) -> httpx.Response:
+        """``POST /rooms/{id}/hitl/interactions/{interaction_id}/cancel``, with
+        a fresh ``client_request_id`` as the chat page sends."""
+
+        assert self.owner is not None
+        return await self.owner.post(
+            f"{self.api_url}/rooms/{room_id}/hitl/interactions/{interaction_id}/cancel",
+            json={
+                "interaction_id": interaction_id,
+                "expected_interaction_version": expected_interaction_version,
+                "client_request_id": secrets.token_hex(8),
+            },
+        )
 
     async def turn(self, room_id: str, client_request_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(
@@ -600,6 +1160,53 @@ class Rig:
         client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
         try:
             return list(client[self.database][name].find(query, {"_id": 0}).limit(1000))
+        finally:
+            client.close()
+
+    def _update(self, name: str, query: dict[str, Any], change: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            result = client[self.database][name].update_one(query, change)
+            assert result.matched_count == 1, query
+        finally:
+            client.close()
+
+    def _delete(self, name: str, query: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client[self.database][name].delete_many(query)
+        finally:
+            client.close()
+
+    def _insert(self, name: str, document: dict[str, Any]) -> None:
+        from pymongo import MongoClient
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client[self.database][name].insert_one(dict(document))
+        finally:
+            client.close()
+
+    def _limit_transaction_lifetime(self) -> None:
+        from pymongo import MongoClient
+        from pymongo.errors import OperationFailure
+
+        client: MongoClient = MongoClient(self.mongo_url, serverSelectionTimeoutMS=5000)
+        try:
+            client.admin.command(
+                "setParameter",
+                1,
+                transactionLifetimeLimitSeconds=RIG_TRANSACTION_LIFETIME_SECONDS,
+            )
+        except OperationFailure as exc:
+            raise RuntimeError(
+                "the rig's MongoDB must let it run setParameter "
+                "(transactionLifetimeLimitSeconds): use a throwaway server"
+            ) from exc
         finally:
             client.close()
 

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent.protocols import AgentSuggestionService, serialize_agent_suggestion_result
 from api_gateway.dependencies import (
     get_agent_selection_service,
+    get_chat_orchestrator,
     get_chat_rooms,
     get_execution_engine,
     get_room_store,
@@ -14,7 +15,7 @@ from api_gateway.dependencies import (
 from api_gateway.errors import require_chat_room
 from api_gateway.owner_session import get_current_user
 from api_gateway.registry import mark_declared_owner as _mark_declared_owner
-from chat.protocols import ChatRooms
+from chat.protocols import ChatOrchestratorPort, ChatRooms
 from common.auth import ClerkUser
 from common.dto import ExecutionRequest, RunInfo
 from common.idempotency import (
@@ -22,6 +23,7 @@ from common.idempotency import (
     normalize_client_request_id,
 )
 from common.observability import events as E
+from common.observability import log_id
 from common.protocols import ExecutionEngine, RoomRouteReader
 from common.utils.logger import get_logger
 from models.file_upload import MAX_ATTACHMENT_REFS_PER_REQUEST
@@ -99,15 +101,27 @@ def _raise_room_error(response) -> None:
 async def _active_run_refs_for_room(
     conversation_id: str,
     engine: ExecutionEngine,
+    orchestrator: ChatOrchestratorPort,
 ) -> list[ActiveRunRef]:
+    """The room's open chat turn, then its open Runs (a pre-switch chat Run, a
+    Session room's). Each read that fails is logged and reads as empty."""
+    try:
+        turns = await orchestrator.active_turns([conversation_id])
+    except Exception as exc:
+        logger.emit(
+            E.ACTIVE_RUN_LOOKUP_FAILED,
+            conversation_id=log_id(conversation_id),
+            error_class=type(exc).__name__,
+        )
+        turns = []
     try:
         runs = await engine.get_runs_for_room(conversation_id)
     except Exception as exc:
         logger.emit(
             E.ACTIVE_RUN_LOOKUP_FAILED, exc=exc, conversation_id=conversation_id
         )
-        return []
-    return [_run_info_to_active_run_ref(run) for run in runs]
+        runs = []
+    return [_run_info_to_active_run_ref(run) for run in [*turns, *runs]]
 
 
 def _extract_attachments(request_data: dict, message: dict | None):
@@ -234,6 +248,7 @@ async def inquiry_room_setting(
     user: ClerkUser = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     engine: ExecutionEngine = Depends(get_execution_engine),
+    orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
     """Get room settings - PROTECTED (requires room ownership)"""
@@ -242,7 +257,9 @@ async def inquiry_room_setting(
 
     response = await rooms.get_room(conversation_id)
     if response.success and conversation_id:
-        response.active_runs = await _active_run_refs_for_room(conversation_id, engine)
+        response.active_runs = await _active_run_refs_for_room(
+            conversation_id, engine, orchestrator
+        )
     return response
 
 
@@ -252,13 +269,17 @@ async def inquiry_active_runs(
     user: ClerkUser = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     engine: ExecutionEngine = Depends(get_execution_engine),
+    orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
 ):
-    """List non-terminal orchestration runs for a room — same auth as room settings."""
+    """List a room's open chat turn and non-terminal orchestration runs — same
+    auth as room settings."""
     await verify_room_ownership(conversation_id, user, store)
 
     return RoomCenterActiveRunsResponse(
         conversation_id=conversation_id,
-        active_runs=await _active_run_refs_for_room(conversation_id, engine),
+        active_runs=await _active_run_refs_for_room(
+            conversation_id, engine, orchestrator
+        ),
         success=True,
         error=None,
         status_code=200,
@@ -269,14 +290,25 @@ async def inquiry_active_runs(
 async def get_room_history(
     user: ClerkUser = Depends(get_current_user),
     engine: ExecutionEngine = Depends(get_execution_engine),
+    orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
     response = await rooms.list_room_history(user.user_id)
     _raise_room_error(response)
     history = list(response.room_list or [])
-    latest_runs = await engine.get_latest_runs_for_rooms(
-        [room.conversation_id for room in history if room.conversation_id]
-    )
+    room_ids = [room.conversation_id for room in history if room.conversation_id]
+    latest_runs = dict(await engine.get_latest_runs_for_rooms(room_ids))
+    try:
+        turns = await orchestrator.active_turns(room_ids)
+    except Exception as exc:
+        logger.emit(
+            E.ACTIVE_TURNS_LOOKUP_FAILED,
+            error_class=type(exc).__name__,
+            room_count=len(room_ids),
+        )
+        turns = []
+    # A room's open chat turn wins over its latest Run.
+    latest_runs.update({turn.conversation_id: turn for turn in turns})
     allowed_statuses = {"queued", "processing", "awaiting_input"}
     items = []
     for room in history:
@@ -459,19 +491,18 @@ async def send_message(
     request: Request,
     user: ClerkUser = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
-    engine: ExecutionEngine = Depends(get_execution_engine),
+    orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ) -> RoomCenterUserMessageResponse:
     """Send message to room - PROTECTED (requires room ownership)
 
     This endpoint:
-    1. Creates the user message and generates agent messages
+    1. Checks the body and the room, as before the bundled orchestrator
     2. Persists a changed request mode as the room's next-message default
-    3. Automatically queues background processing of agent messages
+    3. Hands the send to the bundled orchestrator's ``accept``, which stores
+       the user message and starts its turn, or refuses it
 
     The mode write completes before a successful acknowledgement is returned.
-    The frontend no longer needs to call processRoomUserMessage separately.
-    Processing happens atomically to prevent orphaned messages on page refresh.
     """
     request_data = await request.json()
     message = request_data.get("message")
@@ -636,7 +667,7 @@ async def send_message(
         mode=mode,
         rooms=rooms,
     )
-    ack = await engine.execute(execution_request)
+    ack = await orchestrator.accept(execution_request)
     logger.emit(
         E.GATEWAY_SEND_MESSAGE_COMPLETED,
         conversation_id=conversation_id,
@@ -648,17 +679,6 @@ async def send_message(
         should_start_orchestration=ack.should_start_orchestration,
         preflight_outcome=ack.preflight_outcome,
     )
-
-    # Auto-trigger processing as background task if message was created successfully
-    if ack.success and ack.message_id and ack.should_start_orchestration:
-        logger.emit(
-            E.GATEWAY_SEND_MESSAGE_BACKGROUND_SCHEDULED,
-            conversation_id=conversation_id,
-            message_id=ack.message_id,
-            user_message_id=ack.message_id,
-            client_request_id=client_request_id,
-        )
-        engine.schedule_orchestration(execution_request, ack)
 
     return RoomCenterUserMessageResponse(**ack.model_dump())
 

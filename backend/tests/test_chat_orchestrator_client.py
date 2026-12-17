@@ -12,12 +12,14 @@ import pytest
 
 from chat.orchestrator.client import (
     ClientApi,
+    ClientApiBadEvent,
     ClientApiBadResponse,
     ClientApiError,
     ClientApiRefused,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     DirectWaits,
+    FileNotFound,
     InvalidRequest,
     PayloadTooLarge,
     RequestConflict,
@@ -561,23 +563,39 @@ async def test_a_422_names_the_fields_and_never_the_input():
         httpx.Response(200, text="<html>another program</html>"),
         httpx.Response(200, json={"hello": "another program"}),
         httpx.Response(200, json=["another program"]),
+    ],
+)
+async def test_a_2xx_that_is_not_a_receipt_is_a_bad_event(response):
+    """A contract fault, as a bad event is (B4 2.1): not ``BadResponse``."""
+
+    clock = ManualClock()
+    server = Server(response)
+    api = make_api(server, clock)
+
+    with pytest.raises(ClientApiBadEvent) as raised:
+        await _send(api, clock)
+
+    assert "another program" not in str(raised.value)
+    assert len(server.requests) == 1
+    await api.aclose()
+
+
+async def test_a_body_that_does_not_decode_is_a_bad_response():
+    """Not the Client API's answer: another program may hold the port."""
+
+    clock = ManualClock()
+    server = Server(
         httpx.Response(
             200,
             headers={"Content-Encoding": "gzip"},
             # A stream, so the body is decoded when the client reads it.
             stream=httpx.ByteStream(b"another program, not gzip"),
-        ),
-    ],
-)
-async def test_a_2xx_that_is_not_a_receipt_is_a_bad_response(response):
-    clock = ManualClock()
-    server = Server(response)
+        )
+    )
     api = make_api(server, clock)
 
-    with pytest.raises(ClientApiBadResponse) as raised:
+    with pytest.raises(ClientApiBadResponse):
         await _send(api, clock)
-
-    assert "another program" not in str(raised.value)
     assert len(server.requests) == 1
     await api.aclose()
 
@@ -919,7 +937,12 @@ async def _collect(api, session_id="session-1", after=None):
 
 
 async def test_events_parse_step_states_closes_and_the_end():
-    from chat.orchestrator.client import SessionClosedItem, StepStateItem, StreamEndItem
+    from chat.orchestrator.client import (
+        SessionClosedItem,
+        StepStateItem,
+        StreamEndItem,
+        StreamOpenedItem,
+    )
     from models.session import SessionStepEnded, SessionStepEvent
 
     body = sse(
@@ -939,7 +962,8 @@ async def test_events_parse_step_states_closes_and_the_end():
 
     items = await _collect(api, after="6")
 
-    working, ended, closed, end = items
+    opened, working, ended, closed, end = items
+    assert isinstance(opened, StreamOpenedItem)
     assert isinstance(working, StepStateItem) and working.event_id == 7
     assert type(working.event) is SessionStepEvent
     assert isinstance(ended, StepStateItem) and ended.event_id == 8
@@ -962,7 +986,7 @@ async def test_events_without_a_cursor_send_no_last_event_id():
     )
     api = make_api(server, clock)
 
-    [end] = await _collect(api)
+    [_opened, end] = await _collect(api)
 
     assert end.reason == "restart"
     assert "Last-Event-ID" not in server.requests[0].headers
@@ -979,7 +1003,7 @@ async def test_events_use_a_45_second_read_timeout_and_30_to_connect():
 
     api = make_api(Server(stream), clock)
 
-    assert await _collect(api) == []
+    assert len(await _collect(api)) == 1
     assert seen["read"] == 45.0
     assert seen["connect"] == 30.0
     await api.aclose()
@@ -1038,14 +1062,14 @@ async def test_events_a_server_error_raises_stream_dropped(caplog):
     await api.aclose()
 
 
-async def test_events_a_malformed_step_state_is_a_bad_response():
+async def test_events_a_malformed_step_state_is_a_bad_event():
     clock = ManualClock()
     api = make_api(
         Server(httpx.Response(200, content=sse(frame("step_state", {"x": 1}, 3)))),
         clock,
     )
 
-    with pytest.raises(ClientApiBadResponse):
+    with pytest.raises(ClientApiBadEvent):
         await _collect(api)
     await api.aclose()
 
@@ -1064,4 +1088,525 @@ async def test_the_token_never_reaches_a_stream_log(caplog):
         await _collect(api)
     for record in caplog.records:
         assert TOKEN not in json.dumps(vars(record), default=str)
+    await api.aclose()
+
+
+async def test_events_yield_the_opened_item_only_after_a_2xx_head():
+    from chat.orchestrator.client import StreamDropped, StreamOpenedItem
+
+    clock = ManualClock()
+    api = make_api(
+        Server(
+            httpx.Response(503),
+            coded(409, "cursor_ahead"),
+            httpx.Response(
+                200, content=sse(frame("stream_end", {"reason": "restart"}))
+            ),
+        ),
+        clock,
+    )
+
+    for expected in (StreamDropped, ClientApiRefused):
+        seen: list[object] = []
+        with pytest.raises(expected):
+            async for item in api.events("session-1", after=None):
+                seen.append(item)
+        assert seen == []
+    items = await _collect(api)
+    assert isinstance(items[0], StreamOpenedItem)
+    assert len(items) == 2
+    await api.aclose()
+
+
+# -- B4: deleting a Session ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("response", "done", "failure"),
+    [
+        (ok({"session_id": "session-1", "deleted": True}), True, None),
+        (coded(404, "session_not_found"), True, None),
+        (coded(503, "session_delete_incomplete"), True, None),
+        (
+            httpx.Response(404, json={"detail": "Not Found"}),
+            False,
+            {"status": 404},
+        ),
+        (
+            coded(503, "clients_unavailable"),
+            False,
+            {"status": 503, "code": "clients_unavailable"},
+        ),
+        (httpx.Response(500), False, {"status": 500}),
+        (coded(401, "unauthorized"), False, {"status": 401, "code": "unauthorized"}),
+        (httpx.ConnectError("refused"), False, {"error_class": "TransportError"}),
+        (
+            httpx.DecodingError("bad body"),
+            False,
+            {"error_class": "ClientApiBadResponse"},
+        ),
+    ],
+)
+async def test_delete_session_is_one_attempt_and_says_whether_it_is_done(
+    caplog, response, done, failure
+):
+    """A delete not done is logged with the Session and why (PR 330
+    comment 4): its callers drop the answer."""
+
+    clock = ManualClock()
+    server = Server(response)
+    api = make_api(server, clock)
+
+    assert await api.delete_session("session/1") is done
+
+    [request] = server.requests
+    assert request.method == "DELETE"
+    assert request.url.raw_path == b"/api/v1/sessions/session%2F1"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert clock.parked_count == 0
+    logged = events(caplog, "chat_session_delete_failed")
+    if failure is None:
+        assert logged == []
+    else:
+        (record,) = logged
+        assert record.session_id == "invalid"
+        # Only these fields: a code-less refusal carries no ``code``.
+        assert {
+            name: getattr(record, name)
+            for name in ("status", "code", "error_class")
+            if hasattr(record, name)
+        } == failure
+    await api.aclose()
+
+
+async def test_delete_session_on_a_closed_client_is_not_done(caplog):
+    clock = ManualClock()
+    server = Server(ok({}))
+    api = make_api(server, clock)
+    await api.aclose()
+
+    assert await api.delete_session("session-1") is False
+    assert server.requests == []
+    (record,) = events(caplog, "chat_session_delete_failed")
+    assert (record.session_id, record.error_class) == (
+        "session-1",
+        "ClientApiUnavailable",
+    )
+
+
+# -- B6: a Session's files ----------------------------------------------------------
+
+SESSION_FILE = {
+    "file_id": "copy-1",
+    "name": "notes.txt",
+    "mime_type": "text/plain",
+    "size_bytes": 5,
+}
+
+
+async def _add(api, clock, *, waits=None, deadline=100.0):
+    return await api.add_file(
+        "session-1",
+        name="notes.txt",
+        mime_type="text/plain",
+        content=b"hello",
+        waits=waits or InstantWaits(clock),
+        deadline=clock.now + deadline,
+    )
+
+
+async def test_add_file_posts_one_multipart_part_with_its_name_and_mime():
+    clock = ManualClock()
+    server = Server(ok(SESSION_FILE))
+    api = make_api(server, clock)
+
+    added = await _add(api, clock)
+
+    assert added.model_dump() == SESSION_FILE
+    [request] = server.requests
+    assert request.method == "POST"
+    assert request.url.path == "/api/v1/sessions/session-1/files"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    body = request.read()
+    assert b'name="file"; filename="notes.txt"' in body
+    assert b"Content-Type: text/plain" in body
+    assert b"\r\n\r\nhello\r\n" in body
+    # One part only.
+    assert body.count(b"Content-Disposition") == 1
+    await api.aclose()
+
+
+async def test_add_file_waits_retry_after_on_429():
+    clock = ManualClock()
+    server = Server(
+        httpx.Response(429, headers={"Retry-After": "3"}, json={"detail": "busy"}),
+        ok(SESSION_FILE),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    added = await _add(api, clock, waits=waits)
+
+    assert added.file_id == "copy-1"
+    assert waits.slept == [3.0]
+    assert len(server.requests) == 2
+    # The retry sends the same bytes.
+    assert b"hello" in server.requests[1].read()
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (coded(413, "file_too_large"), PayloadTooLarge),
+        (httpx.Response(413, json={"detail": "Payload too large"}), PayloadTooLarge),
+        (coded(409, "session_closed"), SessionGone),
+        (coded(404, "session_not_found"), SessionGone),
+    ],
+)
+async def test_add_file_refusals_map_as_a_send(response, error, caplog):
+    caplog.set_level(logging.INFO)
+    clock = ManualClock()
+    api = make_api(Server(response), clock)
+
+    with pytest.raises(error):
+        await _add(api, clock)
+
+    [record] = events(caplog, "chat_client_api_refused")
+    # The route's pattern, never the real path.
+    assert record.route == "POST /sessions/{session_id}/files"
+    await api.aclose()
+
+
+async def test_a_send_refused_file_not_found_raises_file_not_found():
+    clock = ManualClock()
+    server = Server(coded(404, "file_not_found"))
+    api = make_api(server, clock)
+
+    with pytest.raises(FileNotFound) as raised:
+        await _send(api, clock)
+
+    assert isinstance(raised.value, ClientApiError)
+    assert not isinstance(raised.value, StepRefused)
+    assert (raised.value.status, raised.value.code) == (404, "file_not_found")
+
+
+# -- B5: questions -------------------------------------------------------------------
+
+from chat.orchestrator.client import CallOutcome  # noqa: E402
+
+STATES = [
+    {
+        "question_id": "inter-1",
+        "round": 0,
+        "asked_by": "system",
+        "status": "answered",
+        "decision": "reject",
+        "answered_by": "owner",
+        "seq": 7,
+        "at": "2030-01-01T00:00:04Z",
+    },
+    {
+        "question_id": "inter-2",
+        "round": 1,
+        "asked_by": "agent",
+        "status": "passing_on",
+        "seq": None,
+        "at": None,
+    },
+]
+PASSED_ON = {
+    "session_id": "session-1",
+    "step_id": "turn_00:0",
+    "question_id": "inter-2",
+    "client_request_id": "turn_00:0",
+    "status": "passed_on",
+}
+ANSWERED = {
+    "session_id": "session-1",
+    "question_id": "inter-2",
+    "items_answered": 1,
+    "status": "accepted",
+}
+REPLIED = {
+    "session_id": "session-1",
+    "step_id": "turn_00:0",
+    "question_id": "inter-2",
+    "reply_id": "inv_00_0:reply",
+    "client_request_id": "turn_00:0",
+    "status": "replied",
+}
+
+
+async def test_read_step_carries_the_question_states_and_the_partial_flag():
+    clock = ManualClock()
+    server = Server(
+        ok(
+            {
+                **STEP,
+                "state": "rejected",
+                "question_states": STATES,
+                "question_states_partial": True,
+            }
+        )
+    )
+    api = make_api(server, clock)
+
+    step = await api.read_step(
+        "session-1", "turn_00:0", waits=InstantWaits(clock), deadline=clock.now + 9
+    )
+
+    first, second = step.question_states
+    assert (first.question_id, first.status, first.decision, first.answered_by) == (
+        "inter-1",
+        "answered",
+        "reject",
+        "owner",
+    )
+    assert (second.round, second.status, second.seq) == (1, "passing_on", None)
+    assert step.question_states_partial is True
+    await api.aclose()
+
+
+async def test_an_ended_step_state_carries_the_question_states_and_a_question_is_skipped():
+    from chat.orchestrator.client import StepStateItem
+
+    question = {
+        "question_id": "inter-2",
+        "step_id": "turn_00:0",
+        "client_request_id": "turn_00:0",
+        "asked_by": "agent",
+        "kind": "information",
+        "status": "held",
+        "items": [],
+        "actions": ["pass_on", "reply"],
+        "round": 0,
+    }
+    body = sse(
+        frame("question", question, 4),
+        frame("step_state", {**ENDED, "question_states": STATES}, 5),
+    )
+    clock = ManualClock()
+    api = make_api(Server(httpx.Response(200, content=body)), clock)
+
+    items = [item for item in await _collect(api) if isinstance(item, StepStateItem)]
+
+    (item,) = items
+    assert item.event_id == 5
+    assert [state.question_id for state in item.event.question_states] == [
+        "inter-1",
+        "inter-2",
+    ]
+    assert item.event.question_states_partial is False
+    await api.aclose()
+
+
+async def test_pass_on_posts_once_and_returns_its_receipt():
+    clock = ManualClock()
+    server = Server(ok(PASSED_ON))
+    api = make_api(server, clock)
+
+    outcome = await api.pass_on(
+        "session-1", "inter-2", waits=InstantWaits(clock), deadline=clock.now + 9
+    )
+
+    assert outcome == CallOutcome(200, receipt=outcome.receipt)
+    assert outcome.ok and outcome.receipt.status == "passed_on"
+    (request,) = server.requests
+    assert request.method == "POST"
+    assert request.url.raw_path == (
+        b"/api/v1/sessions/session-1/questions/inter-2/pass-on"
+    )
+    assert request.content == b""
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    ("response", "status", "code", "retry_after"),
+    [
+        (httpx.ConnectError("refused"), None, None, None),
+        (coded(502, "pass_on_failed"), 502, "pass_on_failed", None),
+        (coded(503, "pass_on_pending"), 503, "pass_on_pending", None),
+        (coded(503, "clients_unavailable"), 503, "clients_unavailable", None),
+        (coded(503, "questions_unavailable"), 503, "questions_unavailable", None),
+        (coded(409, "question_busy"), 409, "question_busy", None),
+        (coded(409, "question_not_held"), 409, "question_not_held", None),
+        (coded(404, "question_not_found"), 404, "question_not_found", None),
+        (httpx.Response(500, text="boom"), 500, None, None),
+        (coded(403, "forbidden"), 403, "forbidden", None),
+        (httpx.Response(413), 413, None, None),
+        (coded(422, "invalid_request"), 422, "invalid_request", None),
+        (
+            httpx.Response(429, headers={"Retry-After": "7"}, json={}),
+            429,
+            None,
+            7.0,
+        ),
+    ],
+)
+async def test_pass_on_and_answer_return_every_outcome_after_one_attempt(
+    response, status, code, retry_after
+):
+    clock = ManualClock()
+    for method, extra in (("pass_on", {}), ("answer", {"body": {"answer": "approve"}})):
+        server = Server(response)
+        api = make_api(server, clock)
+        waits = InstantWaits(clock)
+
+        outcome = await getattr(api, method)(
+            "session-1", "inter-1", waits=waits, deadline=clock.now + 9, **extra
+        )
+
+        assert outcome == CallOutcome(status, code=code, retry_after=retry_after)
+        assert not outcome.ok
+        assert len(server.requests) == 1
+        assert waits.slept == []
+        await api.aclose()
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (coded(409, "session_closed"), SessionGone),
+        (coded(404, "session_not_found"), SessionGone),
+        (coded(401, "unauthorized"), ClientApiUnauthorized),
+    ],
+)
+async def test_pass_on_and_answer_raise_the_session_gone_and_unauthorized_paths(
+    response, error
+):
+    clock = ManualClock()
+    for method, extra in (("pass_on", {}), ("answer", {"body": {"answer": "approve"}})):
+        api = make_api(Server(response), clock)
+        with pytest.raises(error):
+            await getattr(api, method)(
+                "session-1",
+                "inter-1",
+                waits=InstantWaits(clock),
+                deadline=clock.now + 9,
+                **extra,
+            )
+        await api.aclose()
+
+
+async def test_answer_posts_the_body_as_given_and_returns_its_receipt():
+    clock = ManualClock()
+    server = Server(ok(ANSWERED))
+    api = make_api(server, clock)
+    body = {"items": [{"item_id": "q1", "value": "Rome"}], "by_person": True}
+
+    outcome = await api.answer(
+        "session-1",
+        "inter-2",
+        body=body,
+        waits=InstantWaits(clock),
+        deadline=clock.now + 9,
+    )
+
+    assert outcome.ok and outcome.receipt.items_answered == 1
+    (request,) = server.requests
+    assert (
+        request.url.raw_path == b"/api/v1/sessions/session-1/questions/inter-2/answer"
+    )
+    assert json.loads(request.content) == body
+    await api.aclose()
+
+
+async def test_a_pass_on_receipt_that_does_not_validate_is_a_bad_event():
+    clock = ManualClock()
+    api = make_api(Server(ok({"nothing": True})), clock)
+    with pytest.raises(ClientApiBadEvent):
+        await api.pass_on(
+            "session-1", "inter-1", waits=InstantWaits(clock), deadline=clock.now + 9
+        )
+    await api.aclose()
+
+
+async def test_a_pass_on_past_its_deadline_sends_nothing():
+    clock = ManualClock()
+    server = Server(ok(PASSED_ON))
+    api = make_api(server, clock)
+    with pytest.raises(ClientApiUnavailable):
+        await api.pass_on(
+            "session-1", "inter-1", waits=InstantWaits(clock), deadline=clock.now
+        )
+    assert server.requests == []
+    await api.aclose()
+
+
+async def test_reply_retries_question_busy_5xx_and_429_with_the_same_body():
+    clock = ManualClock()
+    server = Server(
+        coded(409, "question_busy"),
+        coded(503, "reply_unavailable"),
+        httpx.Response(429, headers={"Retry-After": "2"}, json={}),
+        ok(REPLIED, status=202),
+    )
+    api = make_api(server, clock)
+    waits = InstantWaits(clock)
+
+    receipt = await api.reply(
+        "session-1",
+        "inter-2",
+        reply_id="inv_00_0:reply",
+        text="Rome, please",
+        waits=waits,
+        deadline=clock.now + 100,
+    )
+
+    assert receipt.reply_id == "inv_00_0:reply"
+    assert waits.slept == [0.5, 1.0, 2.0]
+    assert {r.url.raw_path for r in server.requests} == {
+        b"/api/v1/sessions/session-1/questions/inter-2/reply"
+    }
+    assert len({r.content for r in server.requests}) == 1
+    assert json.loads(server.requests[0].content) == {
+        "reply_id": "inv_00_0:reply",
+        "text": "Rome, please",
+    }
+    await api.aclose()
+
+
+async def test_reply_question_busy_past_the_deadline_is_unavailable_with_its_status():
+    clock = ManualClock()
+    api = make_api(Server(coded(409, "question_busy")), clock)
+    with pytest.raises(ClientApiUnavailable) as raised:
+        await api.reply(
+            "session-1",
+            "inter-2",
+            reply_id="r",
+            text="t",
+            waits=InstantWaits(clock),
+            deadline=clock.now + 3,
+        )
+    assert raised.value.status == 409
+    await api.aclose()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "reply_limit_reached",
+        "question_not_held",
+        "question_not_pending",
+        "questions_not_held",
+        "request_conflict",
+    ],
+)
+async def test_reply_refusals_raise_at_once_with_their_code(code):
+    clock = ManualClock()
+    server = Server(coded(409, code))
+    api = make_api(server, clock)
+    with pytest.raises(ClientApiError) as raised:
+        await api.reply(
+            "session-1",
+            "inter-2",
+            reply_id="r",
+            text="t",
+            waits=InstantWaits(clock),
+            deadline=clock.now + 30,
+        )
+    assert (raised.value.status, raised.value.code) == (409, code)
+    assert len(server.requests) == 1
     await api.aclose()

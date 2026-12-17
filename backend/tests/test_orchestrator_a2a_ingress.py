@@ -4,6 +4,8 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,12 +32,16 @@ from execution.orchestrator.a2a_runtime.models import (
     A2ARuntimePolicy,
     NormalizedA2AObservation,
 )
+from execution.orchestrator.a2a_runtime.observations import (
+    RunAddressedToolObservationSink,
+)
 from execution.orchestrator.a2a_runtime.recovery import (
     A2AInboxRecoveryService,
     A2ARecoveryCycle,
 )
 from execution.orchestrator.kernel import KernelConflict
 from execution.orchestrator.models import TextPart, ToolResult
+from execution.orchestrator.run_state import KernelRunBusy
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryAgentCallLedgerStore,
     InMemoryHITLApplicationPort,
@@ -47,6 +53,12 @@ from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 
 from ._orchestrator_a2a_helpers import ledger_record
 from ._orchestrator_helpers import NOW, make_run
+from ._reply_harness import (
+    Flow,
+    accepted_receipt,
+    interaction_observation,
+    question_spec,
+)
 
 
 class Authenticator:
@@ -109,13 +121,11 @@ class HITLAttachRaceLedger(InMemoryAgentCallLedgerStore):
     def __init__(
         self,
         *,
-        site,
         terminal_status,
         reported_outcome,
         winner_visibility="visible",
     ):
         super().__init__()
-        self.site = site
         self.terminal_status = terminal_status
         self.reported_outcome = reported_outcome
         self.winner_visibility = winner_visibility
@@ -123,34 +133,17 @@ class HITLAttachRaceLedger(InMemoryAgentCallLedgerStore):
         self.raced = False
         self.durable_winner = None
 
-    def _matches(self, record):
-        if self.site == "initial":
-            return (
-                record.state == "continuation_pending"
-                and record.pending_interaction_id is None
-            )
-        return record.state in {"input_required", "auth_required"}
-
     async def cas(self, record, *, expected_state_version):
-        if not self.raced and self._matches(record):
-            if self.site == "initial":
-                assert (
-                    await super().cas(
-                        record, expected_state_version=expected_state_version
-                    )
-                    == "accepted"
-                )
-                current = record
-            else:
-                current = await self.load_by_record_id(record.call_record_id)
-                assert current is not None
+        if not self.raced and record.state in {"input_required", "auth_required"}:
+            current = await self.load_by_record_id(record.call_record_id)
+            assert current is not None
             winner = apply_observation(
                 current,
                 NormalizedA2AObservation(
-                    observation_id=f"hitl-race-{self.site}-{self.terminal_status}",
+                    observation_id=f"hitl-race-{self.terminal_status}",
                     call_record_id=current.call_record_id,
                     source_kind="inspection",
-                    source_identity=f"hitl-race:{self.site}:{self.terminal_status}",
+                    source_identity=f"hitl-race:{self.terminal_status}",
                     binding_scope=current.endpoint_scope_digest,
                     event_kind="terminal",
                     observed_at=NOW,
@@ -556,6 +549,164 @@ async def test_already_applied_stale_interaction_observation_is_drained(
     assert sink.values == []
 
 
+async def test_mark_ledger_applied_is_written_again_after_a_lost_write():
+    """A pass gives the row back between the mark's read and its write."""
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    _, inbox, _, _, _, ingress = await setup_processor(item)
+    cas = inbox.cas
+
+    async def released_first(record, **kwargs):
+        inbox.cas = cas
+        row = await inbox.load(item.observation_id)
+        released = row.model_copy(update={"state_version": row.state_version + 1})
+        assert await cas(released, expected_state_version=row.state_version) == (
+            "accepted"
+        )
+        return await cas(record, **kwargs)
+
+    inbox.cas = released_first
+
+    await ingress.mark_ledger_applied(item.observation_id)
+
+    row = await inbox.load(item.observation_id)
+    assert (row.state, row.delivery_route) == ("ledger_applied", "executor")
+
+
+async def test_mark_ledger_applied_clears_the_claim_it_writes_over():
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    _, inbox, _, _, _, ingress = await setup_processor(item)
+    await claim_as_another_pass(inbox, item.observation_id)
+
+    await ingress.mark_ledger_applied(item.observation_id)
+
+    row = await inbox.load(item.observation_id)
+    assert row.state == "ledger_applied"
+    assert (row.claim_owner, row.claim_token, row.claim_expires_at) == (
+        None,
+        None,
+        None,
+    )
+
+
+async def test_mark_ledger_applied_gives_up_when_every_write_is_lost():
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    _, inbox, _, _, _, ingress = await setup_processor(item)
+
+    async def lost(record, **kwargs):
+        return "conflict"
+
+    inbox.cas = lost
+
+    with pytest.raises(ObservationIngressError, match="ledger checkpoint failed"):
+        await ingress.mark_ledger_applied(item.observation_id)
+
+
+class RecordedLaterOutcomes(Outcomes):
+    """The Run does not yet show the first delivery of a question."""
+
+    def __init__(self):
+        self.recorded = False
+
+    async def has_processed_observation(self, *args):
+        return self.recorded
+
+    async def is_outcome_checkpointed(self, *args):
+        # A question is never a terminal outcome.
+        return False
+
+
+@pytest.mark.parametrize("claimed_again", [False, True])
+async def test_mark_ledger_applied_leaves_a_row_already_sent_to_the_run(claimed_again):
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    outcomes = RecordedLaterOutcomes()
+    processor, inbox, _, sink, _, ingress = await setup_processor(
+        item, outcomes=outcomes
+    )
+    await processor.process(item.observation_id)
+    sent = await inbox.load(item.observation_id)
+    assert (sent.state, sent.delivery_route) == ("session_applied", "observation_sink")
+    if claimed_again:
+        sent = await claim_as_another_pass(inbox, item.observation_id)
+
+    await ingress.mark_ledger_applied(item.observation_id)
+
+    assert await inbox.load(item.observation_id) == sent
+    if not claimed_again:
+        outcomes.recorded = True
+        await processor.process(item.observation_id)
+        assert (await inbox.load(item.observation_id)).state == "completed"
+        assert len(sink.values) == 2
+
+
+class DisplacedPassSink(Sink):
+    """The mark frees the row and another pass claims it during a delivery."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+        self.inbox = None
+        self.ingress = None
+        self.newer_claim = None
+
+    async def deliver(self, run_id, observation):
+        await self.ingress.mark_ledger_applied(observation.observation_id)
+        self.newer_claim = await claim_as_another_pass(
+            self.inbox, observation.observation_id
+        )
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "run_running"),
+    [
+        (KernelConflict("refused"), False),
+        (KernelConflict("refused"), True),
+        (ValueError("refused"), False),
+    ],
+)
+async def test_a_displaced_pass_leaves_the_newer_claim(error, run_running):
+    item = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    outcomes = RunningRunOutcomes()
+    outcomes.running = run_running
+    sink = DisplacedPassSink(error)
+    policy = A2ARuntimePolicy(max_transport_attempts=1)
+    processor, inbox, _, _, _, ingress = await setup_processor(
+        item, outcomes=outcomes, sink=sink, policy=policy
+    )
+    sink.inbox, sink.ingress = inbox, ingress
+    recovery = A2AInboxRecoveryService(processor=processor, inbox=inbox, policy=policy)
+
+    assert await recovery.recover_due(due_at=datetime.now(UTC)) == 0
+
+    assert sink.newer_claim is not None
+    assert await inbox.load(item.observation_id) == sink.newer_claim
+
+
+async def claim_as_another_pass(inbox, observation_id):
+    row = await inbox.load(observation_id)
+    now = datetime.now(UTC)
+    claimed = await inbox.claim(
+        observation_id,
+        expected_state_version=row.state_version,
+        owner_id="a2a-observation",
+        claim_token="another-pass",
+        lease_expires_at=now + timedelta(seconds=30),
+        claimed_at=now,
+    )
+    assert claimed is not None
+    return claimed
+
+
 async def setup_processor(
     item, *, ledger=None, hitl=None, epochs=None, outcomes=None, sink=None, policy=None
 ):
@@ -584,6 +735,7 @@ async def setup_processor(
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=outcomes or Outcomes(),
+        observations=ingress,
         policy=policy,
     )
     return processor, inbox, ledger, sink, hitl, ingress
@@ -976,6 +1128,12 @@ async def test_executor_observation_reroutes_to_sink_after_late_suspension():
         sink=sink,
         checkpoint_reader=Checkpoints(),
         outcome_reader=outcomes,
+        observations=A2AObservationIngress(
+            inbox=inbox,
+            conflicts=InMemoryObservationConflictStore(),
+            ledger=ledger,
+            authenticator=RejectExternalIngressAuthenticator(),
+        ),
     )
 
     assert await processor.process(obs.observation_id) == "accepted"
@@ -1050,6 +1208,12 @@ async def test_executor_observation_reroutes_to_sink_after_late_hitl_suspension(
         sink=sink,
         checkpoint_reader=SuspendedAtInputRequiredOnly(),
         outcome_reader=outcomes,
+        observations=A2AObservationIngress(
+            inbox=inbox,
+            conflicts=InMemoryObservationConflictStore(),
+            ledger=ledger,
+            authenticator=RejectExternalIngressAuthenticator(),
+        ),
     )
 
     assert await processor.process(obs.observation_id) == "accepted"
@@ -1128,14 +1292,12 @@ async def test_typed_input_state_is_durable_before_suspension_delivery():
 
 
 @pytest.mark.parametrize("event_kind", ["input_required", "auth_required"])
-@pytest.mark.parametrize("site", ["initial", "attach"])
 @pytest.mark.parametrize("reported_outcome", ["conflict", "error"])
 @pytest.mark.parametrize("terminal_status", ["failed", "canceled", "expired"])
 async def test_hitl_attach_cas_race_converges_to_terminal_without_suspension(
-    event_kind, site, reported_outcome, terminal_status
+    event_kind, reported_outcome, terminal_status
 ):
     ledger = HITLAttachRaceLedger(
-        site=site,
         terminal_status=terminal_status,
         reported_outcome=reported_outcome,
     )
@@ -1158,16 +1320,12 @@ async def test_hitl_attach_cas_race_converges_to_terminal_without_suspension(
     assert (await inbox.load(item.observation_id)).state == "completed"
     assert sink.values == []
     assert hitl.read_interaction_for_test("interaction-1") is None
-    assert hitl.is_abandoned_for_test("interaction-1") is (site == "attach")
+    assert hitl.is_abandoned_for_test("interaction-1")
 
 
-@pytest.mark.parametrize("site", ["initial", "attach"])
 @pytest.mark.parametrize("winner_visibility", ["missing", "unloadable"])
-async def test_hitl_attach_unclassifiable_winner_remains_retryable(
-    site, winner_visibility
-):
+async def test_hitl_attach_unclassifiable_winner_remains_retryable(winner_visibility):
     ledger = HITLAttachRaceLedger(
-        site=site,
         terminal_status="canceled",
         reported_outcome="conflict",
         winner_visibility=winner_visibility,
@@ -1190,7 +1348,111 @@ async def test_hitl_attach_unclassifiable_winner_remains_retryable(
     assert (await inbox.load(item.observation_id)).state == "completed"
     assert sink.values == []
     assert hitl.read_interaction_for_test("interaction-1") is None
-    assert hitl.is_abandoned_for_test("interaction-1") is (site == "attach")
+    assert hitl.is_abandoned_for_test("interaction-1")
+
+
+@pytest.mark.parametrize("winner_visibility", ["missing", "unloadable"])
+async def test_terminal_unclassifiable_winner_remains_retryable(winner_visibility):
+    """A result's write is lost, and the call cannot be read back."""
+    ledger = HITLAttachRaceLedger(
+        terminal_status="canceled",
+        reported_outcome="conflict",
+        winner_visibility=winner_visibility,
+    )
+    await lineage_ledger(ledger)
+    item = observation()
+    processor, inbox, _, sink, _, _ = await setup_processor(item, ledger=ledger)
+    cas = ledger.cas
+
+    async def lost(record, **kwargs):
+        ledger.cas = cas
+        ledger.hide_next_winner = True
+        return "conflict"
+
+    ledger.cas = lost
+
+    assert await processor.process(item.observation_id) == "retryable"
+    assert (await inbox.load(item.observation_id)).state == "pending"
+    assert sink.values == []
+    assert await processor.process(item.observation_id) == "accepted"
+    assert (await inbox.load(item.observation_id)).state == "completed"
+    assert len(sink.values) == 1
+
+
+async def test_a_second_question_the_ingress_parks_survives_a_calls_pass():
+    """The answer was acknowledged, and the second question comes as a row of
+    its own: the ingress parks the call, with no claim on it to keep a pass out."""
+    flow = await Flow.start(kinds=("policy_decision",))
+    flow.agent.continuations.append(accepted_receipt())
+    await flow.router.route_hitl_answer(
+        interaction_id="interaction-1",
+        answers=[{"request_id": "q1", "user_input": "Rome"}],
+        responder_id="user-1",
+        conversation_id="room-1",
+    )
+    await flow.set_call(next_attempt_at=None)
+    second = question_spec("interaction-2", prompt="Which date?")
+    await flow.ingress.record(interaction_observation(second, observation_id="ask-2"))
+    # The calls pass takes the unclaimed call; the Agent still reads working.
+    flow.agent.inspections.append(accepted_receipt())
+    flow.during_park("interaction-2", lambda: flow.recovery_pass_now("calls"))
+
+    await flow.processor.process("ask-2")
+    await flow.observations_phase()
+    await flow.drive()
+
+    call = await flow.call()
+    assert (call.state, call.pending_interaction_id) == (
+        "input_required",
+        "interaction-2",
+    )
+    assert "ask-2" in (await flow.entry()).processed_observation_ids
+    assert (await flow.run()).status == "awaiting_user"
+    assert len(flow.of_kind("hitl_request")) == 2
+
+
+async def test_a_terminal_winner_over_a_second_park_closes_both_questions():
+    """The first question is answered, and the call ends while the ingress
+    parks it on the second: the ended call still names the first one."""
+    ledger = HITLAttachRaceLedger(
+        terminal_status="canceled", reported_outcome="conflict"
+    )
+    ledger.raced = True  # The first question parks undisturbed.
+    await lineage_ledger(ledger)
+    first = observation(
+        event_kind="input_required", status=None, interaction_spec=interaction_spec()
+    )
+    processor, inbox, _, sink, hitl, ingress = await setup_processor(
+        first, ledger=ledger
+    )
+    assert await processor.process(first.observation_id) == "accepted"
+    waiting = await ledger.load("run-1", "call-1")
+    resuming = transition_call(waiting, to_state="resuming", updated_at=NOW)
+    assert (
+        await ledger.cas(resuming, expected_state_version=waiting.state_version)
+        == "accepted"
+    )
+    second = first.model_copy(
+        update={
+            "observation_id": "observation-2",
+            "source_identity": "webhook:event-2",
+            "interaction_spec": {
+                **interaction_spec(),
+                "interaction_id": "interaction-2",
+            },
+        }
+    )
+    await ingress.record(second)
+    ledger.raced = False
+
+    assert await processor.process(second.observation_id) == "accepted"
+
+    assert await ledger.load("run-1", "call-1") == ledger.durable_winner
+    assert ledger.durable_winner.state == "canceled"
+    assert (await inbox.load(second.observation_id)).state == "completed"
+    assert hitl.is_abandoned_for_test("interaction-1")
+    assert hitl.is_abandoned_for_test("interaction-2")
+    assert len(sink.values) == 1
 
 
 async def assert_interaction_rejects_answers(hitl):
@@ -1369,7 +1631,6 @@ async def test_activation_epoch_loss_closes_before_inbox_consumption(
 @pytest.mark.parametrize("mode", ["error", "outage", "ack_loss"])
 async def test_attach_winner_abandon_failure_stays_pending_until_converged(mode):
     ledger = HITLAttachRaceLedger(
-        site="attach",
         terminal_status="canceled",
         reported_outcome="conflict",
     )
@@ -1535,6 +1796,130 @@ async def test_a_result_refused_because_the_run_is_running_is_deferred_uncounted
     assert completed.state == "completed"
     assert sink.attempts == 2
     assert len(sink.values) == 1
+
+
+class ParksAfterTheRefusalSink(Sink):
+    """Another pass holds the Run as the row is refused, and parks it before
+    the ingress reads the Run's status."""
+
+    def __init__(self, outcomes: RunningRunOutcomes):
+        super().__init__()
+        self.outcomes = outcomes
+
+    async def deliver(self, run_id, observation):
+        self.outcomes.running = False
+        raise KernelRunBusy("another pass holds the Run")
+
+
+async def test_a_refusal_caused_by_another_pass_never_costs_the_row_an_attempt():
+    outcomes = RunningRunOutcomes()
+    policy = A2ARuntimePolicy(
+        max_transport_attempts=1,
+        retry_backoff_initial_seconds=1,
+        retry_backoff_max_seconds=2,
+    )
+    processor, inbox, _, _, _, _ = await setup_processor(
+        observation(),
+        sink=ParksAfterTheRefusalSink(outcomes),
+        policy=policy,
+        outcomes=outcomes,
+    )
+    recovery = A2AInboxRecoveryService(processor=processor, inbox=inbox, policy=policy)
+
+    assert await recovery.recover_due(due_at=NOW) == 0
+
+    deferred = await inbox.load("observation-1")
+    assert (deferred.state, deferred.attempt_count) == ("pending", 0)
+
+
+async def test_a_run_that_keeps_moving_holds_back_only_its_own_row():
+    """The sink gives up its re-arm; the recovery phase goes on."""
+    run = make_run().model_copy(update={"status": "waiting_external"})
+    conflicts = iter([True] * 4)
+
+    async def load(_run_id):
+        return run
+
+    async def schedule_recovery(_run_id, **_kwargs):
+        outcome = "conflict" if next(conflicts, False) else "accepted"
+        return SimpleNamespace(outcome=outcome, run=run)
+
+    kernel = SimpleNamespace(observe_tool=AsyncMock())
+    sink = RunAddressedToolObservationSink(
+        run_store=SimpleNamespace(load=load, schedule_recovery=schedule_recovery),
+        kernel_factory=lambda _run: kernel,
+        signal_factory=SimpleNamespace,
+    )
+    processor, inbox, _, _, _, ingress = await setup_processor(observation(), sink=sink)
+    await ingress.record(
+        observation(observation_id="observation-2", source_identity="webhook:event-2")
+    )
+    recovery = A2AInboxRecoveryService(processor=processor, inbox=inbox)
+
+    assert await recovery.recover_due(due_at=NOW) == 1
+
+    refused = await inbox.load("observation-1")
+    assert (refused.state, refused.attempt_count) == ("pending", 0)
+    assert (await inbox.load("observation-2")).state == "completed"
+    kernel.observe_tool.assert_awaited_once()
+
+
+class NotSuspended:
+    def __init__(self):
+        self.suspended = False
+
+    async def is_suspension_checkpointed(self, *args):
+        return self.suspended
+
+    async def is_acceptance_checkpointed(self, *args):
+        return True
+
+
+@pytest.mark.parametrize("then", ["outcome_checkpointed", "run_suspended"])
+async def test_a_taken_executor_row_is_finished_by_the_observations_phase(then):
+    # The live executor made the call terminal and lost the row to this phase
+    # before its outcome mark (``A2AAgentToolRuntime``, outcome row taken).
+    outcomes = _LateSuspensionOutcomes()
+    sink = _ApplyingSink(outcomes)
+    processor, inbox, ledger, _, _, _ = await setup_processor(
+        observation(), outcomes=outcomes, sink=sink
+    )
+    suspension = NotSuspended()
+    processor.checkpoint_reader = suspension
+    working = await ledger.load("run-1", "call-1")
+    terminal = apply_observation(
+        working,
+        observation(),
+        recent_limit=working.runtime_policy.recent_observation_id_limit,
+    )
+    assert (
+        await ledger.cas(terminal, expected_state_version=working.state_version)
+        == "accepted"
+    )
+
+    # The Run is running: the executor returns the result itself.
+    assert await processor.process("observation-1") == "accepted"
+    row = await inbox.load("observation-1")
+    assert (row.state, row.delivery_route) == ("outcome_pending", "executor")
+    assert row.outcome_digest == terminal.terminal_result_digest
+    assert sink.values == []
+    # Until the Run holds the outcome or is suspended, the row waits.
+    assert await processor.process("observation-1") == "accepted"
+    assert (await inbox.load("observation-1")).state == "outcome_pending"
+    assert sink.values == []
+
+    if then == "outcome_checkpointed":
+        outcomes.checkpointed = True
+    else:
+        # Recovery dispatched the call and discards the result: the Run is
+        # suspended and takes it through the sink.
+        suspension.suspended = True
+    assert await processor.process("observation-1") == "accepted"
+    row = await inbox.load("observation-1")
+    assert row.state == "completed"
+    assert len(sink.values) == (1 if then == "run_suspended" else 0)
+    assert await processor.process("observation-1") == "replayed"
+    assert len(sink.values) == (1 if then == "run_suspended" else 0)
 
 
 async def test_a_real_conflict_on_a_suspended_run_still_counts_and_quarantines():

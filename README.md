@@ -345,10 +345,23 @@ shows `waiting_on_client` and lists the agent's questions in `questions`
 instead; the client passes each one on to you with
 `POST .../questions/<question_id>/pass-on`, or answers it item by item with
 `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
-`{"items": [{"item_id", "value"}], "by_person": true}`. A
+`{"items": [{"item_id", "value"}], "by_person": true}`, or replies in its own
+words with `POST .../questions/<question_id>/reply` and
+`{"reply_id": "<its own id>", "text": "..."}`. The agent may answer a reply
+with the same question again; the record shows each reply. A
 client you allowed to answer permission questions (**Can answer** under
 **Access**, **Clients**) also gets the question in `question`, and answers it
 with the same route and `{"answer": "approve"}` or `{"answer": "refuse"}`.
+The Step read, `GET /api/v1/sessions/<session_id>/steps/<step_id>`, lists in
+`question_states` what became of each of the Step's questions the client may
+read: `held`, `passing_on`, `passed_on`, `with_owner`, `replied`, `answered`
+(with `answered_by`, and for a check rule's question the owner's `decision`,
+shown only to a client allowed to answer permission questions), `canceled`
+or `expired`, with the question's `round`. Answer text is never included.
+Take a question's items from `questions` and its fate from
+`question_states`; `question_states_partial: true` means read the Step again.
+If a question still reads `passing_on` more than 120 seconds after a pass
+on, send the pass on again with backoff; a repeat never passes it on twice.
 
 To continue a session, send again with its `session_id` and a new
 `client_request_id`. Each message is a step, named by the receipt's `step_id`,
@@ -374,8 +387,9 @@ A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
-call, `file_not_accepted`, `skill_not_found`, or another code that may be
-added later), and
+call, `file_not_accepted`, `skill_not_found`, `agent_question_repeated`
+when the agent asked again a question it had already asked in the step, or
+another code that may be added later), and
 `agent_code` and `agent_message` are the agent's own. A step run on Hybro
 0.4.10 or earlier may carry the agent's code in `code` instead. When the
 results cannot be read, the reads return 503 `results_unavailable`; retry.
@@ -434,7 +448,7 @@ after `docker logs`, so `--tail 50 --level error` shows the errors among the
 last 50 lines.
 
 `hybro doctor` prints one line per part of the running instance (provider,
-MongoDB, Redis, agents, background jobs, event bus, recovery, diagnostics store)
+MongoDB, Redis, agents, background jobs, recovery, diagnostics store)
 and then its problems; it exits 0 with none, 1 with problems, and 2 when it
 cannot check. `--json` prints the raw snapshot. `hybro doctor --bundle` writes
 `hybro-diagnostics-<time>.tar.gz` (or `--output <file>`) with the runtime

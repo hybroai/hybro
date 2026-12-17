@@ -21,7 +21,6 @@ _SUMMARY_KEYS = {
     "redis_configured",
     "local_agent_discovery_enabled",
     "agent_health_check_enabled",
-    "compaction_enabled",
     "orchestrator_canary_enabled",
     "orchestrator_worker_interval_seconds",
     "bundled_agents_configured",

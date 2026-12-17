@@ -6,7 +6,10 @@ recorded answer into the observation the kernel accepts for the held call.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -22,7 +25,9 @@ from execution.orchestrator.kernel import (
     run_level_answer_observation,
 )
 from execution.orchestrator.models import HeldCallAnswer, RuleHold, ToolResult
-from tests._orchestrator_helpers import NOW, make_run
+from execution.orchestrator.run_state import KernelConflict, KernelRunBusy
+from tests._orchestrator_helpers import NOW, drain_pass_end_hooks
+from tests.test_orchestrator_passthrough import make_passthrough_run
 
 
 class RecordingHITL:
@@ -37,7 +42,7 @@ class RecordingHITL:
 
 async def test_the_question_port_asks_the_owner_as_the_system():
     hitl = RecordingHITL()
-    run = make_run()
+    run = make_passthrough_run()
     port = container.rule_question_port(hitl)
 
     await port(
@@ -72,7 +77,7 @@ async def test_the_question_port_fails_when_no_question_was_made():
 
     with pytest.raises(RuntimeError):
         await port(
-            run=make_run(),
+            run=make_passthrough_run(),
             interaction_id="interaction-1",
             call_id="call-1",
             question="Allow this call to Echo?",
@@ -82,7 +87,11 @@ async def test_the_question_port_fails_when_no_question_was_made():
 def _with_entry(*, call_id: str, rule_hold: RuleHold | None):
     from execution.orchestrator.models import ToolBatchEntry, ToolCallBatch
 
-    run = make_run()
+    run = make_passthrough_run()
+    if rule_hold is None:
+        # Only a Run of a chat stored before the host asks the user itself.
+        profile = run.profile.model_copy(update={"profile_id": "fast"})
+        run = run.model_copy(update={"profile": profile})
     entry = ToolBatchEntry(
         call_id=call_id,
         assistant_message_id="assistant-1",
@@ -224,15 +233,26 @@ def test_an_ask_user_answer_is_always_delivered(status):
 
 
 @pytest.mark.parametrize(
-    ("status", "hold", "expected"),
+    ("status", "hold", "expected", "another_pass"),
     [
-        ("running", "asked", "busy"),
-        ("running", "approved", True),
-        ("running", "refused", True),
-        ("awaiting_user", "asked", False),
+        ("running", "asked", "busy", False),
+        ("awaiting_user", "asked", False, False),
+        ("awaiting_user", "asked", "busy", True),
+        ("canceling", "asked", False, True),
+        ("completed", "asked", False, True),
+        ("failed", "asked", False, False),
+        # A decision that is stored stays applied, whatever the Run did since.
+        ("running", "approved", True, False),
+        ("running", "refused", True, False),
+        ("waiting_external", "approved", True, True),
+        ("awaiting_user", "approved", True, False),
+        ("completed", "approved", True, True),
+        ("canceled", "refused", True, False),
     ],
 )
-async def test_a_refused_answer_waits_only_while_a_pass_runs(status, hold, expected):
+async def test_a_refused_answer_waits_only_while_another_pass_holds_the_run(
+    status, hold, expected, another_pass
+):
     from approval.exceptions import HITLRunBusyError
 
     run = _with_entry(
@@ -243,7 +263,7 @@ async def test_a_refused_answer_waits_only_while_a_pass_runs(status, hold, expec
         async def load(self, _run_id):
             return run
 
-    cause = RuntimeError("Run is currently executing")
+    cause = (KernelRunBusy if another_pass else KernelConflict)("refused")
     if expected == "busy":
         with pytest.raises(HITLRunBusyError) as raised:
             await container.rule_answer_applied_after_conflict(
@@ -288,51 +308,27 @@ async def test_an_answer_that_cannot_wait_keeps_its_own_failure(found):
 # -- The resume port, end to end into a kernel --------------------------------
 
 
-async def _two_held_calls():
-    """A Run whose two calls a rule holds, answered through the real port.
+async def _a_held_step(*, hold=True):
+    """A Step whose one call a rule holds, answered through the real port.
 
-    The rule asks about call-1 first; call-2 is asked in the pass the
-    owner's answer to call-1 starts, before call-1 runs.
+    With ``hold`` False its first pass has not run yet.
     """
     from types import SimpleNamespace
 
     from execution.orchestrator.a2a_runtime.observations import (
         RunAddressedToolObservationSink,
     )
-    from tests._orchestrator_helpers import (
-        NeverCancelled,
-        final_events,
-        make_kernel,
-        tool_events,
-    )
-    from tests._rule_ask_helpers import (
-        AskingToolRuntime,
-        RecordingRuleQuestion,
-        RoomLog,
-    )
+    from tests._orchestrator_helpers import NeverCancelled
+    from tests.test_orchestrator_passthrough import AGENT, answer
+    from tests.test_orchestrator_rule_ask import passthrough, start
 
-    room = RoomLog()
-    tools = AskingToolRuntime({"fake_agent_echo": "rule_ask_echo"})
-    kernel, store, _model, _ = await make_kernel(
-        [
-            tool_events(
-                ("call-1", "fake_agent_echo", '{"value":"one"}'),
-                ("call-2", "fake_agent_echo", '{"value":"two"}'),
-            ),
-            final_events(),
-        ],
-        tool_runtime=tools,
-    )
-    kernel.rule_question = RecordingRuleQuestion()
-    kernel.canonical_event_reader = room.read
-    run_id = next(iter(store.runs))
-    await room.lifecycle("run_started", store.runs[run_id], {"mode": "fast"})
-    held = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=room.lifecycle)
-    assert held.outcome == "awaiting_user"
+    kernel, store, agents, _question_port, room, run_id = await passthrough()
+    agents.answers[AGENT] = [answer("Done.")]
+    if hold:
+        assert (await start(kernel, room, run_id)).outcome == "awaiting_user"
     runtime = SimpleNamespace(
         run_store=store,
-        # No live session owns the Run: the answer goes through the sink.
-        session_host=SimpleNamespace(get_session=lambda _conversation_id: None),
+        session_host=SimpleNamespace(get_session=lambda _session_key: None),
         observation_sink=RunAddressedToolObservationSink(
             run_store=store,
             kernel_factory=lambda _run: kernel,
@@ -341,117 +337,296 @@ async def _two_held_calls():
         ),
     )
     port = container.supervisor_resume_port(lambda: runtime)
-    return port, store, tools, room, run_id
+    return port, kernel, store, agents, room, run_id
 
 
-async def test_the_port_holds_a_second_answer_until_the_approved_pass_ends():
+async def test_the_port_holds_an_answer_until_the_step_is_suspended():
     from approval.exceptions import HITLRunBusyError
+    from tests.test_orchestrator_rule_ask import entry_of, start
 
-    port, store, tools, room, run_id = await _two_held_calls()
-    during_pass: list[object] = []
-    original_execute = tools.execute
+    port, kernel, store, agents, room, run_id = await _a_held_step(hold=False)
+    lifecycle = room.lifecycle
+    refused: list[str] = []
 
-    async def execute_while_the_owner_answers(invocation, acceptance, *, signal):
-        if invocation.invocation_id == "call-1":
-            assert (await store.load(run_id)).status == "running"
-            try:
-                await port(run_id, call_id="call-2", answers="Approve")
-            except HITLRunBusyError:
-                during_pass.append("busy")
-            # A replayed answer to the call already approved starts nothing.
-            during_pass.append(await port(run_id, call_id="call-1", answers="Approve"))
-        return await original_execute(invocation, acceptance, signal=signal)
+    async def answer_at_the_held_start(event_type, run, payload):
+        if event_type == "tool_execution_started" and not refused:
+            with pytest.raises(HITLRunBusyError):
+                await port(run_id, call_id=payload["call_id"], answers="Approve")
+            refused.append((await store.load(run_id)).status)
+        await lifecycle(event_type, run, payload)
 
-    tools.execute = execute_while_the_owner_answers
+    room.lifecycle = answer_at_the_held_start
 
-    assert await port(run_id, call_id="call-1", answers="Approve") is True
+    held = await start(kernel, room, run_id)
 
-    assert during_pass == ["busy", True]
-    assert tools.execute_log == ["call-1"]
-    waiting = await store.load(run_id)
-    assert waiting.status == "awaiting_user"
-    assert entry_of_call(waiting, "call-2").rule_hold.state == "asked"
+    assert held.outcome == "awaiting_user"
+    assert refused == ["running"]
+    entry = entry_of(held.run)
+    assert entry.rule_hold.state == "asked"
+    assert agents.execute_log == []
 
-    # The reconciler applies the recorded answer again once the pass ended.
-    assert await port(run_id, call_id="call-2", answers="Approve") is True
+    # The recorded answer is applied again once the pass ended.
+    assert await port(run_id, call_id=entry.call_id, answers="Approve") is True
 
     done = await store.load(run_id)
     assert done.status == "completed"
-    assert tools.execute_log == ["call-1", "call-2"]
+    assert agents.execute_log == [entry.call_id]
     await room.settle(done)
     assert (await room.snapshot_turn(done))["state"] == "completed"
 
 
-async def test_a_replayed_answer_read_before_its_pass_started_is_applied():
-    """The port read the Run suspended; the same answer then started a pass.
+@pytest.mark.parametrize("stale_read", [False, True], ids=["read-now", "read-before"])
+async def test_the_port_reports_a_replayed_answer_to_a_running_step_applied(stale_read):
+    """The same answer again, while the pass it started runs the call.
 
-    Only one Question is open at a time, so a stale read can only race the
-    pass its own answer started: the conflict finds the answer applied.
+    Read before that pass started, the Run still looks suspended: the port
+    delivers, and the conflict finds the answer applied.
     """
-    port, store, tools, _room, run_id = await _two_held_calls()
-    stale = (await store.load(run_id)).model_copy(deep=True)
-    real_load = store.load
-    during_pass: list[object] = []
+    from tests.test_orchestrator_rule_ask import entry_of
 
-    async def stale_first_read(requested_run_id):
-        if during_pass == ["reading"]:
-            during_pass[:] = ["read stale"]
-            # Suspended with call-1 asked, so the port must deliver.
-            assert stale.status == "awaiting_user"
-            assert entry_of_call(stale, "call-1").rule_hold.state == "asked"
-            return stale
+    port, _kernel, store, agents, _room, run_id = await _a_held_step()
+    suspended = (await store.load(run_id)).model_copy(deep=True)
+    call_id = entry_of(suspended).call_id
+    real_load, real_execute = store.load, agents.execute
+    replayed: list[object] = []
+    stale = [suspended] if stale_read else []
+
+    async def load(requested_run_id):
+        if replayed and stale:
+            return stale.pop()
         return await real_load(requested_run_id)
 
-    store.load = stale_first_read
-    original_execute = tools.execute
-
     async def execute_while_the_answer_is_replayed(invocation, acceptance, *, signal):
-        if invocation.invocation_id == "call-1" and not during_pass:
-            during_pass[:] = ["reading"]
-            during_pass.append(await port(run_id, call_id="call-1", answers="Approve"))
-        return await original_execute(invocation, acceptance, signal=signal)
+        replayed.append("replaying")
+        replayed.append(await port(run_id, call_id=call_id, answers="Approve"))
+        return await real_execute(invocation, acceptance, signal=signal)
 
-    tools.execute = execute_while_the_answer_is_replayed
+    store.load = load
+    agents.execute = execute_while_the_answer_is_replayed
 
-    assert await port(run_id, call_id="call-1", answers="Approve") is True
+    assert await port(run_id, call_id=call_id, answers="Approve") is True
 
-    assert during_pass == ["read stale", True]
-    assert tools.execute_log == ["call-1"]
-    waiting = await store.load(run_id)
-    assert waiting.status == "awaiting_user"
-    assert entry_of_call(waiting, "call-2").rule_hold.state == "asked"
+    assert replayed == ["replaying", True]
+    assert stale == []
+    assert agents.execute_log == [call_id]
+    assert (await store.load(run_id)).status == "completed"
 
 
-async def test_the_port_refuses_through_the_kernel_and_fails_closed():
-    port, store, tools, _room, run_id = await _two_held_calls()
+@pytest.mark.parametrize("text", ["approve", "Reject"])
+async def test_the_port_refuses_a_held_step_unless_the_answer_is_approve(text):
+    from tests.test_orchestrator_rule_ask import entry_of
 
-    assert await port(run_id, call_id="call-1", answers="approve") is True
-    assert await port(run_id, call_id="call-2", answers="Reject") is True
+    port, _kernel, store, agents, _room, run_id = await _a_held_step()
+    call_id = entry_of(await store.load(run_id)).call_id
+
+    assert await port(run_id, call_id=call_id, answers=text) is True
 
     done = await store.load(run_id)
-    assert done.status == "completed"
-    assert tools.execute_log == []
-    assert [entry_of_call(done, c).rule_hold.state for c in ("call-1", "call-2")] == [
-        "refused",
-        "refused",
-    ]
+    assert done.status == "canceled"
+    assert done.cancellation_cause == "owner_refused"
+    assert entry_of(done).rule_hold.state == "refused"
+    assert agents.execute_log == []
+    # The Step ended, so the same answer again resumes nothing.
+    assert await port(run_id, call_id=call_id, answers=text) is False
 
 
-async def test_the_port_reports_a_finished_run_as_not_resumable():
-    port, store, _tools, _room, run_id = await _two_held_calls()
-    await port(run_id, call_id="call-1", answers="Reject")
-    await port(run_id, call_id="call-2", answers="Reject")
-
-    assert await port(run_id, call_id="call-2", answers="Reject") is False
+# -- The resume port while another pass still holds the Run ---------------------
 
 
-def entry_of_call(run, call_id):
-    return next(
-        entry
-        for batch in run.tool_batches
-        for entry in batch.entries
-        if entry.call_id == call_id
+@pytest.mark.parametrize(
+    ("text", "ended"), [("Approve", "completed"), ("Reject", "canceled")]
+)
+@pytest.mark.parametrize("moment", ["parks", "reports its end"])
+async def test_a_fast_answer_goes_in_once_the_asking_pass_let_the_run_go(
+    moment, text, ended
+):
+    from tests import test_rule_ask_reconciler as owner
+
+    world = await owner._owner_and_a_step(pass_end=True, live_session=True)
+    store, session = world.store, world.session_host.get_session(world.run_id)
+    cas, release, emit = store.cas_mutate, store.release_recovery, session._emit
+    order: list[str] = []
+    answers: list[asyncio.Task] = []
+    entered = asyncio.Event()
+
+    async def answer_now():
+        question = await owner._the_question(world)
+        answers.append(asyncio.create_task(owner._answer(world, question, text)))
+        # An answer that waits for the pass does not enter here.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(entered.wait(), 0.15)
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if command_id.startswith("tool-observation:"):
+            order.append("answered")
+            entered.set()
+        elif (
+            moment == "parks"
+            and command_id.startswith("suspend-tool-batch:")
+            and not answers
+        ):
+            await answer_now()
+        return result
+
+    async def release_recovery(*args, **kwargs):
+        released = await release(*args, **kwargs)
+        order.append("let go" if released.outcome == "accepted" else "lost")
+        return released
+
+    async def emit_then_answer(event_type, run, *, payload=None):
+        await emit(event_type, run, payload=payload)
+        if moment != "parks" and event_type == "session_idle" and not answers:
+            await answer_now()
+
+    store.cas_mutate, store.release_recovery = cas_mutate, release_recovery
+    session._emit = emit_then_answer
+    async with asyncio.timeout(10):
+        held = await world.start()
+        (answered,) = await asyncio.gather(*answers)
+    await drain_pass_end_hooks(world.hooks)
+
+    assert held.outcome == "awaiting_user"
+    assert answered["status"] == "applied"
+    assert order == ["let go", "answered"]
+    done = await store.load(world.run_id)
+    assert (done.status, done.recovery_claim.owner_id) == (ended, None)
+    assert len(world.tools.execute_log) == (1 if text == "Approve" else 0)
+
+
+async def _another_driver_holds(store, run_id):
+    now = datetime.now(UTC)
+    run = await store.load(run_id)
+    claimed = await store.claim_recovery(
+        run_id,
+        expected_state_version=run.state_version,
+        owner_id="driver-1",
+        lease_expires_at=now + timedelta(seconds=60),
+        claimed_at=now,
+        allow_scheduled=True,
     )
+    assert claimed.outcome == "accepted"
+
+
+async def test_an_answer_whose_run_stays_held_is_stored_and_applied_later(monkeypatch):
+    from execution.orchestrator.a2a_runtime import observations
+    from tests import test_rule_ask_reconciler as owner
+
+    monkeypatch.setattr(observations, "_DRIVER_WAIT_SECONDS", 0.001)
+    world = await owner._owner_and_a_held_step(pass_end=True)
+    question = await owner._the_question(world)
+    await _another_driver_holds(world.store, world.run_id)
+
+    answered = await owner._answer(world, question, "Approve")
+
+    assert answered["status"] == "accepted"
+    parked = await world.lifecycle.get_interaction_strict(question.interaction_id)
+    assert (parked["status"], parked["application_error"]) == ("applying", "run_busy")
+    assert world.tools.execute_log == []
+
+    run = await world.store.load(world.run_id)
+    released = await world.store.release_recovery(
+        world.run_id,
+        expected_state_version=run.state_version,
+        owner_id="driver-1",
+        next_attempt_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    assert released.outcome == "accepted"
+    world.hooks.notify(world.run_id, conversation_id="room-1")
+    await drain_pass_end_hooks(world.hooks)
+
+    await owner._step_applied(world, question)
+
+
+async def test_an_answer_waiting_for_a_run_that_ends_is_closed_as_failed():
+    from approval.exceptions import HITLRoutingFailedError
+    from tests import test_rule_ask_reconciler as owner
+
+    world = await owner._owner_and_a_held_step()
+    question = await owner._the_question(world)
+    await _another_driver_holds(world.store, world.run_id)
+
+    answer = asyncio.create_task(owner._answer(world, question, "Approve"))
+    await asyncio.sleep(0.03)
+    await owner._fail_the_run(world)
+    with pytest.raises(HITLRoutingFailedError):
+        await asyncio.wait_for(answer, 5)
+    await world.reconciler.reconcile_lifecycle()
+
+    closed = await world.lifecycle.get_interaction_strict(question.interaction_id)
+    assert closed["status"] == "failed"
+    assert world.tools.execute_log == []
+
+
+async def test_an_approval_that_ran_is_applied_when_a_result_ends_its_run(monkeypatch):
+    """The approved call's Agent answers "working", and its result ends the
+    Run before the approval's pass, which lost it, has reported back."""
+    from tests import test_rule_ask_reconciler as owner
+    from tests._rule_ask_helpers import AskingAgentRuntime, RoomLog
+    from tests.test_orchestrator_passthrough import (
+        AGENT,
+        _agent_entry,
+        _complete,
+        make_passthrough_kernel,
+        waiting,
+    )
+
+    agent = AskingAgentRuntime({AGENT: "rule_ask_echo"})
+    agent.answers[AGENT] = [waiting()]
+    kernel, store, *_ = await make_passthrough_kernel(runtime=agent)
+    world = await owner._owner_around(
+        kernel, store, agent, RoomLog(), pass_end=True, live_session=False
+    )
+    await world.start()
+    question = await owner._the_question(world)
+    cas, reread = store.cas_mutate, container.rule_answer_applied_after_conflict
+    delivery: list[asyncio.Task] = []
+    entered, approval_lost = asyncio.Event(), asyncio.Event()
+    written: list[str] = []
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        mine = asyncio.current_task() in delivery
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if mine:
+            written.append(command_id)
+            entered.set()
+            if len(written) == 2:
+                await approval_lost.wait()
+        elif (
+            not delivery
+            and agent.execute_log
+            and command_id.startswith("suspend-tool-batch:")
+        ):
+            late = _complete(_agent_entry(result.run), "Done.", observation_id="late")
+            delivery.append(asyncio.create_task(world.sink.deliver(run.run_id, late)))
+            await entered.wait()
+        return result
+
+    async def reread_after_the_result_ended_the_run(*args, **kwargs):
+        approval_lost.set()
+        await asyncio.wait(delivery)
+        return await reread(*args, **kwargs)
+
+    store.cas_mutate = cas_mutate
+    monkeypatch.setattr(
+        container,
+        "rule_answer_applied_after_conflict",
+        reread_after_the_result_ended_the_run,
+    )
+    async with asyncio.timeout(10):
+        await asyncio.gather(
+            owner._answer(world, question, "Approve"), return_exceptions=True
+        )
+        await drain_pass_end_hooks(world.hooks)
+        await world.reconciler.reconcile_lifecycle()
+        await drain_pass_end_hooks(world.hooks)
+
+    assert approval_lost.is_set()
+    await owner._step_applied(world, question)
 
 
 def test_an_ended_runs_questions_are_closed_through_the_stop_cleanup():

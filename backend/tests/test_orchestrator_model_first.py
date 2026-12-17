@@ -5,7 +5,6 @@ from __future__ import annotations
 from execution.orchestrator.kernel import (
     _batch_is_parked,
     _canonical_turn_closure,
-    _find_join_target,
     _flush_batch,
 )
 from execution.orchestrator.models import (
@@ -132,38 +131,6 @@ def test_canonical_turn_closure_requires_terminal_entries_and_uses_latest_messag
         "inv_call-2",
         "inv_call-3",
     )
-
-
-def test_find_join_target_prefers_most_recent_presented_interaction():
-    run = make_run().model_copy(
-        update={
-            "tool_batches": [
-                ToolCallBatch(
-                    assistant_message_id="assistant-1",
-                    entries=[
-                        _entry(
-                            "call-1",
-                            state="input_required",
-                            presented=True,
-                            suspended_call_record_id="parent-1",
-                            interaction_id="interaction-1",
-                            interaction_fingerprint="fp-1",
-                        ),
-                        _entry(
-                            "call-2",
-                            state="input_required",
-                            presented=True,
-                            suspended_call_record_id="parent-2",
-                            interaction_id="interaction-2",
-                            interaction_fingerprint="fp-2",
-                        ),
-                    ],
-                ),
-            ]
-        }
-    )
-    assert _find_join_target(run, "agent_abc") == "parent-2"
-    assert _find_join_target(run, "other_agent") is None
 
 
 def test_flush_batch_materializes_terminal_entries_without_closing_mixed_batch():

@@ -197,23 +197,6 @@ class RecordingFakeToolRuntime:
         self.outcomes[acceptance.acceptance_id] = outcome
         return outcome
 
-    async def dispatch_model_reply(
-        self,
-        invocation: ToolInvocation,
-        *,
-        parent_call_record_id: str,
-        interaction_fingerprint: str | None,
-        signal: CancellationSignal,
-    ) -> ToolExecutionOutcome:
-        del parent_call_record_id, interaction_fingerprint
-        outcome = self.outcomes.get(f"model-reply:{invocation.invocation_id}")
-        if outcome is not None:
-            return outcome
-        return ToolSuspension(
-            invocation_id=invocation.invocation_id,
-            status="waiting_external",
-        )
-
     async def record_client_question(self, **values):
         self.client_question_records.append(values)
 

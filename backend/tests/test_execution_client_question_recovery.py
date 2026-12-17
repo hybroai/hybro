@@ -6,7 +6,6 @@ from datetime import timedelta
 
 import pytest
 
-from execution.model_loop.context import ContextCompiler
 from execution.orchestrator.budget import BudgetPolicy
 from execution.orchestrator.kernel import OrchestratorKernel
 from execution.orchestrator.models import RecoveryClaim
@@ -27,16 +26,13 @@ from ._orchestrator_helpers import (
     FixedClock,
     FixedIDs,
     NeverCancelled,
-    ScriptedModelRuntime,
 )
 from .test_orchestrator_passthrough import _opted_in_run
 
 
 async def _held_run():
     run = _opted_in_run()
-    kernel, _store, _model, runtime, history, run_id = await make_passthrough_kernel(
-        run=run
-    )
+    kernel, _store, runtime, history, run_id = await make_passthrough_kernel(run=run)
     runtime.answers[AGENT] = [question()]
     result = await kernel.run(
         run_id, signal=NeverCancelled(), lifecycle=history.lifecycle
@@ -57,10 +53,8 @@ def _kernel(
 ) -> OrchestratorKernel:
     return OrchestratorKernel(
         run_store=store,
-        model_runtime=ScriptedModelRuntime([]),
         tool_runtime=runtime,
         tool_catalog=StaticFakeToolCatalog([agent_tool(AGENT, "Travel")]),
-        context_compiler=ContextCompiler(),
         budget_policy=BudgetPolicy(),
         projection_driver=InMemoryProjectionDriver(store),
         clock=FixedClock(),

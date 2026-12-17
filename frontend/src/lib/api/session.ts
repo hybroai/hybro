@@ -43,6 +43,8 @@ export interface SessionSummary {
 
 export interface SessionListResponse {
   sessions: SessionSummary[]
+  /** True when more sessions match than the 100 most recently active listed. */
+  has_more: boolean
 }
 
 export interface SessionRecord {
@@ -73,6 +75,7 @@ export type QuestionOutcome =
   | 'unanswered'
   | 'with_client'
   | 'dropped'
+  | 'replied'
 
 export interface SessionStepItem {
   /** The question's short header, when it has one. */
@@ -97,6 +100,9 @@ export interface SessionStepQuestion {
   answered_by_client_id: string | null
   // The answering client's claim that a person gave the answer.
   answered_by_person: boolean | null
+  // The client's replies to the question, in order: a short summary of each,
+  // or a fixed label for a sign-in request.
+  replies: string[]
 }
 
 /** One prompt from a client for one agent, with its result. */
@@ -121,6 +127,8 @@ export interface SessionStep {
 export interface SessionSteps {
   session_id: string
   steps: SessionStep[]
+  /** Every Step of the session; the ones left out are older than `steps`. */
+  total_steps: number
 }
 
 export interface SessionQuestionPassedOn {
@@ -144,11 +152,20 @@ export interface SessionDeleted {
 const sessionUrl = (sessionId: string, suffix = '') =>
   getApiUrl(`sessions/${encodeURIComponent(sessionId)}${suffix}`)
 
+function withQuery(url: string, params: URLSearchParams): string {
+  const query = params.toString()
+  return query ? `${url}?${query}` : url
+}
+
+/** The owner's list; with `clientIds`, only those clients' sessions. */
 export function listSessions(
   getToken?: () => Promise<string | null>,
   signal?: AbortSignal,
+  options?: { clientIds?: readonly string[] },
 ): Promise<SessionListResponse> {
-  return apiGet<SessionListResponse>(getApiUrl('sessions'), getToken, signal)
+  const params = new URLSearchParams()
+  for (const id of options?.clientIds ?? []) params.append('client_id', id)
+  return apiGet<SessionListResponse>(withQuery(getApiUrl('sessions'), params), getToken, signal)
 }
 
 export function getSessionRecord(
@@ -159,12 +176,20 @@ export function getSessionRecord(
   return apiGet<SessionRecord>(sessionUrl(sessionId, '/record'), getToken, signal)
 }
 
+/** The newest `limit` Steps, or the Step `since` and every later one; never both. */
+export type SessionStepsQuery = { limit: number; since?: never } | { since: string; limit?: never }
+
+/** The session's Steps, oldest first; without a query, every Step. */
 export function getSessionSteps(
   sessionId: string,
   getToken?: () => Promise<string | null>,
   signal?: AbortSignal,
+  options?: SessionStepsQuery,
 ): Promise<SessionSteps> {
-  return apiGet<SessionSteps>(sessionUrl(sessionId, '/steps'), getToken, signal)
+  const params = new URLSearchParams()
+  if (options?.limit !== undefined) params.set('limit', String(options.limit))
+  if (options?.since !== undefined) params.set('since', options.since)
+  return apiGet<SessionSteps>(withQuery(sessionUrl(sessionId, '/steps'), params), getToken, signal)
 }
 
 /** Close the session as its owner; the client's own close route needs its token. */

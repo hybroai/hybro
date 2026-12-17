@@ -17,6 +17,11 @@ from chat.orchestrator.client import (
     StepStateItem,
     StreamEndItem,
 )
+from chat.orchestrator.contracts.models import TextPart, ToolResult
+from chat.orchestrator.contracts.run_state import (
+    _AGENT_CALL_DENIED_TEXT,
+    AGENT_CALL_DENIED,
+)
 from chat.orchestrator.host import HostWriteError
 from chat.orchestrator.steps import (
     FIXED_TEXT,
@@ -25,14 +30,11 @@ from chat.orchestrator.steps import (
     step_tool_result,
 )
 from chat.orchestrator.task import TurnWriteConflict
-from execution.orchestrator.models import StoredStepResult, TextPart, ToolResult
-from execution.orchestrator.run_state import (
-    _AGENT_CALL_DENIED_TEXT,
-    AGENT_CALL_DENIED,
-)
+from execution.orchestrator.models import StoredStepResult
 from execution.orchestrator_routing import step_result_from_stored
 from models.session import SessionStepError, SessionStepEvent, SessionStepStatus
 from session import projection
+from tests._chat_model_helpers import final_events, profile, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -48,7 +50,11 @@ from tests._chat_turn_harness import (
     tool_name,
     wire,
 )
-from tests._orchestrator_helpers import final_events, profile, tool_events
+
+QUESTION_REPEATED_TEXT = (
+    "The agent asked again a question it had already asked in this step, so "
+    "the step cannot go on. Start a new step."
+)
 
 # -- 9.6: the result the model sees -------------------------------------------------
 
@@ -187,6 +193,23 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             id="skill-not-found",
         ),
         pytest.param(
+            _core_step(
+                "failed",
+                reason="The run could not be completed.",
+                stored=_kernel("canceled", "interaction_abandoned"),
+                terminal_reason="agent_question_repeated",
+            ),
+            (
+                "failed",
+                [QUESTION_REPEATED_TEXT],
+                "agent_question_repeated",
+                QUESTION_REPEATED_TEXT,
+                None,
+                None,
+            ),
+            id="agent-question-repeated",
+        ),
+        pytest.param(
             _core_step("failed", reason=projection.RUN_NOT_STARTED),
             ("failed", [FIXED_TEXT], "run_not_started", FIXED_TEXT, None, None),
             id="run-not-started",
@@ -284,6 +307,10 @@ def test_the_new_codes_are_listed_once():
         "step_failed",
         "session_closed",
         "owner_rejected",
+        "file_not_found",
+        "file_too_large",
+        "files_too_large",
+        "agent_question_unsupported",
     }
 
 
@@ -298,8 +325,8 @@ def test_the_new_codes_are_listed_once():
 )
 def test_parallel_limit(profile_id, tool_execution, max_calls, expected):
     snapshot = profile(
-        tool_execution=tool_execution, max_agent_calls=max_calls
-    ).model_copy(update={"profile_id": profile_id})
+        profile_id, tool_execution=tool_execution, max_agent_calls=max_calls
+    )
 
     assert parallel_limit(snapshot) == expected
 
@@ -362,7 +389,18 @@ async def test_end_frame_follows_the_result_status(state, outcome, failure_reaso
     (end,) = await _ends(wired)
     assert end["outcome"] == outcome
     assert end.get("failure_reason") == failure_reason
-    assert (await wired.stored()).status == "completed"
+    stored = await wired.stored()
+    # A ``closed`` Step means its Session's close ended it: the turn ends
+    # ``failed`` ``session_closed`` (O1, D4); every other end is a result.
+    expected = (
+        ("failed", "session_closed")
+        if state == "closed"
+        else (
+            "completed",
+            "completed",
+        )
+    )
+    assert (stored.status, stored.reason) == expected
 
 
 async def test_a_denied_call_is_not_a_declaration_failure():
@@ -481,7 +519,8 @@ async def test_the_sent_body_is_the_stored_body():
     assert call.send_body == {
         "session_id": "session-1",
         "agent_id": "agent-a",
-        "text": "Plan a trip",
+        # D17: the person's message after the task (B6 3.6).
+        "text": "Plan a trip\n\n[The user's original message]\nhello",
         "client_request_id": call.step_id,
         "time_limit_seconds": 120,
         "skill_id": "plan",
@@ -513,7 +552,7 @@ async def test_open_step_limit_with_a_batch_of_six(profile_id, limit):
     await runner
 
     assert [send["text"] for send in core.sends] == [
-        f"task {index}" for index in range(6)
+        f"task {index}\n\n[The user's original message]\nhello" for index in range(6)
     ]
     starts = await _starts(wired)
     assert [start["tool_call_id"] for start in starts] == [
@@ -680,12 +719,12 @@ async def test_queued_calls_have_no_public_id_when_the_turn_ends():
     runner = asyncio.create_task(wired.run())
 
     await until(lambda: len(core.sends) == 3)
-    core.push(StreamEndItem(reason="closed"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
     entries = stored.loop_state.tool_batches[0].entries
     assert [entry.opaque_public_call_id is not None for entry in entries] == [
         True,
@@ -717,12 +756,12 @@ async def test_an_end_that_arrives_with_the_stream_failure_is_written_first():
 
     await until(lambda: len(core.sends) == 1)
     core.end(core.sends[0]["client_request_id"])
-    core.push(StreamEndItem(reason="deleted"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
     assert stored.calls[0].result is not None
     (entry,) = stored.loop_state.tool_batches[0].entries
     assert entry.buffered_terminal_result.status == "completed"
@@ -927,7 +966,7 @@ async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
     first = core.sends[0]["client_request_id"]
     core.end(first)
     await until(lambda: wired.turn.calls[0].result is not None)
-    core.push(StreamEndItem(reason="deleted"))
+    core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     stored = await wired.stored()

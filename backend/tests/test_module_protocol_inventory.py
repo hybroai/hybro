@@ -169,8 +169,17 @@ EXPECTED_METHODS = {
         },
     },
     "chat.protocols": {
-        # Methods are added by the B1 PR that first calls them.
-        "ChatOrchestratorPort": {"accept"},
+        # What the rooms routes call: the send, the cancel by message, the
+        # active reads, and the HITL routes for a card a room's turn holds.
+        "ChatOrchestratorPort": {
+            "accept",
+            "active_turns",
+            "answer_question",
+            "cancel",
+            "cancel_question",
+            "holds_question",
+            "pending_questions",
+        },
         "ChatRooms": {
             "create_room",
             "delete_room",
@@ -219,6 +228,7 @@ EXPECTED_METHODS = {
             "follow",
             "open",
             "pass_on",
+            "reply",
             "send",
             "step",
         },
@@ -236,6 +246,7 @@ EXPECTED_METHODS = {
             "open",
             "pass_on",
             "record_for_owner",
+            "reply",
             "send",
             "step_status",
             "steps_for_owner",
@@ -244,6 +255,7 @@ EXPECTED_METHODS = {
             "active_steps",
             "clear_close_pending",
             "closes_pending",
+            "count_steps",
             "delete",
             "deletes_pending",
             "get",
@@ -255,12 +267,14 @@ EXPECTED_METHODS = {
             "mark_delete_pending",
             "mark_deleting",
             "mark_step_canceled",
+            "newest_steps",
             "record_step",
             "reserve",
             "set_conversation_if_unset",
             "set_title_if_unset",
             "step",
             "steps",
+            "steps_since",
         },
         "ClientDirectory": {"identities"},
         "AnswerGrants": {"may_answer_permission_questions"},
@@ -333,22 +347,6 @@ def test_module_protocol_methods_match_inventory(module_name):
 # Ports a module declares beside its single consumer rather than in its
 # ``protocols`` module.
 CONSUMER_PORT_METHODS = {
-    ("context_memory.ports", "ContentStorageRepository"): {
-        "delete_content_by_room_id",
-        "delete_content_by_turn_id",
-        "get_content_by_turn_id",
-        "upsert_full_content",
-    },
-    ("context_memory.ports", "MemoryRepository"): {
-        "compact_turns_bulk",
-        "create_room_memory",
-        "delete_room_memory",
-        "ensure_room_memory",
-        "get_room_memory",
-        "list_room_ids_with_memory",
-        "push_and_trim_conversation_turn_if_absent",
-        "upsert_room_memory",
-    },
     ("agent.facade", "AgentRepository"): {
         "activate_agents",
         "delete",
@@ -377,6 +375,11 @@ CONSUMER_PORT_METHODS = {
     ("chat.orchestrator.core_reads", "ClientRequestIdResolver"): {
         "resolve_client_request_id"
     },
+    ("chat.orchestrator.core_reads", "MessageStatusReader"): {"has_status"},
+    ("chat.orchestrator.files", "ChatFileReader"): {
+        "get_for_room_file",
+        "get_bytes",
+    },
     ("chat.orchestrator.frames", "RoomFramePublisher"): {
         "emit_checked",
         "emit_checked_identified",
@@ -387,7 +390,6 @@ CONSUMER_PORT_METHODS = {
         "get",
     },
     ("conversation.attachments", "AttachmentMetadataReader"): {"get_for_room_file"},
-    ("conversation.deletion", "RoomMemoryCleanupPort"): {"delete_room_memory"},
     ("conversation.deletion", "RoomEventLogCleanupPort"): {"delete_room"},
     ("conversation.facade", "CanonicalAgentCallReader"): {"agent_call_exists"},
     ("conversation.facade", "MessageRepository"): {

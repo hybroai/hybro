@@ -32,6 +32,7 @@ from common.config.runtime_config import (
     RuntimeConfig,
     RuntimeConfigurationError,
     StoredCredential,
+    replace_deprecated_models,
     resolve_credential,
 )
 
@@ -130,7 +131,9 @@ def _json_object(data: bytes) -> dict[str, object]:
 
 def parse_config(data: bytes) -> RuntimeConfig:
     try:
-        return RuntimeConfig.model_validate(_json_object(data))
+        return replace_deprecated_models(
+            RuntimeConfig.model_validate(_json_object(data))
+        )
     except ValidationError as exc:
         from common.config.loader import FrontendSettings, Settings
 
@@ -636,6 +639,15 @@ class RuntimeConfigStore:
             candidate = parse_config(encoded)
             if validate is not None:
                 validate(candidate)
+            if (
+                candidate.models is not None
+                and isinstance(document.get("models"), dict)
+                and candidate.models != RuntimeConfig.model_validate(document).models
+            ):
+                document["models"] = candidate.models.model_dump(exclude_none=True)
+                encoded = (
+                    json.dumps(document, indent=2, allow_nan=False) + "\n"
+                ).encode()
             self._replace("config.json", encoded)
 
     def update_settings(
@@ -783,10 +795,17 @@ class RuntimeConfigStore:
         if old_config is None:
             return False
         try:
-            return config == parse_config(old_config) and credential == (
+            raw_old = RuntimeConfig.model_validate(_json_object(old_config))
+            return config == raw_old and credential == (
                 parse_credential(old_auth) if old_auth is not None else None
             )
-        except RuntimeConfigurationError:
+        except (
+            RuntimeConfigurationError,
+            ValidationError,
+            ValueError,
+            UnicodeError,
+            RecursionError,
+        ):
             return False
 
     def _save_pair(

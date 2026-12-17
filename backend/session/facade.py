@@ -73,6 +73,8 @@ from models.session import (
     SessionQuestionAnswered,
     SessionQuestionItemAnswer,
     SessionQuestionPassedOn,
+    SessionQuestionReplied,
+    SessionQuestionReply,
     SessionReceiptStatus,
     SessionState,
     SessionStatus,
@@ -187,6 +189,48 @@ PASS_ON_UNAVAILABLE = (
     "pass_on_unavailable",
     "Hybro cannot read the question; retry shortly.",
 )
+REPLY_UNAVAILABLE = (
+    "reply_unavailable",
+    "Hybro cannot take the reply right now; retry with the same reply_id.",
+)
+# Execution's reply outcomes that refuse the reply, by error code.
+_REPLY_REFUSALS: dict[str, tuple[str, str]] = {
+    "conflict": (
+        "request_conflict",
+        "This reply_id was used for another reply.",
+    ),
+    "not_found": ("question_not_found", "Question not found"),
+    "not_held": ("question_not_held", "The question is not held for this client."),
+    "not_pending": NOT_PENDING,
+    "busy": (
+        "question_busy",
+        "The step is still being processed; retry shortly.",
+    ),
+    "not_granted": NOT_GRANTED,
+    "grant_unavailable": CLIENTS_UNAVAILABLE,
+    "limit": (
+        "reply_limit_reached",
+        "The question has had as many replies as it may take.",
+    ),
+}
+
+
+def _replied_in_latest_round(
+    outcome: CorrelatedOutcome,
+    interaction_id: str,
+    action: str,
+    row: ClientQuestion | None,
+) -> bool:
+    """Whether the question's latest reply is in its latest recorded round.
+
+    The record says so; when it was lost, the reply's binding does.
+    """
+    if action == "replied":
+        return True
+    if row is None or row.reply_round is None:
+        return False
+    latest = max(outcome.client_question_rounds.get(interaction_id, 0), row.round)
+    return row.reply_round == latest
 
 
 def _state_value(run: RunInfo) -> str:
@@ -922,7 +966,11 @@ class SessionFacade:
                 raise _error(*NOT_PENDING)
             raise _error("question_not_found", "Question not found")
         if outcome not in {"held", "passed_on"}:
-            if not granted:
+            # Replied, so no longer pending. A held question is never
+            # published, so its log has no ``hitl_request`` and the refusal is
+            # 409 for every kind; the grant check covers only a question whose
+            # log does show one.
+            if needs_grant and not granted:
                 raise _error(*NOT_GRANTED)
             raise _error(*NOT_PENDING)
         if needs_grant and not granted:
@@ -1151,6 +1199,104 @@ class SessionFacade:
             record.conversation_id or "", question_id
         )
         return await self._passed_on_outcome(record, step, question_id, result)
+
+    async def reply(
+        self,
+        session_id: str,
+        question_id: str,
+        request: SessionQuestionReply,
+        *,
+        owner: SessionOwner,
+        client: ClientIdentity,
+    ) -> SessionQuestionReplied:
+        """A client's reply to a held question, committed to the agent's call.
+
+        The receipt means the reply is committed: it is sent at most once,
+        and the Step fails if its delivery cannot be confirmed. A retry with
+        the same ``reply_id`` and text gets the same receipt.
+        """
+        record = await self._reachable(session_id, owner, client)
+        if record.status == "closed":
+            raise _error("session_closed", "The session is closed")
+        if not record.conversation_id:
+            raise _error("session_not_found", "Session not found")
+        if record.agent_questions != "client":
+            raise _error(
+                "questions_not_held",
+                "This session's questions wait for the owner.",
+            )
+        steps = await self._store.steps(record.session_id)
+        if await self._questions.is_rule_ask(
+            record, question_id, message_ids=_message_ids(steps)
+        ):
+            raise _error(
+                "question_not_held", "The question is not held for this client."
+            )
+        step = await self._reply_step(record, steps, question_id)
+        try:
+            granted: bool | None = await self._questions.granted(client)
+        except AppError:
+            # Logged by the read; only a permission or sign-in question needs
+            # it, and Execution refuses those with 503.
+            granted = None
+        outcome = await self._approvals.reply_client_question(
+            record.conversation_id,
+            question_id,
+            reply_id=request.reply_id,
+            text=request.text,
+            granted=granted,
+        )
+        if outcome == "replied":
+            return SessionQuestionReplied(
+                session_id=record.session_id,
+                step_id=step.step_id,
+                question_id=question_id,
+                reply_id=request.reply_id,
+                client_request_id=step.step_id,
+            )
+        raise _error(*_REPLY_REFUSALS.get(outcome, REPLY_UNAVAILABLE))
+
+    async def _reply_step(
+        self,
+        record: SessionRecord,
+        steps: list[SessionStepRecord],
+        question_id: str,
+    ) -> SessionStepRecord:
+        """The Step that held the question: its ``held`` record is in the log
+        before the hold, so a retry after the Step moved on finds it too."""
+        assert record.conversation_id is not None
+        if steps:
+            outcomes = await self._waiter.outcomes(
+                record.conversation_id,
+                [step.step_id for step in steps],
+                after=min(step.event_seq for step in steps),
+            )
+            for step in steps:
+                outcome = outcomes.get(step.step_id)
+                if outcome is not None and question_id in outcome.client_questions:
+                    return step
+            # A question of this Session that was never held is with the owner.
+            run_ids = await self._active_run_ids(record)
+            try:
+                rows = await self._approvals.get_run_questions(
+                    record.conversation_id, run_ids
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTIONS_READ_FAILED,
+                    exc=exc,
+                    session_id=log_id(record.session_id),
+                )
+                raise _error(*REPLY_UNAVAILABLE) from exc
+            message_ids = {step.user_message_id for step in steps}
+            if any(
+                row.interaction_id == question_id and row.user_message_id in message_ids
+                for row in rows
+            ):
+                raise _error(
+                    "question_not_held", "The question is not held for this client."
+                )
+        raise _error("question_not_found", "Question not found")
 
     async def _question_record(  # noqa: C901
         self,
@@ -1675,8 +1821,18 @@ class SessionFacade:
         await self._store.delete(record.session_id)
         return True
 
-    async def list_for_owner(self, *, owner: SessionOwner) -> SessionListResponse:
-        open_rooms = await self._store.list_open_conversations(owner.user_id)
+    async def list_for_owner(
+        self, *, owner: SessionOwner, client_ids: list[str] | None = None
+    ) -> SessionListResponse:
+        """The owner's 100 most recently active sessions, plus the open ones
+        waiting on the owner that fall outside them; with ``client_ids``, only
+        those of these clients. ``has_more`` says more sessions match than the
+        100."""
+        if client_ids is not None:
+            client_ids = list(dict.fromkeys(client_ids))
+        open_rooms = await self._store.list_open_conversations(
+            owner.user_id, client_ids=client_ids
+        )
         # Read before the Runs: a task that ends between the reads has
         # created its Run by then.
         pending = self._engine.pending_orchestration_message_ids()
@@ -1685,11 +1841,12 @@ class SessionFacade:
             if open_rooms
             else {}
         )
-        records = await self._with_waiting(
-            await self._store.list_for_owner(owner.user_id, _LIST_LIMIT),
-            open_rooms,
-            runs,
+        page = await self._store.list_for_owner(
+            owner.user_id, _LIST_LIMIT + 1, client_ids=client_ids
         )
+        # Cut before the waiting sessions are added: they come first.
+        has_more = len(page) > _LIST_LIMIT
+        records = await self._with_waiting(page[:_LIST_LIMIT], open_rooms, runs)
         clients = await self._client_names(records)
         statuses = await asyncio.gather(
             *(
@@ -1715,7 +1872,8 @@ class SessionFacade:
                     closed_at=record.closed_at,
                 )
                 for record, status in zip(records, statuses, strict=True)
-            ]
+            ],
+            has_more=has_more,
         )
 
     async def record_for_owner(
@@ -1725,15 +1883,46 @@ class SessionFacade:
         return await self._owner_record(record, await self._client_names([record]))
 
     async def steps_for_owner(
-        self, session_id: str, *, owner: SessionOwner
+        self,
+        session_id: str,
+        *,
+        owner: SessionOwner,
+        limit: int | None = None,
+        since: str | None = None,
     ) -> SessionSteps:
-        """Every Step of the session, oldest first, from one read of its log."""
+        """The session's Steps, oldest first, from one read of its log.
+
+        Every Step; with ``limit``, the newest ``limit``; with ``since``, that
+        Step and every later one (``step_not_found`` when the session has no
+        such Step). The route never passes both. ``total_steps`` counts every
+        Step, read after the page.
+        """
         record = await self._owned(session_id, owner)
+        anchored: list[SessionStepRecord] | None = None
+        if since is not None:
+            anchored = await self._store.steps_since(record.session_id, since)
+            if anchored is None:
+                raise _error("step_not_found", "Step not found")
         if not record.conversation_id:
             return SessionSteps(session_id=record.session_id)
-        recorded = await self._store.steps(record.session_id)
+        if anchored is not None:
+            recorded = anchored
+        elif limit is not None:
+            recorded = await self._store.newest_steps(record.session_id, limit)
+        else:
+            recorded = await self._store.steps(record.session_id)
+        total = await self._store.count_steps(record.session_id)
+        if not recorded:
+            return SessionSteps(session_id=record.session_id, total_steps=total)
+        # The full read reads the whole log, as it always did; a page reads
+        # from its oldest Step's position, where that Step's records begin.
+        after = (
+            0
+            if since is None and limit is None
+            else min(step.event_seq for step in recorded)
+        )
         outcomes = await self._waiter.outcomes(
-            record.conversation_id, [step.step_id for step in recorded], after=0
+            record.conversation_id, [step.step_id for step in recorded], after=after
         )
         agents = await self._agents(record)
         names = {agent.agent_id: agent.name for agent in agents}
@@ -1782,7 +1971,9 @@ class SessionFacade:
                     ),
                 )
             )
-        return SessionSteps(session_id=record.session_id, steps=steps)
+        return SessionSteps(
+            session_id=record.session_id, steps=steps, total_steps=total
+        )
 
     # -- Internals -------------------------------------------------------------
 
@@ -1839,6 +2030,13 @@ class SessionFacade:
         """
         if outcome is None or not outcome.client_questions:
             return questions
+        questions = [
+            question.model_copy(update={"replies": row.reply_summaries})
+            if (row := run_questions.get(question.question_id)) is not None
+            and row.reply_summaries
+            else question
+            for question in questions
+        ]
         seen = {question.question_id for question in questions}
         client_canceled = state == "failed" and reason == CLIENT_CANCELED
         ended = step_ended(state)
@@ -1856,8 +2054,12 @@ class SessionFacade:
             if interaction_id in seen:
                 continue
             row = run_questions.get(interaction_id)
-            if client_canceled:
-                outcome_value: QuestionOutcome = "dropped"
+            if _replied_in_latest_round(outcome, interaction_id, action, row):
+                # Kept whatever follows: a result, a new question, a failure
+                # or a cancel.
+                outcome_value: QuestionOutcome = "replied"
+            elif client_canceled:
+                outcome_value = "dropped"
             elif ended:
                 outcome_value = "unanswered"
             elif action == "held":
@@ -1877,6 +2079,7 @@ class SessionFacade:
                         else []
                     ),
                     outcome=outcome_value,
+                    replies=list(row.reply_summaries) if row is not None else [],
                 )
             )
         return [*questions, *added]
@@ -2629,6 +2832,7 @@ class SessionFacade:
             and await self._questions.shown_to(client)
         ):
             question = await self._question(record, [step], names)
+        states = await self._client_questions.states(record, outcome, client=client)
         status = SessionStepStatus(
             step_id=step.step_id,
             text=_message_text(user),
@@ -2648,6 +2852,8 @@ class SessionFacade:
             error=error,
             question=question,
             questions=questions,
+            question_states=states.states,
+            question_states_partial=states.partial,
         )
         return status, outcome
 
@@ -2724,8 +2930,9 @@ class SessionFacade:
 
     async def _held_question_ids(
         self, record: SessionRecord, steps: list[SessionStepRecord]
-    ) -> set[str]:
-        """Questions whose ``held`` record the Session's log has seen."""
+    ) -> set[tuple[str, int]]:
+        """(question, round) pairs whose ``held`` record is the latest the
+        Session's log has seen for that question."""
         if not record.conversation_id or not steps:
             return set()
         outcomes = await self._waiter.outcomes(
@@ -2734,7 +2941,7 @@ class SessionFacade:
             after=min(step.event_seq for step in steps),
         )
         return {
-            question_id
+            (question_id, outcome.client_question_rounds.get(question_id, 0))
             for outcome in outcomes.values()
             for question_id, action in outcome.client_questions.items()
             if action == "held"

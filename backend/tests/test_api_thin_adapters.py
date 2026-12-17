@@ -21,7 +21,6 @@ FORBIDDEN_API_IMPORT_PREFIXES = (
     "hub_runtime_bridge",
     "agent.repository",
     "conversation.repository",
-    "context_memory.repository",
 )
 
 
@@ -544,11 +543,15 @@ def test_room_center_route_inventory_records_live_protocol_owners():
     expected = {
         "inquiry_active_runs": {
             "owner": "common.protocols.ExecutionEngine",
-            "supporting": {"common.protocols.RoomRouteReader"},
+            "supporting": {
+                "chat.protocols.ChatOrchestratorPort",
+                "common.protocols.RoomRouteReader",
+            },
         },
         "inquiry_room_setting": {
             "owner": "chat.protocols.ChatRooms",
             "supporting": {
+                "chat.protocols.ChatOrchestratorPort",
                 "common.protocols.ExecutionEngine",
                 "common.protocols.RoomRouteReader",
             },
@@ -558,7 +561,7 @@ def test_room_center_route_inventory_records_live_protocol_owners():
             "supporting": {"common.protocols.RoomRouteReader"},
         },
         "send_message": {
-            "owner": "common.protocols.ExecutionEngine",
+            "owner": "chat.protocols.ChatOrchestratorPort",
             "supporting": {
                 "common.protocols.RoomRouteReader",
                 "chat.protocols.ChatRooms",
@@ -596,11 +599,11 @@ def test_room_center_protocol_inventory_matches_handler_calls():
     expectations = {
         "inquiry_active_runs": (
             "common.protocols.ExecutionEngine",
-            ["_active_run_refs_for_room(conversation_id, engine)"],
+            ["_active_run_refs_for_room(", "conversation_id, engine, orchestrator"],
         ),
         "send_message": (
-            "common.protocols.ExecutionEngine",
-            ["execute(", "start_orchestration"],
+            "chat.protocols.ChatOrchestratorPort",
+            ["orchestrator.accept(execution_request)"],
         ),
         "suggest_agents": (
             "agent.protocols.AgentSuggestionService",
@@ -652,9 +655,10 @@ def test_room_active_runs_inventory_records_execution_support():
 
     assert "_require_execution_engine" not in route_source
     assert "runs = await engine.get_runs_for_room(conversation_id)" in route_source
-    assert "active_runs=await _active_run_refs_for_room(conversation_id, engine)" in (
+    assert "turns = await orchestrator.active_turns([conversation_id])" in (
         route_source
     )
+    assert "conversation_id, engine, orchestrator" in route_source
     assert "_read_active_runs_for_room" not in room_runtime_source
     assert "common.protocols.ExecutionEngine" in set(
         room_setting_route.get("supporting_protocols") or []
@@ -897,6 +901,7 @@ def test_sse_cancel_route_inventory_records_execution_owner():
     assert route["module"] == "api_gateway.routes.sse_routes"
     assert route["owning_protocol"] == "common.protocols.ExecutionEngine"
     assert set(route.get("supporting_protocols") or []) == {
+        "chat.protocols.ChatOrchestratorPort",
         "common.protocols.SSEStateReader",
     }
 
@@ -1093,7 +1098,40 @@ async def test_health_check_service_fails_closed_when_index_state_is_missing():
     assert response.status_code == 503
     kwargs = compute_health_status.call_args.kwargs
     assert kwargs["agent_search_index_ready"] is False
+    assert "eventing_connected" not in kwargs
     assert "memory_search_index_ready" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_health_with_redis_needs_no_event_bus():
+    from common.health_check import RuntimeHealthCheck
+    from main import compute_health_status
+
+    async def refresh_health():
+        return None
+
+    service = RuntimeHealthCheck(
+        redis_url="redis://cache:6379/0",
+        compute_health_status=compute_health_status,
+    )
+    state = SimpleNamespace(
+        delivery_facade=SimpleNamespace(
+            refresh_health=refresh_health,
+            delivery_pubsub_connected=True,
+            delivery_kv_connected=True,
+        ),
+        redis_runtime=SimpleNamespace(
+            command_client=SimpleNamespace(is_connected=True)
+        ),
+        agent_search_index_ready=True,
+    )
+
+    response = await service.check(SimpleNamespace(app=SimpleNamespace(state=state)))
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["status"] == "ok"
+    assert not [key for key in body if key.startswith("eventing")]
 
 
 def test_route_protocol_surfaces_are_specific():

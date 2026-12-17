@@ -47,8 +47,6 @@ def test_full_source_confirmed_catalog():
         "gpt-6-astra",
         "gpt-6-sol",
         "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
         "gpt-5.6-luna",
     ]
     for entry in OAUTH_MODELS:
@@ -130,7 +128,7 @@ def test_authenticated_verification_failures_redacted_no_save(
     tmp_path, monkeypatch, status, code, category
 ):
     store = RuntimeConfigStore(tmp_path)
-    old = runtime_state("deepseek", "deepseek-v4-flash")
+    old = runtime_state("deepseek", "deepseek-flash")
     store.save(old.config, old.authentication.credential, {})
     before = {n: (tmp_path / n).read_bytes() for n in ("auth.json", "config.json")}
     secret = "private-credential"

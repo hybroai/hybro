@@ -75,21 +75,16 @@ def test_runtime_config_unification_explicit_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("AGENT_HEALTH_CHECK_INTERVAL", "120")
-    monkeypatch.setenv("COMPACTION_CONCURRENCY", "7")
+    monkeypatch.setenv("PROXY_HOPS", "7")
 
     settings = Settings(
         agent_health_check_interval=120,
-        compaction_concurrency=7,
+        proxy_hops=2,
     )
 
     assert settings.agent_health_check_interval == 120
-    assert settings.compaction_concurrency == 7
-
-
-@pytest.mark.parametrize("raw", ["", "bad", "9", 0, -2, 1.5])
-def test_compaction_concurrency_rejects_invalid_values(raw: object) -> None:
-    with pytest.raises(ValidationError, match="compaction_concurrency"):
-        Settings.model_validate({"compaction_concurrency": raw})
+    assert settings.proxy_hops == 2
+    assert Settings().proxy_hops == 0
 
 
 @pytest.mark.parametrize("raw", ["", "yes", "true", 1, None])
@@ -155,32 +150,12 @@ def test_local_agent_discovery_scans_9000_to_9999_by_default():
 
 
 @pytest.mark.parametrize("profile", ["fast", "ultimate"])
-@pytest.mark.parametrize(
-    "suffix", ["max_agent_calls", "max_parallel_calls", "deadline_seconds"]
-)
+@pytest.mark.parametrize("suffix", ["max_agent_calls", "deadline_seconds"])
 def test_orchestrator_profile_bounds_reject_zero_at_startup(profile, suffix) -> None:
     field = f"orchestrator_{profile}_{suffix}"
     with pytest.raises(ValidationError) as caught:
         Settings.model_validate({field: 0})
     assert caught.value.errors()[0]["loc"] == (field,)
-
-
-@pytest.mark.parametrize("profile", ["fast", "ultimate"])
-def test_parallel_calls_above_agent_calls_are_capped(profile) -> None:
-    settings = Settings.model_validate(
-        {
-            f"orchestrator_{profile}_max_agent_calls": 2,
-            f"orchestrator_{profile}_max_parallel_calls": 3,
-        }
-    )
-    assert getattr(settings, f"orchestrator_{profile}_max_parallel_calls") == 2
-    settings = Settings.model_validate(
-        {
-            f"orchestrator_{profile}_max_agent_calls": 3,
-            f"orchestrator_{profile}_max_parallel_calls": 3,
-        }
-    )
-    assert getattr(settings, f"orchestrator_{profile}_max_parallel_calls") == 3
 
 
 def test_agent_health_check_interval_rejects_zero() -> None:
@@ -228,13 +203,6 @@ def test_backend_pre_checks_name_the_field(values, field) -> None:
     assert "pw" not in str(caught.value)
 
 
-@pytest.mark.parametrize("profile", ["fast", "ultimate"])
-def test_agent_calls_below_the_default_parallel_calls_cap_the_default(profile) -> None:
-    # Field validators skip defaults unless asked; the cap must still apply.
-    settings = Settings.model_validate({f"orchestrator_{profile}_max_agent_calls": 1})
-    assert getattr(settings, f"orchestrator_{profile}_max_parallel_calls") == 1
-
-
 def test_discovery_start_above_the_default_end_is_rejected() -> None:
     with pytest.raises(ValidationError) as caught:
         Settings.model_validate({"local_agent_discovery_port_start": 10000})
@@ -248,7 +216,6 @@ def test_discovery_start_above_the_default_end_is_rejected() -> None:
     [
         ("orchestrator_call_wait_ceiling_hours", 1e12),
         ("approval_deadline_hours", 1e8),
-        ("compaction_content_ttl_days", 10**9),
         ("llm_gateway_request_timeout_seconds", 0),
         ("llm_gateway_stream_timeout_seconds", 0),
         ("orchestrator_fast_deadline_seconds", 1e12),

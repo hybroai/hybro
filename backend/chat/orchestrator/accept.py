@@ -1,23 +1,28 @@
 """``accept``: a chat send into a turn (plan section 4).
 
-It follows ``ExecutionFacade.execute`` with one order change: the active-Run
-refusal runs before the turn's insert, so a refused send never inserts a
-turn. The turn's insert replaces the facade's in-memory room claim: the
-partial unique index lets one open turn per room, and one turn per
+The active-Run refusal runs before the turn's insert, so a refused send
+never inserts a turn. The turn's insert is the room's claim: the partial
+unique index lets one open turn per room, and one turn per
 ``client_request_id``.
-
-The imports from ``execution`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Container
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from chat.orchestrator.contracts.fingerprint import (
+    IDEMPOTENCY_FINGERPRINT_VERSION,
+    build_execution_request_fingerprint,
+)
+from chat.orchestrator.contracts.status_events import (
+    START_FAILED_DETAILS,
+    emit_room_processing_status,
+    room_response_to_execution_ack,
+)
 from chat.orchestrator.core_reads import (
     ActiveRunReader,
     ClientRequestIdResolver,
@@ -26,7 +31,7 @@ from chat.orchestrator.core_reads import (
 )
 from chat.orchestrator.memory import memory_user_text
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.task import LiveTurns
+from chat.orchestrator.task import CANCEL_REASON, LiveTurns
 from chat.orchestrator.turns import (
     ChatTurn,
     TurnRequestTaken,
@@ -45,12 +50,6 @@ from common.protocols import EventPublisher
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
 from conversation import ConversationRuntime
-from execution.events import START_FAILED_DETAILS, emit_room_processing_status
-from execution.idempotency import (
-    IDEMPOTENCY_FINGERPRINT_VERSION,
-    build_execution_request_fingerprint,
-)
-from execution.translators import room_response_to_execution_ack
 from models.request import RoomCenterUserMessageRequest
 
 logger = get_logger(__name__)
@@ -66,12 +65,11 @@ CLIENT_REQUEST_ID_TOO_LONG = (
     f"client_request_id exceeds maximum length of {MAX_CLIENT_REQUEST_ID_LENGTH} "
     "characters"
 )
-# ExecutionFacade's texts (execution/facade.py).
 ROOM_BUSY = "Room is already processing another message."
 ROOM_STATE_UNAVAILABLE = "Could not check whether the room is free. Please try again."
 ROOM_WAITING = "Room is waiting for your input before it can process another message."
 
-# The profile of each chat mode; a test holds it equal to MODE_PROFILE_MAP.
+# The profile of each chat mode.
 MODE_PROFILES = {"direct": "fast", "supervisor": "ultimate"}
 
 # A resend that meets its own claim, whose message is not stored yet, reads
@@ -100,6 +98,9 @@ class AcceptDeps:
     event_publisher: EventPublisher
     request_ids: ClientRequestIdResolver
     live: LiveTurns
+    # The rooms being deleted (plan 2.8): refused, and no status after the
+    # mark.
+    deleting: Container[str]
     driver_id: str
     # Starts the turn's task; called only for a stored turn still accepted.
     start: Callable[[ChatTurn], None]
@@ -182,7 +183,7 @@ async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | Execu
     if client_request_id != raw:
         request = request.model_copy(update={"client_request_id": client_request_id})
     room = await deps.get_room(request.conversation_id)
-    if room is None:
+    if room is None or request.conversation_id in deps.deleting:
         return _refusal(request, 404, ROOM_NOT_FOUND)
     if room.owner_product != "chat":
         return _refusal(request, 409, CHAT_ROOM_ONLY)
@@ -259,7 +260,8 @@ async def _after_lost_claim(
     send: _Send, holder: ChatTurn, deps: AcceptDeps
 ) -> ExecutionAck:
     """Step 3, a lost unique index: the replay, waited for when the holder is
-    this request's own claim whose message is not stored yet."""
+    this request's own claim whose message is not stored yet; else
+    ROOM_WAITING when the holder shows a card, ROOM_BUSY otherwise."""
 
     replay = await _replay(send, deps)
     if replay is not None:
@@ -273,13 +275,16 @@ async def _after_lost_claim(
             replay = await _replay(send, deps)
             if replay is not None:
                 return replay
+    if any(card.status == "shown" for card in holder.questions):
+        # The open turn waits on a card the person sees (B5 plan 4.13).
+        return _refusal(send.request, 409, ROOM_WAITING)
     return _refusal(send.request, 409, ROOM_BUSY)
 
 
 def _room_request(send: _Send) -> RoomCenterUserMessageRequest:
     request = send.request
-    # Validated from a dict, as the facade's keyword call coerces the
-    # request's JSON message and attachments.
+    # Validated from a dict, which coerces the request's JSON message and
+    # attachments.
     return RoomCenterUserMessageRequest.model_validate(
         {
             "conversation_id": request.conversation_id,
@@ -304,8 +309,7 @@ def room_request_extend_info(request: ExecutionRequest) -> dict[str, Any]:
 
 
 def scope_routing(request: ExecutionRequest) -> tuple[str, list[str] | None]:
-    """``ExecutionFacade._scope_routing``, re-implemented: the target group
-    and the mentioned agents of the stored message."""
+    """The target group and the mentioned agents of the stored message."""
 
     scope = request.agent_scope
     if scope.source == "mention":
@@ -338,13 +342,24 @@ async def _store_and_start(
     if context is None:
         await _drop_claim(turn, deps)
         return persisted_ack
+    reason: str | None = None
     try:
         turn = await _write_message(send, turn, persisted_ack, deps)
         await _status(send, persisted_ack, SSEProcessingStatus.PROCESSING, deps)
         response = await deps.conversation.run_message_preflight_to_room(context)
         ack = room_response_to_execution_ack(response)
         terminal = _terminal_status(ack)
-        if terminal is not None:
+        stored = None if terminal is not None else await deps.store.get(turn.turn_id)
+        # Read after the last await: from here to the start nothing yields,
+        # so a cancel stored after this read finds the started task, whose
+        # runner also reads it.
+        cause = stored.cancel_requested if stored is not None else None
+        if terminal is None and cause is not None:
+            # Canceled before its task: a terminal status, as preflight's.
+            terminal = SSEProcessingStatus.CANCELED
+            reason = CANCEL_REASON
+            await _status(send, ack, terminal, deps)
+        elif terminal is not None:
             await _status(
                 send,
                 ack,
@@ -353,8 +368,11 @@ async def _store_and_start(
                 details=ack.preflight_details or ack.error,
             )
         else:
-            stored = await deps.store.get(turn.turn_id)
-            if stored is not None and stored.status == "accepted":
+            if (
+                stored is not None
+                and stored.status == "accepted"
+                and turn.room_id not in deps.deleting
+            ):
                 deps.start(stored)
                 logger.emit(
                     E.CHAT_TURN_ACCEPTED,
@@ -367,11 +385,13 @@ async def _store_and_start(
         raise
     # The terminal status is out: nothing after it, a cancel included, may
     # reach the start-failure path and send a second one.
-    await _end_terminal(turn, terminal.value, deps)
+    await _end_terminal(turn, terminal.value, deps, reason=reason)
     return ack
 
 
-async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
+async def _end_terminal(
+    turn: ChatTurn, status: str, deps: AcceptDeps, *, reason: str | None = None
+) -> None:
     """End the turn of a send preflight ended; its terminal status is out.
 
     A failed write is logged and tried once more from a fresh read, never
@@ -381,7 +401,7 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
     """
 
     try:
-        ended = await _end(turn, status, deps)
+        ended = await _end(turn, status, deps, reason=reason)
     except Exception as exc:
         logger.emit(
             E.CHAT_TURN_FAILED,
@@ -393,7 +413,7 @@ async def _end_terminal(turn: ChatTurn, status: str, deps: AcceptDeps) -> None:
             stored = await deps.store.get(turn.turn_id)
             if stored is None or stored.status != "accepted":
                 return
-            ended = await _end(stored, status, deps)
+            ended = await _end(stored, status, deps, reason=reason)
         except Exception as again:
             logger.emit(
                 E.CHAT_TURN_FAILED,
@@ -464,7 +484,7 @@ async def _status(
     """A preflight status, as the facade writes it; a failed write is logged
     and does not fail the send."""
 
-    if not ack.message_id:
+    if not ack.message_id or send.request.conversation_id in deps.deleting:
         return
     try:
         await emit_room_processing_status(
@@ -537,6 +557,8 @@ async def _start_failed(
             client_request_id=log_id(send.client_request_id),
             error_class=type(cleanup).__name__,
         )
+    if send.request.conversation_id in deps.deleting:
+        return
     try:
         await emit_room_processing_status(
             conversation_id=send.request.conversation_id,

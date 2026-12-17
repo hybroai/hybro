@@ -195,13 +195,11 @@ GATEWAY_SEND_MESSAGE_COMPLETED = define(
     INFO,
     required={"conversation_id", "message_id", "client_request_id", "outcome"},
 )
-GATEWAY_SEND_MESSAGE_BACKGROUND_SCHEDULED = define(
-    "gateway_send_message_background_scheduled",
-    INFO,
-    required={"conversation_id", "message_id", "client_request_id"},
-)
 ACTIVE_RUN_LOOKUP_FAILED = define(
     "active_run_lookup_failed", WARNING, required={"conversation_id"}
+)
+ACTIVE_TURNS_LOOKUP_FAILED = define(
+    "active_turns_lookup_failed", WARNING, required={"error_class", "room_count"}
 )
 HITL_ROUTE_FAILED = define(
     "hitl_route_failed", ERROR, required={"conversation_id", "operation"}
@@ -214,6 +212,11 @@ ROOM_SNAPSHOT_LATE_EVENT_SKIPPED = define(
     "room_snapshot_late_event_skipped",
     INFO,
     required={"conversation_id", "run_id", "room_seq", "event_type", "reason"},
+)
+ROOM_SNAPSHOT_SETTLEMENT_CLOSED_QUESTION = define(
+    "room_snapshot_settlement_closed_question",
+    INFO,
+    required={"conversation_id", "run_id", "room_seq", "interaction_id"},
 )
 SSE_STREAM_STARTED = define(
     "sse_stream_started", INFO, required={"conversation_id", "connection_id"}
@@ -409,6 +412,27 @@ CHAT_FINAL_STORE_FAILED = define(
 CHAT_STEP_CANCEL_FAILED = define(
     "chat_step_cancel_failed", WARNING, required={"turn_id", "step_id", "error_class"}
 )
+# A call's Step holds a question for the orchestrator's client: the call's
+# entry parked on it (B5 plan 4.3.3).
+CHAT_STEP_QUESTION_HELD = define(
+    "chat_step_question_held", INFO, required={"turn_id", "step_id", "question_id"}
+)
+# A Step waits on someone with no question the orchestrator can read: it was
+# canceled and its call failed with ``agent_question_unsupported`` (Q8).
+CHAT_STEP_QUESTION_UNSUPPORTED = define(
+    "chat_step_question_unsupported", WARNING, required={"turn_id", "step_id"}
+)
+# The person's answer on a chat card was accepted, refused by the core, or
+# the card canceled (B5 plan 4.8).
+CHAT_QUESTION_ANSWERED = define(
+    "chat_question_answered", INFO, required={"turn_id", "interaction_id"}
+)
+CHAT_QUESTION_ANSWER_REFUSED = define(
+    "chat_question_answer_refused", WARNING, required={"turn_id", "interaction_id"}
+)
+CHAT_QUESTION_CANCELED = define(
+    "chat_question_canceled", INFO, required={"turn_id", "interaction_id"}
+)
 # A Step with no stream event 60 s after its receipt was read by id.
 CHAT_STEP_READ_BY_ID = define(
     "chat_step_read_by_id", INFO, required={"turn_id", "step_id"}
@@ -420,6 +444,45 @@ CHAT_STREAM_RECONNECT = define(
 # The stream's cursor write failed, or its reader ended with an exception.
 CHAT_STREAM_READER_FAILED = define(
     "chat_stream_reader_failed", WARNING, required={"turn_id", "stage", "error_class"}
+)
+# Recovery took an open turn. status is its stored status; trigger is
+# done_callback, pass or cancel.
+CHAT_TURN_RECOVERED = define(
+    "chat_turn_recovered", INFO, required={"turn_id", "status", "trigger"}
+)
+# A recovery attempt ended with the turn still open; attempt counts this
+# process's failed attempts of the turn.
+CHAT_TURN_RECOVERY_FAILED = define(
+    "chat_turn_recovery_failed", ERROR, required={"turn_id", "error_class", "attempt"}
+)
+# A turn was ended failed interrupted without a run frame; cause is a fixed
+# code (room_gone, cap, invalid or room_deleting).
+CHAT_TURN_ENDED_FRAMELESS = define(
+    "chat_turn_ended_frameless", ERROR, required={"turn_id", "cause"}
+)
+# A room's Session closed under a turn before any Step was accepted, and the
+# turn opened the next one; session_count is the new Session's number.
+CHAT_SESSION_REOPENED = define(
+    "chat_session_reopened", INFO, required={"room_id", "session_count"}
+)
+# A Step send answered file_not_found (a copy was swept): the call's
+# attachments were copied into the Session again, once.
+CHAT_FILE_RECOPIED = define("chat_file_recopied", INFO, required={"turn_id", "step_id"})
+# A Session delete the chat orchestrator sent is not done: error_class names
+# a failure with no answer, status and code a refusal.
+CHAT_SESSION_DELETE_FAILED = define(
+    "chat_session_delete_failed", WARNING, required={"session_id"}
+)
+# The chat orchestrator's state of a deleted room: its turns, its link and
+# its Sessions. done is False when the deletion is to be retried.
+CHAT_ROOM_STATE_DELETED = define(
+    "chat_room_state_deleted", INFO, required={"room_id", "done"}
+)
+# A turn's cancel moved on; phase is a fixed code.
+CHAT_TURN_CANCEL = define("chat_turn_cancel", INFO, required={"turn_id", "phase"})
+# One pass of the chat recovery failed; the next runs at the next interval.
+CHAT_RECOVERY_PASS_FAILED = define(
+    "chat_recovery_pass_failed", ERROR, required={"error_class"}
 )
 
 # common
@@ -441,9 +504,6 @@ TASK_ARTIFACT_MERGED = define(
 TASK_ARTIFACT_APPEND_TARGET_NOT_FOUND = define(
     "task_artifact_append_target_not_found", WARNING, required={"artifact_id"}
 )
-TOKEN_ESTIMATION_FALLBACK_SELECTED = define(
-    "token_estimation_fallback_selected", DEBUG, required={"reason"}
-)
 INDEX_CREATION_FAILED = define(
     "index_creation_failed",
     WARNING,
@@ -461,18 +521,6 @@ INDEX_RECREATION_FAILED = define(
 )
 SEARCH_INDEX_CREATION_FAILED = define(
     "search_index_creation_failed", WARNING, required={"index_name"}
-)
-EVENTING_DEAD_LETTER = define(
-    "eventing_dead_letter",
-    WARNING,
-    required={"failure_stage", "exception_class"},
-    system=True,
-)
-EVENTING_DEAD_LETTER_PUBLISH_FAILED = define(
-    "eventing_dead_letter_publish_failed",
-    WARNING,
-    required={"failure_stage"},
-    system=True,
 )
 
 # container
@@ -544,19 +592,6 @@ ORCHESTRATOR_CANARY_THRESHOLD_BREACHED = define(
 HITL_RECONCILIATION_SKIPPED = define(
     "hitl_reconciliation_skipped", WARNING, required={"reason"}
 )
-ROOM_COMPACTED = define(
-    "room_compacted",
-    INFO,
-    required={"conversation_id", "compacted_turns", "tokens_saved"},
-)
-ROOM_COMPACTION_FAILED = define(
-    "room_compaction_failed", WARNING, required={"conversation_id"}
-)
-COMPACTION_SWEEP_COMPLETED = define(
-    "compaction_sweep_completed",
-    INFO,
-    required={"scanned_rooms", "compacted_rooms", "skipped_rooms", "failed_rooms"},
-)
 ORPHANED_UPLOADS_CLEANED = define(
     "orphaned_uploads_cleaned", INFO, required={"deleted_uploads"}
 )
@@ -599,21 +634,6 @@ REDIS_LOCK_OPERATION_FAILED = define(
     system=True,
 )
 
-# context_memory
-
-CONTEXT_MEMORY_PROJECTION_FAILED = define(
-    "context_memory_projection_failed",
-    ERROR,
-    required={"conversation_id", "message_id"},
-)
-CONTEXT_MEMORY_CONTENT_CLEANUP_FAILED = define(
-    "context_memory_content_cleanup_failed", ERROR, required={"conversation_id"}
-)
-TURN_COMPACTION_WRITE_FAILED = define(
-    "turn_compaction_write_failed",
-    ERROR,
-    required={"conversation_id", "compacted_turn_count"},
-)
 OBSOLETE_INDEX_DROP_FAILED = define(
     "obsolete_index_drop_failed",
     WARNING,
@@ -866,6 +886,17 @@ UNSTARTED_SEND_CHECK_FAILED = define(
     WARNING,
     required={"conversation_id", "user_message_id"},
 )
+# The startup step that cancels the chat Runs a model loop still holds open
+# could not cancel one Run; the step goes on with the others.
+MODEL_LOOP_RUN_UPGRADE_SKIPPED = define(
+    "model_loop_run_upgrade_skipped", WARNING, required={"run_id", "error_class"}
+)
+MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
+    "model_loop_runs_ended_at_upgrade",
+    INFO,
+    required={"requested", "already_canceling", "left_finalizing", "skipped"},
+)
+ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
 ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
     "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}
 )
@@ -897,14 +928,6 @@ HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
     "hitl_wake_observation_processing_failed",
     WARNING,
     required={"call_record_id", "observation_id"},
-)
-EARLIER_TURN_RUN_LOAD_FAILED = define(
-    "earlier_turn_run_load_failed", WARNING, required={"turn_id"}
-)
-SUPERVISOR_ASK_USER_CREATION_FAILED = define(
-    "supervisor_ask_user_creation_failed",
-    ERROR,
-    required={"run_id", "conversation_id", "call_id", "interaction_id"},
 )
 RULE_ASK_CREATION_FAILED = define(
     "rule_ask_creation_failed",
@@ -949,10 +972,28 @@ HITL_ANSWER_RECONCILE_DEFERRED = define(
 HITL_CONTINUATION_RECOVERY_DEFERRED = define(
     "hitl_continuation_recovery_deferred", WARNING, required={"call_record_id"}
 )
+# Writing or finalizing the failure of a call whose Agent asked again a
+# question the call moved past (#332) met a recoverable checkpoint error;
+# call recovery releases the call for a later pass. Only the exception's
+# class name is logged.
+A2A_QUESTION_REPEATED_FAILURE_DEFERRED = define(
+    "a2a_question_repeated_failure_deferred",
+    WARNING,
+    required={"call_record_id", "error_type"},
+)
 # The observations phase took a refused continuation's failure row between
 # the call's failure CAS and its outcome mark; it delivers the row.
 HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
     "hitl_continuation_failure_row_taken",
+    WARNING,
+    required={"call_record_id", "observation_id"},
+)
+# The observations phase took a terminal row between the call CAS and its
+# outcome mark: a terminal answer's row in the live executor, or a repeated
+# question's failure row (#332) at any site that writes one; it finishes the
+# row.
+A2A_EXECUTOR_OUTCOME_ROW_TAKEN = define(
+    "a2a_executor_outcome_row_taken",
     WARNING,
     required={"call_record_id", "observation_id"},
 )
@@ -989,6 +1030,21 @@ A2A_CALL_CLOSED_FOR_ENDED_RUN = define(
 # the call as before.
 HITL_CONTINUATION_FOLLOW_UP_FAILED = define(
     "hitl_continuation_follow_up_failed", WARNING, required={"call_record_id"}
+)
+# A client's reply is committed on the Agent call; its kick sends it.
+REPLY_COMMITTED = define(
+    "reply_committed",
+    INFO,
+    required={"conversation_id", "interaction_id", "reply_id", "call_record_id"},
+)
+# A reply's kick failed to send or to deliver the response; continuation
+# recovery or the observations phase finishes the call.
+REPLY_KICK_FAILED = define("reply_kick_failed", WARNING, required={"call_record_id"})
+# A reply's kick was not started (one is queued for its command, too many are
+# queued, or shutdown began), or it found the reply already sent. Continuation
+# recovery sends, or inspects, the reply.
+REPLY_KICK_SKIPPED = define(
+    "reply_kick_skipped", INFO, required={"call_record_id", "reason"}
 )
 RUN_PASS_END_HOOK_FAILED = define(
     "run_pass_end_hook_failed", WARNING, required={"run_id", "conversation_id"}
@@ -1120,6 +1176,12 @@ SESSION_QUESTION_ANSWER_FAILED = define(
     "session_question_answer_failed",
     WARNING,
     required={"session_id", "question_id", "client_id"},
+)
+# A reply could not be committed or recorded; the client gets 503.
+SESSION_QUESTION_REPLY_FAILED = define(
+    "session_question_reply_failed",
+    WARNING,
+    required={"conversation_id", "interaction_id"},
 )
 SESSION_QUESTION_STATUS_UNKNOWN = define(
     "session_question_status_unknown",

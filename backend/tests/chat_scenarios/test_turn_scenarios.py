@@ -13,11 +13,13 @@ import time
 
 import pytest
 
+from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
     finished,
     marker,
     tool_results,
     user_texts,
+    with_message,
 )
 from tests.chat_scenarios.rig import Concurrency
 
@@ -104,15 +106,15 @@ async def test_one_call_stores_its_step_and_shows_the_reply(rig):
     assert call["send_body"] == {
         "session_id": done.turn["session_id"],
         "agent_id": agent_id,
-        "text": "first task",
+        "text": with_message("first task", f"go {tag}"),
         "client_request_id": f"{done.turn['turn_id']}:0",
         "time_limit_seconds": call["send_body"]["time_limit_seconds"],
     }
-    assert agent.received == ["first task"]
+    assert agent.received == [with_message("first task", f"go {tag}")]
 
     step = await _step(rig, done.turn["session_id"], call["step_id"])
     assert step["state"] == "completed"
-    assert step["prompt"] == "first task"
+    assert step["prompt"] == with_message("first task", f"go {tag}")
 
     (end,) = done.of_type("tool_execution_end")
     assert end["outcome"] == "completed"
@@ -125,7 +127,11 @@ async def test_one_call_stores_its_step_and_shows_the_reply(rig):
     assert "the reply" in response.text
 
     first, second = done.requests
-    assert [tool["name"] for tool in first["tools"]] == [call["tool_name"]]
+    # The agent's tool, and the host's request_user_input (B5 plan 4.11).
+    assert [tool["name"] for tool in first["tools"]] == [
+        call["tool_name"],
+        "request_user_input",
+    ]
     (result,) = tool_results(second)
     assert result["content"].endswith("\nthe reply")
     assert result["is_error"] is False
@@ -149,7 +155,9 @@ async def test_a_parallel_batch_sends_every_call(rig, mode, count):
     assert [call["step_state"] for call in calls] == ["completed"] * count
     stubs = dict(agents)
     for call in calls:
-        assert stubs[call["agent_id"]].received == [call["arguments"]["task"]]
+        assert stubs[call["agent_id"]].received == [
+            with_message(call["arguments"]["task"], f"all {tag}")
+        ]
     starts = [event["tool_call_id"] for event in done.of_type("tool_execution_start")]
     assert starts == [call["call_id"] for call in calls]
     assert starts == [f"inv_{done.turn['turn_id'][5:]}_{n}" for n in range(count)]
@@ -175,7 +183,9 @@ async def test_a_batch_of_six_holds_at_most_the_profiles_parallel_calls(rig, mod
         assert shared.now <= limit
 
     await started(limit)
-    assert shared.started == [f"task {n}" for n in range(limit)]
+    assert shared.started == [
+        with_message(f"task {n}", f"six {tag}") for n in range(limit)
+    ]
     for position in range(6):
         # Tools are in agent-id order, so the task names its agent.
         task = shared.started[position]
@@ -185,7 +195,7 @@ async def test_a_batch_of_six_holds_at_most_the_profiles_parallel_calls(rig, mod
     done = await finished(rig, room_id, request_id, tag)
 
     assert shared.most == limit
-    assert shared.started == [f"task {n}" for n in range(6)]
+    assert shared.started == [with_message(f"task {n}", f"six {tag}") for n in range(6)]
     assert done.turn["status"] == "completed"
 
 
@@ -290,7 +300,7 @@ async def test_an_owner_ask_rule_waits_until_the_owner_answers(rig):
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
-    assert agent.received == ["first task"]
+    assert agent.received == [with_message("first task", f"ask {tag}")]
     assert done.turn["status"] == "completed"
     assert done.turn["calls"][0]["step_state"] == "completed"
 
@@ -355,7 +365,7 @@ async def test_a_failed_agent_call_reaches_the_model_and_the_frame(rig):
     request_id, _ack = await _send(rig, room_id, f"fail {tag}")
     done = await finished(rig, room_id, request_id, tag)
 
-    assert agent.received == ["first task"]
+    assert agent.received == [with_message("first task", f"fail {tag}")]
     (end,) = done.of_type("tool_execution_end")
     assert end["outcome"] == "failed"
     (result,) = tool_results(done.requests[1])
@@ -411,6 +421,17 @@ async def test_no_model_provider_fails_the_turn(rig):
     assert done.turn["reason"] == "provider_not_configured"
     assert done.statuses()[-1] == "failed"
     assert done.answer() is None
+    # The room shows the gateway's text, which points to Settings.
+    text = str(ProviderNotConfigured("provider_not_configured"))
+    (closing,) = [
+        end for end in done.of_type("message_end") if end["disposition"] == "error"
+    ]
+    assert closing["error_summary"] == text
+    (settled,) = done.of_type("run_settled")
+    assert (settled["failure_code"], settled["error_summary"]) == (
+        "provider_error",
+        text,
+    )
 
 
 # -- scopes -------------------------------------------------------------------------
@@ -441,7 +462,11 @@ async def test_the_four_scopes_give_the_model_their_agents(rig):
         assert done.turn["status"] == "completed"
         request = done.requests[0]
         by_tool = {t["tool_name"]: t["agent_id"] for t in done.turn["tool_targets"]}
-        offered = {by_tool[tool["name"]] for tool in request["tools"]}
+        offered = {
+            by_tool[tool["name"]]
+            for tool in request["tools"]
+            if tool["name"] != "request_user_input"
+        }
         called = {
             agent_id
             for agent_id, stub in stubs.items()
@@ -487,10 +512,11 @@ async def test_a_scope_with_no_listed_agent_runs_the_model_with_no_tools(rig):
     request_id, _ack = await _send(rig, room_id, f"gone {tag}")
     done = await finished(rig, room_id, request_id, tag)
 
-    # Plan 7.1: a non-empty scope whose agents give no tool still runs.
+    # Plan 7.1: a non-empty scope whose agents give no tool still runs,
+    # with only the host's request_user_input (B5 plan 4.11).
     assert done.turn["status"] == "completed"
     (request,) = done.requests
-    assert request["tools"] == []
+    assert [tool["name"] for tool in request["tools"]] == ["request_user_input"]
     assert done.turn["tool_targets"] == []
 
 
@@ -506,7 +532,7 @@ async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     session_room = response.json()["conversation_id"]
 
     response = await rig.owner.post(
-        f"{rig.api_url}/test/chat/rooms/{session_room}/messages",
+        f"{rig.api_url}/rooms/{session_room}/messages",
         json={
             "message": {
                 "room_id": session_room,
@@ -521,6 +547,9 @@ async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     )
 
     assert response.status_code == 409, response.text
+    from api_gateway.errors import SESSION_CONVERSATION_READ_ONLY
+
+    assert response.json() == {"detail": SESSION_CONVERSATION_READ_ONLY}
 
 
 # -- history and quotes ----------------------------------------------------------------
@@ -621,7 +650,7 @@ async def test_an_acknowledged_step_holds_its_slot_with_the_clock_stopped(rig):
     assert turn["status"] == "waiting"
     assert turn["calls"][0]["step_state"] == "working"
     assert turn["loop_state"]["budget"]["suspended_at"] is not None
-    assert agent.received == ["first task"]
+    assert agent.received == [with_message("first task", f"slow {tag}")]
 
     gate.set()
     done = await finished(rig, room_id, request_id, tag)

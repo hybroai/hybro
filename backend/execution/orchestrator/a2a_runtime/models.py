@@ -233,7 +233,7 @@ class AgentCallLedgerRecord(A2ADurableModel):
     pending_interaction_id: str | None = None
     interaction_revision: int | None = Field(default=None, ge=1)
     interaction_fingerprint: str | None = None
-    # Bounded model-driven reply accounting, persisted on the parent call.
+    # Stored by the old model loop on the parent call; nothing reads them.
     model_reply_rounds: dict[str, int] = Field(default_factory=dict)
     model_reply_joins: list[A2AJoinBinding] = Field(default_factory=list)
     answer_applied: HITLAnswerAppliedMarker | None = None
@@ -245,6 +245,8 @@ class AgentCallLedgerRecord(A2ADurableModel):
         Literal["pending", "dispatching", "delivery_uncertain", "accepted"] | None
     ) = None
     continuation_attempts: int = Field(default=0, ge=0)
+    # A client's replies to the call's questions, in commit order.
+    client_replies: list[A2AClientReplyBinding] = Field(default_factory=list)
     # Authorization refresh is distinct from remote delivery attempts. Keeping
     # its own durable counter prevents denied/transient refresh outcomes from
     # becoming an unbounded one-second recovery loop after an answer is saved.
@@ -406,6 +408,9 @@ class A2ADispatchCommand(ContractModel):
     room_epoch: int = Field(ge=1)
     deadline_at: datetime
     push_notification: A2APushNotificationConfig | None = None
+    # Built per call and never stored: the held reply's command id, so an
+    # inspection's observation gets the reply's identity.
+    observation_cursor: str | None = None
 
 
 class InlineDataArtifact(A2ADurableModel):
@@ -650,37 +655,36 @@ class A2AContinuationCommand(A2ADurableModel):
     conversation_id: str = stored_conversation_id()
     room_epoch: int = Field(ge=1)
     created_at: datetime
+    # A client's reply in its own words. A reply command has no answers and
+    # its ``answer_digest`` is the text's digest. The text is blanked when
+    # the call ends; the binding keeps the digest and the summary.
+    reply_id: str | None = None
+    reply_text: str | None = None
 
 
-class A2AModelReplyCommand(A2ADurableModel):
-    """Model-driven reply to an already-parked agent interaction.
+class A2AClientReplyBinding(A2ADurableModel):
+    """A client's reply committed on the call; never cleared.
 
-    Reuses the same remote task/context so the Agent keeps its session state.
-    Distinct from ``A2AContinuationCommand``: a model reply is free text, not a
-    typed answer inventory.
+    ``round`` is the number of earlier bindings on the call, the round of the
+    held question it replies to. ``acknowledged_at`` is the proof that the
+    Agent got the reply: set once, never cleared.
     """
 
+    reply_id: str
     command_id: str
-    transport_kind: Literal["direct", "relay"]
-    call_record_id: str
-    binding_id: str
-    binding_digest: str
-    requesting_subject_digest: str
-    task_id: str
-    context_id: str
-    conversation_id: str = stored_conversation_id()
-    room_epoch: int = Field(ge=1)
-    message_text: str
-    interaction_fingerprint: str | None = None
-    source: Literal["model_reply"] = "model_reply"
-    created_at: datetime
+    interaction_id: str
+    interaction_fingerprint: str
+    round: int = Field(ge=0)
+    text_digest: str
+    summary: str
+    committed_at: datetime
+    acknowledged_at: datetime | None = None
 
 
 class A2AJoinBinding(A2ADurableModel):
-    """Durable correlation between a model-reply invocation and its parent call.
+    """Link a legacy model-reply invocation to its continuation command.
 
-    Persisted on the parent call ledger record; lets the runtime translate a
-    parent-keyed observation into the join invocation's kernel ToolObservation.
+    Stored on the parent call's ledger record; nothing reads it any more.
     """
 
     join_invocation_id: str

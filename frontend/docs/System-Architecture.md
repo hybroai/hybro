@@ -469,9 +469,8 @@ A late `hitl_response` for a request the settled Turn holds still closes it,
 and a late `hitl_request` that adds the missing question of a questionnaire
 the Turn holds open is still taken, with the backend's exact rule, so a Run
 that settles between two of a questionnaire's rows does not leave it
-incomplete. (A Stop that interrupts the rows closes every question first; a
-close for a question whose request row was not yet appended is still a
-violation.) A
+incomplete. (A close for a question whose request row was not yet appended
+is still a violation.) A
 `run_settled` that contradicts the settled status is still a violation. Known
 gap: the live `hitl_request` handler does not check for a settled Turn, so a
 late question can show a prompt that the next snapshot, which skips it, no
@@ -524,7 +523,12 @@ an already assembled delta stream and `message_end.text`; a mismatch requests
 protocol recovery instead of truncating/replacing text. It also owns commentary/final
 classification, opaque Tool rows, retries, exact-root HITL interactions, the
 provisional final, its three-field `agent_response` commitment, child closure,
-and `run_settled`. A `turn_end` must name exactly the internal turn's Tool
+and `run_settled`. `run_settled` needs closed children, except a shown
+question: a Stop or a recovery cancel of a Run parked on a published Agent
+question writes no response for it, so a `canceled` or `failed` settlement
+with no other open child clears the Turn's active question, as the backend
+fold does. A `completed` settlement with an active question is still a
+violation. A `turn_end` must name exactly the internal turn's Tool
 rows, all closed, in any order: it lists them in call order, and the rows keep
 start order. Activity order is `room_seq`; no timestamp, prose, content,
 Agent-name, card-status, or recency inference participates.
@@ -752,7 +756,13 @@ can dispatch a continuation that might immediately ask a follow-up question.
 The message-store handler and pending REST overlay serve HITL rows without a canonical root.
 Snapshot HITL applies canonical claims only after exact-root validation even when
 a message entity already exists, and canceled/expired/error members hydrate as
-resolved so they cannot replace the normal composer.
+resolved so they cannot replace the normal composer. In a snapshot with the
+canonical capability, a canonical request with no response whose owner Turn
+(matched by `run_id` and its exact root) is `completed`, `failed` or
+`canceled` also hydrates resolved and leaves `hitlRequestIndex`: the Turn
+settled while it still showed the question, which can take no answer. The
+live path does not change: a card that is open when the live `run_settled`
+arrives stays open until the next snapshot (a reload or an SSE reconnect).
 Live canonical requests also populate the incumbent HITL message projection so
 the existing dedicated response composer can render the validated request.
 The projection preserves HITL `source` (`agent`, `supervisor` or `system`) as
@@ -870,7 +880,8 @@ Selectors under `src/lib/selectors/` adapt store state into UI-specific slices:
 - Sends a fresh `X-Request-ID` on every call.
 - Logs `api_request_client_error` (warn, 4xx), `api_request_failed` (error),
   `api_request_timed_out` (error), and `api_request_aborted` (debug), each
-  with `request_id`, `method`, and `url`, plus `status` when there is one.
+  with `request_id`, `method`, and `url` without its query string (a query
+  can carry a client's ids), plus `status` when there is one.
 
 ### Logging and request ids
 
@@ -1085,10 +1096,42 @@ segment.
   it in quotes as text the client gave, marked not verified (`ClientLabel`,
   `sessionClientLabel`), in the list and as a "Client label" detail row. Sort
   and the client filter use the client (`client` in the URL, by
-  `client_id`); search also matches the client label. The record is
+  `client_id`); search also matches the client label. The list is the
+  backend's page (`useSessions`, `GET /sessions`): the 100 most recently
+  active sessions plus those waiting on the owner. A client filter is asked
+  of the backend (`client_id`, one per chosen client), so a client whose
+  sessions are not among the 100 still lists them; the unfiltered list keeps
+  the query key the sidebar badge and the Overview share, and a filtered list
+  is keyed by its sorted ids and keeps the previous rows on screen while it
+  loads (showing loading rows, not an empty result, when none of them is the
+  chosen clients'). The URL keeps each client id the backend accepts once, at
+  most 100, and once 100 are checked the other clients cannot be. The client menu
+  lists the owner's clients (`useClients`, the managed orchestrator client
+  included), "No token", and any client a row or the URL names. With a client
+  filter and no rows the list says no session matches. When the backend says
+  `has_more`, the footer adds "Showing the 100 most recently active sessions,
+  plus those waiting on you." and, without a client filter, "Filter by client
+  to narrow the list." The record is
   the session's Steps from the backend (`getSessionSteps`,
-  `GET /sessions/{id}/steps`; the browser does not read the room event log)
-  and reads as plain sentences with
+  `GET /sessions/{id}/steps`; the browser does not read the room event log).
+  The ticket opens on the newest 50 Steps (`limit=50`); after a read with
+  Steps, each poll asks from the oldest loaded Step (`since`), so new Steps
+  join the end and the loaded ones never slide out. "Show earlier steps",
+  shown while `total_steps` exceeds the loaded Steps, asks for the newest
+  loaded count plus 50 (falling back to a second read from the oldest loaded
+  Step when the answer misses it), and past 200 reads every Step, which it
+  then keeps doing. The query key never changes: what to ask for lives in refs
+  the read reads, a canceled read writes nothing, and `gcTime: 0` drops the
+  Steps when the ticket is left, so it reopens on the newest. A failed read
+  with Steps loaded keeps them and shows "Couldn't refresh. Retrying." under
+  the title, out of flow so it never moves the Steps; a failed earlier read also shows a toast and keeps the button; a
+  `step_not_found` on the oldest loaded Step makes the next read the newest
+  50. Earlier Steps load above the reader without moving the page: the ticket
+  measures the Step that was first and scrolls by how far it moved, with the
+  browser's own scroll anchoring off. A question waiting on the owner from a
+  Step older than the loaded ones still shows its card below the record; its
+  Step's sentences appear once the earlier Steps are loaded. The Details
+  "Requests" count is `total_steps`. The record reads as plain sentences with
   an avatar per actor (a registered agent's own `getAgentAvatarUri` avatar,
   by the Step's `agent_id`; a generic agent avatar for the
   external client or a Step without an agent; "You" for the owner): the client asked an agent (the prompt, and the
@@ -1117,7 +1160,11 @@ segment.
   because the request was canceled. In a closed
   session, a Step the close ended reads as the agent stopped because the
   session was closed; it has no reply. A Step that settled before the close
-  keeps its reply or outcome. A pending question appears at the end of the
+  keeps its reply or outcome. A question its client held reads as the agent
+  asking the client; each of the client's replies (`replies`, a short
+  summary each, or a fixed label for a sign-in reply) follows as the client
+  having replied, and a question whose outcome is `replied` stays so whatever
+  follows. A pending question appears at the end of the
   record in the same `HitlResponseBar` card the chat composer uses (pending
   rows from `GET /rooms/{id}/hitl/pending` mapped with the shared
   `hitlLifecycleState`; Send calls `respondToHitlBatch`, Reject cancels through
@@ -1797,12 +1844,19 @@ without a manual "Check status" click; that button remains only for
 `delivery_uncertain`. When both an applying recovery and a new open prompt exist,
 the composer prefers the open prompt. The client submits the complete answer
 inventory to `POST /rooms/{conversation_id}/hitl/respond-batch`, preserving
-`client_request_id` for run correlation. A successful answer acknowledgement
-confirms the submitted answers, but resumes processing only if the current exact
+`client_request_id` for run correlation. An acknowledgement whose `status` is
+`applied`, `responded` or `accepted` (the bundled orchestrator's answer for a
+chat card, and the router's for an agent's question) confirms the submitted
+answers, but resumes processing only if the current exact
 User/client root and interaction still permit it. Terminal canonical state, a
 subsequent waiting interaction, pending cancellation, or a newer processing root
 cannot be overwritten by a late HTTP acknowledgement; an acknowledgement for a
-room already left cannot mutate the newly selected room. Roots without a canonical Turn resume through the message-store path, subject to
+room already left cannot mutate the newly selected room. A failed answer reads
+as `delivery_uncertain` ("Do not submit the answers again yet", with "Check
+status") when its detail carries `lifecycle_state: "delivery_uncertain"`, for a
+503 with no body or a non-JSON body (a proxy's), and for an aborted request. A
+503 whose `detail` is a string sent nothing on: the bar shows that text and the
+card stays answerable. The Sessions page uses the same bar and the same rule. Roots without a canonical Turn resume through the message-store path, subject to
 current-root and terminal-state checks.
 When several questions share one A2A
 Agent `message_id`, each question receives a deterministic interaction-and-request-scoped

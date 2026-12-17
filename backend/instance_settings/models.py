@@ -18,13 +18,12 @@ from pydantic import (
     StringConstraints,
 )
 
+from common.config.loader import REMOVED_FIELDS
 from common.dto.base import FrozenDTO
 from instance_settings.registry import FIELDS
 
 RestartState = Literal["idle", "requested", "restarting", "completed", "failed"]
-NoticeCode = Literal[
-    "removed_fields", "instances_ignored", "unlisted_fields", "capped_fields"
-]
+NoticeCode = Literal["removed_fields", "instances_ignored", "unlisted_fields"]
 # Values are JSON scalars typed strictly, so "12" is never coerced to 12 nor
 # true to 1 before the loader validates them.
 FieldValue = StrictBool | StrictInt | StrictFloat | StrictStr | None
@@ -107,7 +106,10 @@ class SettingsView(_SettingsDTO):
 class SettingsUpdate(_SettingsDTO):
     revision: str = Field(min_length=1, max_length=128)
     # Registry keys; null removes the key from config.json (back to default).
-    values: dict[str, SubmittedValue] = Field(min_length=1, max_length=len(FIELDS))
+    # A retired key is dropped, so a body may also name every one of those.
+    values: dict[str, SubmittedValue] = Field(
+        min_length=1, max_length=len(FIELDS) + len(REMOVED_FIELDS)
+    )
 
 
 class SettingsSaved(_SettingsDTO):

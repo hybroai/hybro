@@ -384,3 +384,476 @@ def test_a_late_question_past_the_end_or_of_a_closed_questionnaire_is_skipped():
     # Turn, a question for a closed interaction is not taken.
     assert fold.apply(_question(5, 1)) is True
     assert _requests_of(fold, 5) == [("q-0", 0)]
+
+
+# -- A canceled or failed settlement of a Turn that still shows a question ----
+#
+# A Stop or a recovery cancel of a Run parked on a shown Agent question writes
+# no hitl_response for it: the Turn's active question pointer is still set when
+# run_settled arrives. A canceled or failed settlement with no other open child
+# clears the pointer; a completed one is still refused.
+
+CLOSED_QUESTION = "room_snapshot_settlement_closed_question"
+CALL = "inv_agent_0001"
+TARGET = {"name": "Travel Agent"}
+
+
+def _row(seq: int, kind: str, payload: dict) -> dict:
+    from common.dto.delivery import RunEventNotification
+    from delivery.translator import to_sse_frame
+
+    frame = to_sse_frame(
+        RunEventNotification(
+            conversation_id="room-1",
+            event_id=f"public:run-1:{kind}:{seq}",
+            run_id="run-1",
+            seq=seq,
+            run_event_type=kind,
+            payload=payload,
+            correlation_id="client-1",
+        ),
+        timestamp=NOW,
+        room_seq=seq,
+    )
+    return _wrapped(seq, frame)
+
+
+def _wrapped(seq: int, frame: dict) -> dict:
+    return {
+        "kind": frame["type"],
+        "payload_public": frame["data"],
+        "room_seq": seq,
+        "room_id": frame["conversation_id"],
+        "ts": frame["timestamp"],
+    }
+
+
+def _run_started(seq: int) -> dict:
+    return _row(
+        seq,
+        "run_started",
+        {
+            "hybro_turn_id": "run-1",
+            "user_message_id": "user-1",
+            "started_at": NOW,
+            "mode": "ultimate",
+        },
+    )
+
+
+def _turn(seq: int, internal: str = "turn-1") -> dict:
+    return _row(seq, "turn_start", {"internal_turn_id": internal, "attempt": 1})
+
+
+def _message_start(seq: int, message: str, internal: str = "turn-1") -> dict:
+    return _row(
+        seq, "message_start", {"internal_turn_id": internal, "message_id": message}
+    )
+
+
+def _message_end(
+    seq: int, message: str, text: str, *, final: bool = False, internal="turn-1"
+) -> dict:
+    return _row(
+        seq,
+        "message_end",
+        {
+            "internal_turn_id": internal,
+            "message_id": message,
+            "stop_reason": "stop" if final else "tool_use",
+            "disposition": "final" if final else "commentary",
+            "text": text,
+        },
+    )
+
+
+def _tool_execution_start(seq: int, call: str = CALL, *, agent: bool = True) -> dict:
+    return _row(
+        seq,
+        "tool_execution_start",
+        {
+            "internal_turn_id": "turn-1",
+            "tool_call_id": call,
+            "tool_name": "Travel Agent" if agent else "surface_agent_questions",
+            "execution_kind": "agent" if agent else "tool",
+            "target": TARGET if agent else None,
+        },
+    )
+
+
+def _tool_execution_update(seq: int, call: str = CALL, *, agent: bool = True) -> dict:
+    return _row(
+        seq,
+        "tool_execution_update",
+        {
+            "internal_turn_id": "turn-1",
+            "tool_call_id": call,
+            "tool_name": "Travel Agent" if agent else "surface_agent_questions",
+            "update_index": 1,
+            "status": "suspended",
+            "execution_kind": "agent" if agent else "tool",
+            "target": TARGET if agent else None,
+        },
+    )
+
+
+def _tool_execution_end(
+    seq: int, outcome: str = "canceled", call: str = CALL, *, agent: bool = True
+) -> dict:
+    return _row(
+        seq,
+        "tool_execution_end",
+        {
+            "internal_turn_id": "turn-1",
+            "tool_call_id": call,
+            "tool_name": "Travel Agent" if agent else "surface_agent_questions",
+            "outcome": outcome,
+            "result": "Sunny" if outcome == "completed" else "",
+            "is_error": False,
+            "duration_ms": 0,
+            "failure_reason": None,
+            "execution_kind": "agent" if agent else "tool",
+            "target": TARGET if agent else None,
+        },
+    )
+
+
+def _turn_end(
+    seq: int,
+    status: str,
+    *,
+    message: str | None = None,
+    calls: tuple[str, ...] = (CALL,),
+    internal: str = "turn-1",
+) -> dict:
+    return _row(
+        seq,
+        "turn_end",
+        {
+            "internal_turn_id": internal,
+            "message_id": message,
+            "tool_call_ids": list(calls),
+            "status": status,
+        },
+    )
+
+
+def _model_decision(seq: int, decision: str) -> dict:
+    return _row(
+        seq,
+        "model_decision",
+        {
+            "internal_turn_id": "turn-1",
+            "decision": decision,
+            "agent_label": "Travel Agent",
+            "question_summary": "Which island?",
+        },
+    )
+
+
+def _question_request(seq: int) -> dict:
+    from common.dto.delivery import HITLRequestEvent
+    from delivery.translator import to_sse_frame
+
+    frame = to_sse_frame(
+        HITLRequestEvent(
+            conversation_id="room-1",
+            run_id="run-1",
+            request_id="q1",
+            message_id=f"orchestrator:run-1:{CALL}",
+            source="agent",
+            prompt="Which island?",
+            prompt_type="text",
+            agent_label="Travel Agent",
+            interaction_id="interaction-1",
+            question_count=1,
+            question_index=0,
+            related_user_message_id="user-1",
+            client_request_id="client-1",
+        ),
+        timestamp=NOW,
+        room_seq=seq,
+    )
+    return _wrapped(seq, frame)
+
+
+def _question_response(seq: int, status: str = "responded") -> dict:
+    from common.dto.delivery import HITLResolvedEvent
+    from delivery.translator import to_sse_frame
+
+    frame = to_sse_frame(
+        HITLResolvedEvent(
+            conversation_id="room-1",
+            run_id="run-1",
+            request_id="q1",
+            message_id=f"orchestrator:run-1:{CALL}",
+            source="agent",
+            status=status,
+            interaction_id="interaction-1",
+            question_count=1,
+            question_index=0,
+            related_user_message_id="user-1",
+            client_request_id="client-1",
+        ),
+        timestamp=NOW,
+        room_seq=seq,
+    )
+    return _wrapped(seq, frame)
+
+
+def _run_waiting_input(seq: int) -> dict:
+    return _row(
+        seq,
+        "run_waiting_input",
+        {
+            "interaction_id": "interaction-1",
+            "request_ids": ["q1"],
+            "requested_at": NOW,
+        },
+    )
+
+
+def _run_resumed(seq: int) -> dict:
+    return _row(
+        seq,
+        "run_resumed",
+        {
+            "interaction_id": "interaction-1",
+            "resolved_request_ids": ["q1"],
+            "resumed_at": NOW,
+        },
+    )
+
+
+def _final_agent_response(seq: int, message: str, text: str) -> dict:
+    from common.dto.delivery import AgentMessageFinal
+    from delivery.translator import to_sse_frame
+
+    frame = to_sse_frame(
+        AgentMessageFinal(
+            conversation_id="room-1",
+            message_id=message,
+            agent_id="orchestrator",
+            content={
+                "content": text,
+                "related_message_id": "user-1",
+                "client_request_id": "client-1",
+            },
+        ),
+        timestamp=NOW,
+        room_seq=seq,
+    )
+    return _wrapped(seq, frame)
+
+
+def _run_settled(seq: int, status: str, *, final_message: str | None = None) -> dict:
+    payload: dict = {
+        "status": status,
+        "started_at": NOW,
+        "settled_at": NOW + timedelta(seconds=1),
+        "duration_ms": 1000,
+    }
+    if status == "completed":
+        payload["final_message_id"] = final_message
+    elif status == "failed":
+        payload["failure_code"] = "budget_exhausted"
+        payload["error_summary"] = "The run used its budget."
+    else:
+        payload["cancellation_code"] = "user_requested"
+    return _row(seq, "run_settled", payload)
+
+
+def _shown_question_log() -> list[dict]:
+    """L: a Run parked on a shown Agent question, then stopped."""
+
+    return [
+        _run_started(1),
+        _turn(2),
+        _tool_execution_start(3),
+        _tool_execution_update(4),
+        _question_request(5),
+        _run_waiting_input(6),
+        _tool_execution_end(7),
+        _turn_end(8, "aborted"),
+    ]
+
+
+def _shown_question_prefix() -> list[dict]:
+    """P: L's rows 1-6 with a commentary message in t1."""
+
+    return [
+        _run_started(1),
+        _turn(2),
+        _message_start(3, "assistant-1"),
+        _message_end(4, "assistant-1", "Asking the agent."),
+        _tool_execution_start(5),
+        _tool_execution_update(6),
+        _question_request(7),
+        _run_waiting_input(8),
+    ]
+
+
+def _completed_after(prefix: list[dict], *, answered: bool) -> list[dict]:
+    rows = list(prefix)
+    if answered:
+        rows += [_question_response(len(rows) + 1), _run_resumed(len(rows) + 2)]
+    seq = len(rows)
+    return rows + [
+        _tool_execution_end(seq + 1, "completed"),
+        _turn_end(seq + 2, "completed", message="assistant-1"),
+        _turn(seq + 3, "turn-2"),
+        _message_start(seq + 4, "assistant-2", "turn-2"),
+        _message_end(seq + 5, "assistant-2", "Done", final=True, internal="turn-2"),
+        _final_agent_response(seq + 6, "assistant-2", "Done"),
+        _turn_end(
+            seq + 7, "completed", message="assistant-2", calls=(), internal="turn-2"
+        ),
+        _run_settled(seq + 8, "completed", final_message="assistant-2"),
+    ]
+
+
+def _closed_question_events(caplog) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage() == CLOSED_QUESTION]
+
+
+@pytest.mark.parametrize("status", ["canceled", "failed"])
+def test_a_canceled_settlement_clears_the_active_question(status, caplog):
+    caplog.set_level(logging.INFO)
+    fold = RoomEventFold()
+    rows = [*_shown_question_log(), _run_settled(9, status)]
+
+    for record in rows:
+        assert fold.apply(record) is True, record
+
+    (turn,) = fold.state(room_seq=9)["turns"]
+    assert turn["state"] == status
+    assert turn["active_interaction_id"] is None
+    (interaction,) = turn["hitl_interactions"]
+    assert interaction["state"] == "awaiting_input"
+    assert interaction["requests"][0]["status"] == "requested"
+    (event,) = _closed_question_events(caplog)
+    assert event.levelno == logging.INFO
+    assert (
+        event.conversation_id,
+        event.run_id,
+        event.room_seq,
+        event.interaction_id,
+    ) == ("room-1", "run-1", 9, "interaction-1")
+    # Ids only: no prompt or other row content reaches the log.
+    assert "Which island?" not in str(vars(event))
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "still_shown"])
+def test_a_completed_settlement_with_an_active_question_is_refused(answered, caplog):
+    caplog.set_level(logging.INFO)
+    fold = RoomEventFold()
+    *rows, settled = _completed_after(_shown_question_prefix(), answered=answered)
+    for record in rows:
+        assert fold.apply(record) is True, record
+
+    assert fold.apply(settled) is answered
+
+    (turn,) = fold.state(room_seq=settled["room_seq"])["turns"]
+    if answered:
+        assert turn["state"] == "completed"
+    else:
+        assert turn["state"] == "awaiting_input"
+        assert turn["active_interaction_id"] == "interaction-1"
+    assert _closed_question_events(caplog) == []
+
+
+def _with_open_assistant() -> list[dict]:
+    rows = _shown_question_log()[:-1]
+    return [
+        *rows,
+        _message_start(8, "assistant-9"),
+        _turn_end(9, "aborted", message="assistant-9"),
+    ]
+
+
+def _with_open_internal_turn() -> list[dict]:
+    return [*_shown_question_log(), _turn(9, "turn-2")]
+
+
+def _with_running_tool() -> list[dict]:
+    return [
+        *_shown_question_log(),
+        _tool_execution_start(9, "inv_late_tool_0001", agent=False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(_with_open_assistant, id="open_assistant"),
+        pytest.param(_with_open_internal_turn, id="open_internal_turn"),
+        pytest.param(_with_running_tool, id="running_tool"),
+    ],
+)
+def test_another_open_child_still_refuses_the_settlement(build, caplog):
+    caplog.set_level(logging.INFO)
+    fold = RoomEventFold()
+    rows = build()
+    for record in rows:
+        assert fold.apply(record) is True, record
+
+    assert fold.apply(_run_settled(len(rows) + 1, "canceled")) is False
+
+    (turn,) = fold.state(room_seq=len(rows))["turns"]
+    assert turn["active_interaction_id"] == "interaction-1"
+    assert turn["state"] == "awaiting_input"
+    assert _closed_question_events(caplog) == []
+
+
+def _stopped_world_log() -> list[dict]:
+    """The full order a Stop of a parked ``ultimate`` Run writes today."""
+
+    surface = "inv_surface_0001"
+    return [
+        _run_started(1),
+        _turn(2),
+        _message_start(3, "assistant-1"),
+        _message_end(4, "assistant-1", ""),
+        _tool_execution_start(5),
+        _tool_execution_update(6),
+        _model_decision(7, "interaction_received"),
+        _message_start(8, "assistant-2"),
+        _message_end(9, "assistant-2", ""),
+        _question_request(10),
+        _run_waiting_input(11),
+        _tool_execution_start(12, surface, agent=False),
+        _model_decision(13, "forwarded_to_user"),
+        _tool_execution_update(14, surface, agent=False),
+        _tool_execution_end(15),
+        _tool_execution_end(16, call=surface, agent=False),
+        _turn_end(17, "aborted", message="assistant-2", calls=(CALL, surface)),
+        _run_settled(18, "canceled"),
+    ]
+
+
+async def test_a_room_broken_by_a_stop_now_loads():
+    rows = _stopped_world_log()
+    # A later Turn of the Room, after the stopped one.
+    rows += [_started(19, 2), _turn_start(20, 2)]
+    store = InMemoryRoomEventStore()
+    for record in rows:
+        await store.append(
+            conversation_id="room-1",
+            kind=record["kind"],
+            payload_public={
+                key: value
+                for key, value in record["payload_public"].items()
+                if key != "room_seq"
+            },
+            idempotency_key=f"event-{record['room_seq']}",
+            ts=NOW,
+        )
+
+    snapshot = await SnapshotService(store=store).snapshot("room-1")
+
+    assert snapshot["room_seq"] == 20
+    turns = {turn["run_id"]: turn for turn in snapshot["turns"]}
+    assert set(turns) == {"run-1", "run-2"}
+    assert turns["run-1"]["state"] == "canceled"
+    assert turns["run-1"]["active_interaction_id"] is None
+    assert turns["run-2"]["state"] == "active"

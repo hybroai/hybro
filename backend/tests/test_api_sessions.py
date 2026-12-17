@@ -41,6 +41,7 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionQuestionPassedOn,
+    SessionQuestionState,
     SessionStatus,
     SessionStep,
     SessionStepError,
@@ -60,6 +61,7 @@ NOW = datetime(2026, 10, 14, tzinfo=UTC)
 NO_TOKEN_CLIENT = SessionClient(client_id="no_token", name="No token", has_token=False)
 SEND = "/api/v1/sessions/messages"
 OPEN = "/api/v1/sessions"
+STEPS = "/api/v1/sessions/sess-1/steps"
 STEP = SessionStep(
     step_id="cr-1",
     client_id="no_token",
@@ -119,6 +121,8 @@ class AccessStub:
         self.deleted: list[str] = []
         self.added: list[tuple[str, bytes, str, str | None]] = []
         self.followed: list[tuple[str, int, object]] = []
+        self.listed: list[list[str] | None] = []
+        self.step_reads: list[tuple[str, int | None, str | None]] = []
         self.frames: list[ClientFrame] = [
             ClientFrame("stream_end", {"reason": "closed"})
         ]
@@ -259,6 +263,10 @@ class AccessStub:
             client_request_id="cr-1",
         )
 
+    async def reply(self, session_id: str, question_id: str, request):
+        self._raise()
+        raise NotImplementedError("tests/test_api_session_reply.py covers reply")
+
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
         self._raise()
         self.canceled.append((session_id, step_id))
@@ -277,7 +285,10 @@ class AccessStub:
             items_answered=(len(request.items) if request.items is not None else None),
         )
 
-    async def list_sessions(self) -> SessionListResponse:
+    async def list_sessions(
+        self, *, client_ids: list[str] | None = None
+    ) -> SessionListResponse:
+        self.listed.append(client_ids)
         return SessionListResponse(
             sessions=[
                 SessionSummary(
@@ -292,9 +303,16 @@ class AccessStub:
             ]
         )
 
-    async def get_steps(self, session_id: str) -> SessionSteps:
+    async def get_steps(
+        self,
+        session_id: str,
+        *,
+        limit: int | None = None,
+        since: str | None = None,
+    ) -> SessionSteps:
         self._raise()
-        return SessionSteps(session_id=session_id, steps=[STEP])
+        self.step_reads.append((session_id, limit, since))
+        return SessionSteps(session_id=session_id, steps=[STEP], total_steps=1)
 
     async def get_record(self, session_id: str) -> SessionOwnerRecord:
         self._raise()
@@ -680,6 +698,82 @@ async def test_a_step_carries_its_reply_files_and_its_error():
     assert body["reason"] == "The run could not be completed."
 
 
+async def test_the_step_reads_carry_the_question_states():
+    app, access = make_app()
+    access.step_values = {
+        "question_states": [
+            SessionQuestionState(
+                question_id="inter-1",
+                round=1,
+                asked_by="system",
+                status="answered",
+                decision="reject",
+                answered_by="owner",
+                seq=7,
+                at=NOW,
+            ),
+            SessionQuestionState(
+                question_id="inter-2",
+                round=0,
+                asked_by="agent",
+                status="passing_on",
+            ),
+        ],
+        "question_states_partial": True,
+    }
+    async with client_for(app) as client:
+        read = await client.get("/api/v1/sessions/sess-1/steps/cr-1")
+    access.step_values = {}
+    async with client_for(app) as client:
+        cancel = await client.post("/api/v1/sessions/sess-1/steps/cr-1/cancel")
+
+    assert read.status_code == 200
+    body = read.json()
+    assert body["question_states"] == [
+        {
+            "question_id": "inter-1",
+            "round": 1,
+            "asked_by": "system",
+            "status": "answered",
+            "decision": "reject",
+            "answered_by": "owner",
+            "seq": 7,
+            "at": "2026-10-14T00:00:00Z",
+        },
+        {
+            "question_id": "inter-2",
+            "round": 0,
+            "asked_by": "agent",
+            "status": "passing_on",
+            "seq": None,
+            "at": None,
+        },
+    ]
+    assert body["question_states_partial"] is True
+    # Left out when empty and when false.
+    assert "question_states" not in cancel.json()
+    assert "question_states_partial" not in cancel.json()
+
+
+def test_the_step_routes_document_the_question_states():
+    app, _access = make_app()
+
+    paths = app.openapi()["paths"]
+    read = paths["/api/v1/sessions/{session_id}/steps/{step_id}"]["get"]
+    cancel = paths["/api/v1/sessions/{session_id}/steps/{step_id}/cancel"]["post"]
+    pass_on = paths["/api/v1/sessions/{session_id}/questions/{question_id}/pass-on"][
+        "post"
+    ]
+
+    assert "question_states" in read["description"]
+    assert "`decision`" in read["description"]
+    assert "question_states" in cancel["description"]
+    assert "120 seconds" in pass_on["description"]
+    schema = app.openapi()["components"]["schemas"]["SessionStepStatus"]
+    assert "question_states" in schema["properties"]
+    assert "never carries the owner's decisions" not in schema["description"]
+
+
 async def test_an_unavailable_result_read_is_503_on_the_step_reads():
     app, access = make_app()
     access.error = AppError(
@@ -929,6 +1023,186 @@ async def test_the_owner_list_stays_a_get_on_the_same_path():
 
     assert listed.status_code == 200
     assert listed.json()["sessions"][0]["session_id"] == "sess-1"
+
+
+async def test_the_owner_list_takes_repeated_client_ids():
+    app, access = make_app()
+    async with client_for(app) as client:
+        filtered = await client.get(
+            OPEN,
+            params=[("client_id", "client_" + "a" * 24), ("client_id", "no_token")],
+        )
+        unfiltered = await client.get(OPEN)
+        allowed = await client.get(OPEN, params={"client_id": "a.b:c-d_" + "x" * 120})
+
+    assert filtered.status_code == unfiltered.status_code == 200
+    assert allowed.status_code == 200
+    assert access.listed == [
+        ["client_" + "a" * 24, "no_token"],
+        None,
+        ["a.b:c-d_" + "x" * 120],
+    ]
+    assert set(filtered.json()) == {"sessions", "has_more"}
+    assert filtered.json()["has_more"] is False
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        [("client_id", f"client_{n}") for n in range(101)],
+        [("client_id", "")],
+        [("client_id", "client/../x")],
+        [("client_id", "x" * 129)],
+        [("client_id", "no_token"), ("client_id", "a b")],
+    ],
+    ids=["101 values", "empty", "slash", "129 characters", "space"],
+)
+async def test_a_bad_client_id_is_a_coded_422_without_the_input(params):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.get(OPEN, params=params)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == ["client_id"]
+    assert "client/" not in response.text and "a b" not in response.text
+    assert "client_100" not in response.text
+    assert access.listed == []
+
+
+def test_the_owner_list_documents_the_client_filter():
+    app, _access = make_app()
+
+    openapi = app.openapi()
+    route = openapi["paths"]["/api/v1/sessions"]["get"]
+    [parameter] = route["parameters"]
+    schema = parameter["schema"]["anyOf"][0]
+
+    assert parameter["name"] == "client_id"
+    assert parameter["in"] == "query"
+    assert parameter["required"] is False
+    assert schema["type"] == "array"
+    assert schema["maxItems"] == 100
+    assert schema["items"]["pattern"] == "^[A-Za-z0-9._:-]{1,128}$"
+    assert route["responses"]["422"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SessionInvalidRequest"
+    }
+    assert "no_token" in route["description"]
+    assert "has_more" in route["description"]
+    listing = openapi["components"]["schemas"]["SessionListResponse"]
+    assert listing["properties"]["has_more"]["default"] is False
+
+
+async def test_the_owner_steps_take_limit_or_since():
+    app, access = make_app()
+    async with client_for(app) as client:
+        newest = await client.get(STEPS, params={"limit": 1})
+        most = await client.get(STEPS, params={"limit": 200})
+        since = await client.get(STEPS, params={"since": "cr/1"})
+        every = await client.get(STEPS)
+
+    assert [r.status_code for r in (newest, most, since, every)] == [200] * 4
+    assert access.step_reads == [
+        ("sess-1", 1, None),
+        ("sess-1", 200, None),
+        ("sess-1", None, "cr/1"),
+        ("sess-1", None, None),
+    ]
+    assert set(every.json()) == {"session_id", "steps", "total_steps"}
+    assert every.json()["total_steps"] == 1
+
+
+@pytest.mark.parametrize(
+    ("params", "fields"),
+    [
+        ({"limit": 0}, ["limit"]),
+        ({"limit": 201}, ["limit"]),
+        ({"limit": "many"}, ["limit"]),
+        ({"since": ""}, ["since"]),
+        ({"since": "s" * 257}, ["since"]),
+        ({"limit": 5, "since": "cr-1"}, ["limit", "since"]),
+    ],
+    ids=["0", "201", "not an integer", "empty since", "long since", "both"],
+)
+async def test_a_bad_steps_query_is_a_coded_422_without_the_input(params, fields):
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.get(STEPS, params=params)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == fields
+    assert "many" not in response.text and "sss" not in response.text
+    assert "cr-1" not in response.text
+    assert access.step_reads == []
+
+
+async def test_a_long_session_id_on_the_steps_route_is_a_coded_422():
+    app, access = make_app()
+    async with client_for(app) as client:
+        response = await client.get(f"/api/v1/sessions/{'x' * 257}/steps")
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_request"
+    assert response.json()["detail"]["fields"] == ["session_id"]
+    assert "xxx" not in response.text
+    assert access.step_reads == []
+
+
+async def test_a_since_that_is_no_step_is_step_not_found():
+    app, access = make_app()
+    access.error = AppError("Step not found", code="step_not_found")
+    async with client_for(app) as client:
+        response = await client.get(STEPS, params={"since": "cr-9"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == {
+        "code": "step_not_found",
+        "message": "Step not found",
+        "session_id": "sess-1",
+        "step_id": "cr-9",
+    }
+
+
+async def test_a_since_on_a_session_not_found_names_no_step():
+    app, access = make_app()
+    access.error = AppError("Session not found", code="session_not_found")
+    async with client_for(app) as client:
+        response = await client.get(STEPS, params={"since": "cr-9"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == {
+        "code": "session_not_found",
+        "message": "Session not found",
+        "session_id": "sess-1",
+    }
+
+
+def test_the_owner_steps_document_limit_since_and_total_steps():
+    app, _access = make_app()
+
+    openapi = app.openapi()
+    route = openapi["paths"]["/api/v1/sessions/{session_id}/steps"]["get"]
+    parameters = {parameter["name"]: parameter for parameter in route["parameters"]}
+    limit = parameters["limit"]["schema"]["anyOf"][0]
+    since = parameters["since"]["schema"]["anyOf"][0]
+
+    assert parameters["limit"]["in"] == parameters["since"]["in"] == "query"
+    assert parameters["limit"]["required"] is parameters["since"]["required"] is False
+    assert (limit["type"], limit["minimum"], limit["maximum"]) == ("integer", 1, 200)
+    assert (since["minLength"], since["maxLength"]) == (1, 256)
+    assert route["responses"]["422"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SessionInvalidRequest"
+    }
+    assert route["responses"]["404"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SessionErrorResponse"
+    }
+    for word in ("limit", "since", "total_steps", "step_not_found"):
+        assert word in route["description"]
+    steps = openapi["components"]["schemas"]["SessionSteps"]
+    assert steps["properties"]["total_steps"]["default"] == 0
 
 
 # -- Request limits -----------------------------------------------------------

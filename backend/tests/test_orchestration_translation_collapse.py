@@ -36,12 +36,8 @@ def test_router_has_no_uncalled_preflight():
     assert not hasattr(DualRuntimeRouter, "preflight_room_user_message")
 
 
-def test_mode_profile_map_accepts_only_execution_request_modes():
-    assert MODE_PROFILE_MAP == {
-        "direct": "fast",
-        "supervisor": "ultimate",
-        "passthrough": "passthrough",
-    }
+def test_a_session_step_is_the_only_mode_the_router_serves():
+    assert MODE_PROFILE_MAP == {"passthrough": "passthrough"}
 
 
 def test_answer_mapper_is_not_named_legacy():
@@ -55,26 +51,24 @@ async def test_envelope_reads_mode_and_scope_from_the_execution_request():
     # the persisted fallback no longer exists.
     message = _message(
         {
-            "execution_mode": "passthrough",
+            "execution_mode": "supervisor",
             "candidate_scope_source": "saved_group",
             "candidate_scope_group_id": "group-1",
         }
     )
     resolver = RoomMessageEnvelopeResolver(
         get_user_message=AsyncMock(return_value=message),
-        list_room_agent_ids=AsyncMock(return_value=["agent-room"]),
     )
     request = ExecutionRequest(
         conversation_id="room-1",
         sender_id="user-1",
-        mode="supervisor",
+        mode="passthrough",
         agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
     )
 
     envelope = await resolver.load_envelope(request, message_id="msg-1")
 
-    assert envelope.mode == "supervisor"
-    assert envelope.scope_source == "mention"
+    assert envelope.mode == "passthrough"
     assert envelope.candidate_agent_ids == ["agent-1"]
     assert envelope.requesting_subject_id == "user-1"
     assert envelope.message_text == "hello"
@@ -85,16 +79,20 @@ async def test_envelope_loads_the_persisted_message_by_id():
     get_user_message = AsyncMock(return_value=_message())
     resolver = RoomMessageEnvelopeResolver(
         get_user_message=get_user_message,
-        list_room_agent_ids=AsyncMock(return_value=["agent-room"]),
     )
 
     envelope = await resolver.load_envelope(
-        ExecutionRequest(conversation_id="room-1", sender_id="user-1"),
+        ExecutionRequest(
+            conversation_id="room-1",
+            sender_id="user-1",
+            mode="passthrough",
+            agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
+        ),
         message_id="msg-9",
     )
 
     get_user_message.assert_awaited_once_with("msg-9")
-    assert envelope.candidate_agent_ids == ["agent-room"]
+    assert envelope.message_text == "hello"
 
 
 @pytest.mark.asyncio

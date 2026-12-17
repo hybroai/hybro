@@ -21,9 +21,10 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from functools import partial
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from approval import (
@@ -53,6 +54,7 @@ from common.dto.hitl import (
     HITLQuestionSpec,
     HITLSingleChoiceAnswer,
     HITLTextAnswer,
+    PassOnStage,
     held_for_client,
 )
 from common.observability import events as E
@@ -60,10 +62,14 @@ from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
 from common.utils.time import ensure_utc
-from context_memory.translators import normalize_room_memory
 from execution.adapters.session_host import (
     CLIENT_QUESTION_SURFACE_EMITS,
     LIFECYCLE_SETTLEMENT_TIMEOUT_SECONDS,
+)
+from execution.orchestrator.a2a_runtime.hitl import (
+    REPLIES_PER_CALL,
+    REPLIES_PER_QUESTION,
+    reply_text_digest,
 )
 from execution.orchestrator.a2a_runtime.hitl_prompt import (
     prompt_type_for_question,
@@ -81,8 +87,6 @@ from execution.orchestrator.a2a_runtime.resources import (
 from execution.orchestrator.models import (
     AuthorizationBasis,
     CandidateScopeSnapshot,
-    ModelMessage,
-    ModelTextPart,
     PreparedResourceRef,
     RunResourceManifestSnapshot,
     StoredStepResult,
@@ -91,33 +95,29 @@ from execution.orchestrator.models import (
 )
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
-from execution.orchestrator.run_state import client_question_action_observation
+from execution.orchestrator.run_state import (
+    AGENT_QUESTION_REPEATED,
+    SURFACE_AGENT_QUESTIONS_TOOL_NAME,
+    client_question_action_observation,
+    client_question_call_entries,
+    client_question_call_entry,
+    pass_on_in_round,
+    pass_on_receipt,
+    pass_on_rounds,
+)
 from execution.orchestrator.session import (
     DefaultRunFactory,
     RunFactory,
     SessionConflict,
     schedule_run_recovery,
 )
-from execution.orchestrator.transcript import resolved_user_answers
 from models.response import OrchestrationResponse
 
 logger = get_logger(__name__)
 
 MODE_PROFILE_MAP = {
-    "direct": "fast",
-    "supervisor": "ultimate",
     "passthrough": "passthrough",
 }
-
-_PROFILE_PINNED_INITIAL_ROUTING = "explicit_agent_first"
-_PROFILE_PINNED_FINALIZATION = "pass_through"
-_MAX_ROOM_HISTORY_MESSAGES = 10
-_MAX_ROOM_HISTORY_CHARS_PER_MESSAGE = 4_000
-# Earlier attachments and Agent artifacts a follow-up Run may select by ref.
-_MAX_EARLIER_RESOURCES = 20
-_MAX_EARLIER_RESOURCE_TURNS = 50
-
-RoomMemoryReader = Callable[[str], Awaitable[dict[str, Any] | None]]
 
 # A recorded pass on is left to its own pass inside this window; a retry after
 # it writes a recovery wake. Two settlement timeouts per awaited surface emit.
@@ -190,15 +190,7 @@ class RoomMessageEnvelope:
     mode: str
     candidate_agent_ids: list[str]
     attachments: list[AttachmentEnvelope] | None = None
-    # Extracted attachment text (PDF/text projections) rendered into the
-    # kernel's user message so the LLM can carry attachment facts into agent
-    # tasks instead of losing them during task decomposition.
-    attachment_texts: list[str] = field(default_factory=list)
     requesting_subject_id: str | None = None
-    # The canonical scope source the candidates were resolved from; it feeds
-    # the Run's frozen AuthorizationBasis (membership vs all-active-agents).
-    scope_source: str = "explicit_selection"
-    group_id: str | None = None
     # Model-facing projection of ``message_text``. The stored message keeps the
     # editor's ``<@agent-id|AgentName>`` token so the UI can render a chip, but
     # that token carries an internal id and a syntax the model cannot interpret,
@@ -208,12 +200,6 @@ class RoomMessageEnvelope:
     # Naming an Agent is a user instruction to use it, so it reaches the model
     # as a separate, platform-authored note rather than as prose.
     addressed_agents: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class RoomContext:
-    history: tuple[ModelMessage, ...] = ()
-    earlier_refs: tuple[PreparedResourceRef, ...] = ()
 
 
 class RoomEnvelopeSource(Protocol):
@@ -233,19 +219,8 @@ class RoomMessageEnvelopeResolver:
         self,
         *,
         get_user_message: Callable[[str], Awaitable[Any | None]],
-        list_room_agent_ids: Callable[[str], Awaitable[list[str]]],
-        list_group_agent_ids: Callable[[str], Awaitable[list[str]]] | None = None,
-        list_all_active_agent_ids: Callable[[str | None], Awaitable[list[str]]]
-        | None = None,
-        attachment_text_reader: (
-            Callable[[AttachmentEnvelope], Awaitable[str | None]] | None
-        ) = None,
     ) -> None:
         self._get_user_message = get_user_message
-        self._list_room_agent_ids = list_room_agent_ids
-        self._list_group_agent_ids = list_group_agent_ids
-        self._list_all_active_agent_ids = list_all_active_agent_ids
-        self._attachment_text_reader = attachment_text_reader
 
     async def load_envelope(
         self, request: ExecutionRequest, *, message_id: str
@@ -262,100 +237,28 @@ class RoomMessageEnvelopeResolver:
                 "orchestrator requires a non-empty user message"
             )
 
-        mode = request.mode
-        scope = request.agent_scope.model_dump(mode="json")
-        candidate_agent_ids = await self._resolve_candidate_agent_ids(
-            request.conversation_id, scope, user_id=request.sender_id
-        )
-        scope_source = str(scope.get("source") or "explicit_selection")
-        group_id = (
-            scope.get("group_id") if isinstance(scope.get("group_id"), str) else None
-        )
-
-        attachments = _attachments_from_message(content)
-        # A passthrough Run sends the step's prompt as written; its agent gets
-        # each file itself, so no file's text is read into the prompt.
-        attachment_texts = (
-            []
-            if mode == "passthrough"
-            else await self._resolve_attachment_texts(attachments)
-        )
-        requesting_subject_id = request.sender_id
+        scope = request.agent_scope
+        if scope.source != "mention":
+            raise UnsupportedEnvelopeError(
+                f"orchestrator cannot serve agent scope {scope.source!r}"
+            )
+        candidate_agent_ids = [agent_id for agent_id in scope.agent_ids if agent_id]
         model_text, mentions = split_agent_mentions(message_text)
         # Only a mention that survived scope resolution names an Agent this Run
         # can actually call; a mention outside the candidate scope is dropped
         # with the token but not reported as addressed.
-        in_scope = {str(agent_id) for agent_id in candidate_agent_ids}
+        in_scope = set(candidate_agent_ids)
         addressed_agents = tuple(
-            dict.fromkeys(
-                name for agent_id, name in mentions if str(agent_id) in in_scope
-            )
+            dict.fromkeys(name for agent_id, name in mentions if agent_id in in_scope)
         )
         return RoomMessageEnvelope(
             message_text=message_text,
-            mode=mode,
+            mode=request.mode,
             candidate_agent_ids=candidate_agent_ids,
-            attachments=attachments,
-            attachment_texts=attachment_texts,
-            requesting_subject_id=requesting_subject_id,
-            scope_source=scope_source,
-            group_id=group_id,
+            attachments=_attachments_from_message(content),
+            requesting_subject_id=request.sender_id,
             model_text=model_text,
             addressed_agents=addressed_agents,
-        )
-
-    async def _resolve_attachment_texts(
-        self, attachments: list[AttachmentEnvelope]
-    ) -> list[str]:
-        """Project attachment contents into the kernel's user message."""
-        if self._attachment_text_reader is None:
-            return []
-        blocks: list[str] = []
-        for attachment in attachments:
-            text = await self._attachment_text_reader(attachment)
-            if text:
-                blocks.append(
-                    f"[attachment {attachment.file_id}"
-                    f" ({attachment.mime_type or 'unknown'})]:\n{text}"
-                )
-        return blocks
-
-    async def _resolve_candidate_agent_ids(
-        self, conversation_id: str | None, scope: Any, *, user_id: str | None = None
-    ) -> list[str]:
-        if not isinstance(scope, dict):
-            raise UnsupportedEnvelopeError(
-                "orchestrator envelope is missing agent_scope"
-            )
-        source = scope.get("source")
-        if source == "mention":
-            agent_ids = scope.get("agent_ids") or []
-            return [str(agent_id) for agent_id in agent_ids if agent_id]
-        if source == "room_default":
-            if conversation_id is None:
-                raise UnsupportedEnvelopeError(
-                    "orchestrator room scope requires conversation_id"
-                )
-            return await self._list_room_agent_ids(conversation_id)
-        if source == "all_agents":
-            if self._list_all_active_agent_ids is None:
-                raise UnsupportedEnvelopeError(
-                    "orchestrator all_agents scope is not bound"
-                )
-            return await self._list_all_active_agent_ids(user_id)
-        if source == "saved_group":
-            if self._list_group_agent_ids is None:
-                raise UnsupportedEnvelopeError(
-                    "orchestrator saved_group scope is not bound"
-                )
-            group_id = scope.get("group_id")
-            if not isinstance(group_id, str) or not group_id.strip():
-                raise UnsupportedEnvelopeError(
-                    "orchestrator saved_group scope requires group_id"
-                )
-            return await self._list_group_agent_ids(group_id)
-        raise UnsupportedEnvelopeError(
-            f"orchestrator cannot serve agent scope {source!r}"
         )
 
 
@@ -401,6 +304,10 @@ _UNSUCCESSFUL_RESULT_STATUSES = frozenset({"failed", "rejected", "expired", "can
 _HYBRO_CALL_FAILED_MESSAGE = "Hybro could not complete the call to the agent."
 _FILE_NOT_ACCEPTED_MESSAGE = "The agent does not accept one of the step's files."
 _SKILL_NOT_FOUND_MESSAGE = "The agent has no skill with this id."
+_QUESTION_REPEATED_MESSAGE = (
+    "The agent asked again a question it had already asked in this step, so "
+    "the step cannot go on. Start a new step."
+)
 
 
 def step_result_from_stored(stored: StoredStepResult) -> StepResult:
@@ -426,6 +333,12 @@ def step_result_from_stored(stored: StoredStepResult) -> StepResult:
         error = StepResultError(
             code="skill_not_found", message=_SKILL_NOT_FOUND_MESSAGE
         )
+    elif AGENT_QUESTION_REPEATED in (stored.terminal_reason, stored.error_code):
+        # The kernel ends the Run with this reason (a re-ask after a reply);
+        # a2a_runtime fails the call with this code (a superseded re-ask).
+        error = StepResultError(
+            code=AGENT_QUESTION_REPEATED, message=_QUESTION_REPEATED_MESSAGE
+        )
     elif stored.result_status in _UNSUCCESSFUL_RESULT_STATUSES:
         error = StepResultError(
             code=stored.error_code or f"agent_{stored.result_status}",
@@ -443,37 +356,21 @@ def map_mode_to_profile(mode: str) -> str:
     return profile_id
 
 
-# Scope source → AuthorizationBasis.kind. Scopes outside this map fall back to
-# explicit_selection (per-turn user selection; skips room-membership refresh).
-# Roster-derived kinds (room_member / saved_group_member) still require
-# membership at authorization refresh.
-_SCOPE_AUTHORIZATION_KINDS = {
-    "mention": "mention",
-    "room_default": "room_member",
-    "saved_group": "saved_group_member",
-    "all_agents": "all_active_agents",
-}
-
-
 def _build_candidate_scope(
     *,
     conversation_id: str,
     agent_ids: list[str],
-    scope_source: str = "explicit_selection",
-    group_id: str | None = None,
     requesting_subject_id: str | None = None,
 ) -> CandidateScopeSnapshot:
     basis = AuthorizationBasis(
-        kind=_SCOPE_AUTHORIZATION_KINDS.get(scope_source, "explicit_selection"),
+        kind="mention",
         conversation_id=conversation_id,
-        group_id=group_id,
         selected_by_user_id=requesting_subject_id or None,
     )
     return CandidateScopeSnapshot(
-        snapshot_id=f"scope-{_sha256_hex(json.dumps([conversation_id, sorted(agent_ids), scope_source, group_id or '']))}",
-        source=scope_source,
+        snapshot_id=f"scope-{_sha256_hex(json.dumps([conversation_id, sorted(agent_ids), 'mention', '']))}",
+        source="mention",
         conversation_id=conversation_id,
-        group_id=group_id,
         agent_ids=list(dict.fromkeys(agent_ids)),
         authorization_basis=basis,
     )
@@ -496,7 +393,6 @@ def _run_user_message(message_id: str, envelope: RoomMessageEnvelope) -> UserMes
                     else envelope.message_text
                 )
             ),
-            *[TextPart(text=block) for block in envelope.attachment_texts],
         ],
         created_at=datetime.now(UTC),
     )
@@ -517,9 +413,8 @@ def _build_resource_manifest(
     source_message_id: str,
     user_text: str | None,
     attachments: list[AttachmentEnvelope] | None,
-    earlier_refs: tuple[PreparedResourceRef, ...] = (),
 ) -> RunResourceManifestSnapshot:
-    from context_memory.resources import (
+    from execution.resource_catalog import (
         AttachmentResource,
         ResourceCatalogSource,
         assemble_resource_catalog,
@@ -551,8 +446,6 @@ def _build_resource_manifest(
         )
         for entry in entries
     ]
-    current = {ref.ref_id for ref in refs}
-    refs.extend(ref for ref in earlier_refs if ref.ref_id not in current)
     return RunResourceManifestSnapshot(
         manifest_id=f"manifest-{_sha256_hex(json.dumps([ref.model_dump(mode='json') for ref in refs]))}",
         refs=refs,
@@ -560,123 +453,6 @@ def _build_resource_manifest(
             json.dumps([ref.model_dump(mode="json") for ref in refs])
         ),
     )
-
-
-def _attach_turn_records(messages: list[ModelMessage], records: dict[int, str]) -> None:
-    """Append each earlier turn's record after that turn's answer.
-
-    Keyed by the user message index; attaching to the following assistant
-    message keeps the history alternating.
-    """
-    for index, record in records.items():
-        target = (
-            index + 1
-            if index + 1 < len(messages) and messages[index + 1].role == "assistant"
-            else index
-        )
-        messages[target] = ModelMessage(
-            role=messages[target].role,
-            content=[*messages[target].content, ModelTextPart(text=record)],
-        )
-
-
-def _history_entries(
-    state: Any, current_turn_id: str
-) -> tuple[list[tuple[str | None, ModelMessage]], list[str]]:
-    """Recent history as ``(user turn id or None, message)`` plus all user turns.
-
-    The window keeps the most recent messages and starts with a user turn.
-    """
-    user_turn_ids: list[str] = []
-    # (user turn id or None for an answer, message) in history order.
-    entries: list[tuple[str | None, ModelMessage]] = []
-    for turn in state.conversation_history:
-        if turn.turn_id == current_turn_id:
-            continue
-        content = turn.content or turn.brief_summary
-        if not isinstance(content, str) or not content.strip():
-            continue
-        content = content.strip()[:_MAX_ROOM_HISTORY_CHARS_PER_MESSAGE]
-        if turn.role == "user":
-            user_turn_ids.append(turn.turn_id)
-            entries.append(
-                (
-                    turn.turn_id,
-                    ModelMessage(role="user", content=[ModelTextPart(text=content)]),
-                )
-            )
-        elif turn.role == "supervisor" or (
-            turn.role == "agent" and turn.agent_id == "system:hybro"
-        ):
-            entries.append(
-                (
-                    None,
-                    ModelMessage(
-                        role="assistant", content=[ModelTextPart(text=content)]
-                    ),
-                )
-            )
-    entries = entries[-_MAX_ROOM_HISTORY_MESSAGES:]
-    while entries and entries[0][1].role != "user":
-        entries.pop(0)
-    return entries, user_turn_ids
-
-
-def _run_resources(run: Any) -> list[tuple[PreparedResourceRef, str]]:
-    """A finished Run's attachments and Agent artifacts, with short labels."""
-    manifest = run.resource_manifest
-    if manifest is None:
-        return []
-    agent_names = {
-        entry.definition.name: entry.agent_display_name or entry.definition.label
-        for entry in (run.tool_catalog.entries if run.tool_catalog else [])
-    }
-    producers: dict[str, str] = {}
-    for message in run.transcript:
-        name = agent_names.get(getattr(message, "tool_name", ""))
-        if name is None or getattr(message, "kind", None) != "tool_result":
-            continue
-        for ref_id in message.artifact_refs:
-            producers.setdefault(ref_id, name)
-    resources: list[tuple[PreparedResourceRef, str]] = []
-    for ref in manifest.refs:
-        mime = ref.mime_type or "unknown type"
-        if ref.kind == "attachment":
-            resources.append((ref, f"attachment the user uploaded ({mime})"))
-        elif ref.kind == "artifact":
-            producer = producers.get(ref.ref_id)
-            label = f"Artifact ({mime})"
-            resources.append(
-                (ref, f"{label} produced by {producer}" if producer else label)
-            )
-    return resources
-
-
-def _earlier_turn_record(
-    answers: list[tuple[str, str]],
-    resources: list[tuple[str, PreparedResourceRef, str]],
-    *,
-    header: str,
-) -> str | None:
-    """Platform note with a turn's user answers and still-selectable files."""
-    if not answers and not resources:
-        return None
-    lines = [header]
-    if answers:
-        lines.append("The user gave these answers; treat them as user-supplied facts:")
-        lines.extend(
-            f"- Question: {question}\n  Answer: {answer}"
-            for question, answer in answers
-        )
-    if resources:
-        lines.append(
-            "Files that Agents can still receive by reference "
-            "(pass the id through attachment_refs or artifact_refs):"
-        )
-        lines.extend(
-            f"- {ref.ref_id}: {label}" for _turn, ref, label in reversed(resources)
-        )
-    return "\n".join(lines)
 
 
 def _sha256_hex(value: str) -> str:
@@ -947,14 +723,15 @@ def _sanitized_question(
     return row.model_copy(update={"items": items})
 
 
-def _pass_on_recorded(run: Any, interaction_id: str) -> bool:
-    prefix = f"pass_on:{interaction_id}:"
-    return any(
-        item.startswith(prefix)
-        for batch in run.tool_batches
-        for entry in batch.entries
-        for item in entry.processed_observation_ids
-    )
+def _pass_on_recorded(run: Any, interaction_id: str, revision: int) -> bool:
+    """A pass on of this question with its receipt (rule 2 of R16, R18)."""
+    return pass_on_receipt(run, interaction_id, revision) == "recorded"
+
+
+def _stage(
+    interaction_id: str, round_: int, stage: Literal["passing_on", "canceled"]
+) -> PassOnStage:
+    return PassOnStage(interaction_id=interaction_id, round=round_, stage=stage)
 
 
 def _publication_refused(run: Any, interaction_id: str) -> bool:
@@ -980,13 +757,13 @@ def _past_wake_grace(run: Any) -> bool:
 
 
 def _held_entry(run: Any, interaction_id: str) -> Any | None:
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if (
-                entry.held_interaction_id == interaction_id
-                or entry.interaction_id == interaction_id
-            ) and entry.state in {"input_required", "auth_required"}:
-                return entry
+    """The call entry waiting on the question; never a surface entry."""
+    for entry in client_question_call_entries(run):
+        if (
+            entry.held_interaction_id == interaction_id
+            or entry.interaction_id == interaction_id
+        ) and entry.state in {"input_required", "auth_required"}:
+            return entry
     return None
 
 
@@ -1051,12 +828,10 @@ class DualRuntimeRouter:
         runtime: Any | None = None,
         envelope_source: RoomEnvelopeSource | None = None,
         run_factory: RunFactory | None = None,
-        room_memory_reader: RoomMemoryReader | None = None,
     ) -> None:
         self._runtime = runtime
         self._envelope_source = envelope_source
         self._run_factory = run_factory or DefaultRunFactory()
-        self._room_memory_reader = room_memory_reader
 
     # -- Ingress routing -------------------------------------------------
 
@@ -1318,9 +1093,31 @@ class DualRuntimeRouter:
             route=route,
             status="canceled",
         )
-        await self._runtime.session_host.reconcile_cancellation(run)
-        await self._runtime.session_host.signal_run_cancellation(run, command_id)
+        await self._settle_canceled_interaction_run(run, command_id)
         return expected_version
+
+    async def _settle_canceled_interaction_run(self, run: Any, command_id: str) -> None:
+        """Settle the canceling Run of a canceled interaction and signal it."""
+        from execution.orchestrator.run_state import KernelCancellationPending
+
+        assert self._runtime is not None
+        try:
+            await self._runtime.session_host.reconcile_cancellation(run)
+        except KernelCancellationPending as exc:
+            # Another writer changed the canceling Run under the kernel: a
+            # recovery pass that claimed it, a Stop, or another terminalizer.
+            # That writer settles and signals the Run; otherwise the Run's
+            # cancellation recovery claim stays due and recovery does. The
+            # interaction is already canceled, so the cancel still succeeds.
+            logger.emit(
+                E.RUN_CANCELLATION_RECONCILIATION_DEFERRED,
+                exc=exc,
+                run_id=run.run_id,
+                conversation_id=run.conversation_id,
+                client_request_id=run.client_request_id,
+            )
+            return
+        await self._runtime.session_host.signal_run_cancellation(run, command_id)
 
     async def _refuse_unpublished(self, run: Any, interaction_id: str) -> None:
         """409 an owner action on a question its client has not released."""
@@ -1352,12 +1149,28 @@ class DualRuntimeRouter:
             )
             if abandoned not in {"accepted", "replayed", "absent"}:
                 raise HITLConflictError("HITL interaction could not be canceled")
+            if not await self._was_published(run, hitl_port, spec.interaction_id):
+                # Held for the client and never published: the open turn
+                # holds no request for it, so a canonical response would
+                # break the room's fold. Abandoning it is the whole cancel.
+                continue
             await self._emit_hitl_resolved_events(
                 conversation_id=run.conversation_id,
                 spec=spec,
                 route=route,
                 status="canceled",
             )
+
+    @staticmethod
+    async def _was_published(run: Any, hitl_port: Any, interaction_id: str) -> bool:
+        """Whether an interaction of this Run reached the owner.
+
+        A Run without held kinds publishes every interaction it parks on.
+        """
+        request = getattr(run, "request", None)
+        if request is None or not getattr(request, "client_question_kinds", None):
+            return True
+        return bool(await hitl_port.is_published(interaction_id))
 
     async def _follow_up_acknowledged_answer(
         self, call_record_id: str, *, answered_interaction_id: str
@@ -1399,6 +1212,7 @@ class DualRuntimeRouter:
         call_record_id: str,
         *,
         answered_interaction_id: str | None = None,
+        skip_when_parked: bool = True,
     ) -> None:
         if self._runtime is None:
             return
@@ -1413,9 +1227,15 @@ class DualRuntimeRouter:
         # A different pending interaction is a real continuation round and its
         # observation must be delivered back to the kernel for model-first
         # presentation rather than auto-published by the A2A runtime.
-        if call.state in {"input_required", "auth_required"} and (
-            answered_interaction_id is None
-            or call.pending_interaction_id == answered_interaction_id
+        # A reply's wake turns the skip off: the Agent's response to a reply
+        # may park the call on a new question, or on the same one again.
+        if (
+            skip_when_parked
+            and call.state in {"input_required", "auth_required"}
+            and (
+                answered_interaction_id is None
+                or call.pending_interaction_id == answered_interaction_id
+            )
         ):
             return
 
@@ -1533,6 +1353,14 @@ class DualRuntimeRouter:
             )
             if answer is not None:
                 continue
+            entry = client_question_call_entry(run, call.call_record_id)
+            if entry is not None and (
+                entry.interaction_fingerprint != call.interaction_fingerprint
+                or entry.client_question_round != len(call.client_replies)
+            ):
+                # The round gate: the Agent asked again after a reply and the
+                # kernel has not taken the new round yet.
+                continue
             held = any(
                 entry.held_interaction_id == row.interaction_id
                 for batch in run.tool_batches
@@ -1558,6 +1386,8 @@ class DualRuntimeRouter:
                                     or ()
                                 ),
                             ),
+                            "round": len(call.client_replies),
+                            **_reply_fields(call, row.interaction_id),
                         }
                     ),
                     tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
@@ -1589,12 +1419,16 @@ class DualRuntimeRouter:
         request = getattr(run, "request", None)
         if request is None or not getattr(request, "client_question_kinds", None):
             return "not_held"
+        revision = route.interaction_revision
         # The pre-check runs before the busy check and delivery, from the Run
         # and the stored published flag.
-        if _pass_on_recorded(run, interaction_id) or _publication_refused(
-            run, interaction_id
-        ):
-            return await self._client_action_outcome(run, interaction_id)
+        receipt = pass_on_receipt(run, interaction_id, revision)
+        if receipt == "superseded":
+            # A pass on of a round that is over: the question was asked again
+            # after a client reply and is held for the client again.
+            return "not_pending"
+        if receipt == "recorded" or _publication_refused(run, interaction_id):
+            return await self._client_action_outcome(run, interaction_id, revision)
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
         if getattr(run.recovery_claim, "owner_id", None) is not None:
@@ -1606,7 +1440,9 @@ class DualRuntimeRouter:
         ):
             # A lease-less pass stopped after its ``held`` record and before
             # its hold checkpoint.
-            await self._wake_recorded(run.run_id, interaction_id, allow_unrecorded=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, allow_unrecorded=True
+            )
             return "busy"
         entry = _held_entry(run, interaction_id)
         if entry is None:
@@ -1614,11 +1450,68 @@ class DualRuntimeRouter:
         observation = client_question_action_observation(
             call_id=entry.call_id,
             interaction_id=interaction_id,
-            interaction_revision=route.interaction_revision,
+            interaction_revision=revision,
             observed_at=datetime.now(UTC),
+            round=entry.client_question_round,
         )
         if observation.observation_id in entry.processed_observation_ids:
-            return await self._client_action_outcome(run, interaction_id)
+            return await self._client_action_outcome(run, interaction_id, revision)
+        # The call's claim fences the pass on against a client's reply (4.4).
+        claimed = await self._runtime.continuation.claim_parked(
+            route.call_record_id, interaction_id
+        )
+        if claimed == "moved":
+            # A reply is on its way to the Agent, or the Agent moved on.
+            return "not_pending"
+        if claimed == "busy":
+            return "busy"
+        try:
+            outcome = await self._pass_on_claimed(
+                conversation_id, interaction_id, revision, run.run_id, claimed
+            )
+        except asyncio.CancelledError:
+            # The pass may not have checkpointed the pass on yet: the claim
+            # is left to expire, so no reply commits before it does.
+            raise
+        except BaseException:
+            await self._runtime.continuation.release_claim(claimed)
+            raise
+        await self._runtime.continuation.release_claim(claimed)
+        return outcome
+
+    async def _pass_on_claimed(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        revision: int,
+        run_id: str,
+        call: Any,
+    ) -> str:
+        """Deliver the pass on under the call's claim, past the round gate."""
+        assert self._runtime is not None
+        run = await self._runtime.run_store.load(run_id)
+        if run is None or run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if entry is None or entry.state not in {"input_required", "auth_required"}:
+            return "not_pending"
+        if (
+            entry.interaction_fingerprint != call.interaction_fingerprint
+            or entry.client_question_round != len(call.client_replies)
+        ):
+            # The Agent asked again after a reply; the kernel has not taken
+            # the new round yet.
+            return "busy"
+        # Built from the read under the claim, so it names the held round.
+        observation = client_question_action_observation(
+            call_id=entry.call_id,
+            interaction_id=interaction_id,
+            interaction_revision=revision,
+            observed_at=datetime.now(UTC),
+            round=entry.client_question_round,
+        )
+        if observation.observation_id in entry.processed_observation_ids:
+            return await self._client_action_outcome(run, interaction_id, revision)
 
         from container import ClientQuestionActionBusy, deliver_client_question_action
         from execution.orchestrator.a2a_runtime.observations import SessionShuttingDown
@@ -1630,21 +1523,29 @@ class DualRuntimeRouter:
         except asyncio.CancelledError:
             # The request went away; the shielded pass, or shutdown's cancel,
             # left a recorded action. Wake recovery due now.
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             raise
         except KernelCancellationPending:
             return "not_pending"
         except SessionShuttingDown:
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             return "unavailable"
         except ClientQuestionActionBusy:
             return "busy"
         except (SessionConflict, KernelConflict):
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, revision)
         except Exception as exc:
-            await self._wake_recorded(run.run_id, interaction_id, due_now=True)
+            await self._wake_recorded(
+                run.run_id, interaction_id, revision, due_now=True
+            )
             latest = await self._runtime.run_store.load(run.run_id)
-            if latest is not None and _pass_on_recorded(latest, interaction_id):
+            if latest is not None and _pass_on_recorded(
+                latest, interaction_id, revision
+            ):
                 # The action is durable; recovery, or the next retry, carries
                 # it. Answer from the pre-check instead of 502.
                 logger.emit(
@@ -1654,7 +1555,9 @@ class DualRuntimeRouter:
                     conversation_id=log_id(conversation_id),
                     interaction_id=log_id(interaction_id),
                 )
-                return await self._client_action_outcome(latest, interaction_id)
+                return await self._client_action_outcome(
+                    latest, interaction_id, revision
+                )
             # The ids only: an exception's text never reaches the log here.
             logger.emit(
                 E.SESSION_QUESTION_PASS_ON_FAILED,
@@ -1668,12 +1571,14 @@ class DualRuntimeRouter:
         latest = await self._runtime.run_store.load(run.run_id)
         if latest is None:
             return "not_pending"
-        return await self._client_action_outcome(latest, interaction_id)
+        return await self._client_action_outcome(latest, interaction_id, revision)
 
-    async def _client_action_outcome(self, run: Any, interaction_id: str) -> str:
+    async def _client_action_outcome(
+        self, run: Any, interaction_id: str, revision: int
+    ) -> str:
         if _publication_refused(run, interaction_id):
             return "not_pending"
-        recorded = _pass_on_recorded(run, interaction_id)
+        recorded = _pass_on_recorded(run, interaction_id, revision)
         if not recorded:
             if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
                 return "not_pending"
@@ -1683,25 +1588,26 @@ class DualRuntimeRouter:
                 and _past_wake_grace(run)
             ):
                 await self._wake_recorded(
-                    run.run_id, interaction_id, allow_unrecorded=True
+                    run.run_id, interaction_id, revision, allow_unrecorded=True
                 )
             return "busy"
         assert self._runtime is not None
         published = await self._runtime.hitl_port.is_published(interaction_id)
         if _publication_visible(run, published, interaction_id):
             if run.status == "running" and _past_wake_grace(run):
-                await self._wake_recorded(run.run_id, interaction_id)
+                await self._wake_recorded(run.run_id, interaction_id, revision)
             return "passed_on"
         if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
             return "not_pending"
         if _past_wake_grace(run):
-            await self._wake_recorded(run.run_id, interaction_id)
+            await self._wake_recorded(run.run_id, interaction_id, revision)
         return "pending"
 
     async def _wake_recorded(
         self,
         run_id: str,
         interaction_id: str,
+        revision: int,
         *,
         due_now: bool = False,
         allow_unrecorded: bool = False,
@@ -1718,7 +1624,9 @@ class DualRuntimeRouter:
             run = await self._runtime.run_store.load(run_id)
             if run is not None:
                 conversation_id = run.conversation_id
-            recorded = run is not None and _pass_on_recorded(run, interaction_id)
+            recorded = run is not None and _pass_on_recorded(
+                run, interaction_id, revision
+            )
             if (
                 run is None
                 or run.status in {"canceling", *TERMINAL_RUN_STATUSES}
@@ -1924,6 +1832,314 @@ class DualRuntimeRouter:
             return "unconfirmed"
         return "answered"
 
+    async def reply_client_question(
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        """Commit a client's reply to a held question onto its Agent call.
+
+        Returns ``replied``, ``conflict``, ``not_found``, ``not_held``,
+        ``not_pending``, ``busy``, ``not_granted``, ``grant_unavailable``,
+        ``limit`` or ``unavailable``; the Session maps them to HTTP.
+        ``granted`` is the client's permission grant, ``None`` when it could
+        not be read. ``replied`` means the reply is committed: a kick sends it
+        now, and continuation recovery if the kick cannot.
+        """
+        if self._runtime is None:
+            return "not_found"
+        try:
+            return await self._reply(
+                conversation_id,
+                interaction_id,
+                reply_id=reply_id,
+                text=text,
+                granted=granted,
+            )
+        except Exception as exc:
+            # The store is unreachable or shutting down; nothing was sent. A
+            # retry with the same reply id is safe.
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(conversation_id),
+                interaction_id=log_id(interaction_id),
+            )
+            return "unavailable"
+
+    async def _reply(  # noqa: C901
+        self,
+        conversation_id: str,
+        interaction_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        granted: bool | None,
+    ) -> str:
+        assert self._runtime is not None
+        read = await self._runtime.hitl_port.read_stored_interaction(interaction_id)
+        if read is None:
+            return "not_found"
+        spec, route, _fingerprint = read
+        if route.conversation_id != conversation_id:
+            return "not_found"
+        run = await self._runtime.run_store.load(route.orchestration_run_id)
+        if run is None:
+            return "not_found"
+        if not run.request.client_question_kinds:
+            return "not_held"
+        call = await self._runtime.call_ledger.load_by_record_id(route.call_record_id)
+        if call is None:
+            return "not_pending"
+        # Rule 3: a reply id already bound answers from its binding, even
+        # after the Agent moved on.
+        bound = next(
+            (item for item in call.client_replies if item.reply_id == reply_id), None
+        )
+        if bound is not None:
+            if (
+                bound.interaction_id != interaction_id
+                or bound.text_digest != reply_text_digest(text)
+            ):
+                return "conflict"
+            return await self._replied(run, call, bound, spec)
+        # Rule 4: held now, in the call's current round.
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            return "not_pending"
+        if not _parked_on_question(call, interaction_id):
+            return "not_pending"
+        entry = client_question_call_entry(run, call.call_record_id)
+        if entry is not None and pass_on_in_round(
+            entry, interaction_id, call.interaction_revision
+        ):
+            return "not_held"
+        if run.status != "waiting_external":
+            return "busy"
+        if entry is None or entry.held_interaction_id != interaction_id:
+            return "not_held"
+        if entry.interaction_fingerprint != call.interaction_fingerprint or (
+            entry.client_question_round != len(call.client_replies)
+        ):
+            return "busy"
+        # Rule 5: permission and sign-in questions need the grant.
+        if any(
+            question.interaction_kind
+            in {
+                HITLInteractionKind.POLICY_DECISION,
+                HITLInteractionKind.AUTH_CHALLENGE,
+            }
+            for question in spec.questions
+        ):
+            if granted is None:
+                return "grant_unavailable"
+            if not granted:
+                return "not_granted"
+        # Rule 6: the limits.
+        same_question = sum(
+            1
+            for item in call.client_replies
+            if item.interaction_id == interaction_id
+            and item.interaction_fingerprint == call.interaction_fingerprint
+        )
+        if (
+            same_question >= REPLIES_PER_QUESTION
+            or len(call.client_replies) >= REPLIES_PER_CALL
+        ):
+            return "limit"
+        # Rule 7: the commit, which checks rules 3, 4 and 6 again under the
+        # call's claim.
+        commit = await self._runtime.continuation.commit_reply(
+            call_record_id=call.call_record_id,
+            interaction_id=interaction_id,
+            interaction_fingerprint=call.interaction_fingerprint,
+            reply_id=reply_id,
+            text=text,
+            summary=_reply_summary(
+                spec,
+                text,
+                tuple(getattr(self._runtime, "public_secret_values", ()) or ()),
+            ),
+            run_id=run.run_id,
+        )
+        if commit.outcome in {"committed", "replayed"}:
+            assert commit.binding is not None
+            if commit.outcome == "committed":
+                logger.emit(
+                    E.REPLY_COMMITTED,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                    reply_id=log_id(reply_id),
+                    call_record_id=log_id(call.call_record_id),
+                    run_id=log_id(run.run_id),
+                )
+            try:
+                latest = await self._runtime.call_ledger.load_by_record_id(
+                    call.call_record_id
+                )
+            except Exception as exc:
+                logger.emit(
+                    E.SESSION_QUESTION_REPLY_FAILED,
+                    exc=exc,
+                    conversation_id=log_id(conversation_id),
+                    interaction_id=log_id(interaction_id),
+                    run_id=log_id(run.run_id),
+                )
+                if commit.outcome == "committed":
+                    # The commit left this reply's command pending: send it.
+                    # A retry with the same reply id writes the record.
+                    self._start_kick(call.call_record_id, commit.binding)
+                return "unavailable"
+            return await self._replied(run, latest, commit.binding, spec)
+        return {
+            "conflict": "conflict",
+            "moved": "not_pending",
+            "limit": "limit",
+            "not_held": "not_held",
+            "busy": "busy",
+        }[commit.outcome]
+
+    async def _replied(self, run: Any, call: Any, binding: Any, spec: Any) -> str:
+        """Write the ``replied`` record, then kick a reply not yet sent.
+
+        Both run on a first commit and on a retry, which repairs what a crash
+        after the commit left: the record is idempotent, and the kick starts
+        only while the call holds this reply's command, never sent. A kick on
+        a send already uncertain would be one more inspection toward the
+        call's limit, so recovery owns that call.
+        """
+        assert self._runtime is not None
+        recorded = True
+        try:
+            await self._runtime.tool_runtime.record_client_question(
+                conversation_id=run.conversation_id,
+                run_id=run.run_id,
+                client_request_id=run.client_request_id,
+                interaction_id=binding.interaction_id,
+                action="replied",
+                request_ids=[question.question_id for question in spec.questions],
+                round=binding.round,
+                reply_summary=binding.summary,
+            )
+        except Exception as exc:
+            recorded = False
+            logger.emit(
+                E.SESSION_QUESTION_REPLY_FAILED,
+                exc=exc,
+                conversation_id=log_id(run.conversation_id),
+                interaction_id=log_id(binding.interaction_id),
+                run_id=log_id(run.run_id),
+            )
+        command = getattr(call, "continuation_command", None)
+        if (
+            command is not None
+            and command.command_id == binding.command_id
+            and call.continuation_state == "pending"
+        ):
+            self._start_kick(call.call_record_id, binding)
+        return "replied" if recorded else "unavailable"
+
+    def _start_kick(self, call_record_id: str, binding: Any) -> None:
+        kicks = getattr(self._runtime, "reply_kicks", None)
+        if kicks is None:
+            return
+        kicks.start(
+            call_record_id,
+            command_id=binding.command_id,
+            question_id=binding.interaction_id,
+            wake=partial(self._wake_after_hitl_resume, skip_when_parked=False),
+        )
+
+    async def get_pass_on_stages(
+        self,
+        conversation_id: str,
+        run_id: str,
+        questions: list[tuple[str, int]],
+    ) -> list[PassOnStage]:
+        """Where each question's recorded pass on stands in its Run.
+
+        ``questions`` are (interaction id, revision) pairs. The Run is loaded
+        by id whatever its status. A question with no pass on recorded, or
+        one that reached publication (the room log then has its records),
+        gets no stage. A failed read, a missing Run or another room's Run
+        raises: the room log named this Run.
+        """
+        if self._runtime is None or not questions:
+            return []
+        run = await self._runtime.run_store.load(run_id)
+        if run is None or run.conversation_id != conversation_id:
+            raise LookupError("run not found for the conversation")
+        stages: list[PassOnStage] = []
+        for interaction_id, revision in questions:
+            stage = await self._pass_on_stage(run, interaction_id, revision)
+            if stage is not None:
+                stages.append(stage)
+        return stages
+
+    async def _pass_on_stage(
+        self, run: Any, interaction_id: str, revision: int
+    ) -> PassOnStage | None:
+        """The stage of the newest pass on of one question; first match wins."""
+        assert self._runtime is not None
+        recorded = [
+            (round_, entry)
+            for entry in client_question_call_entries(run)
+            for round_ in pass_on_rounds(entry, interaction_id, revision)
+        ]
+        if not recorded:
+            return None
+        round_, entry = max(recorded, key=lambda item: item[0])
+        surfaces = [
+            item
+            for batch in run.tool_batches
+            for item in batch.entries
+            if item.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+            and item.interaction_id == interaction_id
+        ]
+        reached: bool | None = None
+        if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
+            reached = await self._reached_publication(surfaces, interaction_id)
+            if not reached:
+                # Never published: a canceling Run refuses the pass on, and
+                # the cancel writes no response for an unpublished question.
+                return _stage(interaction_id, round_, "canceled")
+        newest = surfaces[-1] if surfaces else None
+        if (
+            newest is not None
+            and newest.state == "terminal"
+            and newest.buffered_terminal_result is not None
+            and newest.buffered_terminal_result.error_code
+            == "surface_publication_failed"
+        ):
+            return _stage(interaction_id, round_, "canceled")
+        # A ToolResult ends the call entry but keeps its interaction id and
+        # round, so rule 1 alone also holds for a call that is over.
+        if (
+            entry.state in {"input_required", "auth_required"}
+            and pass_on_in_round(entry, interaction_id, revision)
+        ) or any(item.state != "terminal" for item in surfaces):
+            # The kernel writes ``passed_on`` and publishes.
+            return _stage(interaction_id, round_, "passing_on")
+        if reached is None:
+            reached = await self._reached_publication(surfaces, interaction_id)
+        if reached:
+            return None
+        # The call moved on before the kernel took the pass on: it is never
+        # published, although its receipt still reads recorded.
+        return _stage(interaction_id, round_, "canceled")
+
+    async def _reached_publication(
+        self, surfaces: list[Any], interaction_id: str
+    ) -> bool:
+        """The HITL store's published flag, or a surface entry made public."""
+        assert self._runtime is not None
+        if any(item.opaque_public_call_id is not None for item in surfaces):
+            return True
+        return bool(await self._runtime.hitl_port.is_published(interaction_id))
+
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]
     ) -> list[ClientQuestion]:
@@ -1962,6 +2178,12 @@ class DualRuntimeRouter:
                             "held": held,
                             "published": _publication_visible(
                                 run, row.published, row.interaction_id
+                            ),
+                            "round": _latest_round(run, call, row.interaction_id),
+                            **(
+                                _reply_fields(call, row.interaction_id)
+                                if call is not None
+                                else {}
                             ),
                             "agent_label": (
                                 public_agent_label(
@@ -2085,14 +2307,6 @@ class DualRuntimeRouter:
             raise UnsupportedEnvelopeError(
                 f"orchestrator profile {profile_id!r} is not resolved"
             )
-        if (
-            profile.initial_routing != _PROFILE_PINNED_INITIAL_ROUTING
-            or profile.finalization != _PROFILE_PINNED_FINALIZATION
-        ):
-            raise UnsupportedEnvelopeError(
-                "orchestrator cannot yet serve this profile's reserved "
-                "routing/finalization dimensions"
-            )
         return envelope, profile
 
     async def process_room_user_message(
@@ -2102,7 +2316,7 @@ class DualRuntimeRouter:
         message_id: str,
         before_run_start: Callable[[], bool],
     ) -> OrchestrationResponse:
-        """Prepare and run the Room's next Run for one user message.
+        """Prepare and run one Session step's Run for its user message.
 
         ``before_run_start`` is asked right before the Run is created; False
         means the message was canceled first, so no Run starts.
@@ -2112,7 +2326,7 @@ class DualRuntimeRouter:
         )
         if request.time_limit_seconds is not None:
             # A session step may shorten its Run's limit, never lengthen it past
-            # the owner's setting. Only a session send (passthrough) sets it.
+            # the owner's setting.
             profile = profile.model_copy(
                 update={
                     "deadline_seconds": min(
@@ -2126,50 +2340,21 @@ class DualRuntimeRouter:
         candidate_scope = _build_candidate_scope(
             conversation_id=conversation_id,
             agent_ids=envelope.candidate_agent_ids,
-            scope_source=envelope.scope_source,
-            group_id=envelope.group_id,
             requesting_subject_id=requesting_subject_id,
         )
         if not candidate_scope.agent_ids:
-            # An empty scope cannot produce a meaningful kernel run; reject it
-            # until the seam grows a zero-candidate synthesis path.
+            # A Run without an agent has nothing to call.
             raise UnsupportedEnvelopeError(
                 "orchestrator candidate scope resolved to zero agents"
             )
         session_host = self._runtime.session_host
-        # A passthrough Run (a Session step) gets a session of its own, keyed
-        # by its Run id and dropped after its pass; it neither finds nor
-        # replaces the Room's session.
-        passthrough = profile.profile_id == "passthrough"
-        if not passthrough:
-            session = session_host.get_session(conversation_id)
-            if session is not None:
-                if await session.has_active_run():
-                    raise SessionConflict("a Run is already active for this Room")
-                # A session pins ONE Run id and ONE frozen catalog, so an idle
-                # (terminal) session is replaced by a freshly prepared one for
-                # every new message instead of replaying the stale Run id.
-                session_host.drop_session(conversation_id)
         epoch = await self._runtime.epoch_store.read_active(conversation_id)
         if epoch is None:
             raise UnsupportedEnvelopeError("Room epoch is not active")
-        # A passthrough Run sends the step's text to one skill and makes no
-        # model turn, so it reads neither the Room's history nor its earlier
-        # files.
-        room_context = (
-            RoomContext()
-            if passthrough
-            else await self._load_room_context(
-                conversation_id,
-                current_message_id=message_id,
-                room_epoch=epoch.epoch,
-            )
-        )
         resource_manifest = _build_resource_manifest(
             source_message_id=message_id,
             user_text=envelope.message_text,
             attachments=envelope.attachments,
-            earlier_refs=room_context.earlier_refs,
         )
         run_id = f"run-{uuid4().hex}"
         prepared = await self._runtime.catalog_assembler.prepare(
@@ -2187,7 +2372,8 @@ class DualRuntimeRouter:
             ),
             created_at=datetime.now(UTC),
         )
-        session_key = run_id if passthrough else conversation_id
+        # The Run gets a session of its own, keyed by its id and dropped
+        # after its pass.
         await session_host.create_session(
             conversation_id=conversation_id,
             profile=profile,
@@ -2195,11 +2381,10 @@ class DualRuntimeRouter:
             requesting_subject_id=requesting_subject_id,
             frozen_catalog=prepared.snapshot,
             resource_manifest=resource_manifest,
-            conversation_history=room_context.history,
             client_question_kinds=tuple(request.client_question_kinds),
             skill_id=request.skill_id,
             run_factory=_PreparedRunFactory(run_id, self._run_factory),
-            session_key=run_id if passthrough else None,
+            session_key=run_id,
         )
 
         try:
@@ -2207,21 +2392,20 @@ class DualRuntimeRouter:
             message = _run_user_message(message_id, envelope) if started else None
         except BaseException:
             # The pass never started, so the host would never drop the session.
-            session_host.drop_session(session_key)
+            session_host.drop_session(run_id)
             raise
         if message is None:
-            session_host.drop_session(session_key)
+            session_host.drop_session(run_id)
             return OrchestrationResponse(
                 conversation_id=conversation_id,
                 success=False,
                 error="Message was canceled before its Run started.",
                 status_code=409,
             )
-        # A passthrough Run's session is dropped by the host when its last
-        # pass ends; a suspended Run resumes through the run-addressed sink,
-        # as after a restart.
+        # The host drops the session when its last pass ends; a suspended Run
+        # resumes through the run-addressed sink, as after a restart.
         result = await session_host.prompt(
-            session_key,
+            run_id,
             message,
             client_request_id=request.client_request_id,
         )
@@ -2232,102 +2416,65 @@ class DualRuntimeRouter:
             status_code=200,
         )
 
-    async def _load_room_context(
-        self,
-        conversation_id: str,
-        *,
-        current_message_id: str,
-        room_epoch: int | None = None,
-    ) -> RoomContext:
-        """Load earlier turns' history and the files they left for follow-ups.
 
-        Room memory keeps only each turn's message and final answer. Each
-        earlier turn's Run supplies what memory drops: answers the user gave
-        during the turn, and the attachments and Agent artifacts it holds,
-        which stay selectable by reference in the new Run (same Room epoch,
-        most recent first, bounded).
-        """
-        if self._room_memory_reader is None:
-            return RoomContext()
-        document = await self._room_memory_reader(conversation_id)
-        if not document:
-            return RoomContext()
-        entries, user_turn_ids = _history_entries(
-            normalize_room_memory(document), f"message:{current_message_id}"
-        )
-        runs: dict[str, Any] = {}
-        earlier = await self._earlier_resources(
-            user_turn_ids, runs, room_epoch=room_epoch
-        )
-        kept = {turn_id for turn_id, _ in entries if turn_id is not None}
-        messages = [message for _, message in entries]
-        records: dict[int, str] = {}
-        for index, (turn_id, _message) in enumerate(entries):
-            if turn_id is None:
-                continue
-            run = await self._turn_run(turn_id, runs)
-            record = _earlier_turn_record(
-                resolved_user_answers(run.transcript) if run is not None else [],
-                [item for item in earlier if item[0] == turn_id],
-                header="[platform record of this earlier turn]",
-            )
-            if record:
-                records[index] = record
-        older = _earlier_turn_record(
-            [],
-            [item for item in earlier if item[0] not in kept],
-            header="[platform record of older turns in this room]",
-        )
-        if older and messages:
-            messages[0] = ModelMessage(
-                role=messages[0].role,
-                content=[*messages[0].content, ModelTextPart(text=older)],
-            )
-        _attach_turn_records(messages, records)
-        return RoomContext(
-            history=tuple(messages),
-            earlier_refs=tuple(ref for _, ref, _label in reversed(earlier)),
-        )
+def _reply_fields(call: Any, interaction_id: str) -> dict[str, Any]:
+    """The summaries of the call's replies to this interaction, in order, and
+    the round of the latest."""
+    bindings = [
+        binding
+        for binding in call.client_replies
+        if binding.interaction_id == interaction_id
+    ]
+    return {
+        "reply_summaries": [binding.summary for binding in bindings],
+        "reply_round": bindings[-1].round if bindings else None,
+    }
 
-    async def _earlier_resources(
-        self,
-        user_turn_ids: list[str],
-        runs: dict[str, Any],
-        *,
-        room_epoch: int | None,
-    ) -> list[tuple[str, PreparedResourceRef, str]]:
-        """Most recent earlier attachments and artifacts, newest first."""
-        if room_epoch is None:
-            return []
-        found: list[tuple[str, PreparedResourceRef, str]] = []
-        seen: set[str] = set()
-        for turn_id in reversed(user_turn_ids[-_MAX_EARLIER_RESOURCE_TURNS:]):
-            run = await self._turn_run(turn_id, runs)
-            if run is None or run.request.room_epoch != room_epoch:
-                continue
-            for ref, label in reversed(_run_resources(run)):
-                if ref.ref_id in seen:
-                    continue
-                seen.add(ref.ref_id)
-                found.append((turn_id, ref, label))
-                if len(found) >= _MAX_EARLIER_RESOURCES:
-                    return found
-        return found
 
-    async def _turn_run(self, turn_id: str, runs: dict[str, Any]) -> Any | None:
-        if turn_id in runs:
-            return runs[turn_id]
-        run_store = getattr(self._runtime, "run_store", None)
-        run = None
-        if run_store is not None and turn_id.startswith("message:"):
-            try:
-                run = await run_store.load_by_user_message_id(
-                    turn_id.removeprefix("message:")
-                )
-            except Exception as exc:
-                logger.emit(E.EARLIER_TURN_RUN_LOAD_FAILED, exc=exc, turn_id=turn_id)
-        runs[turn_id] = run
-        return run
+def _latest_round(run: Any, call: Any, interaction_id: str) -> int:
+    """The latest round recorded for this interaction: the call entry's while
+    it is on the question, else that of its latest reply."""
+    if call is None:
+        return 0
+    entry = client_question_call_entry(run, call.call_record_id)
+    if entry is not None and entry.interaction_id == interaction_id:
+        return entry.client_question_round
+    rounds = [
+        binding.round
+        for binding in call.client_replies
+        if binding.interaction_id == interaction_id
+    ]
+    return max(rounds, default=0)
+
+
+_SIGN_IN_SUMMARY = "Replied to the sign-in request"
+_REPLY_SUMMARY_CHARS = 500
+
+
+def _reply_summary(
+    spec: A2AInteractionSpec, text: str, secret_values: tuple[str, ...]
+) -> str:
+    """What the owner's view shows of a reply (4.8).
+
+    A sign-in reply may carry a code or token the sanitizer does not know,
+    so it is never stored.
+    """
+    if any(
+        question.interaction_kind == HITLInteractionKind.AUTH_CHALLENGE
+        for question in spec.questions
+    ):
+        return _SIGN_IN_SUMMARY
+    return sanitize_public_text(text, secret_values=secret_values)[
+        :_REPLY_SUMMARY_CHARS
+    ]
+
+
+def _parked_on_question(call: Any, interaction_id: str) -> bool:
+    return (
+        call.state in {"input_required", "auth_required"}
+        and call.pending_interaction_id == interaction_id
+        and call.continuation_command is None
+    )
 
 
 def is_retriable_pass_on_failure(exc: BaseException) -> bool:

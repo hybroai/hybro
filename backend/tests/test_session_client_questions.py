@@ -137,7 +137,7 @@ async def test_a_held_question_reads_waiting_on_client_with_its_items():
     assert question.status == "held"
     assert question.kind == "information"
     assert question.asked_by == "agent"
-    assert question.actions == ["pass_on", "answer"]
+    assert question.actions == ["pass_on", "answer", "reply"]
     assert question.items[0].item_id == "inter-1-q1"
     assert [choice.value for choice in question.items[0].choices] == [
         "2026-12-07",

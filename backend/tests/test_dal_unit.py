@@ -188,11 +188,9 @@ async def test_ensure_runtime_indexes_uses_mongo_dal_specs():
         "agent_capability_issues",
         "agent_groups",
         "agents",
-        "conversation_content",
         "migration_markers",
         "room_agent_messages",
         "room_user_messages",
-        "room_memories",
         "room_quotes",
     }
     assert not {"runs", "run_events"} & set(collections)
@@ -230,17 +228,7 @@ async def test_ensure_runtime_indexes_uses_mongo_dal_specs():
         unique=True,
         name="agent_group_id_unique",
     )
-    assert _has_create_index(
-        collections["conversation_content"],
-        [("room_id", 1), ("turn_id", 1)],
-        unique=True,
-        name="room_turn_unique",
-    )
-    content_index_names = {
-        call.kwargs.get("name")
-        for call in collections["conversation_content"].create_index.call_args_list
-    }
-    assert "turn_notes_text" not in content_index_names
+    assert not {"conversation_content", "room_memories"} & set(collections)
     assert "cancelled_messages" not in collections
     task_index_names = {
         call.kwargs.get("name")

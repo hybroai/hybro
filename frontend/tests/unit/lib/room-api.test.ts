@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { http, HttpResponse } from 'msw'
+import { delay, http, HttpResponse } from 'msw'
 import { server } from '../../setup/msw-server'
 import { errorHandlers } from '../../setup/msw-handlers'
 import { getApiUrl } from '@/lib/utils'
 import { recentLogs } from '@/lib/log'
+import { apiGet } from '@/lib/api-client'
 import {
   createNewRoom,
   inquiryActiveRuns,
@@ -555,6 +556,33 @@ describe('Room API', () => {
       const entries = entriesFor('log-5xx')
       expect(entries.map((entry) => entry.event)).toEqual(['api_request_failed'])
       expect(entries[0].fields).toMatchObject({ method: 'GET', status: 500 })
+      expect(JSON.stringify(entries)).not.toContain(SECRET)
+      vi.restoreAllMocks()
+    })
+
+    it('logs a request without its query string', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+      const url = `${getApiUrl('sessions/log-query/steps')}?since=${SECRET}`
+      server.use(
+        http.get(getApiUrl('sessions/log-query/steps'), () => HttpResponse.json({ detail: 'gone' }, { status: 404 })),
+        // The caller leaves once the request reached the server.
+        http.get(getApiUrl('sessions/log-abort/steps'), () => {
+          controller.abort()
+          return delay('infinite')
+        }),
+      )
+      const controller = new AbortController()
+
+      await expect(apiGet(url)).rejects.toThrow()
+      await expect(apiGet(`${getApiUrl('sessions/log-abort/steps')}?since=${SECRET}`, undefined, controller.signal)).rejects.toThrow()
+
+      const entries = recentLogs().filter(entry => String(entry.fields.url ?? '').includes('/sessions/log-'))
+      expect(entries.map(entry => entry.event)).toEqual(['api_request_client_error', 'api_request_aborted'])
+      expect(entries.map(entry => entry.fields.url)).toEqual([
+        getApiUrl('sessions/log-query/steps'),
+        getApiUrl('sessions/log-abort/steps'),
+      ])
       expect(JSON.stringify(entries)).not.toContain(SECRET)
       vi.restoreAllMocks()
     })

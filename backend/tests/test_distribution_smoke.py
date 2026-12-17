@@ -9,10 +9,7 @@ import zipfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-REQUIRED_RUNTIME_MODULES = (
-    "common.eventing",
-    "execution.repository",
-)
+REQUIRED_RUNTIME_MODULES = ("execution.repository",)
 REQUIRED_WHEEL_PATHS = tuple(
     f"{module.replace('.', '/')}/__init__.py" for module in REQUIRED_RUNTIME_MODULES
 )
@@ -81,14 +78,12 @@ def test_built_wheel_installs_runtime_subpackages(tmp_path: Path) -> None:
     outside_project = tmp_path / "outside-project"
     outside_project.mkdir()
     smoke_code = """
-import common.eventing
 import execution.repository
 from pathlib import Path
 import sys
 
 prefix = Path(sys.prefix).resolve()
-for module in (common.eventing, execution.repository):
-    assert prefix in Path(module.__file__).resolve().parents
+assert prefix in Path(execution.repository.__file__).resolve().parents
 """
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(site.getsitepackages())

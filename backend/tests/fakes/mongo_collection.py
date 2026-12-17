@@ -5,7 +5,9 @@ It implements the subset the session store uses: equality, ``$ne``, ``$in``,
 ``$and``, the
 update operators ``$set``, ``$setOnInsert``, ``$max``, ``$inc`` and ``$unset``,
 upserts, sorting, limits, and unique indexes (a duplicate raises
-``DuplicateKeyError`` as the server does).
+``DuplicateKeyError`` as the server does). A ``$set`` path may name one
+level of a nested document (``files.<key>``), and a projection one level of a
+nested document or of each document of an array (``calls.tool_name``).
 """
 
 from __future__ import annotations
@@ -32,7 +34,10 @@ def _present(value: Any) -> bool:
 
 _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$ne": lambda value, operand: value is _MISSING or value != operand,
-    "$in": lambda value, operand: value is not _MISSING and value in operand,
+    # As in MongoDB, ``None`` in the list also matches a missing field.
+    "$in": lambda value, operand: (
+        None in operand if value is _MISSING else value in operand
+    ),
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
     "$lt": lambda value, operand: _present(value) and value < operand,
@@ -61,6 +66,16 @@ def matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
             continue
         if key == "$and":
             if not all(matches(doc, branch) for branch in condition):
+                return False
+            continue
+        head, dot, rest = key.partition(".")
+        if dot and isinstance(doc.get(head), list):
+            # An array of documents matches when one element does, as
+            # MongoDB reads a dotted path through an array.
+            if not any(
+                isinstance(item, dict) and matches(item, {rest: condition})
+                for item in doc[head]
+            ):
                 return False
             continue
         if not _matches_condition(_value(doc, key), condition):
@@ -119,11 +134,19 @@ class FakeCollection:
             return doc
         kept = {key for key, flag in projection.items() if flag and key != "_id"}
         projected = {key: value for key, value in doc.items() if key in kept}
-        # One level of a dotted path, such as ``loop_state.transcript``.
-        for path in kept:
+        # One level of a dotted path, such as ``loop_state.transcript``, or of
+        # each document of an array, such as ``calls.tool_name``.
+        for path in sorted(kept):
             head, dot, tail = path.partition(".")
-            if dot and isinstance(doc.get(head), dict) and tail in doc[head]:
+            if not dot:
+                continue
+            if isinstance(doc.get(head), dict) and tail in doc[head]:
                 projected.setdefault(head, {})[tail] = doc[head][tail]
+            elif isinstance(doc.get(head), list):
+                items = projected.setdefault(head, [{} for _ in doc[head]])
+                for item, source in zip(items, doc[head], strict=True):
+                    if isinstance(source, dict) and tail in source:
+                        item[tail] = source[tail]
         if projection.get("_id", 1):
             projected["_id"] = doc["_id"]
         return projected
@@ -167,6 +190,12 @@ class FakeCollection:
     def _apply(self, row: dict[str, Any], update: dict, *, inserting: bool) -> bool:
         changed = False
         for key, value in update.get("$set", {}).items():
+            head, dot, tail = key.partition(".")
+            if dot:
+                nested = row.setdefault(head, {})
+                changed |= nested.get(tail, _MISSING) != value
+                nested[tail] = deepcopy(value)
+                continue
             changed |= row.get(key, _MISSING) != value
             row[key] = deepcopy(value)
         if inserting:

@@ -37,6 +37,7 @@ from common.observability import log_id
 from common.utils.logger import get_logger
 from models.session import (
     MAX_SESSION_FILE_BYTES,
+    ClientIdFilter,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
@@ -53,6 +54,8 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionQuestionPassedOn,
+    SessionQuestionReplied,
+    SessionQuestionReply,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -89,6 +92,7 @@ _ERROR_STATUS = {
     "questions_not_held": 409,
     "question_not_held": 409,
     "question_not_found": 404,
+    "reply_limit_reached": 409,
     "file_too_large": 413,
     "invalid_request": 422,
     "stream_limit": 429,
@@ -99,6 +103,7 @@ _ERROR_STATUS = {
     "answer_unconfirmed": 503,
     "pass_on_pending": 503,
     "pass_on_unavailable": 503,
+    "reply_unavailable": 503,
     "session_delete_incomplete": 503,
     "file_store_unavailable": 503,
     "results_unavailable": 503,
@@ -268,15 +273,79 @@ async def open_session(
         raise _http_error(exc, client_request_id=request.client_request_id) from exc
 
 
-@router.get(
-    "/sessions",
-    responses={**_OWNER_AUTH, 403: {"description": "Only the owner"}},
-)
+_OWNER_READ_FIELD_HINTS = {
+    "client_id": "client_id, 1 to 100 client ids of 1 to 128 letters, digits, "
+    "'.', '_', ':' or '-'",
+    "limit": "limit, an integer from 1 to 200, and not with since",
+    "since": "since, a step id of 1 to 256 characters, and not with limit",
+    "session_id": "session_id, 1 to 256 characters",
+}
+
+
+class _BothGiven(Exception):
+    """The steps read got both ``limit`` and ``since``."""
+
+
+def _owner_read_fields(exc: RequestValidationError) -> list[str]:
+    """The query or path parameters at fault."""
+    return sorted(
+        {
+            str(loc[1])
+            for error in exc.errors()
+            if len(loc := error.get("loc", ())) > 1 and loc[0] in {"query", "path"}
+        }
+    )
+
+
+class _OwnerReadRoute(APIRoute):
+    """An owner read whose 422 names the parameter at fault, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except _BothGiven:
+                return _invalid_request(["limit", "since"], _OWNER_READ_FIELD_HINTS)
+            except RequestValidationError as exc:
+                return _invalid_request(
+                    _owner_read_fields(exc), _OWNER_READ_FIELD_HINTS
+                )
+
+        return handle
+
+
 async def list_sessions(
     sessions: OwnerSessionAccessDependency,
+    client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
 ) -> SessionListResponse:
-    """List the owner's sessions, most recently active first."""
-    return await sessions.list_sessions()
+    """List the owner's 100 most recently active sessions, plus the open ones
+    waiting on the owner that fall outside them.
+
+    `client_id`, repeatable, 1 to 100 values: only the sessions of these
+    clients. `no_token` also lists the sessions from before clients. An
+    unknown id lists none. `has_more` is true when more sessions match than
+    the 100 listed. A bad `client_id` is 422 `invalid_request`.
+    """
+    return await sessions.list_sessions(client_ids=client_id)
+
+
+router.add_api_route(
+    "/sessions",
+    list_sessions,
+    methods=["GET"],
+    responses={
+        **_OWNER_AUTH,
+        403: {"description": "Only the owner"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`client_id` is empty, not a client id, or given "
+            "more than 100 times",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
 
 
 @router.get(
@@ -360,7 +429,17 @@ async def check_session_step(
     canceled reads `failed` with reason `canceled:client_canceled`. For a
     client the owner allowed to answer permission questions, a waiting Step
     also carries its `question`. `reply_files` are the files the agent
-    returned; `error` says why the call to the agent did not succeed."""
+    returned; `error` says why the call to the agent did not succeed.
+
+    On a Session opened with `agent_questions: "client"`, `question_states`
+    says what became of each of the Step's questions the client may read, in
+    every state of the Step: `held`, `passing_on`, `passed_on`, `with_owner`,
+    `replied`, `answered` (with `answered_by`), `canceled` or `expired`, and
+    the question's `round`. A question held for the client is always listed;
+    a check rule's question only for a client allowed to answer permission
+    questions, which also reads the owner's `decision` (`approve` or
+    `reject`). No answer text is included. `question_states_partial: true`
+    means part of the list could not be read; read the Step again."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
@@ -386,8 +465,9 @@ async def cancel_session_step(
     A working or waiting Step is canceled and reads `failed` with reason
     `canceled:client_canceled`. A Step that has ended, or whose question the
     owner already answered with a rejection, is returned as it reads; cancel
-    is idempotent. While the agent call's cancel is still going, the Step may
-    read `working` for a moment. The other Steps of the session keep running.
+    is idempotent. The Step carries its `question_states` as `GET` reads
+    them. While the agent call's cancel is still going, the Step may read
+    `working` for a moment. The other Steps of the session keep running.
     A 503 `results_unavailable` can follow a cancel that was applied; a retry
     is safe, since a repeated cancel of a Step is accepted.
     """
@@ -606,6 +686,15 @@ async def pass_on_session_question(
     `question_not_held` or `question_not_pending`; while the Step's Run is
     still processing the pass on it answers `question_busy`, and the client
     retries shortly.
+
+    The Step's `question_states` show the pass on as `passing_on` from the
+    moment it is recorded until the question is published (`passed_on`). If
+    a read still shows `passing_on` more than 120 seconds later, send the
+    pass on again, with backoff: a repeat never delivers it twice, and past
+    that time it makes Hybro carry the recorded pass on through. A repeat
+    answers 200, a 503 (`pass_on_pending`, `clients_unavailable`,
+    `questions_unavailable`), a 409 `question_not_pending` that the next
+    Step read explains (`canceled`), or 429 (retry after `Retry-After`).
     """
     try:
         return await sessions.pass_on(session_id, question_id)
@@ -642,6 +731,122 @@ router.add_api_route(
             "unavailable",
         },
     },
+)
+
+
+_REPLY_FIELDS = ("session_id", "question_id", "reply_id", "text")
+_REPLY_FIELD_HINTS = {
+    "session_id": "session_id",
+    "question_id": "question_id",
+    "reply_id": "reply_id, the client's id for this reply",
+    "text": "text, 1 to 10,000 characters, not only whitespace",
+    "body": 'body, {"reply_id", "text"} and nothing else',
+}
+
+
+def _reply_fields(exc: RequestValidationError) -> list[str]:
+    """The fields at fault, from a fixed list: a key the client named (an
+    extra field) maps to ``body``, so no client text is repeated."""
+    names: set[str] = set()
+    for error in exc.errors():
+        loc = error.get("loc", ())
+        name = loc[1] if len(loc) > 1 else None
+        names.add(name if name in _REPLY_FIELDS else "body")
+    return sorted(names)
+
+
+class _ReplyRoute(APIRoute):
+    """A 422 that names the field at fault and never echoes the reply."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(_reply_fields(exc), _REPLY_FIELD_HINTS)
+
+        return handle
+
+
+async def reply_session_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    body: SessionQuestionReply,
+    sessions: SessionAccessDependency,
+) -> SessionQuestionReplied:
+    """Reply to a question this client holds, in its own words.
+
+    The text goes to the agent unchanged, as the next message of its task.
+    202 means the reply is committed to the agent's call: it is sent at most
+    once, and if its delivery cannot be confirmed the Step fails. The
+    agent's next answer (a result, a new question, or the same question
+    again) comes on the Step: within seconds when the agent ends its task
+    within 15 seconds, otherwise when Hybro next checks the task, 30 to 90
+    seconds later. A retry with the same `reply_id` and text returns the same
+    receipt and sends nothing again; the same `reply_id` with other text is
+    `request_conflict`.
+
+    A question has at most two replies in all, however often the agent asks
+    it again, and a call at most 100 (`reply_limit_reached`). A permission
+    or sign-in question needs a client the owner allowed to answer
+    permission questions (`answer_not_granted`). While the Step's Run is still
+    processing, or the agent has just asked again, the route answers
+    `question_busy`; retry shortly. The text is never logged or echoed.
+    """
+    try:
+        return await sessions.reply(session_id, question_id, body)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/questions/{question_id}/reply",
+    reply_session_question,
+    methods=["POST"],
+    status_code=202,
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        403: {
+            "model": SessionErrorResponse,
+            "description": "Not allowed to answer permission questions "
+            "(answer_not_granted), or a token-less request from another website",
+        },
+        404: {
+            "model": SessionErrorResponse,
+            "description": "The session or the question is unknown "
+            "(session_not_found, question_not_found)",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The session is closed (session_closed), its "
+            "questions wait for the owner (questions_not_held), the question "
+            "is not held for this client (question_not_held), is no longer "
+            "pending (question_not_pending), the step is still being "
+            "processed (question_busy; retry shortly), the reply_id was used "
+            "for another reply (request_conflict), or the question has had "
+            "as many replies as it may take (reply_limit_reached)",
+        },
+        413: {"description": "Request body exceeds 128 KiB"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": 'The body is not {"reply_id", "text"} with text of '
+            "1 to 10,000 characters, or a path parameter is invalid",
+        },
+        429: {
+            "description": "Reply concurrency limit reached; nothing was "
+            "recorded; retry after `Retry-After` seconds"
+        },
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients are unavailable (clients_unavailable), or "
+            "Hybro cannot take the reply now (reply_unavailable); retry with "
+            "the same reply_id",
+        },
+    },
+    route_class_override=_ReplyRoute,
 )
 
 
@@ -790,7 +995,8 @@ async def follow_session_events(
 
     - `step_state` (`SessionStepEvent`): a Step is `working` or
       `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
-      the agent, the reply and the times, as `GET` of the Step reads.
+      the agent, the reply and the times, as `GET` of the Step reads, and on
+      an opted-in Session its `question_states` at that point of the log.
     - `question` (`SessionClientQuestion`), without an id: an opted-in
       Session's client is shown a question, before its `step_state`.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
@@ -799,7 +1005,10 @@ async def follow_session_events(
       `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.
 
     Only what the other Client API routes show is sent: never the owner's
-    questions, answers or the agents' interim output. A comment line keeps
+    questions, answers or the agents' interim output. The one decision of the
+    owner an ended state carries is the `decision` (`approve` or `reject`) of
+    a check rule's question, in `question_states`, for a client allowed to
+    answer permission questions, as `GET` of the Step shows it. A comment line keeps
     the connection open every 15 s. At most four streams of one session are
     open; a fifth ends the oldest with `replaced`.
 
@@ -890,19 +1099,47 @@ async def get_session_record(
         raise _http_error(exc, session_id=session_id) from exc
 
 
-@router.get(
-    "/sessions/{session_id}/steps",
-    responses={**_ERRORS, **_OWNER_AUTH},
-)
 async def get_session_steps(
-    session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
+    session_id: SessionIdentifier,
+    sessions: OwnerSessionAccessDependency,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    since: SessionIdentifier | None = None,
 ) -> SessionSteps:
     """Return the session's Steps, oldest first: each client message with its
-    agent, state, result, timing and the Questions it asked the owner."""
+    agent, state, result, timing and the Questions it asked the owner.
+
+    Without a parameter, every Step. `limit`, 1 to 200: the newest `limit`
+    Steps. `since`, a step id: that Step and every later one; a `since` that
+    names no Step of the session is 404 `step_not_found`. `limit` and `since`
+    together, or a bad value, is 422 `invalid_request`. `total_steps` counts
+    every Step of the session; the Steps a response leaves out are older than
+    the ones it holds.
+    """
+    if limit is not None and since is not None:
+        raise _BothGiven
     try:
-        return await sessions.get_steps(session_id)
+        return await sessions.get_steps(session_id, limit=limit, since=since)
     except AppError as exc:
-        raise _http_error(exc, session_id=session_id) from exc
+        anchor = since if exc.code == "step_not_found" else None
+        raise _http_error(exc, session_id=session_id, step_id=anchor) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/steps",
+    get_session_steps,
+    methods=["GET"],
+    responses={
+        **_ERRORS,
+        **_OWNER_AUTH,
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`limit` is not an integer from 1 to 200, `since` "
+            "is empty or longer than 256 characters, both are given, or the "
+            "path parameter is invalid",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
 
 
 @router.post(

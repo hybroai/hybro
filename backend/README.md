@@ -53,7 +53,7 @@ new version's guarantees.
 - `main.py`: FastAPI application and lifespan entry point.
 - `container.py`: runtime composition root.
 - `api_gateway/`: the only HTTP route package.
-- `agent/`, `room/`, `execution/`, `context_memory/`, `delivery/`: domain modules.
+- `agent/`, `room/`, `execution/`, `delivery/`: domain modules.
 - `a2a_adapter/`: A2A SDK boundary.
 - `llm_gateway/`: LLM provider boundary.
 - `local_agents/`: Docker-host A2A Agent discovery and lifecycle coordination.
@@ -199,8 +199,9 @@ The Client API is the eleven routes a client calls: `GET /agents/discovery`,
 `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
-`POST /sessions/{session_id}/close` and
-`POST /sessions/{session_id}/questions/{question_id}/answer`. Each takes an optional
+`POST /sessions/{session_id}/close`,
+`POST /sessions/{session_id}/questions/{question_id}/answer`,
+`POST .../pass-on` and `POST .../reply`. Each takes an optional
 `Authorization: Bearer <client token>` header:
 
 - A current token names the client on its sessions.
@@ -314,7 +315,9 @@ characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call (with no `message`), `file_not_accepted` when the
 agent does not take one of the step's files, `skill_not_found` when the
-agent's card has no skill the step names, or another of Hybro's codes
+agent's card has no skill the step names, `agent_question_repeated` when
+the agent asked again a question it had already asked in the step (start a
+new step), or another of Hybro's codes
 with the message "Hybro could not complete the call to the agent." The list
 may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
@@ -325,8 +328,16 @@ Hybro's message and no `agent_code`. When the results cannot be read,
 it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
 choices and the actions it may take. Pass one on with
 `POST /sessions/{session_id}/questions/{question_id}/pass-on`; a repeat
-returns the same receipt. Canceling the Step drops a question its work leaves
-open.
+returns the same receipt. A question whose actions include `reply` takes a
+reply in the client's own words with
+`POST /sessions/{session_id}/questions/{question_id}/reply` and
+`{"reply_id", "text"}` (1 to 10,000 characters). It returns 202 once the reply
+is committed; the text goes to the agent unchanged and is sent at most once,
+and a retry with the same `reply_id` returns the same receipt. The agent's
+next answer, or the same question again (a new `round`), arrives on the Step;
+a question takes at most two replies in all, however often the agent asks it
+again (`reply_limit_reached`).
+Canceling the Step drops a question its work leaves open.
 `POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
 waiting step and returns it: it reads `failed` with reason
 `canceled:client_canceled`. A step that has ended is returned unchanged. An

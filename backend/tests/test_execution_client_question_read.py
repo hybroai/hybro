@@ -30,11 +30,16 @@ from tests.test_orchestrator_client_question_action import (
 
 
 async def _load_call(_id):
+    # The call agrees with the Run's entry (``held_run``), so the round gate
+    # holds.
     return SimpleNamespace(
+        call_record_id=CALL_RECORD_ID,
         tool_name="agent_travel",
         state="input_required",
         pending_interaction_id=INTERACTION_ID,
         interaction_revision=1,
+        interaction_fingerprint=f"fp:{INTERACTION_ID}",
+        client_replies=[],
     )
 
 

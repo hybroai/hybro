@@ -57,6 +57,11 @@ SESSION_PASS_ON_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
 # 256 characters plus 1,000 characters of Other, at 12 bytes per character,
 # plus framing.
 SESSION_ANSWER_MAX_BYTES = 32 * 1024 * 1024
+# The reply route's largest valid body: 10,000 characters at up to 12 bytes
+# each, plus framing. A reply holds its slot only for the gate and the commit;
+# it gets its own pool so a send or a pass on is never refused because of it.
+SESSION_REPLY_MAX_BYTES = 128 * 1024
+SESSION_REPLY_MAX_CONCURRENT = 16
 # A Session's event streams belong to its one client: a fifth ends the oldest.
 # The instance's streams belong to many Sessions: past the limit, refuse.
 SESSION_EVENTS_MAX_PER_SESSION = 4
@@ -94,7 +99,6 @@ async def lifespan(app: FastAPI):
 def compute_health_status(
     *,
     delivery_pubsub_connected: bool,
-    eventing_connected: bool = True,
     delivery_kv_connected: bool,
     redis_runtime_connected: bool,
     redis_url: str,
@@ -102,17 +106,13 @@ def compute_health_status(
 ) -> dict:
     redis_expected = bool(redis_url)
     redis_degraded = redis_expected and not (
-        delivery_pubsub_connected
-        and eventing_connected
-        and delivery_kv_connected
-        and redis_runtime_connected
+        delivery_pubsub_connected and delivery_kv_connected and redis_runtime_connected
     )
     degraded = redis_degraded or not agent_search_index_ready
     return {
         "body": {
             "status": "degraded" if degraded else "ok",
             "delivery_pubsub_connected": delivery_pubsub_connected,
-            "eventing_connected": eventing_connected,
             "delivery_kv_connected": delivery_kv_connected,
             "redis_runtime_connected": redis_runtime_connected,
             "redis_expected": redis_expected,
@@ -230,6 +230,16 @@ def create_app(
         method="POST",
         max_bytes=SESSION_ANSWER_MAX_BYTES,
     )
+    session_reply = (
+        rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/[^/]+/reply$"
+    )
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=session_reply,
+        method="POST",
+        max_bytes=SESSION_REPLY_MAX_BYTES,
+    )
     session_files = rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/files$"
     app.add_middleware(
         RequestBodyLimitMiddleware,
@@ -255,6 +265,13 @@ def create_app(
             r"[^/]+/pass-on$"
         ),
         max_concurrent=SESSION_PASS_ON_MAX_CONCURRENT,
+        check=client_token_refusal,
+    )
+    app.add_middleware(
+        RequestConcurrencyLimitMiddleware,
+        path=f"{settings.api_prefix}/sessions",
+        path_pattern=session_reply,
+        max_concurrent=SESSION_REPLY_MAX_CONCURRENT,
         check=client_token_refusal,
     )
     app.add_middleware(

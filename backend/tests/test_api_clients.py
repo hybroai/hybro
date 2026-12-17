@@ -174,14 +174,14 @@ class RecordingFacade:
         self.calls.append(("delete_for_owner", owner, None))
         return SessionDeleted(session_id=session_id, status="deleted")
 
-    async def list_for_owner(self, *, owner):
+    async def list_for_owner(self, *, owner, client_ids=None):
         self.calls.append(("list", owner, None))
         return SessionListResponse()
 
     async def record_for_owner(self, session_id, *, owner):
         raise AssertionError("not used")
 
-    async def steps_for_owner(self, session_id, *, owner):
+    async def steps_for_owner(self, session_id, *, owner, limit=None, since=None):
         raise AssertionError("not used")
 
 
@@ -1172,13 +1172,14 @@ def test_the_client_api_pools_check_the_token_and_the_push_pool_does_not():
             for pool in pools
             if name in (pool.get("path_pattern") or pool["path"])
         ]
-        for name in ("sessions/messages", "pass-on", "files", "a2a/push")
+        for name in ("sessions/messages", "pass-on", "reply", "files", "a2a/push")
     }
 
-    assert len(pools) == 4
+    assert len(pools) == 5
     assert checked == {
         "sessions/messages": [client_token_refusal],
         "pass-on": [client_token_refusal],
+        "reply": [client_token_refusal],
         "files": [client_token_refusal],
         "a2a/push": [None],
     }

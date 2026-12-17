@@ -18,7 +18,7 @@ from .models import (
     A2AContinuationCommand,
     A2ADispatchCommand,
     A2ADispatchReceipt,
-    A2AModelReplyCommand,
+    A2ADurableModel,
     A2AObservationConflictRecord,
     A2AObservationInboxRecord,
     AgentCallLedgerRecord,
@@ -233,10 +233,6 @@ class A2ADispatchPort(Protocol):
         self, command: A2AContinuationCommand
     ) -> A2ADispatchReceipt: ...
 
-    async def dispatch_model_reply(
-        self, command: A2AModelReplyCommand
-    ) -> A2ADispatchReceipt: ...
-
     async def inspect_continuation(
         self, command: A2AContinuationCommand
     ) -> A2ADispatchReceipt: ...
@@ -268,6 +264,14 @@ class ResourceMaterializerPort(Protocol):
         artifact_refs: list[str],
         observation_id: str,
     ) -> list[str]: ...
+
+
+class HITLAbandonment(A2ADurableModel):
+    """An abandoned interaction's call, fingerprint and abandon reason."""
+
+    call_record_id: str
+    fingerprint: str
+    reason: str
 
 
 class HITLApplicationPort(Protocol):
@@ -316,6 +320,8 @@ class HITLApplicationPort(Protocol):
     ) -> list[ClientQuestion]: ...
 
     async def is_published(self, interaction_id: str) -> bool: ...
+
+    async def abandonment(self, interaction_id: str) -> HITLAbandonment | None: ...
 
     async def publish(self, interaction_id: str, *, call_record_id: str) -> str: ...
 

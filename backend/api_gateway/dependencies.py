@@ -20,7 +20,7 @@ from api_gateway.client_token import (
     RequestClientDependency,
     SignedInOwnerDependency,
 )
-from chat.protocols import ChatRooms
+from chat.protocols import ChatOrchestratorPort, ChatRooms
 from common.protocols import (
     AgentExclusionReader,
     AgentMatcher,
@@ -197,6 +197,14 @@ def get_a2a_push_receiver(request: Request) -> A2APushNotificationReceiver:
     if receiver is None:
         raise HTTPException(status_code=503, detail="Push ingress is unavailable")
     return receiver
+
+
+def get_chat_orchestrator(request: Request) -> ChatOrchestratorPort:
+    """Room chat's orchestrator, set on ``app.state`` at startup."""
+    orchestrator = getattr(request.app.state, "chat_orchestrator", None)
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Room chat is unavailable")
+    return orchestrator
 
 
 A2APushReceiverDependency = Annotated[

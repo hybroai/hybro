@@ -62,7 +62,6 @@ from execution.orchestrator.a2a_runtime.models import (
     A2AContinuationCommand,
     A2ADispatchCommand,
     A2ADispatchReceipt,
-    A2AModelReplyCommand,
     MaterializedResourcePart,
     NormalizedA2AObservation,
 )
@@ -152,23 +151,6 @@ def _continuation_command() -> A2AContinuationCommand:
         context_id="context-1",
         conversation_id="room-1",
         room_epoch=1,
-        created_at=NOW,
-    )
-
-
-def _model_reply_command() -> A2AModelReplyCommand:
-    return A2AModelReplyCommand(
-        command_id="model-reply-1",
-        transport_kind="direct",
-        call_record_id="call-1",
-        binding_id="binding-1",
-        binding_digest="binding-digest",
-        requesting_subject_digest=sha256(b"user-1").hexdigest(),
-        task_id="task-1",
-        context_id="context-1",
-        conversation_id="room-1",
-        room_epoch=1,
-        message_text="continue",
         created_at=NOW,
     )
 
@@ -351,7 +333,6 @@ async def test_invalid_card_is_nonretryable_contract_error():
         "open_stream",
         "inspect",
         "continue_task",
-        "send_model_reply",
         "inspect_continuation",
         "cancel",
         "inspect_cancellation",
@@ -371,7 +352,6 @@ async def test_all_direct_paths_share_retryable_card_resolution(operation):
         "open_stream": dispatch_command,
         "inspect": dispatch_command,
         "continue_task": _continuation_command(),
-        "send_model_reply": _model_reply_command(),
         "inspect_continuation": _continuation_command(),
         "cancel": _cancellation_command(),
         "inspect_cancellation": _cancellation_command(),

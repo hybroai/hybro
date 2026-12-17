@@ -40,13 +40,6 @@ from execution.adapters.authorization import MembershipAuthorizationRefresh
 from execution.adapters.hitl import DurableHITLApplicationPort
 from execution.adapters.resources import RoomFilesResourceMaterializer
 from execution.adapters.session_host import RoomSessionHost
-from execution.model_loop import (
-    ContextCompiler,
-    GatewayModelRuntime,
-    OrchestratorProfileResolutionError,
-    OrchestratorProfileResolver,
-    PromptAssetRegistry,
-)
 from execution.orchestrator.a2a_runtime.call_counting import (
     CountingAgentCallLedgerStore,
 )
@@ -61,7 +54,10 @@ from execution.orchestrator.a2a_runtime.errors import (
     RecoverableAdapterError,
     RecoverableTransportError,
 )
-from execution.orchestrator.a2a_runtime.follow_up import ContinuationFollowUps
+from execution.orchestrator.a2a_runtime.follow_up import (
+    ContinuationFollowUps,
+    ReplyKick,
+)
 from execution.orchestrator.a2a_runtime.hitl import A2AContinuationCoordinator
 from execution.orchestrator.a2a_runtime.in_memory import RunCheckpointReader
 from execution.orchestrator.a2a_runtime.ingress import (
@@ -112,7 +108,7 @@ from execution.orchestrator.persistence import (
     SUSPENDED_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
 )
-from execution.orchestrator.profiles import UnsupportedProviderCapabilities
+from execution.orchestrator.profiles import resolve_passthrough_profile
 from execution.orchestrator.projection import (
     ProjectionListener,
     ProjectionOutboxWorker,
@@ -222,7 +218,6 @@ class OrchestratorRuntime:
     observation_ingress: Any
     observation_processor: Any
     dispatch: Any
-    profile_resolver: Any
     profiles: Mapping[str, OrchestratorProfile]
     session_host: Any
     observation_sink: Any
@@ -236,31 +231,7 @@ class OrchestratorRuntime:
     push_ingress: A2APushNotificationIngress
     pass_end_hooks: RunPassEndHooks
     continuation_follow_ups: ContinuationFollowUps
-
-
-_PROFILE_IDS = ("fast", "ultimate", "passthrough")
-
-
-class _LiveProfiles(Mapping[str, OrchestratorProfile]):
-    """Profiles resolved per lookup, so a new Run sees the current Provider.
-
-    A profile's model route comes from the registry, which follows the live
-    Provider pair; a Run freezes the profile it was started with.
-    """
-
-    def __init__(self, resolver: Any) -> None:
-        self._resolver = resolver
-
-    def __getitem__(self, profile_id: str) -> OrchestratorProfile:
-        if profile_id not in _PROFILE_IDS:
-            raise KeyError(profile_id)
-        return self._resolver.resolve(profile_id)
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(_PROFILE_IDS)
-
-    def __len__(self) -> int:
-        return len(_PROFILE_IDS)
+    reply_kicks: ReplyKick
 
 
 _RUNTIME_BINDINGS = (
@@ -279,7 +250,6 @@ _RUNTIME_BINDINGS = (
     "observation_ingress",
     "observation_processor",
     "dispatch",
-    "profile_resolver",
     "profiles",
     "session_host",
     "observation_sink",
@@ -293,6 +263,7 @@ _RUNTIME_BINDINGS = (
     "push_ingress",
     "pass_end_hooks",
     "continuation_follow_ups",
+    "reply_kicks",
 )
 
 
@@ -532,7 +503,6 @@ def create_orchestrator_runtime(  # noqa: C901
     mongo: Any,
     settings_obj: Any,
     llm_gateway: Any,
-    model_registry: Any,
     agent_registry: Any,
     exclusion_reader: Any,
     room_ownership_reader: Any,
@@ -545,11 +515,9 @@ def create_orchestrator_runtime(  # noqa: C901
     user_message_text_reader: Callable[[str], Any] | None = None,
     hitl_delivery: Any | None = None,
     final_message_delivery: Callable[..., Any] | None = None,
-    final_message_memory_projection: Callable[[str, str], Any] | None = None,
     canonical_event_reader: Callable[[str, str], Any] | None = None,
     agent_call_counter: Any | None = None,
     canonical_hitl_control: Callable[[str, str, str, list[str]], Any] | None = None,
-    supervisor_hitl: Any | None = None,
     rule_question: Any | None = None,
     supervisor_hitl_cancellation: Callable[[str], Any] | None = None,
     agent_call_check: AgentCallCheckPort | None = None,
@@ -592,23 +560,10 @@ def create_orchestrator_runtime(  # noqa: C901
         mongo.collection("orchestrator_hitl_interactions").raw_collection
     )
 
-    profile_resolver = OrchestratorProfileResolver(
-        model_registry=model_registry,
-        prompt_registry=PromptAssetRegistry(),
-        settings_obj=settings_obj,
-    )
     try:
-        # Resolve once to fail startup on a bad profile; Runs then resolve live.
-        for profile_id in _PROFILE_IDS:
-            profile_resolver.resolve(profile_id)
-        profiles = _LiveProfiles(profile_resolver)
-    except (
-        OrchestratorProfileResolutionError,
-        UnsupportedProviderCapabilities,
-        ValueError,
-    ) as exc:
-        # Narrow resolution boundary only (model route, prompt asset, digest,
-        # capability). Unexpected errors remain programming errors.
+        profiles = {"passthrough": resolve_passthrough_profile(settings_obj)}
+    except ValueError as exc:
+        # Only a bad setting; any other error is a programming error.
         raise OrchestratorCompositionError(
             f"orchestrator profile resolution failed: {exc}"
         ) from exc
@@ -712,8 +667,6 @@ def create_orchestrator_runtime(  # noqa: C901
         call_check=agent_call_check,
     )
 
-    model_runtime = GatewayModelRuntime(llm_gateway)
-
     def kernel_for_catalog(
         snapshot: FrozenToolCatalogSnapshot,
     ) -> OrchestratorKernel:
@@ -724,16 +677,13 @@ def create_orchestrator_runtime(  # noqa: C901
         # remains non-blocking and replay-safe.
         return OrchestratorKernel(
             run_store=run_store,
-            model_runtime=model_runtime,
             tool_runtime=tool_runtime,
             tool_catalog=FrozenToolCatalog(snapshot),
-            context_compiler=ContextCompiler(),
             budget_policy=BudgetPolicy(),
             projection_driver=SettlingProjectionDriver(run_store),
             public_secret_values=public_secret_values,
             canonical_event_reader=canonical_event_reader,
             artifact_metadata_reader=resources.describe_artifact,
-            supervisor_hitl=supervisor_hitl,
             rule_question=rule_question,
             run_question_closeout=(
                 None
@@ -759,7 +709,6 @@ def create_orchestrator_runtime(  # noqa: C901
         "deliver_final_message": MongoFinalMessageProjector(
             message_writer,
             final_message_delivery,
-            final_message_memory_projection,
             returned_files=room_files,
         ).project,
         "project_terminal_run_status": project_terminal_run_status,
@@ -809,6 +758,7 @@ def create_orchestrator_runtime(  # noqa: C901
         sink=observation_sink,
         checkpoint_reader=checkpoint_reader,
         outcome_reader=checkpoint_reader,
+        observations=observation_ingress,
     )
     inbox_recovery = A2AInboxRecoveryService(
         processor=observation_processor,
@@ -1080,6 +1030,11 @@ def create_orchestrator_runtime(  # noqa: C901
         call_ledger=call_ledger,
         run_store=run_store,
     )
+    reply_kicks = ReplyKick(
+        continuation=continuation_coordinator,
+        call_ledger=call_ledger,
+        follow_ups=continuation_follow_ups,
+    )
 
     # Projection delivery is deliberately bound twice: as the recovery-cycle
     # projection phase AND as the standalone leader-gated projection job.
@@ -1113,7 +1068,6 @@ def create_orchestrator_runtime(  # noqa: C901
         observation_ingress=observation_ingress,
         observation_processor=observation_processor,
         dispatch=dispatch,
-        profile_resolver=profile_resolver,
         profiles=profiles,
         session_host=session_host,
         observation_sink=observation_sink,
@@ -1129,6 +1083,7 @@ def create_orchestrator_runtime(  # noqa: C901
         push_ingress=push_ingress,
         pass_end_hooks=pass_end_hooks,
         continuation_follow_ups=continuation_follow_ups,
+        reply_kicks=reply_kicks,
     )
 
 

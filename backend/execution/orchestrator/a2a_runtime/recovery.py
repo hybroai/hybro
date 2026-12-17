@@ -10,9 +10,11 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
+from uuid import uuid4
 
 from common.dto.hitl import A2AInteractionSpec
 from common.observability import events as E
+from common.observability.logging import log_id
 from common.utils.logger import get_logger
 
 from ..kernel import KernelConflict
@@ -32,7 +34,10 @@ from .hitl import A2AContinuationCoordinator
 from .ingress import A2AObservationProcessor
 from .interaction_outcome import (
     CanonicalHITLControlPublisher,
+    fail_repeated_question,
     park_call_for_interaction,
+    repeats_superseded_question,
+    unproven_re_ask,
 )
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
@@ -154,6 +159,16 @@ class A2ACallRecoveryService:
             # to the continuation phase, which runs after this one. Leave it
             # due; re-scheduling it here would strand the owner's answer.
             return False
+        if (
+            current.state == "accepted"
+            and now - current.accepted_at
+            < timedelta(seconds=current.runtime_policy.orphan_acceptance_ttl_seconds)
+            and not await self._acceptance_checkpointed(current)
+        ):
+            # Its owner may still checkpoint the acceptance and claim the
+            # call. Leave it untouched until the orphan time: a claim or a
+            # later next attempt here would refuse the owner's claim.
+            return False
         claimed = await self.ledger.claim(
             current.call_record_id,
             expected_state_version=current.state_version,
@@ -174,13 +189,7 @@ class A2ACallRecoveryService:
             and not self._awaits_acknowledged_task(record, now=now)
         ):
             return await self._expire(record, now=now, code="call_deadline_exceeded")
-        receipt_checkpointed = await self.checkpoints.is_acceptance_checkpointed(
-            record.run_id,
-            record.invocation_id,
-            record.acceptance_id,
-            record.idempotency_key,
-            record.binding_digest,
-        )
+        receipt_checkpointed = await self._acceptance_checkpointed(record)
         record = await self._renew(record, now=now)
         if record is None:
             return False
@@ -206,12 +215,10 @@ class A2ACallRecoveryService:
             ):
                 return await self._expire(record, now=now, code="orphan_acceptance")
             else:
-                orphan_at = record.accepted_at + timedelta(
-                    seconds=record.runtime_policy.orphan_acceptance_ttl_seconds
-                )
-                released = await self._release_at(
-                    record, now=now, next_attempt_at=orphan_at
-                )
+                # The checkpoint read before the claim saw it; this one does
+                # not. Release it for the next cycle, at no time that would
+                # refuse its owner.
+                released = await self._release(record, now=now)
             return released is not None
         if record.state == "ready_to_dispatch":
             released = await self._release(
@@ -342,6 +349,21 @@ class A2ACallRecoveryService:
             and inspected.interaction_observation is not None
         ):
             observation = inspected.interaction_observation
+            if unproven_re_ask(record, observation):
+                # The replied question again, with no proof that the Agent
+                # got the reply: a stale snapshot. Record nothing.
+                return (
+                    await self._release(
+                        record,
+                        now=now,
+                        delay=record.runtime_policy.retry_backoff_initial_seconds,
+                    )
+                    is not None
+                )
+            if await repeats_superseded_question(record, observation, self.hitl):
+                # The Agent asks again a question this call moved past: parked,
+                # it would hang (#332). Fail the call instead.
+                return await self._fail_repeated_question(record, observation, now=now)
             if observation.call_record_id is None:
                 observation = observation.model_copy(
                     update={"call_record_id": record.call_record_id}
@@ -508,10 +530,15 @@ class A2ACallRecoveryService:
         Such a call outlives the frozen Run deadline, including after a
         continuation, and keeps being polled until the wait ceiling.
         """
+        waiting_since = record.accepted_at
+        if record.client_replies:
+            # A client reply restarts the wait: the question may have been
+            # held for days before it.
+            waiting_since = max(waiting_since, record.client_replies[-1].committed_at)
         return (
             record.state in {"working", "continuation_pending"}
             and record.a2a_task_id is not None
-            and now - record.accepted_at <= self.call_wait_ceiling
+            and now - waiting_since <= self.call_wait_ceiling
         )
 
     async def _close_if_run_ended(self, record: AgentCallLedgerRecord) -> bool:
@@ -590,6 +617,69 @@ class A2ACallRecoveryService:
             winner is not None and winner.state in TERMINAL_AGENT_CALL_STATES
         )
 
+    async def _fail_repeated_question(
+        self,
+        record: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+        *,
+        now: datetime,
+    ) -> bool:
+        """Fail the claimed call for a repeated superseded question."""
+        fenced_calls: list[AgentCallLedgerRecord] = []
+
+        async def fence(
+            current: AgentCallLedgerRecord,
+        ) -> AgentCallLedgerRecord | None:
+            renewed = await self._renew(current, now=datetime.now(UTC))
+            if renewed is None:
+                return None
+            fenced_calls.append(renewed)
+            if not await self.room_epochs.verify_active(
+                renewed.conversation_id, renewed.room_epoch
+            ):
+                # The next pass expires the call for its room.
+                return None
+            return renewed
+
+        async def cas(
+            candidate: AgentCallLedgerRecord, expected: int
+        ) -> AgentCallLedgerRecord:
+            winner, _exact = await self._cas_or_load_winner(
+                candidate, expected_state_version=expected
+            )
+            if winner is None:
+                raise RecoverableCheckpointError("call recovery CAS winner unavailable")
+            return winner
+
+        try:
+            outcome, persisted = await fail_repeated_question(
+                record,
+                observation,
+                observations=self.observations,
+                fence=fence,
+                cas=cas,
+            )
+        except RecoverableCheckpointError as exc:
+            logger.emit(
+                E.A2A_QUESTION_REPEATED_FAILURE_DEFERRED,
+                call_record_id=log_id(record.call_record_id),
+                error_type=type(exc).__name__,
+            )
+            persisted, outcome = None, "refused"
+        if outcome == "fence_failed":
+            return False
+        if outcome == "refused" or persisted is None:
+            held = fenced_calls[-1] if fenced_calls else record
+            return (
+                await self._release(
+                    held,
+                    now=now,
+                    delay=held.runtime_policy.retry_backoff_initial_seconds,
+                )
+                is not None
+            )
+        return persisted.state in TERMINAL_AGENT_CALL_STATES
+
     async def _cas_or_load_winner(
         self,
         candidate: AgentCallLedgerRecord,
@@ -620,6 +710,15 @@ class A2ACallRecoveryService:
             lease_expires_at=lease_base
             + timedelta(seconds=self.policy.claim_lease_seconds),
             renewed_at=now,
+        )
+
+    async def _acceptance_checkpointed(self, record: AgentCallLedgerRecord) -> bool:
+        return await self.checkpoints.is_acceptance_checkpointed(
+            record.run_id,
+            record.invocation_id,
+            record.acceptance_id,
+            record.idempotency_key,
+            record.binding_digest,
         )
 
     async def _release(
@@ -688,18 +787,25 @@ class A2AInboxRecoveryService:
         )
         completed = 0
         for record in records:
+            claim_token = uuid4().hex
             try:
-                outcome = await self.processor.process(record.observation_id)
+                outcome = await self.processor.process(
+                    record.observation_id, claim_token=claim_token
+                )
             except KernelConflict:
                 await self.processor.defer_poison(
                     record.observation_id,
+                    claim_token=claim_token,
                     error=_kernel_conflict_marker(),
                     now=due_at,
                 )
                 continue
             except ValueError as exc:
                 await self.processor.defer_poison(
-                    record.observation_id, error=type(exc).__name__, now=due_at
+                    record.observation_id,
+                    claim_token=claim_token,
+                    error=type(exc).__name__,
+                    now=due_at,
                 )
                 continue
             if outcome in {"retryable", "conflict"}:
@@ -936,7 +1042,16 @@ def dispatch_command(
         conversation_id=record.conversation_id,
         room_epoch=record.room_epoch,
         deadline_at=record.dispatch_snapshot.deadline_at,
+        observation_cursor=_reply_cursor(record),
     )
+
+
+def _reply_cursor(record: AgentCallLedgerRecord) -> str | None:
+    """A held client reply's command id: every observation then carries it."""
+    command = record.continuation_command
+    if command is None or command.reply_id is None:
+        return None
+    return command.command_id
 
 
 def _backoff(policy: A2ARuntimePolicy, attempts: int) -> int:

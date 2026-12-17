@@ -18,7 +18,6 @@ from diagnostics.models import (
     CanaryBreachView,
     CanaryMetrics,
     CanaryReading,
-    EventingSection,
     HealthSection,
     LeaderSection,
     ProviderSection,
@@ -49,7 +48,6 @@ def _health() -> HealthSection:
         redis_expected=False,
         delivery_pubsub_connected=True,
         delivery_kv_connected=False,
-        eventing_connected=False,
         redis_runtime_connected=False,
         agent_search_index_ready=True,
     )
@@ -132,17 +130,6 @@ class _Sources:
         self._check("leader")
         return LeaderSection(enabled=False, instance_id="ab12cd34")
 
-    def eventing(self) -> EventingSection:
-        self._check("eventing")
-        return EventingSection(
-            connected=False,
-            transport="memory",
-            dead_letter_count=0,
-            dead_letter_capacity=1000,
-            dead_letters_by_stage={},
-            last_dead_letter_at=None,
-        )
-
     def sse(self) -> SseSection:
         self._check("sse")
         return SseSection(rooms=1, connections=2)
@@ -167,7 +154,6 @@ class _Sources:
             provider=self.provider,
             agents=self.agents,
             leader=self.leader,
-            eventing=self.eventing,
             sse=self.sse,
             recovery_run=self.recovery_run,
             canary=self.canary if canary else None,
@@ -254,7 +240,6 @@ async def test_snapshot_maps_every_section():
     assert snapshot.agents.total == 1
     assert snapshot.agents.items[0].name == "Echo"
     assert snapshot.leader == LeaderSection(enabled=False, instance_id="ab12cd34")
-    assert snapshot.eventing is not None and snapshot.eventing.transport == "memory"
     assert snapshot.sse == SseSection(rooms=1, connections=2)
     assert snapshot.recovery is not None
     assert snapshot.recovery.last_cycle_completed_at == T0
@@ -278,7 +263,6 @@ async def test_snapshot_maps_every_section():
         ("provider", "provider"),
         ("agents", "agents"),
         ("leader", "leader"),
-        ("eventing", "eventing"),
         ("sse", "sse"),
         ("recovery", "recovery"),
         ("canary", "canary"),
@@ -295,7 +279,7 @@ async def test_a_raising_source_is_null_with_an_error(raising, section):
     assert [(e.section, e.error_type) for e in snapshot.errors] == [
         (section, "RuntimeError")
     ]
-    others = {"health", "provider", "agents", "leader", "eventing", "sse", "store"}
+    others = {"health", "provider", "agents", "leader", "sse", "store"}
     for other in others - {section}:
         assert getattr(snapshot, other) is not None
 

@@ -18,6 +18,7 @@ from models.response import (
     RoomCenterRoomMessageResponse,
     RoomCenterRoomSettingResponse,
 )
+from tests.conftest import FakeChatOrchestrator
 from tests.fakes.account import build_service
 
 
@@ -334,6 +335,9 @@ class TestHITLHTTPIntegration:
         integration_app.dependency_overrides[hitl_api.get_hitl_manager] = lambda: (
             mock_hitl
         )
+        integration_app.dependency_overrides[hitl_api.get_chat_orchestrator] = (
+            FakeChatOrchestrator
+        )
         try:
             resp = await http_client.get("/api/v1/rooms/room-hitl-http/hitl/pending")
         finally:
@@ -341,6 +345,9 @@ class TestHITLHTTPIntegration:
                 hitl_api.get_room_ownership_reader, None
             )
             integration_app.dependency_overrides.pop(hitl_api.get_hitl_manager, None)
+            integration_app.dependency_overrides.pop(
+                hitl_api.get_chat_orchestrator, None
+            )
 
         assert resp.status_code == 200
         body = resp.json()

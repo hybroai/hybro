@@ -80,7 +80,6 @@ class HealthSection(_Model):
     redis_expected: bool
     delivery_pubsub_connected: bool
     delivery_kv_connected: bool
-    eventing_connected: bool
     redis_runtime_connected: bool
     agent_search_index_ready: bool
 
@@ -129,15 +128,6 @@ class JobRunView(_Model):
 class LeaderSection(_Model):
     enabled: bool
     instance_id: str
-
-
-class EventingSection(_Model):
-    connected: bool
-    transport: Literal["redis", "memory"]
-    dead_letter_count: int
-    dead_letter_capacity: int
-    dead_letters_by_stage: dict[str, int]
-    last_dead_letter_at: datetime | None
 
 
 class SseSection(_Model):
@@ -217,7 +207,6 @@ class DiagnosticsSnapshot(_Model):
     agents: AgentsSection | None = None
     jobs: list[JobRunView] | None = None
     leader: LeaderSection | None = None
-    eventing: EventingSection | None = None
     sse: SseSection | None = None
     recovery: RecoverySection | None = None
     canary: CanarySection | None = None
@@ -238,7 +227,6 @@ __all__ = [
     "DiagnosticPage",
     "DiagnosticRecord",
     "DiagnosticsSnapshot",
-    "EventingSection",
     "HealthSection",
     "JobRunView",
     "LeaderSection",

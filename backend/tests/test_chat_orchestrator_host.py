@@ -12,14 +12,19 @@ import pytest
 
 from chat.orchestrator import host as host_module
 from chat.orchestrator.client import StreamEndItem
+from chat.orchestrator.contracts.models import (
+    AssistantMessage,
+    ModelStreamEvent,
+    TextPart,
+)
+from chat.orchestrator.contracts.public_text import REDACTION
+from chat.orchestrator.contracts.run_state import KernelRunEnded
 from chat.orchestrator.task import TurnWriteConflict
 from common.config.loader import Settings
 from common.config.runtime_store import RuntimeConfigStore
-from execution.orchestrator.models import AssistantMessage, ModelStreamEvent, TextPart
-from execution.orchestrator.public_text import REDACTION
-from execution.orchestrator.run_state import KernelRunEnded
 from llm_gateway.provider_runtime import ProviderRuntime
 from orchestrator_composition import public_secret_values_getter
+from tests._chat_model_helpers import final_events, make_run, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -33,22 +38,17 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests._orchestrator_helpers import (
-    NeverCancelled,
-    final_events,
-    make_kernel,
-    make_run,
-    tool_events,
-)
 from tests.test_provider_secret_redaction import _save_api_key
 
 # -- the kernel's small rules (re-plan 4.2) -----------------------------------------
+# The expected values were recorded from the kernel at ``c4946d881``, the last
+# commit whose kernel ran a model loop.
 
 
 async def _host_with_state(run=None):
     """A host whose turn holds ``run`` as its loop state."""
 
-    run = run or make_run()
+    run = run or make_run(profile_id="fast")
     wired = await wire([])
     turn = wired.turn.model_copy(update={"loop_state": run, "status": "running"})
     stored = await wired.store.get(turn.turn_id)
@@ -61,25 +61,30 @@ async def _host_with_state(run=None):
     return wired, wired.host()
 
 
-async def test_tool_label_and_stable_id_match_the_kernel():
-    kernel, store, _runtime, _tools = await make_kernel([])
-    run = next(iter(store.runs.values()))
+async def test_tool_label_and_stable_id_match_the_kernels():
+    run = make_run(profile_id="fast")
     _wired, host = await _host_with_state(run)
-    from tests.orchestrator_harness.fake_tools import fake_agent_definitions
 
-    names = [definition.name for definition in fake_agent_definitions()] + ["none"]
-    for name in names:
-        assert host._tool_label(run, name) == kernel._tool_label(run, name)
-    for parts in [(), ("a",), ("turn", 3, "end")]:
-        assert host._stable_id(run, *parts) == kernel._stable_id(run, *parts)
+    # A Run with no frozen catalog has no label for a tool.
+    assert run.run_id == "run-1"
+    assert host._tool_label(run, "fake_agent_echo") is None
+    assert host._stable_id(run) == (
+        "4e65d3fbe8ad6535681b021b30785b12b6c0e3f8878859a4148b3f58b8835db0"
+    )
+    assert host._stable_id(run, "a") == (
+        "0288557e47ac0fd56795e4c8a7054f1ee9773a82ddeac1751191dd1c82d5cacb"
+    )
+    assert host._stable_id(run, "turn", 3, "end") == (
+        "e6a790440c9718b1e5124c588b1818cebf8f02374652524dc21bcecf516f2264"
+    )
 
 
 @pytest.mark.parametrize("with_tools", [False, True])
-async def test_append_assistant_matches_the_kernel(with_tools):
-    from execution.orchestrator.models import ToolCall
+async def test_append_assistant_stores_what_the_kernels_did(with_tools):
+    """An answer becomes the proposed final; a call opens its batch."""
+    from chat.orchestrator.contracts.models import ToolCall
 
-    kernel, store, _runtime, _tools = await make_kernel([])
-    run = next(iter(store.runs.values()))
+    run = make_run(profile_id="fast")
     assistant = AssistantMessage(
         message_id="assistant-1",
         created_at=NOW,
@@ -92,51 +97,30 @@ async def test_append_assistant_matches_the_kernel(with_tools):
         finish_reason="tool_calls" if with_tools else "stop",
         usage=None,
     )
-    expected = await kernel._append_assistant(run, assistant)
     _wired, host = await _host_with_state(run)
 
     actual = await host._append_assistant(run, assistant)
 
-    assert actual.proposed_final_message_id == expected.proposed_final_message_id
-    assert actual.status == expected.status
-    assert actual.transcript == expected.transcript
-    assert [batch.model_dump() for batch in actual.tool_batches] == [
-        batch.model_dump() for batch in expected.tool_batches
-    ]
-    if not with_tools:
+    assert actual.transcript == [*run.transcript, assistant]
+    batches = [batch.model_dump(exclude_defaults=True) for batch in actual.tool_batches]
+    if with_tools:
+        assert actual.status == "running"
+        assert actual.proposed_final_message_id is None
+        entry = {
+            "call_id": "c1",
+            "assistant_message_id": "assistant-1",
+            "source_index": 0,
+            "tool_name": "fake_agent_echo",
+        }
+        assert batches == [{"assistant_message_id": "assistant-1", "entries": [entry]}]
+    else:
+        assert actual.status == "finalizing"
         assert actual.proposed_final_message_id == "assistant-1"
+        assert batches == []
 
 
-async def test_sequential_dispatch_matches_the_kernel():
-    """The kernel starts and runs one call before the next
-    (``kernel.py``'s sequential path); the host does the same with Steps."""
-
-    kernel_log: list[str] = []
-    kernel, store, _runtime, tools = await make_kernel(
-        [
-            tool_events(
-                ("c1", "fake_agent_echo", json.dumps({"value": "a"})),
-                ("c2", "fake_agent_echo", json.dumps({"value": "b"})),
-            ),
-            final_events("done"),
-        ],
-        run=make_run(tool_execution="sequential"),
-    )
-    execute = tools.execute
-
-    async def logged(invocation, acceptance, *, signal):
-        kernel_log.append("send")
-        return await execute(invocation, acceptance, signal=signal)
-
-    tools.execute = logged  # type: ignore[method-assign]
-
-    async def lifecycle(event_type, _run, _payload):
-        if event_type in {"tool_execution_started", "tool_execution_completed"}:
-            kernel_log.append(event_type)
-
-    await kernel.run(
-        next(iter(store.runs)), signal=NeverCancelled(), lifecycle=lifecycle
-    )
+async def test_sequential_dispatch_starts_and_sends_one_call_before_the_next():
+    """The kernel's sequential path did the same; the Steps then end."""
 
     host_log: list[str] = []
     wired = await wire(
@@ -160,12 +144,13 @@ async def test_sequential_dispatch_matches_the_kernel():
     wired.core.send_step = sent  # type: ignore[method-assign]
     await wired.run()
 
-    assert host_log == kernel_log
-    assert host_log[:4] == [
+    assert host_log == [
         "tool_execution_started",
         "send",
         "tool_execution_started",
         "send",
+        "tool_execution_completed",
+        "tool_execution_completed",
     ]
 
 
@@ -198,7 +183,7 @@ async def test_a_stale_state_is_a_lost_write():
 
 async def test_an_ended_state_is_never_written_over():
     _wired, host = await _host_with_state(
-        make_run().model_copy(update={"status": "failed"})
+        make_run(profile_id="fast").model_copy(update={"status": "failed"})
     )
     run = host.turn.loop_state
     assert run is not None
@@ -295,7 +280,7 @@ async def test_terminate_writes_in_order():
     await until(lambda: wired.turn.calls[0].result is not None)
     log.clear()
     before = wired.turn.state_version
-    core.push(StreamEndItem("closed"))
+    core.push(StreamEndItem("unauthorized"))
     await runner
 
     # The attempt's close checkpoints first, with the turn still waiting.
@@ -310,7 +295,40 @@ async def test_terminate_writes_in_order():
     stored = await wired.stored()
     assert stored.state_version > before
     assert stored.status == "failed"
-    assert stored.reason == "internal_error"
+    assert stored.reason == "client_api_unauthorized"
+
+
+@pytest.mark.parametrize("code", ["provider_not_configured", "credential_invalid"])
+async def test_an_unusable_provider_ends_the_turn_with_the_gateways_text(code):
+    from llm_gateway.errors import ProviderNotConfigured
+
+    failure = ModelStreamEvent(
+        kind="error", error_class="unknown", retryable=False, error_code=code
+    )
+    wired = await wire([[failure]])
+
+    await wired.run()
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", code)
+    text = str(ProviderNotConfigured(code))
+    payloads = [
+        row["payload_public"]["payload"]
+        for row in await wired.rows()
+        if row["kind"] == "run_event"
+    ]
+    (closing,) = [p for p in payloads if p.get("disposition") == "error"]
+    assert closing["error_summary"] == text
+    (settled,) = [p for p in payloads if "settled_at" in p]
+    assert (settled["failure_code"], settled["error_summary"]) == (
+        "provider_error",
+        text,
+    )
+    (turn,) = (await wired.snapshot())["turns"]
+    assert (turn["terminal_code"], turn["terminal_summary"]) == (
+        "provider_error",
+        text,
+    )
 
 
 async def test_a_crash_after_the_settling_write_leaves_the_turn_settling(caplog):
@@ -453,3 +471,188 @@ async def test_the_reader_is_stopped_after_an_exception(caplog):
     (record,) = events(caplog, "chat_turn_failed")
     assert record.error_class == "RuntimeError"
     assert (await wired.stored()).status == "waiting"
+
+
+# -- B4: cancel and the stored canceling (plan 2.3) ----------------------------------
+
+
+async def _waiting_host():
+    """A host over a turn stopped while it waits on one open Step."""
+
+    from chat.orchestrator.stream import TurnNotes
+    from chat.orchestrator.task import TurnTask
+
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1"))], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: wired.turn.status == "waiting" and bool(core.sends))
+    runner.cancel()
+    await asyncio.wait({runner})
+    stored = await wired.stored()
+    notes = TurnNotes()
+    task = TurnTask(stored, wired.store, notes.apply, sleep=wired.manual.sleep)
+    wired.task, wired.notes = task, notes
+    return wired, host_module.ChatTurnHost(task, notes, wired.deps)
+
+
+async def test_mark_canceling_writes_the_models_cancellation_fields():
+    wired, host = await _waiting_host()
+
+    assert await host.mark_canceling("room_closed")
+
+    stored = await wired.stored()
+    state = stored.loop_state
+    assert stored.status == "canceling"
+    assert state.status == "canceling"
+    assert state.cancellation_cause == "room_closed"
+    assert state.cancellation_command_id == f"cancel:{stored.turn_id}"
+    assert state.cancellation_requested_at is not None
+    assert state.recovery_claim.kind == "cancellation"
+
+
+async def test_mark_canceling_refuses_after_begin_cancel():
+    wired, host = await _waiting_host()
+    before = await wired.stored()
+    host.task.begin_cancel()
+
+    assert not await host.mark_canceling("user_requested")
+    assert await wired.stored() == before
+
+
+@pytest.mark.parametrize("status", ["finalizing", "settling"])
+async def test_mark_canceling_refuses_finalizing_and_settling(status):
+    wired, host = await _waiting_host()
+    turn = host.turn
+    if status == "finalizing":
+        change = {"loop_state": turn.loop_state.model_copy(update={"status": status})}
+    else:
+        change = {"status": "settling"}
+    await host.task.write(change)
+    before = await wired.stored()
+
+    assert not await host.mark_canceling("user_requested")
+    assert await wired.stored() == before
+
+
+async def test_a_failed_terminate_of_a_canceling_turn_ends_canceled():
+    wired, host = await _waiting_host()
+    assert await host.mark_canceling("user_requested")
+
+    result = await host._terminate(
+        host.turn.loop_state, status="failed", reason="internal_error"
+    )
+
+    stored = await wired.stored()
+    assert result.outcome == "aborted"
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert stored.loop_state.cancellation_cause == "user_requested"
+    assert host.task.cancel_handled
+    assert await wired.folded() == "canceled"
+
+
+async def test_a_stored_failed_decision_of_a_canceling_turn_ends_canceled():
+    from chat.orchestrator.contracts.models import PendingTermination
+
+    wired, host = await _waiting_host()
+    await host._commit(
+        host.turn.loop_state,
+        updates={
+            "pending_termination": PendingTermination(
+                status="failed", reason="internal_error"
+            )
+        },
+        command_id="test-intent",
+    )
+    assert await host.mark_canceling("room_closed")
+
+    await host._terminate(host.turn.loop_state, status="failed", reason="interrupted")
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("canceled", "cancellation requested")
+    assert stored.loop_state.cancellation_cause == "room_closed"
+
+
+async def test_a_stored_provider_decision_keeps_its_text_over_a_later_reason():
+    from chat.orchestrator.contracts.models import PendingTermination
+    from llm_gateway.errors import ProviderNotConfigured
+
+    wired, host = await _waiting_host()
+    await host._commit(
+        host.turn.loop_state,
+        updates={
+            "pending_termination": PendingTermination(
+                status="failed", reason="credential_invalid"
+            )
+        },
+        command_id="test-intent",
+    )
+
+    await host._terminate(host.turn.loop_state, status="failed", reason="interrupted")
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "credential_invalid")
+    (turn,) = (await wired.snapshot())["turns"]
+    assert (turn["terminal_code"], turn["terminal_summary"]) == (
+        "provider_error",
+        str(ProviderNotConfigured("credential_invalid")),
+    )
+
+
+async def test_the_settling_write_begins_the_cancel():
+    wired, host = await _waiting_host()
+
+    await host._terminate(host.turn.loop_state, status="failed", reason="interrupted")
+
+    assert host.task.cancel_handled
+    assert (await wired.stored()).status == "failed"
+
+
+# -- B4: the frameless end (plan 2.2) -------------------------------------------------
+
+
+@pytest.mark.parametrize("logged", [False, True])
+async def test_the_frameless_end_writes_one_failed_status_when_none_is_logged(
+    logged, caplog
+):
+    from unittest.mock import AsyncMock
+
+    from chat.orchestrator.recovery import RecoveryDeps, end_frameless
+
+    wired, host = await _waiting_host()
+    if logged:
+        await host.deps.frames.settle(
+            host.turn,
+            host.turn.loop_state.model_copy(
+                update={"status": "failed", "terminal_reason": "x"}
+            ),
+        )
+    before = [row for row in await wired.rows() if row["kind"] == "run_event"]
+
+    class Statuses:
+        async def has_status(self, conversation_id, message_id, statuses):
+            return any(
+                row["kind"] == "processing_status"
+                and row["payload_public"]["status"] in set(statuses)
+                for row in await wired.rows()
+            )
+
+    await end_frameless(
+        host,
+        RecoveryDeps(statuses=Statuses(), find_message=AsyncMock()),
+        cause="cap",
+        room_exists=True,
+    )
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert [row for row in await wired.rows() if row["kind"] == "run_event"] == before
+    terminal = [
+        row["payload_public"]["status"]
+        for row in await wired.rows()
+        if row["kind"] == "processing_status"
+        and row["payload_public"]["status"] != "processing"
+    ]
+    assert terminal == ["failed"]
+    (record,) = events(caplog, "chat_turn_ended_frameless")
+    assert record.cause == "cap"

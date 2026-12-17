@@ -45,6 +45,12 @@ from tests.orchestrator_harness.a2a_in_memory import (
 
 from ._orchestrator_a2a_helpers import ledger_record
 from ._orchestrator_helpers import NOW
+from ._reply_harness import (
+    AmbiguousRemoteEffectError,
+    Flow,
+    question_receipt,
+    question_spec,
+)
 
 
 class Checkpoints:
@@ -185,7 +191,7 @@ class InteractionAttachCasLoserLedger(InMemoryAgentCallLedgerStore):
         self.lost = False
 
     async def cas(self, record, *, expected_state_version):
-        if record.state == "continuation_pending" and not self.lost:
+        if record.state == "input_required" and not self.lost:
             current = await self.load_by_record_id(record.call_record_id)
             assert current is not None
             winner_spec = {
@@ -384,16 +390,73 @@ async def test_recover_due_count_uses_classified_durable_winner():
     assert await runtime.recover_due(due_at=NOW + timedelta(seconds=1)) == 1
 
 
-async def test_uncheckpointed_acceptance_schedules_once_at_orphan_ttl():
+async def test_an_uncheckpointed_acceptance_is_untouched_before_the_orphan_time():
+    # Its owner may still be about to checkpoint and claim it.
     record = ledger_record()
-    runtime, ledger, _ = await service(record, checkpointed=False)
-    assert await runtime.recover_due(due_at=NOW) == 1
+    runtime, ledger, recovered = await service(record, checkpointed=False)
+
+    assert await runtime.recover_due(due_at=NOW) == 0
+
+    assert await ledger.load_by_record_id(record.call_record_id) == record
+    assert recovered == []
+    assert await ledger.claim(
+        record.call_record_id,
+        expected_state_version=record.state_version,
+        owner_id="owner",
+        lease_expires_at=NOW + timedelta(seconds=30),
+        claimed_at=NOW,
+    )
+
+
+def _late_deadline(record):
+    return record.model_copy(
+        update={
+            "dispatch_snapshot": record.dispatch_snapshot.model_copy(
+                update={"deadline_at": NOW + timedelta(hours=1)}
+            )
+        }
+    )
+
+
+async def test_an_uncheckpointed_acceptance_expires_at_the_orphan_time():
+    record = _late_deadline(ledger_record())
+    ttl = timedelta(seconds=record.runtime_policy.orphan_acceptance_ttl_seconds)
+    runtime, ledger, recovered = await service(record, checkpointed=False)
+
+    assert not await runtime.recover_call(record, now=NOW + ttl - timedelta(seconds=1))
+    assert await ledger.load_by_record_id(record.call_record_id) == record
+
+    assert await runtime.recover_call(record, now=NOW + ttl)
+    persisted = await ledger.load_by_record_id(record.call_record_id)
+    assert persisted.state == "expired"
+    assert persisted.error_code == "orphan_acceptance"
+    assert recovered == []
+
+
+class FlippingCheckpoints(Checkpoints):
+    """Checkpointed at the first read, not at the next ones."""
+
+    def __init__(self):
+        super().__init__(True)
+        self.reads = 0
+
+    async def is_acceptance_checkpointed(self, *args):
+        self.reads += 1
+        return self.reads == 1
+
+
+async def test_an_acceptance_whose_checkpoint_read_changes_is_released_without_a_time():
+    record = ledger_record()
+    runtime, ledger, recovered = await service(record)
+    runtime.checkpoints = FlippingCheckpoints()
+
+    await runtime.recover_call(record, now=NOW)
+
     persisted = await ledger.load_by_record_id(record.call_record_id)
     assert persisted.state == "accepted"
-    assert persisted.next_attempt_at == NOW + timedelta(
-        seconds=record.runtime_policy.orphan_acceptance_ttl_seconds
-    )
-    assert await runtime.recover_due(due_at=NOW) == 0
+    assert persisted.claim_owner is None
+    assert persisted.next_attempt_at == NOW
+    assert recovered == []
 
 
 async def test_call_recovery_typed_interaction_parks_instead_of_completing():
@@ -499,6 +562,98 @@ async def test_call_recovery_does_not_checkpoint_losing_typed_interaction():
     inbox = await runtime.observations.inbox.load(losing_observation.observation_id)
     assert inbox.state == "pending"
     assert inbox.delivery_route == "unresolved"
+
+
+# -- A first question, and another pass inside its park (#350) ----------------------
+
+
+async def _assert_first_question_shown(flow: Flow) -> None:
+    for _ in range(3):
+        await flow.cycle()
+        await flow.drive()
+    call = await flow.call()
+    row = await flow.ingress.inbox.load("first-ask")
+    assert (call.state, call.pending_interaction_id, row.state) == (
+        "input_required",
+        "interaction-1",
+        "completed",
+    )
+    assert (await flow.run()).status == "awaiting_user"
+    assert len(flow.of_kind("hitl_request")) == 1
+
+
+@pytest.mark.parametrize("phase", ["calls", "observations"])
+async def test_a_first_question_reaches_the_run_with_a_recovery_pass_in_its_park(
+    phase,
+):
+    """The executor parks the call, and returns the question to the Run."""
+    flow = Flow()
+    await flow._build(("policy_decision",))
+    flow.agent.dispatches.append(question_receipt(question_spec()))
+    flow.during_park("interaction-1", lambda: flow.recovery_pass_now(phase))
+
+    await flow.drive()
+
+    await _assert_first_question_shown(flow)
+
+
+@pytest.mark.parametrize("phase", ["calls", "observations"])
+async def test_a_question_found_by_call_recovery_reaches_the_run_with_a_pass_in_its_park(
+    phase,
+):
+    """The send's answer was lost. Recovery finds the question and parks the
+    call, so only the question's inbox row can tell the Run."""
+    flow = Flow()
+    await flow._build(("policy_decision",))
+    flow.agent.dispatches.append(AmbiguousRemoteEffectError("lost"))
+    await flow.drive()
+    assert (await flow.run()).status == "waiting_external"
+    flow.agent.inspections.append(question_receipt(question_spec()))
+    flow.during_park("interaction-1", lambda: flow.recovery_pass_now(phase))
+
+    await flow.recover_one_call()
+
+    await _assert_first_question_shown(flow)
+
+
+async def test_a_first_question_another_pass_parked_is_activated_by_the_executor():
+    """The ingress parks the call inside the executor's park, and stops before
+    it activates the question. The Run takes the question from the executor."""
+
+    class Stopped(BaseException):
+        pass
+
+    flow = Flow()
+    await flow._build(("policy_decision",))
+    flow.agent.dispatches.append(question_receipt(question_spec()))
+    cas = flow.ledger.cas
+
+    async def stop_after_the_park(record, **kwargs):
+        outcome = await cas(record, **kwargs)
+        if record.state == "input_required":
+            flow.ledger.cas = cas
+            assert outcome == "accepted"
+            raise Stopped
+        return outcome
+
+    owners = []
+
+    async def ingress_parks_and_stops():
+        owners.append((await flow.call()).claim_owner)
+        flow.ledger.cas = stop_after_the_park
+        with pytest.raises(Stopped):
+            await flow.processor.process("first-ask")
+        owners.append((await flow.call()).claim_owner)
+
+    flow.during_park("interaction-1", ingress_parks_and_stops)
+
+    await flow.drive()
+
+    # Parked, the call is nobody's: the next answer can claim it at once.
+    held, parked = owners
+    assert held is not None
+    assert parked is None
+    await _assert_first_question_shown(flow)
 
 
 async def test_call_recovery_defers_continuation_owned_delivery_uncertain():
@@ -763,7 +918,7 @@ class NoProgressProcessor:
     def __init__(self, outcome):
         self.outcome = outcome
 
-    async def process(self, observation_id):
+    async def process(self, observation_id, **kwargs):
         return self.outcome
 
     async def defer_poison(self, *args, **kwargs):

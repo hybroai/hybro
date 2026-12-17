@@ -7,38 +7,37 @@ only where the loop state and the room log agree (O10): a Client API error,
 the stream's end, the loop's own ends, and turn start before the first
 model turn. Any other exception leaves the turn open, logged, for PR 4's
 recovery.
-
-The imports from ``execution`` are B1 debt, listed in
-``tests/test_module_boundaries.py`` and removed in PR 8.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from hashlib import sha256
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal
 
+from chat.orchestrator import choices
+from chat.orchestrator.accept import MODE_PROFILES
 from chat.orchestrator.catalog import ChatToolCatalog, build_catalog, scope_agent_ids
 from chat.orchestrator.client import (
+    ClientApiBadEvent,
+    ClientApiBadResponse,
     ClientApiError,
+    ClientApiRefused,
     ClientApiUnauthorized,
     ClientApiUnavailable,
     SessionGone,
 )
-from chat.orchestrator.host import ChatTurnHost, TurnDeps, TurnLeftOpen
-from chat.orchestrator.memory import ANSWER_AGENT_ID, turn_history
-from chat.orchestrator.stream import TurnNotes
-from chat.orchestrator.task import TurnTask, TurnWriteConflict
-from chat.orchestrator.turns import RoomSessionLink, TurnSettlement
-from common.dto import MessageRecord, RoomInfo
-from common.observability import events as E
-from common.observability import log_id
-from common.utils.context_utils import split_agent_mentions
-from common.utils.logger import get_logger
-from context_memory.projection import extract_raw_message_text
-from execution.events import START_FAILED_DETAILS, emit_room_processing_status
-from execution.model_loop import model_loop_for
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.envelopes import (
+    AttachmentEnvelope,
+    RoomMessageEnvelope,
+    _attachments_from_message,
+    _build_candidate_scope,
+    _build_resource_manifest,
+    _run_user_message,
+)
+from chat.orchestrator.contracts.models import (
     AssistantMessage,
     BudgetState,
     OrchestratorRunState,
@@ -47,30 +46,63 @@ from execution.orchestrator.models import (
     TextPart,
     UserMessage,
 )
-from execution.orchestrator_routing import (
-    MODE_PROFILE_MAP,
-    RoomMessageEnvelope,
-    _build_candidate_scope,
-    _run_user_message,
+from chat.orchestrator.contracts.status_events import (
+    START_FAILED_DETAILS,
+    emit_room_processing_status,
 )
+from chat.orchestrator.contracts.text import (
+    extract_message_attachments,
+    extract_raw_message_text,
+)
+from chat.orchestrator.frames import RoomDeleting
+from chat.orchestrator.host import (
+    CANCEL_REASON,
+    ChatTurnHost,
+    TurnDeps,
+    TurnLeftOpen,
+    session_request_id,
+)
+from chat.orchestrator.loop import model_loop_for
+from chat.orchestrator.memory import ANSWER_AGENT_ID, resource_ref, turn_history
+from chat.orchestrator.stream import TurnNotes
+from chat.orchestrator.task import TurnCanceled, TurnTask, TurnWriteConflict
+from chat.orchestrator.turns import (
+    PERSON_TEXT_LIMIT,
+    RoomSessionLink,
+    TurnFile,
+    TurnSettlement,
+)
+from common.dto import MessageRecord, RoomInfo
+from common.observability import events as E
+from common.observability import log_id
+from common.utils.context_utils import split_agent_mentions
+from common.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# The room's first Session's client_request_id.
-_SESSION_TITLE_LIMIT = 120
-_OUTCOMES = frozenset({"final_answer", "failed", "aborted", "budget_exhausted"})
+_OUTCOMES = frozenset(
+    {"final_answer", "failed", "aborted", "budget_exhausted", "cancellation_pending"}
+)
+# The first user message of a message with files and no text (B6 Q7): a
+# provider refuses an empty text block.
+FILES_WITHOUT_TEXT = "[The user sent files without text.]"
 
 
 def _cut(value: Any) -> Any:
     return value.replace(microsecond=(value.microsecond // 1000) * 1000)
 
 
-def session_request_id(room_id: str) -> str:
-    return f"chat-room:{room_id}:1"
-
-
-async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  # noqa: C901
+async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
     host = ChatTurnHost(task, notes, deps)
+    try:
+        await _run(host)
+    except RoomDeleting:
+        # Raised from inside an ``except`` clause too (``_end_for``), so it
+        # is caught out here (plan 2.6).
+        await host.end_deleting()
+
+
+async def _run(host: ChatTurnHost) -> None:
     try:
         state = await _initial_state(host)
     except TurnWriteConflict:
@@ -79,13 +111,86 @@ async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  #
     except Exception as exc:
         await _start_failed(host, exc)
         return
-    try:
+
+    async def body() -> Any:
         if not await _open(host, state):
-            return
-        result = await _loop(host)
+            return None
+        return await _loop(host)
+
+    await _drive(host, body)
+
+
+async def resume_turn(host: ChatTurnHost) -> None:
+    """A ``waiting`` turn after a restart: its batch, then the loop (plan
+    2.4).
+
+    An unavailable Client API (the probe or the deadline) leaves the turn
+    open with no marker; the recovery counts the attempt and resumes it
+    again. Any other exception leaves it open too, marked left open only
+    when the resume had tried a write (a send, a checkpoint or a frame), so
+    a fault before any write is resumed again and one after is closed. A
+    room being deleted gets the frameless end, with no marker.
+    """
+
+    try:
+        await _resume(host)
+    except RoomDeleting:
+        await host.end_deleting()
+
+
+async def _resume(host: ChatTurnHost) -> None:
+    try:
+        result = await host.resume_batch()
     except TurnWriteConflict:
         raise
     except TurnLeftOpen:
+        return
+    except TurnCanceled:
+        await _cancel_end(host)
+        return
+    except ClientApiUnavailable as exc:
+        logger.emit(
+            E.CHAT_TURN_FAILED,
+            turn_id=log_id(host.turn.turn_id),
+            error_class=type(exc).__name__,
+            stage="resume",
+        )
+        return
+    except ClientApiError as exc:
+        await _end_for(host, exc)
+        return
+    except RoomDeleting:
+        raise
+    except Exception as exc:
+        if host.wrote:
+            await _left_open(host, exc)
+        else:
+            logger.emit(
+                E.CHAT_TURN_FAILED,
+                turn_id=log_id(host.turn.turn_id),
+                error_class=type(exc).__name__,
+                stage="resume",
+            )
+        return
+    if result is not None:
+        await _result(host, result)
+        return
+    await _drive(host, lambda: _loop(host))
+
+
+async def _drive(host: ChatTurnHost, body: Callable[[], Awaitable[Any]]) -> None:
+    """Run ``body`` to the turn's result and end the turn as a live turn
+    does: a Client API error or a failed start ends it, any other exception
+    leaves it open (O10), and a final answer is settled."""
+
+    try:
+        result = await body()
+    except TurnWriteConflict:
+        raise
+    except TurnLeftOpen:
+        return
+    except TurnCanceled:
+        await _cancel_end(host)
         return
     except ClientApiError as exc:
         await _end_for(host, exc)
@@ -93,13 +198,47 @@ async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:  #
     except _StartError as start:
         await _end_for(host, start.__cause__ or start)
         return
+    except RoomDeleting:
+        raise
     except Exception as exc:
-        _left_open(host, exc)
+        await _left_open(host, exc)
         return
-    if result is None:
+    if result is not None:
+        await _result(host, result)
+
+
+async def _result(host: ChatTurnHost, result: Any) -> None:
+    """Settle the loop's result: a final answer, or the task's cancel."""
+
+    if result.outcome == "cancellation_pending":
+        await _cancel_end(host)
+    elif result.outcome == "final_answer":
+        try:
+            await settle_answer(host)
+        except TurnCanceled:
+            await _cancel_end(host)
+
+
+async def _cancel_end(host: ChatTurnHost) -> None:
+    """The task's own cancel finish (plan 2.3): mark the turn ``canceling``
+    if a wait ended before it was, then end it ``canceled``.
+
+    A failed mark or finish leaves the turn open, marked left open; the
+    next recovery reads the stored request and finishes the cancel.
+    """
+
+    try:
+        if host.turn.status != "canceling":
+            cause = host.task.pending_cause
+            if cause is None or not await host.mark_canceling(cause):
+                raise RuntimeError("a cancel ended a wait the turn cannot cancel")
+        await host.cancel_finish()
+    except (TurnWriteConflict, RoomDeleting):
+        raise
+    except TurnLeftOpen:
         return
-    if result.outcome == "final_answer":
-        await settle_answer(host)
+    except Exception as exc:
+        await _left_open(host, exc)
 
 
 class _StartError(Exception):
@@ -110,8 +249,17 @@ class _StartError(Exception):
 
 
 async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
-    """Step 1: the loop state from what ``accept`` stored and MongoDB reads
-    only, written with the turn ``running``. No HTTP call happens here."""
+    """Step 1: the loop state from what ``accept`` stored, MongoDB reads and
+    the attachments' text, written with the turn ``running``, its files and
+    the person's text. No HTTP call happens here.
+
+    The files (B6 3.2): the earlier files, oldest first, then the
+    message's attachments, so the turn's files read newest last, as its
+    returned files follow them: a later turn's selection walks them newest
+    first and evicts the oldest past 20. The manifest (what the model sees)
+    keeps today's order, the attachments first. The room's Session as last
+    known decides which earlier returned files are offered.
+    """
 
     deps = host.deps
     turn = host.turn
@@ -123,11 +271,27 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
     room = await deps.get_room(turn.room_id)
     if room is None:
         raise ValueError("the turn's room is missing")
-    profile = deps.profiles(MODE_PROFILE_MAP[turn.mode])
-    background = await turn_history(deps.store, turn)
+    profile = deps.profiles(MODE_PROFILES[turn.mode])
+    link = await deps.links.get(turn.room_id)
+    current_session = (
+        link.session_id if link is not None and link.state == "open" else None
+    )
+    background, earlier = await turn_history(deps.store, turn, current_session)
+    raw = extract_message_attachments(message.content) or []
+    attachments = _attachments_from_message(SimpleNamespace(attachments=raw))
+    blocks = await _attachment_blocks(deps.attachment_text, attachments)
+    own = _attachment_files(raw, attachments, turn.user_message_id)
+    owned = {file.ref_id for file in own}
+    inherited = [file for file in reversed(earlier) if file.ref_id not in owned]
+    manifest = _build_resource_manifest(
+        source_message_id=turn.user_message_id,
+        user_text=None,
+        attachments=attachments,
+        earlier_refs=tuple(resource_ref(file) for file in reversed(earlier)),
+    )
     scope = _scope(message)
     now = host.clock.now()
-    user_message = _user_message(turn.user_message_id, message, ())
+    user_message = _user_message(turn.user_message_id, message, (), blocks)
     fingerprint = sha256(
         (
             f"{turn.room_id}:{turn.room_epoch}:"
@@ -157,7 +321,7 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         transcript=[user_message],
         background_context=background,
         tool_catalog=None,
-        resource_manifest=None,
+        resource_manifest=manifest,
         tool_batches=[],
         artifact_refs=[],
         budget=BudgetState(
@@ -175,7 +339,17 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         created_at=now,
         updated_at=now,
     )
-    await host.task.write({"loop_state": state, "status": "running", "updated_at": now})
+    await host.task.write(
+        {
+            "loop_state": state,
+            "status": "running",
+            "files": [*inherited, *own],
+            "person_text": extract_raw_message_text(message.content)[
+                :PERSON_TEXT_LIMIT
+            ],
+            "updated_at": now,
+        }
+    )
     loop_state = host.turn.loop_state
     assert loop_state is not None
     return loop_state
@@ -227,7 +401,10 @@ def _known_ids(scope: dict[str, Any], room: RoomInfo) -> list[str]:
 
 
 def _user_message(
-    message_id: str, message: MessageRecord, addressed: tuple[str, ...]
+    message_id: str,
+    message: MessageRecord,
+    addressed: tuple[str, ...],
+    attachment_texts: list[str],
 ) -> UserMessage:
     text = extract_raw_message_text(message.content)
     model_text, _ = split_agent_mentions(text)
@@ -237,11 +414,62 @@ def _user_message(
             message_text=text,
             mode="",
             candidate_agent_ids=[],
-            model_text=model_text,
+            model_text=model_text if text.strip() else FILES_WITHOUT_TEXT,
             addressed_agents=addressed,
+            attachment_texts=attachment_texts,
         ),
     )
     return built.model_copy(update={"created_at": _cut(built.created_at)})
+
+
+async def _attachment_blocks(
+    reader: Callable[[AttachmentEnvelope], Awaitable[str | None]] | None,
+    attachments: list[AttachmentEnvelope],
+) -> list[str]:
+    """Each attachment's text as one block of the first user message. A reader
+    that raises fails the turn's start."""
+
+    if reader is None:
+        return []
+    blocks: list[str] = []
+    for attachment in attachments:
+        text = await reader(attachment)
+        if text:
+            blocks.append(
+                f"[attachment {attachment.file_id}"
+                f" ({attachment.mime_type or 'unknown'})]:\n{text}"
+            )
+    return blocks
+
+
+def _attachment_files(
+    raw: list[Any], attachments: list[AttachmentEnvelope], message_id: str
+) -> list[TurnFile]:
+    """The message's attachments as the turn's files, each once; the name
+    comes from the stored item with the same id."""
+
+    names = {
+        item.get("file_id"): item.get("file_name")
+        for item in raw
+        if isinstance(item, dict)
+    }
+    files: dict[str, TurnFile] = {}
+    for attachment in attachments:
+        name = names.get(attachment.file_id)
+        files.setdefault(
+            attachment.file_id,
+            TurnFile(
+                ref_id=attachment.file_id,
+                kind="attachment",
+                file_id=attachment.file_id,
+                name=name if isinstance(name, str) else "",
+                mime_type=attachment.mime_type,
+                size_bytes=attachment.size_bytes,
+                content_digest=attachment.content_digest,
+                source_message_id=message_id,
+            ),
+        )
+    return list(files.values())
 
 
 async def _start_failed(host: ChatTurnHost, exc: BaseException) -> None:
@@ -252,23 +480,48 @@ async def _start_failed(host: ChatTurnHost, exc: BaseException) -> None:
         turn_id=log_id(host.turn.turn_id),
         error_class=type(exc).__name__,
     )
-    await _start_failed_status(host)
+    await end_unstarted(host, "failed")
+
+
+async def end_unstarted(
+    host: ChatTurnHost, status: Literal["failed", "canceled"]
+) -> None:
+    """End a turn that wrote no ``run_started``: its terminal processing
+    status (best effort), then the turn, as a failed start or as
+    ``ExecutionFacade._cancel_before_run`` ends a send."""
+
+    failed = status == "failed"
+    await room_status(host, status, details=START_FAILED_DETAILS if failed else None)
     await host.task.write(
-        {"status": "failed", "reason": "start_failed", "updated_at": host.clock.now()}
+        {
+            "status": status,
+            "reason": "start_failed" if failed else CANCEL_REASON,
+            "updated_at": host.clock.now(),
+        }
     )
 
 
 async def _start_failed_status(host: ChatTurnHost) -> None:
+    await room_status(host, "failed", details=START_FAILED_DETAILS)
+
+
+async def room_status(
+    host: ChatTurnHost, status: str, *, details: dict[str, Any] | None = None
+) -> bool:
+    """Write the turn's terminal processing status, best effort: a failure
+    is logged and reported as False."""
+
     turn = host.turn
+    host.check_not_deleting()
     try:
         await emit_room_processing_status(
             conversation_id=turn.room_id,
-            status="failed",
+            status=status,
             message_id=turn.user_message_id,
             event_publisher=host.deps.event_publisher,
             client_request_id_resolver=host.deps.request_ids,
             client_request_id=turn.client_request_id,
-            details=START_FAILED_DETAILS,
+            details=details,
         )
     except Exception as exc:
         logger.emit(
@@ -277,6 +530,8 @@ async def _start_failed_status(host: ChatTurnHost) -> None:
             error_class=type(exc).__name__,
             stage="start_status",
         )
+        return False
+    return True
 
 
 async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
@@ -295,7 +550,7 @@ async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
         )
         await _session(host)
         return await _catalog(host)
-    except (TurnWriteConflict, TurnLeftOpen):
+    except (TurnWriteConflict, TurnLeftOpen, TurnCanceled, RoomDeleting):
         raise
     except Exception as exc:
         raise _StartError("the turn could not start") from exc
@@ -304,15 +559,12 @@ async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
 async def _session(host: ChatTurnHost) -> None:
     deps = host.deps
     turn = host.turn
+    host.check_not_deleting()
     link = await deps.links.get(turn.room_id)
     if link is None:
-        room = await deps.get_room(turn.room_id)
-        title = (room.room_name.strip() if room is not None else "")[
-            :_SESSION_TITLE_LIMIT
-        ] or None
         session_id = await deps.client.open_session(
-            client_request_id=session_request_id(turn.room_id),
-            title=title,
+            client_request_id=session_request_id(turn.room_id, 1),
+            title=await host.session_title(),
             waits=host.task,
             deadline=host.active_deadline(),
         )
@@ -326,9 +578,17 @@ async def _session(host: ChatTurnHost) -> None:
                 state_version=0,
             )
         )
-    if link.state != "open":
-        # A closed or deleted Session is PR 4's.
-        raise SessionGone()
+        if turn.room_id in deps.deleting:
+            # The room's deletion began while the Session opened: its owner
+            # may have read the link before this insert.
+            await deps.client.delete_session(session_id)
+            raise RoomDeleting()
+    if link.state == "closed":
+        # An idle close, learned by an earlier turn (D26): the next Session.
+        link = await host.open_next_session(link, deadline=host.active_deadline())
+    elif link.state != "open":
+        # The room is being deleted.
+        raise RoomDeleting()
     host.link_cursor = link.stream_cursor
     await host.task.write(
         {"session_id": link.session_id, "updated_at": host.clock.now()}
@@ -376,7 +636,13 @@ async def _catalog(host: ChatTurnHost) -> bool:
         dict.fromkeys(name for agent_id, name in mentions if str(agent_id) in set(ids))
     )
     first = state.transcript[0]
-    rebuilt = _user_message(state.request.user_message_id, message, addressed)
+    # The attachment blocks follow the message's text: kept, not read again.
+    blocks = [
+        part.text
+        for part in first.content[1:]  # type: ignore[union-attr]
+        if isinstance(part, TextPart)
+    ]
+    rebuilt = _user_message(state.request.user_message_id, message, addressed, blocks)
     rebuilt = rebuilt.model_copy(update={"created_at": first.created_at})  # type: ignore[union-attr]
     await host._commit(
         state,
@@ -394,7 +660,9 @@ async def _catalog(host: ChatTurnHost) -> bool:
         command_id=f"chat-catalog:{turn.turn_id}",
         turn_changes={"tool_targets": catalog.targets},
     )
-    host.tool_catalog = ChatToolCatalog(catalog.snapshot, turn.turn_id)
+    host.tool_catalog = ChatToolCatalog(
+        catalog.snapshot, turn.turn_id, host.other_session_refs
+    )
     return True
 
 
@@ -403,12 +671,21 @@ async def _catalog(host: ChatTurnHost) -> bool:
 
 async def _loop(host: ChatTurnHost) -> Any:
     """As the kernel's ``_run_normal`` for a fast or ultimate Run, without
-    recovery (PR 4) or presented interactions (PR 5)."""
+    recovery (PR 4). Before each model step, held questions not yet
+    presented are presented when nothing works and no input is visible
+    (K:390-403, B5 plan 4.4): a follow-up that ended the batch is never
+    left unseen by the model."""
 
     loop = model_loop_for(host)  # type: ignore[arg-type]
     turn_id = host.turn.turn_id
+    host.deps.ran_here.add(turn_id)
     while True:
+        # The load marks a cancel asked of the task before each step.
         state = await host._load(turn_id)
+        if state.status == "canceling":
+            return host.cancellation_pending(state)
+        if choices.should_present(host):
+            state = await choices.decide(host, host.lifecycle)
         result = await loop.step(
             state, signal=host.task.cancel_signal, lifecycle=host.lifecycle
         )
@@ -420,10 +697,21 @@ async def _loop(host: ChatTurnHost) -> Any:
 
 
 def _reason(exc: BaseException) -> str:
+    """One reason per fault, as the stream reader gives it (B4 2.1)."""
+
     if isinstance(exc, ClientApiUnavailable):
         return "client_api_unavailable"
     if isinstance(exc, ClientApiUnauthorized):
         return "client_api_unauthorized"
+    if isinstance(exc, SessionGone):
+        return "session_closed"
+    if isinstance(exc, ClientApiBadEvent):
+        return "internal_error"
+    if isinstance(exc, ClientApiBadResponse) or (
+        isinstance(exc, ClientApiRefused) and exc.code is None
+    ):
+        # Not the Client API's answer: another program may hold the port.
+        return "client_api_unavailable"
     return "internal_error"
 
 
@@ -448,12 +736,13 @@ async def _end_for(host: ChatTurnHost, exc: BaseException) -> None:
         return
 
 
-def _left_open(host: ChatTurnHost, exc: BaseException) -> None:
+async def _left_open(host: ChatTurnHost, exc: BaseException) -> None:
     logger.emit(
         E.CHAT_TURN_FAILED,
         turn_id=log_id(host.turn.turn_id),
         error_class=type(exc).__name__,
     )
+    await host.mark_left_open()
 
 
 # -- the answer --------------------------------------------------------------------
@@ -496,7 +785,9 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     """The settlement list of a completed turn (old 5.6 "Finalize").
 
     Each step is recorded on ``turn.settlement`` before the next; a failure
-    leaves the turn ``settling``, logged, for PR 4's recovery to finish.
+    leaves the turn ``settling``, logged, for PR 4's recovery to finish. A
+    room being deleted raises ``RoomDeleting``: the turn's runner gives the
+    frameless end, and a recovery leaves the turn to the room's owner.
     """
 
     deps = host.deps
@@ -513,6 +804,8 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     )
     text = answer_text(final)
     if not settlement.final_stored:
+        # The message writer is outside the frame writer's check.
+        host.check_not_deleting()
         try:
             outcome = await deps.message_writer.persist_final_agent_message(
                 final_message_document(state, final)
@@ -535,7 +828,7 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     if not _flag(host, "answer_written"):
         try:
             await deps.frames.final_answer(host.turn, final.message_id, text)
-        except TurnWriteConflict:
+        except (TurnWriteConflict, RoomDeleting):
             raise
         except Exception as exc:
             _stage_failed(host, "final_answer", exc)
@@ -547,7 +840,7 @@ async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
     if not _flag(host, "settled_written"):
         try:
             await host.settle_frames(state)
-        except TurnWriteConflict:
+        except (TurnWriteConflict, RoomDeleting):
             raise
         except Exception as exc:
             _stage_failed(host, "settle", exc)
@@ -593,7 +886,10 @@ def _final_store_failed(host: ChatTurnHost, outcome: str) -> None:
 
 __all__ = [
     "answer_text",
+    "end_unstarted",
+    "room_status",
     "final_message_document",
+    "resume_turn",
     "run_turn",
     "session_request_id",
     "settle_answer",

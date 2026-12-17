@@ -1,6 +1,8 @@
 import asyncio
+import importlib
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -582,3 +584,41 @@ async def test_malformed_messages_are_dropped_without_raising():
     bus = make_bus(redis=FakeRedisPubSub())
 
     await bus.handle_sse_message("{not json")
+
+
+def test_the_delivery_bus_has_no_internal_event_api():
+    public = {name for name in dir(CrossInstanceEventBus) if not name.startswith("_")}
+    assert not public & {
+        "handle_internal_message",
+        "publish_internal",
+        "set_internal_callback",
+    }
+
+
+def test_production_has_no_internal_event_bus_and_no_retired_publisher_call():
+    retired = ("emit_internal", "register_internal_handler", "common.eventing")
+    backend = Path(__file__).resolve().parents[1]
+    offenders = [
+        f"{path.relative_to(backend)}: {name}"
+        for path in backend.rglob("*.py")
+        if not {"tests", "build", ".venv"} & set(path.relative_to(backend).parts)
+        for name in retired
+        if name in path.read_text()
+    ]
+    assert offenders == []
+
+
+# Modules that held code, not the bare package: a leftover ``__pycache__``
+# directory makes a bare package name importable in a checkout.
+@pytest.mark.parametrize(
+    "module",
+    [
+        "common.eventing.bus",
+        "common.eventing.models",
+        "common.dto.internal_events",
+        "dal.redis.internal_eventing",
+    ],
+)
+def test_the_internal_event_bus_modules_are_gone(module):
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module)

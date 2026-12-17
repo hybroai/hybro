@@ -21,6 +21,12 @@ from typing import Any
 FINAL_AGENT_ID = "system:hybro"
 
 
+def with_message(task: str, message: str) -> str:
+    """A Step's text (D17): the task, then the person's message."""
+
+    return f"{task}\n\n[The user's original message]\n{message}"
+
+
 def marker(name: str) -> str:
     """A unique ``[scenario:<name>:<n>]`` for one send."""
 

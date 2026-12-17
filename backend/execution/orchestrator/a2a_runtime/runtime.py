@@ -12,6 +12,9 @@ from typing import Any, Literal
 
 from common.dto.delivery import ClientQuestionEvent, DeliveryEmitStatus
 from common.dto.hitl import A2AInteractionSpec, HITLQuestionSpec
+from common.observability import events as E
+from common.observability.logging import log_id
+from common.utils.logger import get_logger
 
 from ..control import ClientCancellationRequested
 from ..models import (
@@ -62,8 +65,6 @@ from .ledger import (
 from .models import (
     A2ADispatchCommand,
     A2ADispatchReceipt,
-    A2AJoinBinding,
-    A2AModelReplyCommand,
     A2APushNotificationConfig,
     A2ARuntimePolicy,
     AgentCallLedgerRecord,
@@ -83,6 +84,8 @@ from .ports import (
 from .push import A2APushRegistrar
 from .resources import verify_materialized_digests
 from .terminal_interactions import TerminalInteractionFinalizer
+
+logger = get_logger(__name__)
 
 
 class A2AAcceptanceConflict(RuntimeError):
@@ -707,10 +710,7 @@ class A2AAgentToolRuntime:
         if outcome not in {"accepted", "replayed"} or terminal.terminal_result is None:
             return await self._persisted_outcome_or_suspension(invocation)
         assert terminal.terminal_result_digest is not None
-        await self.observations.mark_executor_outcome(
-            observation.observation_id,
-            outcome_digest=terminal.terminal_result_digest,
-        )
+        await self._mark_executor_outcome(terminal, observation)
         return await self._finalized_terminal_or_suspension(terminal, invocation)
 
     async def _terminal(
@@ -751,11 +751,28 @@ class A2AAgentToolRuntime:
         if outcome not in {"accepted", "replayed"} or terminal.terminal_result is None:
             return await self._persisted_outcome_or_suspension(invocation)
         assert terminal.terminal_result_digest is not None
-        await self.observations.mark_executor_outcome(
-            observation.observation_id,
-            outcome_digest=terminal.terminal_result_digest,
-        )
+        await self._mark_executor_outcome(terminal, observation)
         return await self._finalized_terminal_or_suspension(terminal, invocation)
+
+    async def _mark_executor_outcome(
+        self,
+        terminal: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+    ) -> None:
+        assert terminal.terminal_result_digest is not None
+        try:
+            await self.observations.mark_executor_outcome(
+                observation.observation_id,
+                outcome_digest=terminal.terminal_result_digest,
+            )
+        except ObservationIngressError:
+            # The observations phase took the row after the call CAS; it
+            # finishes the row, and the call is final either way.
+            logger.emit(
+                E.A2A_EXECUTOR_OUTCOME_ROW_TAKEN,
+                call_record_id=log_id(terminal.call_record_id),
+                observation_id=log_id(observation.observation_id),
+            )
 
     async def _persisted_outcome_or_suspension(
         self, invocation: ToolInvocation
@@ -822,11 +839,10 @@ class A2AAgentToolRuntime:
                 # checkpoint or publish the losing questionnaire.
                 return await self._persisted_outcome_or_suspension(invocation)
             await self.observations.mark_ledger_applied(observation.observation_id)
-            # Model-first HITL: the interaction is presented to the model as a
-            # tool_interaction message. User-facing hitl_request publication is
-            # deferred until the kernel explicitly executes
-            # surface_agent_questions; it must never fire here or the user is
-            # asked before the model has decided.
+            # User-facing hitl_request publication is deferred until the
+            # kernel explicitly executes surface_agent_questions; it must
+            # never fire here, or the user is asked before the Step's client
+            # could reply.
             return self._interaction_suspension(
                 invocation, persisted, observation, interaction
             )
@@ -846,310 +862,6 @@ class A2AAgentToolRuntime:
                 "interaction CAS winner could not be classified"
             )
         return winner
-
-    async def dispatch_model_reply(  # noqa: C901
-        self,
-        invocation: ToolInvocation,
-        *,
-        parent_call_record_id: str,
-        interaction_fingerprint: str | None,
-        signal: CancellationSignal,
-    ) -> ToolResult | ToolSuspension:
-        del signal
-        call = await self.ledger.load_by_record_id(parent_call_record_id)
-        if call is None:
-            return _result(invocation, "failed", "call_ledger_missing")
-        # Replay dedup: a prior join binding for this exact invocation means the
-        # counter was already persisted; a replay re-dispatches idempotently
-        # (deterministic command id) without re-checking or re-counting.
-        already_joined = any(
-            binding.join_invocation_id == invocation.invocation_id
-            for binding in call.model_reply_joins
-        )
-        # Re-dispatch after the parent already resolved: return the persisted
-        # outcome instead of failing as "not interactive" or re-sending.
-        if already_joined and call.state not in {"input_required", "auth_required"}:
-            if call.terminal_result is not None:
-                try:
-                    await self.terminal_finalizer.finalize(call)
-                except RecoverableCheckpointError:
-                    return await self._model_reply_suspension(invocation, call)
-                return call.terminal_result.model_copy(
-                    update={
-                        "call_id": invocation.invocation_id,
-                        "tool_name": invocation.tool.definition.name,
-                    }
-                )
-            return await self._model_reply_suspension(invocation, call)
-        if (
-            call.state not in {"input_required", "auth_required"}
-            or call.pending_interaction_id is None
-        ):
-            return _result(
-                invocation,
-                "failed",
-                "join_target_not_interactive",
-            )
-        if call.a2a_task_id is None or call.a2a_context_id is None:
-            return _result(invocation, "failed", "continuation_target_missing")
-        fingerprint = interaction_fingerprint or call.interaction_fingerprint or ""
-        if not already_joined and call.model_reply_rounds.get(fingerprint, 0) >= 2:
-            return ToolResult(
-                call_id=invocation.invocation_id,
-                tool_name=invocation.tool.definition.name,
-                status="failed",
-                content=[],
-                artifact_refs=[],
-                error_code="auto_reply_limit_reached",
-                error_message=(
-                    "The platform will not auto-reply to the same Agent "
-                    "question again. Ask the user or conclude from evidence."
-                ),
-            )
-        try:
-            parsed = AgentToolInput.model_validate(invocation.arguments)
-        except Exception:
-            return _result(invocation, "failed", "invalid_tool_call")
-        command_id = _stable(
-            "model-reply",
-            call.call_record_id,
-            fingerprint,
-            invocation.invocation_id,
-        )
-        command = A2AModelReplyCommand(
-            command_id=command_id,
-            transport_kind=call.transport_kind,
-            call_record_id=call.call_record_id,
-            binding_id=call.binding_id,
-            binding_digest=call.binding_digest,
-            requesting_subject_digest=call.requesting_subject_digest,
-            task_id=call.a2a_task_id,
-            context_id=call.a2a_context_id,
-            conversation_id=call.conversation_id,
-            room_epoch=call.room_epoch,
-            message_text=parsed.task,
-            interaction_fingerprint=fingerprint or None,
-            created_at=datetime.now(UTC),
-        )
-        rounds = dict(call.model_reply_rounds)
-        joins = list(call.model_reply_joins)
-        if not already_joined:
-            rounds[fingerprint] = rounds.get(fingerprint, 0) + 1
-            joins.append(
-                A2AJoinBinding(
-                    join_invocation_id=invocation.invocation_id,
-                    command_id=command_id,
-                    interaction_fingerprint=fingerprint or None,
-                    created_at=datetime.now(UTC),
-                )
-            )
-        updated = call.model_copy(
-            update={
-                "model_reply_rounds": rounds,
-                "model_reply_joins": joins,
-                "state_version": call.state_version + 1,
-                "updated_at": datetime.now(UTC),
-            }
-        )
-        if await self.ledger.cas(
-            updated, expected_state_version=call.state_version
-        ) not in {"accepted", "replayed"}:
-            return await self._model_reply_suspension(invocation, call)
-        call = updated
-        try:
-            receipt = await self.dispatch.dispatch_model_reply(command)
-        except AgentCardContractError:
-            return await self._terminalize_parent_for_join(
-                call,
-                invocation,
-                error_code="agent_card_contract_error",
-            )
-        except (
-            RecoverableTransportError,
-            AmbiguousRemoteEffectError,
-            TimeoutError,
-        ):
-            return await self._model_reply_suspension(invocation, call)
-
-        parent = await self.ledger.load_by_record_id(call.call_record_id)
-        if parent is None:
-            return await self._model_reply_suspension(invocation, call)
-        # A response observation can only apply from ``resuming``; leave the
-        # parent parked for a bare accepted acknowledgement (no observation).
-        has_observation = receipt.terminal_observation is not None or (
-            receipt.outcome == "interaction"
-            and receipt.interaction_observation is not None
-        )
-        if has_observation and parent.state in {"input_required", "auth_required"}:
-            resuming = transition_call(
-                parent,
-                to_state="resuming",
-                updated_at=datetime.now(UTC),
-            )
-            if await self.ledger.cas(
-                resuming, expected_state_version=parent.state_version
-            ) in {"accepted", "replayed"}:
-                parent = resuming
-            else:
-                parent = await self.ledger.load_by_record_id(call.call_record_id)
-                if parent is None:
-                    return await self._model_reply_suspension(invocation, call)
-        observation = receipt.terminal_observation
-        if observation is not None:
-            if observation.call_record_id is None:
-                observation = observation.model_copy(
-                    update={"call_record_id": parent.call_record_id}
-                )
-            _, inbox = await self.observations.record(observation)
-            observation = inbox.observation
-            terminal = apply_observation(
-                parent,
-                observation,
-                recent_limit=parent.runtime_policy.recent_observation_id_limit,
-            )
-            await self.ledger.cas(terminal, expected_state_version=parent.state_version)
-            if terminal.terminal_result is None:
-                return await self._model_reply_suspension(invocation, call)
-            result = terminal.terminal_result
-            await self.terminal_finalizer.finalize(terminal)
-            return result.model_copy(
-                update={
-                    "call_id": invocation.invocation_id,
-                    "tool_name": invocation.tool.definition.name,
-                }
-            )
-        if (
-            receipt.outcome == "interaction"
-            and receipt.interaction_observation is not None
-        ):
-            observation = receipt.interaction_observation
-            if observation.call_record_id is None:
-                observation = observation.model_copy(
-                    update={"call_record_id": parent.call_record_id}
-                )
-            try:
-                persisted, kind = await park_call_for_interaction(
-                    call=parent,
-                    observation=observation,
-                    hitl=self.hitl,
-                    cas=self._cas_interaction_winner,
-                )
-            except RecoverableCheckpointError:
-                return await self._model_reply_suspension(invocation, call)
-            if kind == "typed_waiting":
-                interaction = _matching_parked_interaction(persisted, observation)
-                if interaction is None:
-                    return await self._model_reply_suspension(invocation, call)
-                await self.observations.mark_ledger_applied(observation.observation_id)
-                return self._interaction_suspension(
-                    invocation, persisted, observation, interaction
-                )
-            return await self._finalize_interaction_terminal(
-                persisted, invocation, observation
-            )
-        # A bare accepted acknowledgement means the Agent is still working; the
-        # response observation arrives later via the parent call's inbox/poll
-        # path (translated to this join invocation). Do not treat it as a
-        # retryable transport failure.
-        delivery_state = (
-            "accepted" if receipt.outcome == "accepted" else "transport_uncertain"
-        )
-        return await self._model_reply_suspension(
-            invocation, call, delivery_state=delivery_state
-        )
-
-    async def _terminalize_parent_for_join(
-        self,
-        call: AgentCallLedgerRecord,
-        join_invocation: ToolInvocation,
-        *,
-        error_code: str,
-    ) -> ToolResult | ToolSuspension:
-        """Persist the permanent parent failure before resolving its join."""
-
-        parent_result = ToolResult(
-            call_id=call.invocation_id,
-            tool_name=call.tool_name,
-            status="failed",
-            content=[TextPart(text="The Agent call could not complete.")],
-            artifact_refs=[],
-            error_code=error_code,
-            error_message=error_code.replace("_", " "),
-        )
-        terminal = transition_call(
-            call,
-            to_state="failed",
-            updated_at=datetime.now(UTC),
-            terminal_result=parent_result,
-            terminal_result_digest=sha256(
-                parent_result.model_dump_json().encode()
-            ).hexdigest(),
-            error_code=error_code,
-            error_message=parent_result.error_message,
-        )
-        outcome = await self.ledger.cas(
-            terminal, expected_state_version=call.state_version
-        )
-        winner = terminal
-        if outcome not in {"accepted", "replayed"}:
-            loaded = await self.ledger.load_by_record_id(call.call_record_id)
-            if loaded is None or loaded.terminal_result is None:
-                return await self._model_reply_suspension(join_invocation, call)
-            winner = loaded
-        try:
-            await self.terminal_finalizer.finalize(winner)
-        except RecoverableCheckpointError:
-            return await self._model_reply_suspension(join_invocation, winner)
-        result = winner.terminal_result
-        assert result is not None
-        return result.model_copy(
-            update={
-                "call_id": join_invocation.invocation_id,
-                "tool_name": join_invocation.tool.definition.name,
-            }
-        )
-
-    async def _model_reply_suspension(
-        self,
-        invocation: ToolInvocation,
-        call: AgentCallLedgerRecord,
-        *,
-        delivery_state: Literal[
-            "accepted", "transport_uncertain"
-        ] = "transport_uncertain",
-    ) -> ToolSuspension:
-        """Correlated suspension for a model-reply continuation.
-
-        Carries the parent call identity and parked-interaction metadata so the
-        kernel can re-dispatch the same invocation after a recoverable transport
-        failure or restart instead of stalling in ``waiting_external``.
-
-        ``delivery_state`` distinguishes an accepted-but-still-working reply
-        (``accepted``: wait for the async observation) from a genuinely
-        uncertain delivery (``transport_uncertain``: safe to re-dispatch).
-        """
-        questions: list[ToolInteractionQuestion] = []
-        interaction_id = call.pending_interaction_id
-        if self.hitl is not None and interaction_id is not None:
-            try:
-                parked = await self.hitl.read_interaction(interaction_id)
-            except Exception:
-                parked = None
-            if parked is not None:
-                interaction, _route, _fingerprint = parked
-                questions = [
-                    _interaction_question(question)
-                    for question in interaction.questions
-                ]
-        return ToolSuspension(
-            invocation_id=invocation.invocation_id,
-            status="waiting_external",
-            delivery_state=delivery_state,
-            call_record_id=call.call_record_id,
-            interaction_id=interaction_id,
-            interaction_fingerprint=call.interaction_fingerprint,
-            questions=questions,
-        )
 
     def _interaction_suspension(
         self,
@@ -1200,17 +912,24 @@ class A2AAgentToolRuntime:
         run_id: str,
         client_request_id: str | None,
         interaction_id: str,
-        action: Literal["held", "passed_on"],
+        action: Literal["held", "passed_on", "replied"],
         request_ids: list[str],
+        round: int = 0,
+        reply_summary: str | None = None,
     ) -> None:
         """Log one client question record through the durable publisher.
 
         A question the HITL store no longer holds (abandoned, or ended with
-        its Run) writes nothing.
+        its Run) writes nothing, except ``replied``: the Agent's outcome may
+        abandon the question before the reply's request writes its record.
         """
         if self.hitl is None or self.hitl_delivery is None or not client_request_id:
             return
-        parked = await self.hitl.read_interaction(interaction_id)
+        parked = (
+            await self.hitl.read_stored_interaction(interaction_id)
+            if action == "replied"
+            else await self.hitl.read_interaction(interaction_id)
+        )
         if parked is None:
             return
         _interaction, route, _fingerprint = parked
@@ -1222,6 +941,8 @@ class A2AAgentToolRuntime:
             request_ids=list(request_ids),
             action=action,
             client_request_id=client_request_id,
+            round=round,
+            reply_summary=reply_summary,
         )
         checked = getattr(self.hitl_delivery, "emit_checked", None)
         status = checked(event) if callable(checked) else self.hitl_delivery.emit(event)
@@ -1264,8 +985,8 @@ class A2AAgentToolRuntime:
     ) -> None:
         """Publish a parked interaction selected by the explicit surface tool.
 
-        Initial and join park paths stay silent for the model-first decision;
-        only ``surface_agent_questions`` calls this user-facing boundary.
+        Parking a call shows nothing; only ``surface_agent_questions`` calls
+        this user-facing boundary.
         """
         call = await self.ledger.load_by_record_id(call_record_id)
         if call is None:

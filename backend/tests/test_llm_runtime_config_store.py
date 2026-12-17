@@ -310,7 +310,7 @@ def test_provider_and_models_are_set_together(present: str) -> None:
     document = {
         "version": 1,
         "provider": {"id": "openai", "auth": "api_key"},
-        "models": {"text": "gpt-4o-mini"},
+        "models": {"text": "gpt-6-luna"},
     }
     del document["models" if present == "provider" else "provider"]
     with pytest.raises(RuntimeConfigurationError, match="config"):

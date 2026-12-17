@@ -171,10 +171,8 @@ def _kernel(
     store.runs[run.run_id] = run
     kernel = OrchestratorKernel(
         run_store=store,
-        model_runtime=object(),  # type: ignore[arg-type]
         tool_runtime=tool_runtime or RecordingFakeToolRuntime(),
         tool_catalog=None,
-        context_compiler=object(),  # type: ignore[arg-type]
         budget_policy=object(),  # type: ignore[arg-type]
         projection_driver=InMemoryProjectionDriver(store),
         clock=FixedClock(),

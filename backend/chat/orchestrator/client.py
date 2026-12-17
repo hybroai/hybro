@@ -27,6 +27,10 @@ from common.utils.logger import get_logger
 from models.agent_network import AgentDiscoveryResponse
 from models.session import (
     SessionClosedEvent,
+    SessionFile,
+    SessionQuestionAnswered,
+    SessionQuestionPassedOn,
+    SessionQuestionReplied,
     SessionState,
     SessionStepEnded,
     SessionStepEvent,
@@ -56,6 +60,18 @@ _DISCOVERY_ROUTE = "GET /agents/discovery"
 _STEP_ROUTE = "GET /sessions/{session_id}/steps/{step_id}"
 _CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
 _EVENTS_ROUTE = "GET /sessions/{session_id}/events"
+_DELETE_ROUTE = "DELETE /sessions/{session_id}"
+_FILES_ROUTE = "POST /sessions/{session_id}/files"
+_PASS_ON_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/pass-on"
+_ANSWER_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/answer"
+_REPLY_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/reply"
+# A reply retries these as it retries a 5xx: the Step's Run is busy.
+_REPLY_RETRIED = frozenset({(409, "question_busy")})
+# The answers that end a Session's delete: gone, already gone, or one Hybro
+# finishes on its own.
+_DELETE_DONE = frozenset(
+    {(404, "session_not_found"), (503, "session_delete_incomplete")}
+)
 
 
 class TurnWaits(Protocol):
@@ -125,6 +141,13 @@ class PayloadTooLarge(ClientApiError):
     message = "the request body is too large"
 
 
+class FileNotFound(ClientApiError):
+    """404 ``file_not_found``: a file the Step points at is not a ready file
+    of the Session. The core recorded nothing for the send."""
+
+    message = "a file of the Step is not a file of the Session"
+
+
 class InvalidRequest(ClientApiError):
     """The core refused the body's fields; ``fields`` names them, never the
     input."""
@@ -145,6 +168,13 @@ class ClientApiBadResponse(ClientApiError):
     the port."""
 
     message = "the Client API's response was not understood"
+
+
+class ClientApiBadEvent(ClientApiError):
+    """A 2xx receipt or a delivered event that does not validate: a fault in
+    the contract, met again on a retry. Not a ``ClientApiBadResponse``."""
+
+    message = "a Client API receipt or event did not validate"
 
 
 class StreamLimited(ClientApiError):
@@ -169,6 +199,11 @@ class StreamDropped(ClientApiError):
 
 
 @dataclass(frozen=True, slots=True)
+class StreamOpenedItem:
+    """The connection's 2xx head arrived: the connection is open from here."""
+
+
+@dataclass(frozen=True, slots=True)
 class StepStateItem:
     """A ``step_state`` event: ``SessionStepEnded`` when the Step ended."""
 
@@ -186,10 +221,28 @@ class StreamEndItem:
     reason: str
 
 
-StreamItem = StepStateItem | SessionClosedItem | StreamEndItem
+StreamItem = StreamOpenedItem | StepStateItem | SessionClosedItem | StreamEndItem
 
 
 # -- receipts ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CallOutcome:
+    """One attempt of a question call, as it answered.
+
+    ``status`` is ``None`` when no response arrived (the server may still be
+    working on it). ``retry_after`` is set for a 429; ``receipt`` for a 2xx.
+    """
+
+    status: int | None
+    code: str | None = None
+    retry_after: float | None = None
+    receipt: BaseModel | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status is not None and 200 <= self.status < 300
 
 
 class _SessionOpened(BaseModel):
@@ -282,6 +335,32 @@ class ClientApi:
             deadline=deadline,
         )
 
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        name: str,
+        mime_type: str,
+        content: bytes,
+        waits: TurnWaits,
+        deadline: float,
+    ) -> SessionFile:
+        """Add one file to the Session, as one multipart part ``file``.
+
+        No idempotency key: a retry after a lost answer stores a second
+        copy, which the core sweeps after a day when no Step points at it.
+        """
+
+        return await self._request(
+            _FILES_ROUTE,
+            f"/sessions/{quote(session_id, safe='')}/files",
+            None,
+            SessionFile,
+            waits=waits,
+            deadline=deadline,
+            files={"file": (name, content, mime_type)},
+        )
+
     async def discover(
         self, group_id: str | None, *, waits: TurnWaits, deadline: float
     ) -> AgentDiscoveryResponse:
@@ -325,13 +404,113 @@ class ClientApi:
             deadline=deadline,
         )
 
+    async def pass_on(
+        self, session_id: str, question_id: str, *, waits: TurnWaits, deadline: float
+    ) -> CallOutcome:
+        """Pass a held question on to the owner: one attempt, every outcome
+        returned. The caller reads the Step after each and decides whether
+        to send again (a repeat returns the same receipt)."""
+
+        return await self._once(
+            _PASS_ON_ROUTE,
+            _question_path(session_id, question_id) + "/pass-on",
+            None,
+            SessionQuestionPassedOn,
+            waits=waits,
+            deadline=deadline,
+        )
+
+    async def answer(
+        self,
+        session_id: str,
+        question_id: str,
+        *,
+        body: dict[str, Any],
+        waits: TurnWaits,
+        deadline: float,
+    ) -> CallOutcome:
+        """Answer a question with ``body`` exactly as given: one attempt,
+        every outcome returned (a retry never applies an answer twice)."""
+
+        return await self._once(
+            _ANSWER_ROUTE,
+            _question_path(session_id, question_id) + "/answer",
+            body,
+            SessionQuestionAnswered,
+            waits=waits,
+            deadline=deadline,
+        )
+
+    async def reply(
+        self,
+        session_id: str,
+        question_id: str,
+        *,
+        reply_id: str,
+        text: str,
+        waits: TurnWaits,
+        deadline: float,
+    ) -> SessionQuestionReplied:
+        """Reply to a held question in the orchestrator's words.
+
+        Retried as a send is, and on 409 ``question_busy``, with the same
+        ``reply_id`` and text, so a retry never sends the reply twice.
+        """
+
+        return await self._request(
+            _REPLY_ROUTE,
+            _question_path(session_id, question_id) + "/reply",
+            {"reply_id": reply_id, "text": text},
+            SessionQuestionReplied,
+            waits=waits,
+            deadline=deadline,
+            retried=_REPLY_RETRIED,
+        )
+
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete a Session, once: whether the delete is done.
+
+        Not through ``_request``'s retry: one attempt, its 30-s timeout, no
+        backoff. A 2xx, 404 ``session_not_found`` and 503
+        ``session_delete_incomplete`` (Hybro finishes it) are done; any other
+        answer, a 404 with no code included, or no answer is not, and is
+        logged: some callers drop the answer.
+        """
+
+        try:
+            await self._ready(DirectWaits(), self._clock() + _TIMEOUT_SECONDS)
+            response = await self._try(
+                "DELETE",
+                f"/sessions/{quote(session_id, safe='')}",
+                None,
+                None,
+                DirectWaits(),
+            )
+        except ClientApiError as exc:
+            _delete_failed(session_id, error_class=type(exc).__name__)
+            return False
+        if response is None:
+            # ``_try`` answers a transport error with ``None``.
+            _delete_failed(session_id, error_class="TransportError")
+            return False
+        if 200 <= response.status_code < 300:
+            return True
+        refusal = self._refusal(_DELETE_ROUTE, response)
+        if (refusal.status, refusal.code) in _DELETE_DONE:
+            return True
+        fields: dict[str, Any] = {"status": response.status_code}
+        if refusal.code is not None:
+            fields["code"] = log_id(refusal.code)
+        _delete_failed(session_id, **fields)
+        return False
+
     async def events(
         self, session_id: str, *, after: str | None
     ) -> AsyncIterator[StreamItem]:
         """Read the Session's event stream from ``after`` (its last event id).
 
-        Yields ``step_state``, ``session_closed`` and ``stream_end`` items;
-        comments, ``question`` events and the opening ``retry:`` block are
+        Yields ``StreamOpenedItem`` once the 2xx head arrives, then
+        ``step_state``, ``session_closed`` and ``stream_end`` items; comments, ``question`` events and the opening ``retry:`` block are
         skipped. A refusal raises its error (429 as ``StreamLimited``); a
         5xx, or a connection that fails or sends nothing for 45 s, raises
         ``StreamDropped``. The stream simply ends when the core closes it.
@@ -362,6 +541,7 @@ class ClientApi:
                         refusal = self._refusal(_EVENTS_ROUTE, response)
                         raise StreamLimited(429, refusal.code, _retry_after(response))
                     raise self._refusal(_EVENTS_ROUTE, response)
+                yield StreamOpenedItem()
                 async for item in _parse_events(response.aiter_lines()):
                     yield item
         except httpx.TransportError:
@@ -452,8 +632,13 @@ class ClientApi:
         deadline: float,
         method: str = "POST",
         params: dict[str, str] | None = None,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
+        retried: frozenset[tuple[int, str]] = frozenset(),
     ) -> M:
         """Send ``body`` until a final answer or until no retry may start.
+
+        A 5xx, a 429, no response, and each ``(status, code)`` of
+        ``retried`` are retried; any other answer is final.
 
         ``deadline`` bounds when an attempt may start, not one that runs: a
         running attempt ends at the 30-s timeouts or when the caller's
@@ -466,12 +651,16 @@ class ClientApi:
             self._raise_deadline()
         delay = _RETRY_FIRST_DELAY
         while True:
-            response = await self._try(method, path, body, params, waits)
+            response = await self._try(method, path, body, params, waits, files)
             if response is not None and 200 <= response.status_code < 300:
                 return self._receipt(response, receipt)
             if response is not None and response.status_code == 429:
                 pause = _retry_after(response)
-            elif response is None or response.status_code >= 500:
+            elif (
+                response is None
+                or response.status_code >= 500
+                or (response.status_code, _code(response)) in retried
+            ):
                 pause, delay = delay, min(delay * 2, _MAX_DELAY)
             else:
                 raise self._refusal(route, response)
@@ -483,6 +672,41 @@ class ClientApi:
                 )
             await waits.sleep(pause)
 
+    async def _once(
+        self,
+        route: str,
+        path: str,
+        body: dict[str, Any] | None,
+        receipt: type[M],
+        *,
+        waits: TurnWaits,
+        deadline: float,
+    ) -> CallOutcome:
+        """One attempt, not before the probe and not past ``deadline``.
+
+        401 and a gone Session raise as ``_request`` raises them; a 2xx
+        whose body is not the receipt raises ``ClientApiBadEvent``; every
+        other answer, no answer included, is returned.
+        """
+
+        await self._ready(waits, deadline)
+        if self._clock() >= deadline:
+            self._raise_deadline()
+        response = await self._try("POST", path, body, None, waits)
+        if response is None:
+            return CallOutcome(None)
+        status = response.status_code
+        if 200 <= status < 300:
+            return CallOutcome(status, receipt=self._receipt(response, receipt))
+        refusal = self._refusal(route, response)
+        if isinstance(refusal, ClientApiUnauthorized | SessionGone):
+            raise refusal
+        return CallOutcome(
+            status,
+            code=refusal.code,
+            retry_after=_retry_after(response) if status == 429 else None,
+        )
+
     async def _try(
         self,
         method: str,
@@ -490,13 +714,14 @@ class ClientApi:
         body: dict[str, Any] | None,
         params: dict[str, str] | None,
         waits: TurnWaits,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> httpx.Response | None:
         """One attempt; ``None`` for a transport error, which is retried."""
 
         if self._closed:
             raise ClientApiUnavailable("closed")
         try:
-            return await waits.wait(self._attempt(method, path, body, params))
+            return await waits.wait(self._attempt(method, path, body, params, files))
         except httpx.TransportError:
             return None
         except httpx.RequestError:
@@ -515,12 +740,14 @@ class ClientApi:
         path: str,
         body: dict[str, Any] | None,
         params: dict[str, str] | None,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> httpx.Response:
         return await self._http.request(
             method,
             self._base + path,
             json=body,
             params=params,
+            files=files,
             headers={"Authorization": f"Bearer {self._token}"},
         )
 
@@ -533,7 +760,7 @@ class ClientApi:
         try:
             return receipt.model_validate(response.json())
         except (ValueError, ValidationError):
-            raise ClientApiBadResponse(response.status_code) from None
+            raise ClientApiBadEvent(response.status_code) from None
 
     @staticmethod
     def _refusal(route: str, response: httpx.Response) -> ClientApiError:
@@ -560,7 +787,27 @@ class ClientApi:
             return StepRefused(status, code)
         if (status, code) == (409, "request_conflict"):
             return RequestConflict(status, code)
+        if (status, code) == (404, "file_not_found"):
+            return FileNotFound(status, code)
         return ClientApiRefused(status, code)
+
+
+def _delete_failed(session_id: str, **fields: Any) -> None:
+    logger.emit(E.CHAT_SESSION_DELETE_FAILED, session_id=log_id(session_id), **fields)
+
+
+def _question_path(session_id: str, question_id: str) -> str:
+    return (
+        f"/sessions/{quote(session_id, safe='')}"
+        f"/questions/{quote(question_id, safe='')}"
+    )
+
+
+def _code(response: httpx.Response) -> str | None:
+    detail = _detail(response)
+    if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+        return detail["code"]
+    return None
 
 
 def _step_path(session_id: str, step_id: str) -> str:
@@ -616,7 +863,7 @@ def _event_item(
             return SessionClosedItem(SessionClosedEvent.model_validate(payload))
         return StreamEndItem(SessionStreamEnd.model_validate(payload).reason)
     except (ValueError, ValidationError):
-        raise ClientApiBadResponse() from None
+        raise ClientApiBadEvent() from None
 
 
 def _detail(response: httpx.Response) -> object:
@@ -662,6 +909,7 @@ def _invalid_fields(detail: object) -> tuple[str, ...]:
 
 
 __all__ = [
+    "CallOutcome",
     "ClientApi",
     "SessionClosedItem",
     "StepReceipt",
@@ -670,12 +918,15 @@ __all__ = [
     "StreamEndItem",
     "StreamItem",
     "StreamLimited",
+    "StreamOpenedItem",
+    "ClientApiBadEvent",
     "ClientApiBadResponse",
     "ClientApiError",
     "ClientApiRefused",
     "ClientApiUnauthorized",
     "ClientApiUnavailable",
     "DirectWaits",
+    "FileNotFound",
     "InvalidRequest",
     "PayloadTooLarge",
     "RequestConflict",

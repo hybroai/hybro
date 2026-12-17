@@ -9,7 +9,7 @@ async function mockSettings(page: Page) {
   const puts: unknown[] = []
   const json = (route: Route, body: unknown, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) })
 
-  await page.route(url => url.pathname.endsWith('/setup/status'), route => json(route, { state: 'configured', provider: 'deepseek', auth: 'api_key', text_model: 'deepseek-v4-flash', image_model: null, image_size: '1024x1024', last_error: null }))
+  await page.route(url => url.pathname.endsWith('/setup/status'), route => json(route, { state: 'configured', provider: 'deepseek', auth: 'api_key', text_model: 'deepseek-flash', image_model: null, image_size: '1024x1024', last_error: null }))
   await page.route(url => /\/api\/v1\/settings(\/restart)?$/.test(url.pathname), async route => {
     const request = route.request()
     if (request.method() === 'PUT') {

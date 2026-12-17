@@ -60,6 +60,13 @@ class KernelConflict(RuntimeError):
     pass
 
 
+class KernelRunBusy(KernelConflict):
+    """Another pass holds or moved the Run: no fault of what was refused.
+
+    Only for that: what it refuses is tried again without a limit.
+    """
+
+
 class KernelCancellationPending(RuntimeError):
     """Normal execution lost its CAS to durable cancellation."""
 
@@ -83,7 +90,6 @@ class KernelRunEnded(RuntimeError):
 
 REQUEST_USER_INPUT_TOOL_NAME = "request_user_input"
 SURFACE_AGENT_QUESTIONS_TOOL_NAME = "surface_agent_questions"
-MAX_CONSECUTIVE_MODEL_JOINS = 4
 # A check rule refused a new Agent call in ``accept``. The text is fixed: no
 # rule text and no exception detail reaches the model.
 AGENT_CALL_DENIED = "agent_call_denied"
@@ -92,6 +98,9 @@ _AGENT_CALL_DENIED_TEXT = "A check rule set by the owner denies this agent call.
 # a deny: neither the rule nor the owner's answer reaches the model.
 AGENT_CALL_REFUSED = "agent_call_refused"
 _AGENT_CALL_REFUSED_TEXT = "The owner refused this agent call."
+# The Agent asked again, after a client reply, a question its surface already
+# showed the owner in an earlier round (#332). The Step ends failed.
+AGENT_QUESTION_REPEATED = "agent_question_repeated"
 # The only two answers to a check rule's question. Exactly the first approves.
 RULE_ASK_APPROVE = "Approve"
 RULE_ASK_REJECT = "Reject"
@@ -102,68 +111,6 @@ RULE_ASK_TASK_TEXT_LIMIT = 2_000
 RULE_ASK_LABEL_LIMIT = 200
 RULE_ASK_ARGUMENT_NAME_LIMIT = 64
 RULE_ASK_ARGUMENT_NAMES_SHOWN = 10
-# Bounded in-kernel re-dispatch of a model-reply join after a recoverable
-# transport suspension. Exhausting the budget terminalizes the join with a
-# diagnostic failure instead of stalling the Run in waiting_external.
-MAX_JOIN_DISPATCH_RETRIES = 3
-JOIN_DISPATCH_RETRY_BACKOFF_SECONDS = 1.0
-# Join ToolResults carrying one of these codes mean the JOIN ITSELF failed
-# (dispatch failed, limit reached, invalid target, etc.) and the Agent's
-# question is still unanswered. Three-way consumption must NOT terminalize the
-# parked parent entries with such a failure — they must remain eligible for
-# request_user_input / a user answer / abandon closeout.
-_JOIN_FAILURE_ERROR_CODES = frozenset(
-    {
-        "model_reply_dispatch_failed",
-        "tool_execution_failed",
-        "auto_reply_limit_reached",
-        "join_target_not_interactive",
-        "continuation_target_missing",
-        "call_ledger_missing",
-        "invalid_tool_call",
-    }
-)
-_REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR = (
-    "An Agent's typed questions are awaiting a decision. Forward them "
-    "unchanged with surface_agent_questions (one question at a time), or "
-    "answer them from available context by calling the Agent tool again."
-)
-REQUEST_USER_INPUT_TOOL_DEFINITION = ToolDefinition(
-    name=REQUEST_USER_INPUT_TOOL_NAME,
-    label="Ask the user",
-    description=(
-        "Ask the user a clarifying question when required information is "
-        "missing, the request is ambiguous, or confirmation is needed before "
-        "proceeding. Execution pauses until the user answers; include short "
-        "options when the answer space is small."
-    ),
-    input_schema={
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["question"],
-        "properties": {
-            "question": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 4_000,
-                "pattern": r"[\s\S]*\S[\s\S]*",
-            },
-            "choices": {
-                "type": "array",
-                "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 500,
-                    "pattern": r"[\s\S]*\S[\s\S]*",
-                },
-                "uniqueItems": True,
-                "maxItems": 12,
-            },
-        },
-    },
-    execution_mode="sequential",
-    side_effect_level="read",
-)
 
 SURFACE_AGENT_QUESTIONS_TOOL_DEFINITION = ToolDefinition(
     name=SURFACE_AGENT_QUESTIONS_TOOL_NAME,
@@ -239,26 +186,142 @@ def held_call_answer_observation(
     )
 
 
+def pass_on_observation_id(interaction_id: str, revision: int, round: int) -> str:
+    """The pass on's observation id: today's at round 0, with the round above."""
+    base = f"pass_on:{interaction_id}:{revision}"
+    return base if round == 0 else f"{base}:{round}"
+
+
+def pass_on_rounds(
+    entry: ToolBatchEntry, interaction_id: str, revision: int
+) -> set[int]:
+    """The rounds of the exact pass-on ids of this interaction on the entry."""
+    base = f"pass_on:{interaction_id}:{revision}"
+    rounds: set[int] = set()
+    for observation_id in entry.processed_observation_ids:
+        if observation_id == base:
+            rounds.add(0)
+            continue
+        if not observation_id.startswith(f"{base}:"):
+            continue
+        suffix = observation_id[len(base) + 1 :]
+        if suffix.isdecimal() and suffix == str(int(suffix)) and int(suffix) >= 1:
+            rounds.add(int(suffix))
+    return rounds
+
+
+def client_question_call_entries(
+    run: OrchestratorRunState,
+) -> list[ToolBatchEntry]:
+    """The Agent-call entries of a Run, never a surface entry.
+
+    A surface entry carries the same ``interaction_id`` as the call it
+    forwards, but never the call's pass-on ids or hold.
+    """
+    return [
+        entry
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.surface_for_call_record_id is None
+        and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
+    ]
+
+
+def client_question_call_entry(
+    run: OrchestratorRunState, call_record_id: str
+) -> ToolBatchEntry | None:
+    """The call entry whose Agent call is ``call_record_id``."""
+    return next(
+        (
+            entry
+            for entry in client_question_call_entries(run)
+            if entry.suspended_call_record_id == call_record_id
+        ),
+        None,
+    )
+
+
+def pass_on_in_round(entry: ToolBatchEntry, interaction_id: str, revision: int) -> bool:
+    """Rule 1: the call entry is on the question and passed it on this round.
+
+    A pass on of an earlier round no longer counts once a later round
+    opens, so a re-ask is held for the client again.
+    """
+    return (
+        entry.surface_for_call_record_id is None
+        and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
+        and entry.interaction_id == interaction_id
+        and entry.client_question_round
+        in pass_on_rounds(entry, interaction_id, revision)
+    )
+
+
+def pass_on_receipt(
+    run: OrchestratorRunState, interaction_id: str, revision: int
+) -> Literal["recorded", "superseded", "none"]:
+    """Rule 2: whether a pass on of this question has its receipt.
+
+    ``recorded`` when rule 1 holds, or when the call entry moved on from the
+    question and holds a pass on of it of any round. ``superseded`` when the
+    call entry is on the question at a later round than every pass on of it,
+    and does not hold it: that pass on belongs to a round that is over.
+    """
+    for entry in client_question_call_entries(run):
+        rounds = pass_on_rounds(entry, interaction_id, revision)
+        if entry.interaction_id != interaction_id:
+            if rounds:
+                return "recorded"
+            continue
+        if entry.client_question_round in rounds:
+            return "recorded"
+        if (
+            rounds
+            and entry.client_question_round > max(rounds)
+            and entry.held_interaction_id != interaction_id
+        ):
+            return "superseded"
+    return "none"
+
+
 def client_question_action_observation(
     *,
     call_id: str,
     interaction_id: str,
     interaction_revision: int,
     observed_at: datetime,
+    round: int = 0,
 ) -> ToolObservation:
     """Build the pass on of a held question.
 
-    Its identity is ``pass_on:<interaction>:<revision>``, shared with the
-    answer's own pass on, so the two can never pass a question on twice.
+    Its identity is ``pass_on:<interaction>:<revision>``, with ``:<round>``
+    above round 0, shared with the answer's own pass on, so the two can
+    never pass a question on twice in one round.
     """
     return ToolObservation(
-        observation_id=f"pass_on:{interaction_id}:{interaction_revision}",
+        observation_id=pass_on_observation_id(
+            interaction_id, interaction_revision, round
+        ),
         invocation_id=call_id,
         outcome=ClientQuestionAction(
             interaction_id=interaction_id,
             interaction_revision=interaction_revision,
         ),
         observed_at=observed_at,
+    )
+
+
+def held_call_state(
+    run: OrchestratorRunState, call_id: str
+) -> Literal["asked", "approved", "refused"] | None:
+    """The state of the check rule's hold on a call; None without a hold."""
+    return next(
+        (
+            entry.rule_hold.state
+            for batch in run.tool_batches
+            for entry in batch.entries
+            if entry.call_id == call_id and entry.rule_hold is not None
+        ),
+        None,
     )
 
 
@@ -274,18 +337,10 @@ def run_level_answer_disposition(
     """
     if run.status != "running":
         return "deliver"
-    hold = next(
-        (
-            entry.rule_hold
-            for batch in run.tool_batches
-            for entry in batch.entries
-            if entry.call_id == call_id and entry.rule_hold is not None
-        ),
-        None,
-    )
-    if hold is None:
+    state = held_call_state(run, call_id)
+    if state is None:
         return "deliver"
-    return "busy" if hold.state == "asked" else "applied"
+    return "busy" if state == "asked" else "applied"
 
 
 def run_level_answer_observation(
@@ -417,6 +472,22 @@ def _forwarded_presentation_ids(run: OrchestratorRunState) -> set[str]:
     """Presentations whose surface_agent_questions call already resolved."""
     return {
         entry.presentation_id
+        for batch in run.tool_batches
+        for entry in batch.entries
+        if entry.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
+        and entry.state == "terminal"
+        and entry.presentation_id
+    }
+
+
+def _forwarded_presentation_rounds(run: OrchestratorRunState) -> dict[str, int | None]:
+    """The round each resolved surface showed its presentation in.
+
+    The same entries as ``_forwarded_presentation_ids``; there is at most one
+    surface entry per presentation, as the surface's ids derive from it.
+    """
+    return {
+        entry.presentation_id: entry.surfaced_round
         for batch in run.tool_batches
         for entry in batch.entries
         if entry.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME
@@ -911,19 +982,6 @@ def _find_presented_entry_by_presentation(
     return None
 
 
-def _has_ellipsis_placeholder(text: str) -> bool:
-    return "..." in text or "…" in text
-
-
-def _request_user_input_choices(arguments: dict[str, object]) -> list[str]:
-    """Normalized (stripped, non-blank) choices for request_user_input."""
-    return [
-        str(choice).strip()
-        for choice in (arguments.get("choices") or [])
-        if str(choice).strip()
-    ]
-
-
 def _passthrough_refused(run: OrchestratorRunState) -> bool:
     """Whether the owner refused the passthrough Run's one held call."""
     return any(
@@ -931,6 +989,25 @@ def _passthrough_refused(run: OrchestratorRunState) -> bool:
         for batch in run.tool_batches
         for entry in batch.entries
     )
+
+
+def _shown_in_an_earlier_round(
+    run: OrchestratorRunState,
+    presented: list[tuple[str, int, int, ToolBatchEntry]],
+) -> bool:
+    """Whether a presented question was shown to the owner in an earlier round.
+
+    The same presentation id needs the same call and fingerprint, so it is the
+    same question asked again; a round moves only on a client reply's
+    response. An unknown round (a refused publication, or a Run stored before
+    the round was recorded) never counts.
+    """
+    rounds = _forwarded_presentation_rounds(run)
+    for presentation_id, _batch_index, _entry_index, entry in presented:
+        shown = rounds.get(presentation_id)
+        if shown is not None and entry.client_question_round > shown:
+            return True
+    return False
 
 
 def _answered_question_count(batch: ToolCallBatch) -> int:
@@ -949,16 +1026,6 @@ def _answered_question_count(batch: ToolCallBatch) -> int:
             and entry.tool_name
             in {REQUEST_USER_INPUT_TOOL_NAME, SURFACE_AGENT_QUESTIONS_TOOL_NAME}
         )
-    )
-
-
-def _rule_hold_asked(batch: ToolCallBatch, *, other_than: str) -> bool:
-    """Whether another call of the batch waits on the owner's rule answer."""
-    return any(
-        entry.call_id != other_than
-        and entry.rule_hold is not None
-        and entry.rule_hold.state == "asked"
-        for entry in batch.entries
     )
 
 
@@ -981,15 +1048,6 @@ def _has_waiting_call(batches: list[ToolCallBatch]) -> bool:
     )
 
 
-def _has_working_call(batches: list[ToolCallBatch]) -> bool:
-    """Whether an Agent call of the Run is still at work remotely."""
-    return any(
-        entry.state in {"executing", "waiting_external"}
-        for batch in batches
-        for entry in batch.entries
-    )
-
-
 def _waiting_call_runs_next(batches: list[ToolCallBatch]) -> bool:
     """Whether the batch the run loop takes next holds a waiting call.
 
@@ -1006,22 +1064,6 @@ def _waiting_call_runs_next(batches: list[ToolCallBatch]) -> bool:
         None,
     )
     return next_batch is not None and _has_waiting_call([next_batch])
-
-
-def _owner_question_open(batch: ToolCallBatch, *, other_than: str) -> bool:
-    """Whether another call of the batch has an owner Question open.
-
-    The Room shows one open Question per turn, so a call a check rule asks
-    about waits unasked while a held call, an ask_user call or a forwarded
-    Agent question of the same batch waits on the owner.
-    """
-    return _rule_hold_asked(batch, other_than=other_than) or any(
-        entry.call_id != other_than
-        and entry.state == "input_required"
-        and entry.tool_name
-        in {REQUEST_USER_INPUT_TOOL_NAME, SURFACE_AGENT_QUESTIONS_TOOL_NAME}
-        for entry in batch.entries
-    )
 
 
 def _passthrough_denied(run: OrchestratorRunState) -> bool:
@@ -1051,40 +1093,6 @@ def _passthrough_call_rejected(run: OrchestratorRunState) -> bool:
         for batch in run.tool_batches
         for entry in batch.entries
     )
-
-
-def _find_join_target(run: OrchestratorRunState, tool_name: str) -> str | None:
-    """Parent call of the most recently presented interaction for a tool.
-
-    A model re-invocation of the same agent+skill while a presented interaction
-    is parked routes as a continuation join on that call rather than opening a
-    new A2A task.
-    """
-    target: str | None = None
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if (
-                entry.tool_name == tool_name
-                and entry.state in {"input_required", "auth_required"}
-                and entry.presented
-                and entry.suspended_call_record_id is not None
-            ):
-                target = entry.suspended_call_record_id
-    return target
-
-
-def _parked_interaction_questions(
-    run: OrchestratorRunState, call_record_id: str
-) -> list[ToolInteractionQuestion]:
-    """Typed questions of a parked interaction on a parent call."""
-    for batch in run.tool_batches:
-        for entry in batch.entries:
-            if entry.suspended_call_record_id == call_record_id and entry.state in {
-                "input_required",
-                "auth_required",
-            }:
-                return entry.interaction_questions
-    return []
 
 
 def _assistant_text(assistant: AssistantMessage) -> str:
@@ -1343,24 +1351,6 @@ def _flush_batch(
     results_flushed = all(entry.state == "terminal" for entry in batch.entries)
     return [*transcript, *results], batch.model_copy(
         update={"entries": entries, "results_flushed": results_flushed}
-    )
-
-
-def _only_model_decision_remains(
-    run: OrchestratorRunState, batch: ToolCallBatch
-) -> bool:
-    """Whether ``batch`` of ``run`` waits only on the model's decision.
-
-    Every entry ended or is an Agent question already presented to the
-    model; no question is shown to the owner, none waits to be presented,
-    and no Agent still works.
-    """
-    return (
-        _batch_is_parked(batch)
-        and _has_presented_interactions(run)
-        and not _has_visible_input(run)
-        and not _has_presentable_interactions(run)
-        and not _has_working_call(run.tool_batches)
     )
 
 

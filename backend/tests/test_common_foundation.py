@@ -14,12 +14,10 @@ from common.dto import (
     AgentMessagePartial,
     ArtifactUpdateEvent,
     CancellationEvent,
-    DeliveryEvent,
     DeliveryEventBase,
     ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
-    InternalDomainEvent,
     ProcessingStatusEvent,
     RoomInfo,
     RunEventNotification,
@@ -329,11 +327,6 @@ def test_common_json_aliases_are_protocol_safe():
     assert get_args(JsonMap) == (str, JsonValue)
 
 
-def test_event_exports_are_distinct():
-    assert DeliveryEvent is not InternalDomainEvent
-    assert InternalDomainEvent.__name__ == "InternalDomainEvent"
-
-
 def test_delivery_event_schemas_match_design_doc():
     expected_fields = {
         DeliveryEventBase: {"conversation_id", "timestamp", "trace_id"},
@@ -630,7 +623,9 @@ def test_protocol_methods_match_design_doc():
             "get_pending_hitl",
             "get_client_questions",
             "get_run_questions",
+            "get_pass_on_stages",
             "forward_agent_question",
+            "reply_client_question",
             "cancel_hitl_interaction",
         },
         protocols.RoomRouteReader: {"get_room_by_room_id"},
@@ -791,6 +786,10 @@ def test_protocol_methods_match_design_doc():
             "answered_by_person",
             "granted",
         ],
+    )
+    _assert_params(
+        protocols.HITLManager.reply_client_question,
+        ["self", "conversation_id", "interaction_id", "reply_id", "text", "granted"],
     )
     _assert_params(protocols.SSEConnectionLike.get_message, ["self", "timeout"])
     _assert_params(

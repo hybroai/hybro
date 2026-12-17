@@ -379,8 +379,8 @@ async def test_setup_precedes_legacy_validation_in_original_composition(
 @pytest.mark.parametrize(
     "selected,model",
     [
-        ("openai", "gpt-4o-mini"),
-        ("deepseek", "deepseek-v4-flash"),
+        ("openai", "gpt-6-luna"),
+        ("deepseek", "deepseek-flash"),
         ("anthropic", "claude-haiku-4-5-20251001"),
     ],
 )

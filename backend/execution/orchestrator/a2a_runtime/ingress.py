@@ -23,8 +23,17 @@ from ..models import (
     ToolSuspension,
 )
 from ..ports import InvocationCheckpointReader
-from .errors import RecoverableAdapterError, RecoverableCheckpointError
+from ..run_state import KernelRunBusy
+from .errors import (
+    ObservationIngressError,
+    RecoverableAdapterError,
+    RecoverableCheckpointError,
+)
 from .hitl_prompt import model_answer_text
+from .interaction_outcome import (
+    fail_repeated_question,
+    repeats_superseded_question,
+)
 from .ledger import (
     TERMINAL_AGENT_CALL_STATES,
     ConflictingTerminalObservation,
@@ -56,6 +65,9 @@ ObservationNormalizer = Callable[
 ]
 
 
+_LEDGER_APPLIED_ATTEMPTS = 10
+
+
 class InvocationOutcomeCheckpointReader(Protocol):
     async def is_run_terminal(self, run_id: str) -> bool: ...
 
@@ -74,10 +86,6 @@ class InvocationOutcomeCheckpointReader(Protocol):
         invocation_id: str,
         observation_id: str,
     ) -> bool: ...
-
-
-class ObservationIngressError(ValueError):
-    pass
 
 
 class _ObservationEpochConsumed(Exception):
@@ -235,37 +243,37 @@ class A2AObservationIngress(NormalizedObservationRecorder):
 
     async def mark_ledger_applied(self, observation_id: str) -> None:
         """Checkpoint a direct interactive observation already applied to its call."""
-        record = await self.inbox.load(observation_id)
-        if record is None:
-            raise KeyError(observation_id)
-        if record.state in {"completed", "quarantined"} or (
-            record.delivery_route == "executor"
-            and record.delivery_state == "checkpointed"
-            and record.outcome_digest is None
-        ):
-            return
-        updated = record.model_copy(
-            update={
-                "state": "ledger_applied",
-                "delivery_route": "executor",
-                "delivery_state": "checkpointed",
-                "state_version": record.state_version + 1,
-            }
-        )
-        outcome = await self.inbox.cas(
-            updated, expected_state_version=record.state_version
-        )
-        if outcome in {"accepted", "replayed"}:
-            return
-        winner = await self.inbox.load(observation_id)
-        if winner is not None and (
-            winner.state in {"claimed", "completed", "quarantined"}
-            or (
-                winner.delivery_route == "executor"
-                and winner.delivery_state == "checkpointed"
+        for _attempt in range(_LEDGER_APPLIED_ATTEMPTS):
+            record = await self.inbox.load(observation_id)
+            if record is None:
+                raise KeyError(observation_id)
+            if record.state in {"completed", "quarantined"} or (
+                record.delivery_route == "executor"
+                and record.delivery_state == "checkpointed"
+                and record.outcome_digest is None
+            ):
+                return
+            if record.delivery_route == "observation_sink":
+                # Another pass already sent the question to the Run. That route
+                # finishes the row, even if a pass holds it again.
+                return
+            updated = record.model_copy(
+                update={
+                    "state": "ledger_applied",
+                    "delivery_route": "executor",
+                    "delivery_state": "checkpointed",
+                    "claim_owner": None,
+                    "claim_token": None,
+                    "claim_expires_at": None,
+                    "state_version": record.state_version + 1,
+                }
             )
-        ):
-            return
+            outcome = await self.inbox.cas(
+                updated, expected_state_version=record.state_version
+            )
+            if outcome in {"accepted", "replayed"}:
+                return
+            # A pass that held the row renewed or released it: read it again.
         raise ObservationIngressError("interaction ledger checkpoint failed")
 
     async def mark_executor_outcome(
@@ -308,10 +316,14 @@ class A2AObservationProcessor:
         sink: ToolObservationSink,
         checkpoint_reader: InvocationCheckpointReader,
         outcome_reader: InvocationOutcomeCheckpointReader,
+        observations: NormalizedObservationRecorder,
         policy: A2ARuntimePolicy | None = None,
         worker_id: str = "a2a-observation",
     ) -> None:
         self.inbox = inbox
+        # Records the failure row of a repeated superseded question (#332),
+        # through the ingress's lineage and conflict checks.
+        self.observations = observations
         self.conflicts = conflicts
         self.ledger = ledger
         self.room_epochs = room_epochs
@@ -324,22 +336,31 @@ class A2AObservationProcessor:
         self.policy = policy or A2ARuntimePolicy()
         self.worker_id = worker_id
 
-    async def process(self, observation_id: str) -> str:
+    async def process(
+        self, observation_id: str, *, claim_token: str | None = None
+    ) -> str:
+        """Run one pass over a row.
+
+        A caller that may have to defer the row afterwards passes its own
+        ``claim_token``, so ``defer_poison`` gives back this pass's claim only.
+        """
         try:
-            return await self._process(observation_id)
+            return await self._process(observation_id, claim_token=claim_token)
         except RecoverableAdapterError:
             return "retryable"
         except _ObservationEpochConsumed:
             return "accepted"
 
-    async def _process(self, observation_id: str) -> str:  # noqa: C901
+    async def _process(  # noqa: C901
+        self, observation_id: str, *, claim_token: str | None
+    ) -> str:
         current = await self.inbox.load(observation_id)
         if current is None:
             raise KeyError(observation_id)
         if current.state in {"completed", "quarantined"}:
             return "replayed"
         now = datetime.now(UTC)
-        token = _stable(
+        token = claim_token or _stable(
             "inbox-claim",
             observation_id,
             str(current.state_version),
@@ -414,9 +435,9 @@ class A2AObservationProcessor:
                             record.run_id,
                             _to_tool_observation(record, claimed.observation),
                         )
-                    except KernelConflict:
+                    except KernelConflict as conflict:
                         return await self._defer_kernel_conflict(
-                            record.run_id, claimed.observation_id
+                            record.run_id, claimed, conflict
                         )
                     checkpointed = await self.outcome_reader.is_outcome_checkpointed(
                         record.run_id,
@@ -444,6 +465,11 @@ class A2AObservationProcessor:
             # A stream frame received before the call's question: evidence
             # only. Applied now, it would clear the park or move an answered
             # call; its artifacts come again with the final Task.
+            return await self._release_inbox(claimed, state="completed")
+        if _not_from_held_reply(record, claimed.observation):
+            # Every observation made while a reply is held carries its
+            # command id. Any other question row is older; applied, it would
+            # clear the reply's command and drop the reply.
             return await self._release_inbox(claimed, state="completed")
 
         observation = claimed.observation
@@ -528,6 +554,24 @@ class A2AObservationProcessor:
             # checkpoint keeps this safe even after the bounded recent-ID window
             # has evicted the original observation.
             return await self._release_inbox(claimed, state="completed")
+        if interaction is not None:
+            try:
+                repeated = await repeats_superseded_question(
+                    record, observation, self.hitl
+                )
+            except RecoverableAdapterError:
+                await self._release_inbox(claimed, state="pending")
+                raise
+            if repeated and not interaction_already_attached:
+                # A not-yet-applied row of a question the call moved past: a
+                # late stream row of its first ask, or a re-ask recorded
+                # before #332. Evidence only; an inspection catches a real
+                # re-ask (Q10 (a)).
+                return await self._release_inbox(claimed, state="completed")
+            if repeated:
+                # A call parked on a question it had moved past, stuck before
+                # #332: fail it through a failure row of its own.
+                return await self._fail_repeated_question(claimed, record, observation)
         try:
             changed = (
                 record
@@ -555,7 +599,10 @@ class A2AObservationProcessor:
                 delivery_state="completed",
                 outcome_digest=conflict.persisted_digest,
             )
-        if changed != record:
+        base_version = record.state_version
+        if interaction is not None and changed.state == "continuation_pending":
+            record = changed
+        elif changed != record:
             try:
                 winner = await self._cas_or_load_call_winner(
                     changed, expected_state_version=record.state_version
@@ -645,15 +692,20 @@ class A2AObservationProcessor:
                 pending_interaction_id=interaction_id,
                 interaction_revision=1,
                 interaction_fingerprint=fingerprint,
+                claim_owner=None,
+                claim_expires_at=None,
             )
+            required = required.model_copy(update={"state_version": base_version + 1})
             try:
                 winner = await self._cas_or_load_call_winner(
-                    required, expected_state_version=record.state_version
+                    required, expected_state_version=base_version
                 )
             except RecoverableAdapterError:
                 await self._release_inbox(claimed, state="pending")
                 raise
             if winner.state in TERMINAL_AGENT_CALL_STATES:
+                # The ended call may still name the question before this one.
+                await self._close_terminal_interaction_or_retry(claimed, winner)
                 await self._close_interaction_or_retry(
                     claimed,
                     interaction_id=interaction_id,
@@ -741,9 +793,9 @@ class A2AObservationProcessor:
         if suspension_checkpointed:
             try:
                 await self.sink.deliver(record.run_id, tool_observation)
-            except KernelConflict:
+            except KernelConflict as conflict:
                 return await self._defer_kernel_conflict(
-                    record.run_id, claimed.observation_id
+                    record.run_id, claimed, conflict
                 )
             claimed = await self._renew_and_verify_epoch(claimed, record)
             if claimed is None:
@@ -773,6 +825,64 @@ class A2AObservationProcessor:
             route="executor",
             outcome_digest=record.terminal_result_digest,
         )
+
+    async def _fail_repeated_question(
+        self,
+        claimed: A2AObservationInboxRecord,
+        record: AgentCallLedgerRecord,
+        observation: NormalizedA2AObservation,
+    ) -> str:
+        """Fail a call stuck on a question it moved past; complete the row.
+
+        The fence renews this row's inbox claim, not the call, and keeps the
+        call the predicate was checked on: a call that moved since loses this
+        CAS, and the row is retried. The failure row, recorded before the
+        fence, stays pending and is drained on its own, through the
+        executor-outcome branch; it settles the call failed even then, since a
+        call parked on an abandoned question can only end.
+        """
+        claims = [claimed]
+
+        async def fence(
+            _current: AgentCallLedgerRecord,
+        ) -> AgentCallLedgerRecord | None:
+            renewed = await self._renew_and_verify_epoch(claims[-1], record)
+            if renewed is None:
+                return None
+            claims.append(renewed)
+            return record
+
+        async def cas(
+            candidate: AgentCallLedgerRecord, expected: int
+        ) -> AgentCallLedgerRecord:
+            return await self._cas_or_load_call_winner(
+                candidate, expected_state_version=expected
+            )
+
+        try:
+            outcome, persisted = await fail_repeated_question(
+                record,
+                observation,
+                observations=self.observations,
+                fence=fence,
+                cas=cas,
+            )
+        except RecoverableAdapterError:
+            # From the record, the fence's renewal, the CAS or the mark: the
+            # row is retried. Where the fence already released the renewed
+            # claim (an inactive epoch whose finalize failed), this second
+            # release fails its version check and changes nothing.
+            await self._release_inbox(claims[-1], state="pending")
+            raise
+        if outcome == "fence_failed":
+            return "conflict"
+        if (
+            outcome == "refused"
+            or persisted is None
+            or persisted.state not in TERMINAL_AGENT_CALL_STATES
+        ):
+            return await self._release_inbox(claims[-1], state="pending")
+        return await self._release_inbox(claims[-1], state="completed")
 
     async def _complete_if_run_terminal(
         self,
@@ -811,12 +921,18 @@ class A2AObservationProcessor:
         )
 
     async def defer_poison(
-        self, observation_id: str, *, error: str, now: datetime
+        self,
+        observation_id: str,
+        *,
+        claim_token: str | None,
+        error: str,
+        now: datetime,
     ) -> str:
+        """Give back the row a pass failed on, unless it lost its claim."""
         current = await self.inbox.load(observation_id)
         if current is None:
             return "error"
-        if current.state != "claimed" or current.claim_owner != self.worker_id:
+        if current.state != "claimed" or current.claim_token != claim_token:
             return "conflict"
         quarantine = current.attempt_count >= self.policy.max_transport_attempts
         backoff = min(
@@ -831,23 +947,34 @@ class A2AObservationProcessor:
             last_error=error[:500],
         )
 
-    async def _defer_kernel_conflict(self, run_id: str, observation_id: str) -> str:
+    async def _defer_kernel_conflict(
+        self,
+        run_id: str,
+        claimed: A2AObservationInboxRecord,
+        conflict: KernelConflict,
+    ) -> str:
         """Defer an observation the kernel refused.
 
-        A Run that is running, not suspended, refuses every observation until
-        its pass ends; an approved held call runs inside such a pass. That
-        refusal is not a fault of the observation, so it waits without
-        counting an attempt. Any other refusal counts and may quarantine.
+        ``KernelRunBusy`` says that another pass held or moved the Run, also
+        when that pass has let it go since. A Run that is still running
+        refuses every observation until its pass ends. Neither is a fault of
+        the observation, so it waits without counting an attempt. Any other
+        refusal counts and may quarantine.
         """
         now = datetime.now(UTC)
-        if not await self.outcome_reader.is_run_running(run_id):
+        if not isinstance(
+            conflict, KernelRunBusy
+        ) and not await self.outcome_reader.is_run_running(run_id):
             return await self.defer_poison(
-                observation_id, error=_kernel_conflict_marker(), now=now
+                claimed.observation_id,
+                claim_token=claimed.claim_token,
+                error=_kernel_conflict_marker(),
+                now=now,
             )
-        current = await self.inbox.load(observation_id)
+        current = await self.inbox.load(claimed.observation_id)
         if current is None:
             return "error"
-        if current.state != "claimed" or current.claim_owner != self.worker_id:
+        if current.state != "claimed" or current.claim_token != claimed.claim_token:
             return "conflict"
         # The claim counted this attempt; give it back.
         uncounted = current.model_copy(
@@ -1087,6 +1214,35 @@ def _predates_park(
     )
 
 
+def _not_from_held_reply(
+    record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+) -> bool:
+    """A question row without the cursor of the reply command the call holds."""
+    command = record.continuation_command
+    return (
+        command is not None
+        and command.reply_id is not None
+        and observation.event_kind in {"input_required", "auth_required"}
+        and observation.cursor != command.command_id
+    )
+
+
+def _reply_round(
+    record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
+) -> int | None:
+    """The round a reply's cursor opens: one past the round it replied to."""
+    if observation.cursor is None:
+        return None
+    return next(
+        (
+            binding.round + 1
+            for binding in record.client_replies
+            if binding.command_id == observation.cursor
+        ),
+        None,
+    )
+
+
 def _to_tool_observation(
     record: AgentCallLedgerRecord, observation: NormalizedA2AObservation
 ) -> ToolObservation:
@@ -1145,6 +1301,7 @@ def _to_tool_observation(
             interaction_id=interaction_id,
             interaction_fingerprint=interaction_fingerprint,
             questions=questions,
+            reply_round=_reply_round(record, observation),
         )
     command = record.continuation_command
     return ToolObservation(
@@ -1163,7 +1320,8 @@ def _to_tool_observation(
                     for answer in command.answers
                 ],
             )
-            if command is not None
+            # A client reply's command carries no answers to record.
+            if command is not None and command.reply_id is None
             else None
         ),
     )

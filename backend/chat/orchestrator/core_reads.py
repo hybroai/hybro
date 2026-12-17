@@ -6,6 +6,7 @@ package declares, so nothing here imports a core facade, store or service.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 
@@ -25,7 +26,7 @@ class RoomEpochReader(Protocol):
     """The room's active epoch record, whose ``epoch`` is an ``int`` of at
     least 1; ``None`` for a room being deleted or one older than epochs.
 
-    Typed ``Any``: naming the record's class would add a debt import.
+    Typed ``Any``: the package may not import the record's class.
     """
 
     async def read_active(self, conversation_id: str) -> Any: ...
@@ -33,7 +34,7 @@ class RoomEpochReader(Protocol):
 
 class ClientRequestIdResolver(Protocol):
     """The ``client_request_id`` of a status, as
-    ``execution.events.emit_room_processing_status`` resolves it."""
+    ``contracts.status_events.emit_room_processing_status`` resolves it."""
 
     async def resolve_client_request_id(
         self,
@@ -42,9 +43,19 @@ class ClientRequestIdResolver(Protocol):
     ) -> str | None: ...
 
 
+class MessageStatusReader(Protocol):
+    """Whether the room log holds one of ``statuses`` as a processing
+    status of ``message_id``, as ``RoomEventStore.has_status`` answers."""
+
+    async def has_status(
+        self, conversation_id: str, message_id: str, statuses: Iterable[str]
+    ) -> bool: ...
+
+
 __all__ = [
     "ActiveRunReader",
     "ClientRequestIdResolver",
+    "MessageStatusReader",
     "PendingQuestionReader",
     "RoomEpochReader",
 ]

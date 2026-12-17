@@ -17,7 +17,12 @@ import pytest
 
 from common.dto.turn_lifecycle import CANONICAL_RUN_EVENT_PAYLOADS
 from delivery import translator
-from models.session import SessionStepEnded, SessionStepEvent, SessionStepStatus
+from models.session import (
+    SessionQuestionState,
+    SessionStepEnded,
+    SessionStepEvent,
+    SessionStepStatus,
+)
 from session import events as client_events
 from session.events import ClientEvents
 from session.models import SessionStepRecord
@@ -193,6 +198,53 @@ async def test_a_settled_run_gives_the_step_read_bounded_at_its_record():
     assert data["text"] == "Plan a weekend in Lyon"
     assert data["agent_name"] == "Travel Planner"
     assert reads.ended_reads == [("cr-1", 12)]
+
+
+@pytest.mark.asyncio
+async def test_an_ended_step_carries_its_question_states():
+    reads = Reads(state="rejected")
+    states = [
+        SessionQuestionState(
+            question_id="inter-1",
+            round=0,
+            asked_by="system",
+            status="answered",
+            decision="reject",
+            answered_by="owner",
+            seq=11,
+            at=NOW,
+        )
+    ]
+    read_ended = reads.read_ended
+
+    async def with_states(step, until):
+        status, outcome = await read_ended(step, until)
+        update = {"question_states": states, "question_states_partial": True}
+        return status.model_copy(update=update), outcome
+
+    reads.read_ended = with_states  # type: ignore[method-assign]
+
+    ended = await mapper(reads).event(run_record(12, "run_settled", status="x"))
+    working = await mapper(reads).event(run_record(13, "run_waiting_input"))
+
+    assert isinstance(ended, SessionStepEnded)
+    data = ended.model_dump(mode="json")
+    assert set(data) == ENDED_FIELDS | {"question_states", "question_states_partial"}
+    assert data["question_states"] == [
+        {
+            "question_id": "inter-1",
+            "round": 0,
+            "asked_by": "system",
+            "status": "answered",
+            "decision": "reject",
+            "answered_by": "owner",
+            "seq": 11,
+            "at": "2026-11-29T09:00:00Z",
+        }
+    ]
+    assert data["question_states_partial"] is True
+    assert working is not None
+    assert _fields(working) == STEP_FIELDS
 
 
 @pytest.mark.asyncio

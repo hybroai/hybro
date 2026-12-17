@@ -30,15 +30,20 @@ class TextModel:
     operations: frozenset[str] = frozenset({"text_stream", "tools", "structured_json"})
 
 
-# OpenAI model documentation: /docs/models/gpt-5-mini and /gpt-4o-mini.
-# DeepSeek: api-docs.deepseek.com (V4 Flash, Chat Completions, JSON Output).
+# OpenAI model documentation: /docs/models/gpt-6.1-terra and /gpt-6-luna.
+# gpt-5-mini shut down on 2026-12-11; gpt-4o-mini shuts down on 2027-01-14.
+# DeepSeek: api-docs.deepseek.com (deepseek-flash, Chat Completions, JSON Output).
+# The retired name deepseek-v4-flash is rewritten to deepseek-flash on load.
 # Anthropic: platform.claude.com/docs/en/about-claude/models/overview.
 # Haiku 4.5: 200K context / 64K output; gateway ceiling is 32K, thinking off.
+# It remains Active (legacy). Haiku 5.5 turns adaptive thinking on by default,
+# which this Messages adapter does not send or consume.
 TEXT_MODELS = (
     # ChatGPT/Codex subscription models, recommended first. IDs and the 272K
     # context window follow openai/codex codex-rs/models-manager/models.json and
     # learn.chatgpt.com/docs/models (2026-10); gpt-5.5 and earlier are retired for
-    # ChatGPT sign-in. Catalog membership does not guarantee plan availability.
+    # ChatGPT sign-in. gpt-5.6-sol and gpt-5.6-terra leave ChatGPT/Codex on
+    # 2026-12-23. Catalog membership does not guarantee plan availability.
     *(
         TextModel(
             "openai",
@@ -54,16 +59,21 @@ TEXT_MODELS = (
             "gpt-6-astra",
             "gpt-6-sol",
             "gpt-6-luna",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
             "gpt-5.6-luna",
         )
     ),
     TextModel(
-        "openai", "gpt-5-mini", "responses", 400_000, 32_768, ("low", "medium", "high")
+        "openai",
+        "gpt-6.1-terra",
+        "responses",
+        400_000,
+        32_768,
+        ("low", "medium", "high"),
     ),
-    TextModel("openai", "gpt-4o-mini", "chat_completions", 128_000, 16_384),
-    TextModel("deepseek", "deepseek-v4-flash", "chat_completions", 128_000, 8192),
+    TextModel(
+        "openai", "gpt-6-luna", "responses", 400_000, 32_768, ("low", "medium", "high")
+    ),
+    TextModel("deepseek", "deepseek-flash", "chat_completions", 128_000, 8192),
     TextModel("anthropic", "claude-haiku-4-5-20251001", "messages", 200_000, 32_768),
 )
 

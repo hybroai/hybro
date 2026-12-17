@@ -155,6 +155,8 @@ async def test_ensure_indexes_declares_the_turn_indexes():
         (("room_id", 1), ("user_message_id", 1)): {},
         (("room_id", 1), ("created_at", 1)): {},
         (("status", 1), ("driver_id", 1)): {},
+        (("status", 1), ("turn_id", 1)): {},
+        (("questions.interaction_id", 1), ("room_id", 1)): {},
     }
 
 
@@ -302,7 +304,8 @@ async def test_replace_sends_one_set_of_the_whole_document_and_no_inc():
     ((query, update),) = calls
     assert query == {"turn_id": record.turn_id, "state_version": 0}
     assert set(update) == {"$set"}
-    assert update["$set"] == running.model_dump()
+    # The cancel request has its own writer (``request_cancel``).
+    assert update["$set"] == running.model_dump(exclude={"cancel_requested"})
 
 
 async def test_a_stored_bson_turn_reads_back_equal_to_a_fresh_one():
@@ -365,15 +368,15 @@ def _loop_state(**updates):
     """A full run state whose datetimes carry microseconds, as
     ``_run_user_message`` stamps them, with a frozen catalog holding the
     ``$schema`` key (``catalog_assembler.py``)."""
-    from execution.orchestrator.models import (
+    from chat.orchestrator.contracts.models import (
         FrozenToolCatalogEntry,
         FrozenToolCatalogSnapshot,
         ToolBindingRef,
         ToolDefinition,
     )
-    from tests._orchestrator_helpers import make_run
+    from tests._chat_model_helpers import make_run
 
-    run = make_run()
+    run = make_run(profile_id="fast")
     micro = datetime(2030, 1, 1, 12, 0, 0, 123_456, tzinfo=UTC)
     user = run.transcript[0].model_copy(update={"created_at": micro})
     catalog = FrozenToolCatalogSnapshot(
@@ -554,7 +557,7 @@ async def test_history_returns_the_epochs_turns_with_memory_oldest_first():
 
 
 async def test_transcripts_return_typed_messages_of_at_most_ten_turns():
-    from execution.orchestrator.models import UserMessage
+    from chat.orchestrator.contracts.models import UserMessage
 
     mongo, store = await _turn_store()
     ids = []
@@ -578,3 +581,531 @@ async def test_transcripts_return_typed_messages_of_at_most_ten_turns():
         assert messages[0].created_at.tzinfo is not None
     with pytest.raises(ValueError):
         await store.transcripts(ids)
+
+
+# -- B4: recovery's reads and writes ------------------------------------------------
+
+
+async def _store() -> MongoChatTurnStore:
+    store = MongoChatTurnStore(FakeMongo())
+    await store.ensure_indexes()
+    return store
+
+
+def test_left_open_at_is_optional_and_normalized():
+    assert turn().left_open_at is None
+    marked = turn(left_open_at=datetime(2030, 1, 1, 12, 0, 0, 123_456))
+    assert marked.left_open_at == datetime(2030, 1, 1, 12, 0, 0, 123_000, tzinfo=UTC)
+
+
+async def test_the_open_turn_page_is_ordered_by_turn_id_and_pages_to_the_end():
+    store = await _store()
+    ids = sorted(new_turn_id() for _ in range(5))
+    for index, turn_id in enumerate(ids):
+        await store.insert(
+            turn(
+                turn_id=turn_id,
+                room_id=f"room-{index}",
+                client_request_id=f"r-{index}",
+                status="completed" if index == 2 else "running",
+            )
+        )
+
+    first = await store.open_page(None, limit=2)
+    second = await store.open_page(first[-1]["turn_id"], limit=2)
+    third = await store.open_page(second[-1]["turn_id"], limit=2)
+
+    assert [doc["turn_id"] for doc in first + second] == [
+        ids[0],
+        ids[1],
+        ids[3],
+        ids[4],
+    ]
+    assert third == []
+    assert all("_id" not in doc for doc in first + second)
+
+
+async def test_ensure_indexes_adds_the_status_turn_index():
+    mongo = FakeMongo()
+    store = MongoChatTurnStore(mongo)
+    await store.ensure_indexes()
+    info = await mongo.collection("chat_turns").index_information()
+    assert info["chat_turn_status_turn"]["key"] == [("status", 1), ("turn_id", 1)]
+
+
+async def test_claim_writes_the_driver_on_the_stored_version_only():
+    store = await _store()
+    stored = await store.insert(turn(status="running", driver_id="driver_old"))
+
+    claimed = await store.claim(stored, "driver_new", NOW + timedelta(seconds=5))
+    assert claimed is not None
+    assert claimed.driver_id == "driver_new"
+    assert claimed.state_version == stored.state_version + 1
+    assert claimed.updated_at == NOW + timedelta(seconds=5)
+    assert await store.get(stored.turn_id) == claimed
+    # A second claim from the old copy loses.
+    assert await store.claim(stored, "driver_other", NOW) is None
+
+
+async def test_delete_room_removes_every_turn_of_the_room_only():
+    store = await _store()
+    await store.insert(turn(room_id="room-1", status="completed"))
+    await store.insert(turn(room_id="room-1", client_request_id="r-2"))
+    kept = await store.insert(turn(room_id="room-2"))
+
+    assert await store.delete_room("room-1") == 2
+    assert [t.turn_id for t in await _all(store)] == [kept.turn_id]
+
+
+async def _all(store: MongoChatTurnStore) -> list[ChatTurn]:
+    return [ChatTurn.model_validate(doc) for doc in await store.open_page(None, 100)]
+
+
+async def test_the_raw_frameless_end_sets_failed_interrupted_on_an_open_turn():
+    mongo = FakeMongo()
+    store = MongoChatTurnStore(mongo)
+    await store.ensure_indexes()
+    collection = mongo.collection("chat_turns")
+    # A document that no longer validates as a ChatTurn.
+    await collection.insert_one(
+        {"turn_id": "turn_bad", "room_id": "room-9", "status": "running", "x": 1}
+    )
+    await store.insert(turn(turn_id="turn_done", status="completed"))
+
+    assert await store.end_frameless_raw("turn_bad", NOW) is True
+    assert await store.end_frameless_raw("turn_bad", NOW) is False
+    assert await store.end_frameless_raw("turn_done", NOW) is False
+    raw = await collection.find_one({"turn_id": "turn_bad"})
+    assert (raw["status"], raw["reason"]) == ("failed", "interrupted")
+
+
+async def test_link_delete_removes_the_rooms_link():
+    links = MongoRoomSessionLinkStore(FakeMongo())
+    await links.ensure_indexes()
+    await links.insert_if_absent(link())
+
+    assert await links.delete("room-1") is True
+    assert await links.get("room-1") is None
+    assert await links.delete("room-1") is False
+
+
+# -- the cancel request ------------------------------------------------------------
+
+
+async def test_request_cancel_sets_the_first_cause_on_an_open_turn_only():
+    """S1: the field is set on an open turn, the first cause is kept, a
+    ``settling`` or ended turn refuses it, and the version is not moved."""
+
+    store = await _store()
+    record = await store.insert(turn(status="waiting"))
+
+    assert await store.request_cancel(record.turn_id, "room_closed") is True
+    assert await store.request_cancel(record.turn_id, "user_requested") is False
+    stored = await store.get(record.turn_id)
+    assert stored.cancel_requested == "room_closed"
+    assert stored.state_version == record.state_version
+    assert stored.updated_at == record.updated_at
+
+    for status in ("settling", "completed", "canceled", "failed"):
+        other = await store.insert(turn(status=status, room_id=f"room-{status}"))
+        assert await store.request_cancel(other.turn_id, "user_requested") is False
+        assert (await store.get(other.turn_id)).cancel_requested is None
+    assert await store.request_cancel("turn_missing", "user_requested") is False
+
+
+async def test_a_stale_copys_replace_and_claim_keep_the_stored_request():
+    """S2: a copy read before the request still writes, and the request
+    stays."""
+
+    store = await _store()
+    record = await store.insert(turn(status="running"))
+    assert await store.request_cancel(record.turn_id, "user_requested")
+
+    written = record.model_copy(update={"reason": "x", "state_version": 1})
+    assert await store.replace(written, 0) is True
+    stored = await store.get(record.turn_id)
+    assert stored.cancel_requested == "user_requested"
+    claimed = await store.claim(
+        stored.model_copy(update={"cancel_requested": None}), "driver_b", NOW
+    )
+    assert claimed is not None
+    stored = await store.get(record.turn_id)
+    assert stored.driver_id == "driver_b"
+    assert stored.cancel_requested == "user_requested"
+
+
+async def test_cancel_requested_reads_the_cause_or_none():
+    """S3."""
+
+    store = await _store()
+    record = await store.insert(turn())
+
+    assert await store.cancel_requested(record.turn_id) is None
+    await store.request_cancel(record.turn_id, "user_requested")
+    assert await store.cancel_requested(record.turn_id) == "user_requested"
+    assert await store.cancel_requested("turn_missing") is None
+
+
+def test_cancel_requested_is_optional():
+    assert turn().cancel_requested is None
+    assert turn(cancel_requested="room_closed").cancel_requested == "room_closed"
+
+
+# -- B6: files --------------------------------------------------------------------
+
+CHAT_FILE = "0" * 31 + "a"
+OTHER_FILE = "0" * 31 + "b"
+
+
+async def _link_store() -> tuple[FakeMongo, MongoRoomSessionLinkStore]:
+    mongo = FakeMongo()
+    store = MongoRoomSessionLinkStore(mongo)
+    await store.ensure_indexes()
+    return mongo, store
+
+
+async def test_a_turn_and_a_link_written_before_files_load_with_defaults():
+    mongo, store = await _turn_store()
+    stored = turn(
+        status="waiting",
+        tool_targets=[{"tool_name": "t", "agent_id": "a", "label": "A"}],
+        calls=[{"call_id": "inv_x", "tool_name": "t", "step_id": "s:0"}],
+    ).model_dump()
+    for key in ("files", "person_text"):
+        stored.pop(key)
+    for key in ("file_refs", "reply_files", "files_recopied"):
+        stored["calls"][0].pop(key)
+    stored["tool_targets"][0].pop("agent_name")
+    await mongo.collection("chat_turns").insert_one(stored)
+
+    loaded = await store.get(stored["turn_id"])
+
+    assert loaded is not None
+    assert (loaded.files, loaded.person_text) == ([], "")
+    assert loaded.calls[0].file_refs == []
+    assert loaded.calls[0].reply_files == []
+    assert loaded.calls[0].files_recopied is False
+    assert loaded.tool_targets[0].agent_name is None
+
+    mongo, links = await _link_store()
+    old = link().model_dump()
+    old.pop("files")
+    await mongo.collection("chat_room_sessions").insert_one(old)
+    assert (await links.get("room-1")).files == {}
+
+
+async def test_set_file_sets_one_entry_and_bumps_the_version():
+    _mongo, store = await _link_store()
+    await store.insert_if_absent(link(files={OTHER_FILE: "copy-0"}))
+
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-1") is True
+
+    stored = await store.get("room-1")
+    assert stored.files == {OTHER_FILE: "copy-0", CHAT_FILE: "copy-1"}
+    assert stored.state_version == 1
+    # Overwriting an entry is a set too.
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-2") is True
+    stored = await store.get("room-1")
+    assert stored.files[CHAT_FILE] == "copy-2"
+    assert stored.state_version == 2
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"state": "closed"},
+        {"state": "deleting"},
+        {"session_id": "session-2"},
+    ],
+)
+async def test_set_file_matches_nothing_on_a_closed_moved_or_deleting_link(stored):
+    _mongo, store = await _link_store()
+    await store.insert_if_absent(link(**stored))
+
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-1") is False
+    unchanged = await store.get("room-1")
+    assert unchanged.files == {}
+    assert unchanged.state_version == 0
+
+
+async def test_a_stale_replace_after_set_file_loses_its_check():
+    _mongo, store = await _link_store()
+    read = await store.insert_if_absent(link())
+    assert await store.set_file("room-1", "session-1", CHAT_FILE, "copy-1")
+
+    closed = read.model_copy(update={"state": "closed", "state_version": 1})
+    assert await store.replace(closed, read.state_version) is False
+    assert (await store.get("room-1")).files == {CHAT_FILE: "copy-1"}
+
+
+@pytest.mark.parametrize(
+    "key", ["", "A" * 32, "0" * 31, "0" * 33, "files.x", "$set", "0" * 30 + ".a"]
+)
+async def test_set_file_refuses_a_key_that_is_not_a_chat_file_id(key):
+    mongo, store = await _link_store()
+    await store.insert_if_absent(link())
+
+    with pytest.raises(ValueError):
+        await store.set_file("room-1", "session-1", key, "copy-1")
+
+    [row] = mongo.collection("chat_room_sessions").rows
+    assert row["files"] == {} and row["state_version"] == 0
+
+
+def test_a_link_refuses_a_file_map_key_that_is_not_a_chat_file_id():
+    with pytest.raises(ValueError):
+        link(files={"files.x": "copy-1"})
+
+
+async def test_files_and_person_text_round_trip():
+    _mongo, store = await _turn_store()
+    stored = await store.insert(
+        turn(
+            person_text="the person's words",
+            files=[
+                {
+                    "ref_id": CHAT_FILE,
+                    "kind": "attachment",
+                    "file_id": CHAT_FILE,
+                    "name": "notes.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 5,
+                    "content_digest": "d" * 64,
+                    "source_message_id": "user-1",
+                }
+            ],
+            calls=[
+                {
+                    "call_id": "inv_x",
+                    "tool_name": "t",
+                    "step_id": "s:0",
+                    "file_refs": [CHAT_FILE],
+                    "reply_files": [
+                        {
+                            "file_id": "r1",
+                            "name": "out.csv",
+                            "mime_type": "text/csv",
+                            "size_bytes": 8,
+                        }
+                    ],
+                    "files_recopied": True,
+                }
+            ],
+        )
+    )
+
+    assert await store.get(stored.turn_id) == stored
+
+
+async def test_history_projects_files_calls_and_targets_without_the_transcript():
+    mongo, store = await _turn_store()
+    reply = {
+        "file_id": "r1",
+        "name": "out.csv",
+        "mime_type": "text/csv",
+        "size_bytes": 8,
+    }
+    await store.insert(
+        turn(
+            status="completed",
+            user_message_id="user-1",
+            memory_user_text="question",
+            session_id="session-1",
+            files=[
+                {
+                    "ref_id": CHAT_FILE,
+                    "kind": "attachment",
+                    "file_id": CHAT_FILE,
+                    "name": "notes.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 5,
+                }
+            ],
+            tool_targets=[
+                {
+                    "tool_name": "t",
+                    "agent_id": "a",
+                    "skill_id": "s",
+                    "label": "A - S",
+                    "agent_name": "A",
+                }
+            ],
+            calls=[
+                {
+                    "call_id": "inv_x",
+                    "tool_name": "t",
+                    "step_id": "s:0",
+                    "arguments": {"task": "private task"},
+                    "send_body": {"text": "private task"},
+                    "reply_files": [reply],
+                }
+            ],
+            loop_state=_loop_state(),
+        )
+    )
+
+    [memory] = await store.history(
+        "room-1", room_epoch=1, before=NOW + timedelta(seconds=1), limit=50
+    )
+
+    assert memory.session_id == "session-1"
+    assert [item.file_id for item in memory.files] == [CHAT_FILE]
+    assert [(call.tool_name, call.reply_files) for call in memory.calls] == [
+        ("t", [reply])
+    ]
+    assert [
+        (target.tool_name, target.agent_name, target.label)
+        for target in memory.tool_targets
+    ] == [("t", "A", "A - S")]
+    # The read never carries a transcript, a task or a send body.
+    [row] = await mongo.collection("chat_turns").find(
+        {}, projection=_MEMORY_PROJECTION_FOR_TEST
+    )
+    assert "loop_state" not in row
+    assert all(set(call) <= {"tool_name", "reply_files"} for call in row["calls"])
+
+
+def _memory_projection():
+    from chat.orchestrator.repository.mongo import _MEMORY_PROJECTION
+
+    return _MEMORY_PROJECTION
+
+
+_MEMORY_PROJECTION_FOR_TEST = _memory_projection()
+# -- B5: cards and decisions -----------------------------------------------------------
+
+from chat.orchestrator.repository import MongoQuestionDecisionStore  # noqa: E402
+from chat.orchestrator.turns import (  # noqa: E402
+    QuestionDecision,
+    QuestionRequest,
+    TurnQuestion,
+)
+
+
+def card(**overrides) -> TurnQuestion:
+    values = {
+        "interaction_id": "inter-1",
+        "source": "step",
+        "kind": "rule_ask",
+        "step_id": "turn_x:0",
+        "call_id": "inv_x_0",
+        "status": "shown",
+        "interaction_version": 1,
+        "requests": [
+            QuestionRequest(
+                request_id="request-1",
+                prompt="Allow the call?",
+                prompt_type="approval",
+                choices=["Approve", "Reject"],
+                choice_values=["Approve", "Reject"],
+            )
+        ],
+        "created_at": NOW,
+        "shown_at": NOW,
+    }
+    values.update(overrides)
+    return TurnQuestion.model_validate(values)
+
+
+def test_a_turn_holds_its_cards_and_a_call_its_join_fields():
+    record = turn(
+        questions=[card()],
+        calls=[
+            TurnCall(
+                call_id="inv_x_1",
+                tool_name="agent_a",
+                step_id="turn_x:0",
+                join_of="inv_x_0",
+                reply_id="inv_x_1:reply",
+                cancel_pending=True,
+            )
+        ],
+    )
+    (question,) = record.questions
+    assert question.open and question.requests[0].choice_values == ["Approve", "Reject"]
+    (call,) = record.calls
+    assert (call.join_of, call.reply_id, call.cancel_pending, call.send_body) == (
+        "inv_x_0",
+        "inv_x_1:reply",
+        True,
+        None,
+    )
+    assert turn().questions == []
+    assert TurnCall(call_id="c", tool_name="t", step_id="s").join_of is None
+    with pytest.raises(ValueError):
+        card(status="pending")
+    assert card(status="answered").open is False
+
+
+async def test_a_turn_with_cards_round_trips_through_the_store():
+    store = await _store()
+    stored = await store.insert(
+        turn(questions=[card(), card(interaction_id="inter-2", status="queued")])
+    )
+    assert await store.get(stored.turn_id) == stored
+
+
+async def test_with_question_finds_the_rooms_turns_holding_the_card():
+    store = await _store()
+    held = await store.insert(turn(status="completed", questions=[card()]))
+    await store.insert(
+        turn(
+            room_id="room-2",
+            questions=[card()],
+        )
+    )
+    await store.insert(turn(client_request_id="request-2"))
+
+    found = await store.with_question("room-1", "inter-1")
+    assert [t.turn_id for t in found] == [held.turn_id]
+    assert await store.with_question("room-1", "inter-9") == []
+    anywhere = await store.with_question_anywhere("inter-1")
+    assert {t.room_id for t in anywhere} == {"room-1", "room-2"}
+
+
+def decision(**overrides) -> QuestionDecision:
+    values = {
+        "interaction_id": "inter-1",
+        "room_id": "room-1",
+        "turn_id": "turn_x",
+        "kind": "answer",
+        "answers": {"request-1": "Rome"},
+        "digest": "d1",
+        "created_at": NOW,
+    }
+    values.update(overrides)
+    return QuestionDecision.model_validate(values)
+
+
+async def test_decision_indexes_and_the_first_insert_wins():
+    mongo = FakeMongo()
+    decisions = MongoQuestionDecisionStore(mongo)
+    await decisions.ensure_indexes()
+    indexes = {
+        name: (spec["key"], spec.get("unique", False))
+        for name, spec in mongo.collection("chat_question_decisions").indexes.items()
+        if name != "_id_"
+    }
+    assert indexes == {
+        "chat_question_decision_unique": ([("interaction_id", 1)], True),
+        "chat_question_decision_room": ([("room_id", 1)], False),
+    }
+
+    first = await decisions.insert(decision())
+    second = await decisions.insert(decision(kind="cancel", answers=None))
+    assert first == second == decision()
+    assert await decisions.get("inter-1") == decision()
+    assert await decisions.get("inter-2") is None
+
+
+async def test_decisions_delete_room_removes_only_that_rooms():
+    mongo = FakeMongo()
+    decisions = MongoQuestionDecisionStore(mongo)
+    await decisions.ensure_indexes()
+    await decisions.insert(decision())
+    await decisions.insert(decision(interaction_id="inter-2"))
+    kept = await decisions.insert(decision(interaction_id="inter-3", room_id="room-2"))
+
+    assert await decisions.delete_room("room-1") == 2
+    assert await decisions.get("inter-3") == kept
+    assert await decisions.get("inter-1") is None
