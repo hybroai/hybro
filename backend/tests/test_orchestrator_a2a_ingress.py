@@ -4,6 +4,8 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,12 +32,16 @@ from execution.orchestrator.a2a_runtime.models import (
     A2ARuntimePolicy,
     NormalizedA2AObservation,
 )
+from execution.orchestrator.a2a_runtime.observations import (
+    RunAddressedToolObservationSink,
+)
 from execution.orchestrator.a2a_runtime.recovery import (
     A2AInboxRecoveryService,
     A2ARecoveryCycle,
 )
 from execution.orchestrator.kernel import KernelConflict
 from execution.orchestrator.models import TextPart, ToolResult
+from execution.orchestrator.run_state import KernelRunBusy
 from tests.orchestrator_harness.a2a_in_memory import (
     InMemoryAgentCallLedgerStore,
     InMemoryHITLApplicationPort,
@@ -1790,6 +1796,72 @@ async def test_a_result_refused_because_the_run_is_running_is_deferred_uncounted
     assert completed.state == "completed"
     assert sink.attempts == 2
     assert len(sink.values) == 1
+
+
+class ParksAfterTheRefusalSink(Sink):
+    """Another pass holds the Run as the row is refused, and parks it before
+    the ingress reads the Run's status."""
+
+    def __init__(self, outcomes: RunningRunOutcomes):
+        super().__init__()
+        self.outcomes = outcomes
+
+    async def deliver(self, run_id, observation):
+        self.outcomes.running = False
+        raise KernelRunBusy("another pass holds the Run")
+
+
+async def test_a_refusal_caused_by_another_pass_never_costs_the_row_an_attempt():
+    outcomes = RunningRunOutcomes()
+    policy = A2ARuntimePolicy(
+        max_transport_attempts=1,
+        retry_backoff_initial_seconds=1,
+        retry_backoff_max_seconds=2,
+    )
+    processor, inbox, _, _, _, _ = await setup_processor(
+        observation(),
+        sink=ParksAfterTheRefusalSink(outcomes),
+        policy=policy,
+        outcomes=outcomes,
+    )
+    recovery = A2AInboxRecoveryService(processor=processor, inbox=inbox, policy=policy)
+
+    assert await recovery.recover_due(due_at=NOW) == 0
+
+    deferred = await inbox.load("observation-1")
+    assert (deferred.state, deferred.attempt_count) == ("pending", 0)
+
+
+async def test_a_run_that_keeps_moving_holds_back_only_its_own_row():
+    """The sink gives up its re-arm; the recovery phase goes on."""
+    run = make_run().model_copy(update={"status": "waiting_external"})
+    conflicts = iter([True] * 4)
+
+    async def load(_run_id):
+        return run
+
+    async def schedule_recovery(_run_id, **_kwargs):
+        outcome = "conflict" if next(conflicts, False) else "accepted"
+        return SimpleNamespace(outcome=outcome, run=run)
+
+    kernel = SimpleNamespace(observe_tool=AsyncMock())
+    sink = RunAddressedToolObservationSink(
+        run_store=SimpleNamespace(load=load, schedule_recovery=schedule_recovery),
+        kernel_factory=lambda _run: kernel,
+        signal_factory=SimpleNamespace,
+    )
+    processor, inbox, _, _, _, ingress = await setup_processor(observation(), sink=sink)
+    await ingress.record(
+        observation(observation_id="observation-2", source_identity="webhook:event-2")
+    )
+    recovery = A2AInboxRecoveryService(processor=processor, inbox=inbox)
+
+    assert await recovery.recover_due(due_at=NOW) == 1
+
+    refused = await inbox.load("observation-1")
+    assert (refused.state, refused.attempt_count) == ("pending", 0)
+    assert (await inbox.load("observation-2")).state == "completed"
+    kernel.observe_tool.assert_awaited_once()
 
 
 class NotSuspended:

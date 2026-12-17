@@ -185,8 +185,9 @@ class RoomSessionHost:
     ) -> KernelRunResult:
         """Run one pass; the session goes when its last pass ends.
 
-        An answer can start a pass while the one before still emits its end,
-        so the session stays registered until no pass runs on it.
+        The session stays registered until no pass runs on it. Answers and
+        observations from outside do not come here: they enter through the
+        run-addressed sink, once the pass has let the Run go.
         """
         self._passes[session_key] = self._passes.get(session_key, 0) + 1
         try:

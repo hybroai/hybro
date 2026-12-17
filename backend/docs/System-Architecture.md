@@ -1767,7 +1767,14 @@ is recorded in the ledger for a held call.
   the Run waits), an answer to a call still `asked` raises
   `HITLRunBusyError`, which `approval` treats as not yet applied: the
   interaction stays `applying` (error `run_busy`, lease expired) and the
-  route answers `accepted`. When a pass over the Run ends and its driver has
+  route answers `accepted`. When the Run waits but another pass still holds
+  its lease, the sink waits up to 2 s for that pass
+  ([Wait semantics](#wait-semantics)), then the answer goes in; if the lease
+  stays, or has expired, the answer is stored as `run_busy` too. After any
+  refusal by the sink or the kernel the port reads the call's hold
+  (`rule_answer_applied_after_conflict`): no longer `asked` means the
+  decision is stored, so the answer counts as applied, also on a Run that has
+  parked again or ended since. When a pass over the Run ends and its driver has
   let it go (the live session through `RoomSessionHost`, the run-addressed
   `RunAddressedToolObservationSink`, or generic recovery after it releases
   its claim), the driver notifies the runtime's one `RunPassEndHooks`, which
@@ -1783,8 +1790,9 @@ is recorded in the ledger for a held call.
   `HITLLifecycleReconciler.apply_parked_run_answers`; that applies the
   Run's `run_busy` interactions (`iter_run_busy_applications`). A cancelled
   pass calls no hook, and shutdown closes the hooks (none starts) before it
-  settles in-flight Runs; a hook's pass through a live session is settled
-  as interrupted there like any other. Once `RoomSessionHost.shutdown`
+  settles in-flight Runs. A pass that a running hook started runs in the
+  sink, so shutdown does not settle it and recovery resumes its Run after
+  the restart. Once `RoomSessionHost.shutdown`
   begins, no pass starts: the host refuses new sessions and deliveries, the
   run-addressed sink refuses deliveries, and a session refuses a pass whose
   lease it was still taking (it releases the lease). A prompt whose Run was
@@ -3379,12 +3387,11 @@ from the root.
    loads no history, no earlier files and no attachment text. Its hosted
    session is keyed by its Run id, not the Room: several steps of one Room
    each have one, and the host drops it when the last pass on
-   it ends, settled, suspended or raised; an answer pass that starts while the
-   first pass still emits its end keeps it registered until that pass ends (a
-   suspended `passthrough` Run then resumes through the run-addressed
-   observation sink, as every Run does after a restart). A pass the sink
-   delivers, such as the pass after the owner answers a held call, differs
-   from a hosted pass in four ways:
+   it ends, settled, suspended or raised. A suspended `passthrough` Run
+   always resumes through the run-addressed observation sink, also while its
+   session is still registered: the sink starts no pass before the first pass
+   has let the Run go. A pass the sink delivers, such as the pass after the
+   owner answers a held call, differs from a hosted pass in four ways:
    - Its cancellation signal is new and nothing sets it;
      `signal_run_cancellation` finds no session for it. A Stop still ends
      the Run at once: `cancel_run` closes the call and the Stop route settles
@@ -3396,17 +3403,14 @@ from the root.
      recovered as a resume, not settled as `interrupted`.
    - `RoomSessionHost.shutdown` does not settle it; the Run stays
      non-terminal until recovery picks it up.
-   - `deliver` returns no result, so the resume port's `cancellation_pending`
-     check never refuses an answer for such a Run. The answer is still
-     refused for a Run that is canceling or ended when the port reads it
-     (before delivery), that is canceling when the kernel loads it or ends
-     before the answer's checkpoint (`KernelConflict`), or that turns
-     canceling before that checkpoint (`KernelCancellationPending`).
-   `signal_run_cancellation`, `interrupt_run` and the run-level answer
-   delivery look a hosted session up by Run id, so an answer
-   during a live pass is still refused as currently executing. The lease owner
-   is
-   `room:{conversation_id}:epoch:{epoch}`; leases are filtered per Run.
+   - `deliver` returns no result. An answer is refused for a Run that is
+     canceling or ended when the port reads it (before delivery), that is
+     canceling when the kernel loads it, or that turns canceling or ends
+     before the answer's checkpoint (`KernelConflict` from the kernel).
+   `signal_run_cancellation` and `interrupt_run` look a hosted session up by
+   Run id; an answer is never delivered to one. The lease owner is
+   `session:room:{conversation_id}:epoch:{epoch}`; leases are filtered per
+   Run.
    Right before the Run is created it asks the facade's `before_run_start`
    gate, which refuses when the message was canceled first; the router then
    drops the prepared session and creates no Run. A raise in that gate or
@@ -3808,14 +3812,16 @@ unresolvable evidence is rejected. Direct and inspection observation identities
 include the typed interaction-spec digest, and re-normalizing an unchanged
 observation excludes local `observed_at`, so it replays rather than conflicts.
 Exact-call wake queries use the denormalized `call_record_id` under a compound
-due-work index. When the kernel refuses a delivered observation with a
-`KernelConflict`, the inbox reads the Run's status
-(`InvocationOutcomeCheckpointReader.is_run_running`), never the exception
-text: for any Run that is `running` (for example while an approved held call
-executes, see [`policy`](#policy)), it defers the row as pending, retried
-after `retry_backoff_initial_seconds`, without counting the attempt, so it is
-applied once the pass ends; any other refusal counts and quarantines at
-`max_transport_attempts`.
+due-work index. When the sink or the kernel refuses a delivered observation
+with a `KernelConflict`, the exception's type says whose fault it is, never
+its text. `KernelRunBusy` means only that another pass holds or moved the Run
+(for example while an approved held call executes, see [`policy`](#policy)):
+the inbox defers the row as pending, retried after
+`retry_backoff_initial_seconds`, without counting the attempt, so it is
+applied once that pass has ended, also when the Run has parked since. Any
+other `KernelConflict` does the same only while the Run is `running`
+(`InvocationOutcomeCheckpointReader.is_run_running`); else it counts and
+quarantines at `max_transport_attempts`.
 
 An Agent's typed question parks its call with one conditional ledger write,
 both in the pass that received the response
@@ -4032,9 +4038,27 @@ Agent). Waiting is not active time:
   reason; it never reads the closed turn as a reason to call the model again.
   A Stop still wins: a `canceling` Run settles `canceled` with the Stop's
   cause. A suspended Run with a stored decision waits for that next drive.
-- A late result or answer for a Run with no live driver resumes through
-  `RunAddressedToolObservationSink.deliver`, which re-arms the watchdog at the
-  extended deadline before re-entry.
+- A result, question or answer for a suspended Run resumes it through
+  `RunAddressedToolObservationSink.deliver`, one pass at a time. A pass that
+  parks its Run makes several more writes before it releases its lease, and
+  its Run looks suspended meanwhile. So the sink enters a suspended Run only
+  when no lease is on it: it reads the Run again every 50 ms for at most 2 s,
+  then raises `KernelRunBusy`. A `running` Run with a lease, and any Run under
+  an expired lease (a pass there would be settled as interrupted), are refused
+  at once. A `canceling` or ended Run is never held back; the kernel refuses
+  it. A question or progress row goes back to the inbox, which checks the rows'
+  order again, when its call holds another question after a wait, or took that
+  question while the sink was entering.
+- Before the sink enters, it re-arms the watchdog at the extended deadline,
+  then reads the Run again. It enters only when the stored schedule is no later
+  than that deadline: a recovery pass may have claimed and released the Run in
+  between, and its release writes the dormant schedule. After four re-arms that
+  did not last it raises `KernelRunBusy`. A quarantined Run keeps its schedule
+  and is entered as it is. The re-arm raises the Run's version,
+  so it writes only to a suspended Run
+  (`schedule_run_recovery(only_suspended=True)`) and never to one that another
+  delivery has resumed. Passes through the sink hold no lease: two can still
+  meet, and one of them ends with a conflict.
 - Late results arrive by `tasks/get` polling in call recovery, every
   `retry_backoff_max_seconds`; an authenticated push can make the poll due
   sooner or deliver a terminal `Task` directly
@@ -4460,8 +4484,10 @@ receive a cancel for a task it has already stopped.
 
 An in-process driver holds a live execution lease over the Run's recovery claim,
 renewed every 20 seconds with a 60-second expiry and fenced by owner identity, so
-recovery cannot re-drive a Run a live driver owns. Graceful shutdown settles the
-Runs this process owns as `failed` with reason `interrupted` and moves every
+recovery cannot re-drive a Run a live driver owns. The lease also holds back
+deliveries to the Run, until it is released or, once it has expired, until
+recovery clears it ([Wait semantics](#wait-semantics)). Graceful shutdown
+settles the Runs this process owns as `failed` with reason `interrupted` and moves every
 interrupted nonterminal Run's recovery due time to now; if the process is
 killed, the lease lapses and recovery applies the same settlement. Shutdown
 stops lease renewal and holds the lease until settlement commits; if settlement

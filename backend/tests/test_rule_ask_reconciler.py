@@ -163,7 +163,8 @@ async def _owner_around(kernel, store, tools, room, *, pass_end, live_session):
 
     ``pass_end`` applies parked answers when a pass ends, as the container
     wires it. ``live_session`` registers the Step's live session, which goes
-    with its last pass. Without it, every pass and answer is run-addressed.
+    with its last pass; without it, every pass is run-addressed. An answer
+    always is.
     """
     run_id = next(iter(store.runs))
     reconcilers: list[HITLLifecycleReconciler] = []
@@ -172,7 +173,6 @@ async def _owner_around(kernel, store, tools, room, *, pass_end, live_session):
         await reconcilers[0].apply_parked_run_answers(ended_run_id)
 
     hooks = RunPassEndHooks(apply_parked if pass_end else None)
-    # With no live session on the Run, answers go through the sink.
     session_host = SimpleNamespace(get_session=lambda _session_key: None)
     if live_session:
         session_host = _live_session_host(kernel, store, room, hooks)
@@ -288,6 +288,7 @@ async def _owner_around(kernel, store, tools, room, *, pass_end, live_session):
     return SimpleNamespace(
         hooks=hooks,
         session_host=session_host,
+        sink=runtime.observation_sink,
         kernel=kernel,
         service=service,
         application=application,

@@ -207,16 +207,16 @@ def _owning(run_id: str) -> SimpleNamespace:
     return SimpleNamespace(owns_run=lambda candidate: candidate == run_id)
 
 
-async def test_an_answer_during_a_live_passthrough_pass_goes_to_its_session():
+async def test_an_answer_during_a_live_passthrough_pass_goes_through_the_sink():
     runtime = _answer_runtime({"run-1": _owning("run-1")})
     run = SimpleNamespace(run_id="run-1", conversation_id="room-1")
 
     result = await container._deliver_run_level_answer(runtime, run, "observation")
 
-    # It reaches the live session, which refuses an answer while a pass runs.
-    assert result == "observed"
-    runtime.session_host.observe_tool.assert_awaited_once_with("run-1", "observation")
-    runtime.observation_sink.deliver.assert_not_awaited()
+    # The sink waits for the pass that asked; the session is never re-entered.
+    assert result == "delivered"
+    runtime.observation_sink.deliver.assert_awaited_once_with("run-1", "observation")
+    runtime.session_host.observe_tool.assert_not_awaited()
 
 
 async def test_an_answer_to_a_passthrough_run_after_its_pass_goes_through_the_sink():

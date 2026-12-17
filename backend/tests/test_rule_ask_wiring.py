@@ -6,7 +6,10 @@ recorded answer into the observation the kernel accepts for the held call.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -22,7 +25,8 @@ from execution.orchestrator.kernel import (
     run_level_answer_observation,
 )
 from execution.orchestrator.models import HeldCallAnswer, RuleHold, ToolResult
-from tests._orchestrator_helpers import NOW
+from execution.orchestrator.run_state import KernelConflict, KernelRunBusy
+from tests._orchestrator_helpers import NOW, drain_pass_end_hooks
 from tests.test_orchestrator_passthrough import make_passthrough_run
 
 
@@ -229,15 +233,26 @@ def test_an_ask_user_answer_is_always_delivered(status):
 
 
 @pytest.mark.parametrize(
-    ("status", "hold", "expected"),
+    ("status", "hold", "expected", "another_pass"),
     [
-        ("running", "asked", "busy"),
-        ("running", "approved", True),
-        ("running", "refused", True),
-        ("awaiting_user", "asked", False),
+        ("running", "asked", "busy", False),
+        ("awaiting_user", "asked", False, False),
+        ("awaiting_user", "asked", "busy", True),
+        ("canceling", "asked", False, True),
+        ("completed", "asked", False, True),
+        ("failed", "asked", False, False),
+        # A decision that is stored stays applied, whatever the Run did since.
+        ("running", "approved", True, False),
+        ("running", "refused", True, False),
+        ("waiting_external", "approved", True, True),
+        ("awaiting_user", "approved", True, False),
+        ("completed", "approved", True, True),
+        ("canceled", "refused", True, False),
     ],
 )
-async def test_a_refused_answer_waits_only_while_a_pass_runs(status, hold, expected):
+async def test_a_refused_answer_waits_only_while_another_pass_holds_the_run(
+    status, hold, expected, another_pass
+):
     from approval.exceptions import HITLRunBusyError
 
     run = _with_entry(
@@ -248,7 +263,7 @@ async def test_a_refused_answer_waits_only_while_a_pass_runs(status, hold, expec
         async def load(self, _run_id):
             return run
 
-    cause = RuntimeError("Run is currently executing")
+    cause = (KernelRunBusy if another_pass else KernelConflict)("refused")
     if expected == "busy":
         with pytest.raises(HITLRunBusyError) as raised:
             await container.rule_answer_applied_after_conflict(
@@ -313,7 +328,6 @@ async def _a_held_step(*, hold=True):
         assert (await start(kernel, room, run_id)).outcome == "awaiting_user"
     runtime = SimpleNamespace(
         run_store=store,
-        # No live session owns the Run: the answer goes through the sink.
         session_host=SimpleNamespace(get_session=lambda _session_key: None),
         observation_sink=RunAddressedToolObservationSink(
             run_store=store,
@@ -414,6 +428,205 @@ async def test_the_port_refuses_a_held_step_unless_the_answer_is_approve(text):
     assert agents.execute_log == []
     # The Step ended, so the same answer again resumes nothing.
     assert await port(run_id, call_id=call_id, answers=text) is False
+
+
+# -- The resume port while another pass still holds the Run ---------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "ended"), [("Approve", "completed"), ("Reject", "canceled")]
+)
+@pytest.mark.parametrize("moment", ["parks", "reports its end"])
+async def test_a_fast_answer_goes_in_once_the_asking_pass_let_the_run_go(
+    moment, text, ended
+):
+    from tests import test_rule_ask_reconciler as owner
+
+    world = await owner._owner_and_a_step(pass_end=True, live_session=True)
+    store, session = world.store, world.session_host.get_session(world.run_id)
+    cas, release, emit = store.cas_mutate, store.release_recovery, session._emit
+    order: list[str] = []
+    answers: list[asyncio.Task] = []
+    entered = asyncio.Event()
+
+    async def answer_now():
+        question = await owner._the_question(world)
+        answers.append(asyncio.create_task(owner._answer(world, question, text)))
+        # An answer that waits for the pass does not enter here.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(entered.wait(), 0.15)
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if command_id.startswith("tool-observation:"):
+            order.append("answered")
+            entered.set()
+        elif (
+            moment == "parks"
+            and command_id.startswith("suspend-tool-batch:")
+            and not answers
+        ):
+            await answer_now()
+        return result
+
+    async def release_recovery(*args, **kwargs):
+        released = await release(*args, **kwargs)
+        order.append("let go" if released.outcome == "accepted" else "lost")
+        return released
+
+    async def emit_then_answer(event_type, run, *, payload=None):
+        await emit(event_type, run, payload=payload)
+        if moment != "parks" and event_type == "session_idle" and not answers:
+            await answer_now()
+
+    store.cas_mutate, store.release_recovery = cas_mutate, release_recovery
+    session._emit = emit_then_answer
+    async with asyncio.timeout(10):
+        held = await world.start()
+        (answered,) = await asyncio.gather(*answers)
+    await drain_pass_end_hooks(world.hooks)
+
+    assert held.outcome == "awaiting_user"
+    assert answered["status"] == "applied"
+    assert order == ["let go", "answered"]
+    done = await store.load(world.run_id)
+    assert (done.status, done.recovery_claim.owner_id) == (ended, None)
+    assert len(world.tools.execute_log) == (1 if text == "Approve" else 0)
+
+
+async def _another_driver_holds(store, run_id):
+    now = datetime.now(UTC)
+    run = await store.load(run_id)
+    claimed = await store.claim_recovery(
+        run_id,
+        expected_state_version=run.state_version,
+        owner_id="driver-1",
+        lease_expires_at=now + timedelta(seconds=60),
+        claimed_at=now,
+        allow_scheduled=True,
+    )
+    assert claimed.outcome == "accepted"
+
+
+async def test_an_answer_whose_run_stays_held_is_stored_and_applied_later(monkeypatch):
+    from execution.orchestrator.a2a_runtime import observations
+    from tests import test_rule_ask_reconciler as owner
+
+    monkeypatch.setattr(observations, "_DRIVER_WAIT_SECONDS", 0.001)
+    world = await owner._owner_and_a_held_step(pass_end=True)
+    question = await owner._the_question(world)
+    await _another_driver_holds(world.store, world.run_id)
+
+    answered = await owner._answer(world, question, "Approve")
+
+    assert answered["status"] == "accepted"
+    parked = await world.lifecycle.get_interaction_strict(question.interaction_id)
+    assert (parked["status"], parked["application_error"]) == ("applying", "run_busy")
+    assert world.tools.execute_log == []
+
+    run = await world.store.load(world.run_id)
+    released = await world.store.release_recovery(
+        world.run_id,
+        expected_state_version=run.state_version,
+        owner_id="driver-1",
+        next_attempt_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    assert released.outcome == "accepted"
+    world.hooks.notify(world.run_id, conversation_id="room-1")
+    await drain_pass_end_hooks(world.hooks)
+
+    await owner._step_applied(world, question)
+
+
+async def test_an_answer_waiting_for_a_run_that_ends_is_closed_as_failed():
+    from approval.exceptions import HITLRoutingFailedError
+    from tests import test_rule_ask_reconciler as owner
+
+    world = await owner._owner_and_a_held_step()
+    question = await owner._the_question(world)
+    await _another_driver_holds(world.store, world.run_id)
+
+    answer = asyncio.create_task(owner._answer(world, question, "Approve"))
+    await asyncio.sleep(0.03)
+    await owner._fail_the_run(world)
+    with pytest.raises(HITLRoutingFailedError):
+        await asyncio.wait_for(answer, 5)
+    await world.reconciler.reconcile_lifecycle()
+
+    closed = await world.lifecycle.get_interaction_strict(question.interaction_id)
+    assert closed["status"] == "failed"
+    assert world.tools.execute_log == []
+
+
+async def test_an_approval_that_ran_is_applied_when_a_result_ends_its_run(monkeypatch):
+    """The approved call's Agent answers "working", and its result ends the
+    Run before the approval's pass, which lost it, has reported back."""
+    from tests import test_rule_ask_reconciler as owner
+    from tests._rule_ask_helpers import AskingAgentRuntime, RoomLog
+    from tests.test_orchestrator_passthrough import (
+        AGENT,
+        _agent_entry,
+        _complete,
+        make_passthrough_kernel,
+        waiting,
+    )
+
+    agent = AskingAgentRuntime({AGENT: "rule_ask_echo"})
+    agent.answers[AGENT] = [waiting()]
+    kernel, store, *_ = await make_passthrough_kernel(runtime=agent)
+    world = await owner._owner_around(
+        kernel, store, agent, RoomLog(), pass_end=True, live_session=False
+    )
+    await world.start()
+    question = await owner._the_question(world)
+    cas, reread = store.cas_mutate, container.rule_answer_applied_after_conflict
+    delivery: list[asyncio.Task] = []
+    entered, approval_lost = asyncio.Event(), asyncio.Event()
+    written: list[str] = []
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        mine = asyncio.current_task() in delivery
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if mine:
+            written.append(command_id)
+            entered.set()
+            if len(written) == 2:
+                await approval_lost.wait()
+        elif (
+            not delivery
+            and agent.execute_log
+            and command_id.startswith("suspend-tool-batch:")
+        ):
+            late = _complete(_agent_entry(result.run), "Done.", observation_id="late")
+            delivery.append(asyncio.create_task(world.sink.deliver(run.run_id, late)))
+            await entered.wait()
+        return result
+
+    async def reread_after_the_result_ended_the_run(*args, **kwargs):
+        approval_lost.set()
+        await asyncio.wait(delivery)
+        return await reread(*args, **kwargs)
+
+    store.cas_mutate = cas_mutate
+    monkeypatch.setattr(
+        container,
+        "rule_answer_applied_after_conflict",
+        reread_after_the_result_ended_the_run,
+    )
+    async with asyncio.timeout(10):
+        await asyncio.gather(
+            owner._answer(world, question, "Approve"), return_exceptions=True
+        )
+        await drain_pass_end_hooks(world.hooks)
+        await world.reconciler.reconcile_lifecycle()
+        await drain_pass_end_hooks(world.hooks)
+
+    assert approval_lost.is_set()
+    await owner._step_applied(world, question)
 
 
 def test_an_ended_runs_questions_are_closed_through_the_stop_cleanup():

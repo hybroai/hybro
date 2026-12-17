@@ -8,6 +8,7 @@ acknowledged remote call keeps being polled until its own wait ceiling.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -28,6 +29,7 @@ from execution.orchestrator.models import (
     ToolObservation,
     ToolResult,
 )
+from execution.orchestrator.run_state import KernelConflict
 from execution.orchestrator.session import (
     DORMANT_RECOVERY_DELAY,
     DefaultRunFactory,
@@ -321,7 +323,7 @@ async def test_closed_hooks_start_no_more():
 # -- A Step in the composed runtime -----------------------------------------
 
 
-async def _composed_step(monkeypatch, agent, **composition_kwargs):
+async def _composed_step(monkeypatch, agent, *, store=None, **composition_kwargs):
     """The composed runtime with one prepared Step, ``run-1``, on ``agent``.
 
     Its session is keyed by the Run, so the host drops it when a pass ends.
@@ -340,7 +342,7 @@ async def _composed_step(monkeypatch, agent, **composition_kwargs):
 
     monkeypatch.setattr(composition, "datetime", DriverDatetime)
     patch_fake_projectors(monkeypatch, composition)
-    store = InMemoryOrchestratorRunStore()
+    store = store or InMemoryOrchestratorRunStore()
     for name, instance in {
         "MongoOrchestratorRunStore": store,
         "A2AAgentToolRuntime": agent,
@@ -414,6 +416,7 @@ async def _composed_step(monkeypatch, agent, **composition_kwargs):
         constructed=constructed,
         room=room,
         on=on,
+        agent=agent,
     )
 
 
@@ -766,6 +769,489 @@ async def test_the_sink_starts_no_pass_on_a_step_when_shutdown_begins_mid_delive
     with pytest.raises(SessionConflict):
         await world.runtime.observation_sink.deliver("run-1", late)
     assert (await load("run-1")).status == "awaiting_user"
+
+
+# -- One pass at a time -----------------------------------------------------
+#
+# A pass parks its Run some writes before it lets the Run go, and the inbox may
+# deliver to that Run meanwhile. Whatever the order, no Run may be left
+# ``running`` with nobody on it: nothing would pick it up before its deadline.
+
+
+async def _race(  # noqa: C901
+    world, start, *, after, deliveries, writes=1, shown=False
+):
+    """Run ``start``'s pass while the inbox delivers to its Run.
+
+    The deliveries start right after the pass's first Run write named
+    ``after`` (``"release"``: as it hands its lease back); with ``shown``,
+    only once the Agent's question was shown. Each makes ``writes`` Run writes
+    and then waits until the pass has ended. Every row is delivered once more
+    afterwards, as the inbox does with a refused one. Returns the Run, and
+    what the pass returned or raised.
+    """
+    store, sink = world.store, world.runtime.observation_sink
+    cas, release = store.cas_mutate, store.release_recovery
+    pass_ended = asyncio.Event()
+    left: dict[asyncio.Task, int] = {}
+    stopped: dict[asyncio.Task, asyncio.Event] = {}
+
+    async def deliver(build):
+        try:
+            await sink.deliver("run-1", await build())
+        finally:
+            stopped[asyncio.current_task()].set()
+
+    async def start_deliveries():
+        for build in deliveries:
+            task = asyncio.create_task(deliver(build))
+            left[task], stopped[task] = writes, asyncio.Event()
+        for stop in list(stopped.values()):
+            # A delivery that waits for the pass never gets here.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), 0.15)
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        task = asyncio.current_task()
+        if left.get(task) == 0:
+            stopped[task].set()
+            await pass_ended.wait()
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if task in left:
+            left[task] = max(left[task] - 1, 0)
+        elif (
+            not left
+            and command_id.startswith(after)
+            and (world.agent.published or not shown)
+        ):
+            await start_deliveries()
+        return result
+
+    async def release_recovery(*args, **kwargs):
+        if after == "release" and not left:
+            await start_deliveries()
+        return await release(*args, **kwargs)
+
+    store.cas_mutate, store.release_recovery = cas_mutate, release_recovery
+    try:
+        async with asyncio.timeout(10):
+            (first,) = await asyncio.gather(start(), return_exceptions=True)
+            pass_ended.set()
+            assert left, "the pass never made that write"
+            await asyncio.gather(*left, return_exceptions=True)
+    finally:
+        store.cas_mutate, store.release_recovery = cas, release
+    for build in deliveries:
+        await _redeliver(world, build)
+    return await store.load("run-1"), first
+
+
+async def _redeliver(world, build) -> None:
+    with contextlib.suppress(KernelConflict):
+        await world.runtime.observation_sink.deliver("run-1", await build())
+
+
+def _row(world, outcome, observation_id):
+    """An inbox row of the Step's call with ``outcome``."""
+
+    async def build():
+        entry = _agent_entry(await world.store.load("run-1"))
+        return ToolObservation(
+            observation_id=observation_id,
+            invocation_id=entry.call_id,
+            outcome=outcome.model_copy(update={"invocation_id": entry.call_id}),
+            observed_at=NOW,
+        )
+
+    return build
+
+
+def _approve(world):
+    async def deliver():
+        entry = _agent_entry(await world.store.load("run-1"))
+        return await world.runtime.observation_sink.deliver(
+            "run-1",
+            held_call_answer_observation("run-1", entry.call_id, "Approve", NOW),
+        )
+
+    return deliver
+
+
+async def _held_step(monkeypatch, *answers):
+    """A Step whose call a check rule holds until the owner answers."""
+    agent = AskingAgentRuntime({AGENT: "rule-1"})
+    agent.answers[AGENT] = list(answers)
+    return await _composed_step(
+        monkeypatch, agent, rule_question=RecordingRuleQuestion()
+    )
+
+
+def _assert_left(run, status) -> None:
+    """Nobody holds the Run, and it is not ``running`` with nobody on it."""
+    assert run.status == status
+    assert run.recovery_claim.owner_id is None
+
+
+def _assert_not_displaced(first) -> None:
+    """The pass that came first is not the one that loses."""
+    assert not isinstance(first, BaseException), repr(first)
+
+
+def _the_client_takes_questions(world) -> None:
+    create = world.store.create
+
+    async def create_opted_in(run, *, command_id):
+        request = run.request.model_copy(
+            update={"client_question_kinds": ["questionnaire"]}
+        )
+        return await create(
+            run.model_copy(update={"request": request}), command_id=command_id
+        )
+
+    world.store.create = create_opted_in
+
+
+@pytest.mark.parametrize("writes", [1, 2])
+@pytest.mark.parametrize("after", ["suspend-tool-batch:", "public-tool-suspended:"])
+@pytest.mark.parametrize("kind", ["input_required", "auth_required", "for the client"])
+async def test_a_first_question_is_shown_when_the_inbox_delivers_it_too(
+    monkeypatch, kind, after, writes
+):
+    for_client = kind == "for the client"
+    asked = question() if for_client else question(status=kind)
+    world = await _composed_step(monkeypatch, _agent(asked))
+    if for_client:
+        _the_client_takes_questions(world)
+
+    run, first = await _race(
+        world,
+        lambda: _prompt(world),
+        after=after,
+        writes=writes,
+        deliveries=[_row(world, asked, "the-question")],
+    )
+
+    _assert_left(run, "waiting_external" if for_client else "awaiting_user")
+    held = _agent_entry(run).held_interaction_id
+    assert held == ("interaction-1" if for_client else None)
+    assert len(world.agent.published) == (0 if for_client else 1)
+    _assert_not_displaced(first)
+
+
+@pytest.mark.parametrize("for_client", [False, True], ids=["owner", "client"])
+async def test_a_question_delivered_as_the_pass_lets_go_leaves_no_lease(
+    monkeypatch, for_client
+):
+    world = await _composed_step(monkeypatch, _agent(question()))
+    if for_client:
+        _the_client_takes_questions(world)
+
+    run, first = await _race(
+        world,
+        lambda: _prompt(world),
+        after="release",
+        writes=99,
+        deliveries=[_row(world, question(), "the-question")],
+    )
+
+    _assert_left(run, "waiting_external" if for_client else "awaiting_user")
+    _assert_not_displaced(first)
+
+
+@pytest.mark.parametrize("after", ["suspend-tool-batch:", "public-tool-suspended:"])
+@pytest.mark.parametrize("asked", [False, True], ids=["first-park", "card"])
+async def test_a_result_that_meets_the_park_ends_the_step(monkeypatch, asked, after):
+    """The Agent's result comes in as its "working" answer, or the owner's
+    card, parks the Run."""
+    world = await _composed_step(
+        monkeypatch, _agent(question() if asked else waiting())
+    )
+
+    run, first = await _race(
+        world,
+        lambda: _prompt(world),
+        after=after,
+        shown=asked,
+        writes=2,
+        deliveries=[lambda: _late_answer(world)],
+    )
+
+    _assert_left(run, "completed")
+    assert _final_text(run) == "the late answer"
+    _assert_not_displaced(first)
+
+
+@pytest.mark.parametrize("writes", [4, 5])
+async def test_a_delivery_that_read_the_run_before_it_parked_leaves_it_alone(
+    monkeypatch, writes
+):
+    """The sink reads a ``running`` Run; the card parks it before the kernel
+    reads it again. The pass still holds it."""
+    world = await _composed_step(monkeypatch, _agent(question()))
+    sink, cas = world.runtime.observation_sink, world.store.cas_mutate
+    build_kernel, read = sink.kernel_factory, asyncio.Event()
+    parked, gone, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    delivery: list[asyncio.Task] = []
+    written: list[str] = []
+
+    async def kernel_once_parked(run):
+        read.set()
+        await parked.wait()
+        return build_kernel(run)
+
+    async def deliver():
+        try:
+            await sink.deliver("run-1", await _late_answer(world))
+        finally:
+            read.set()
+            stopped.set()
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        mine = asyncio.current_task() in delivery
+        if mine and len(written) == writes:
+            stopped.set()
+            await gone.wait()
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if mine:
+            written.append(command_id)
+        elif command_id.startswith("present-interactions:"):
+            delivery.append(asyncio.create_task(deliver()))
+            await read.wait()
+        elif delivery and command_id.startswith("suspend-tool-batch:"):
+            parked.set()
+            await stopped.wait()
+        return result
+
+    sink.kernel_factory = kernel_once_parked
+    world.store.cas_mutate = cas_mutate
+    async with asyncio.timeout(10):
+        (first,) = await asyncio.gather(_prompt(world), return_exceptions=True)
+        gone.set()
+        await asyncio.gather(*delivery, return_exceptions=True)
+    await _redeliver(world, lambda: _late_answer(world))
+
+    _assert_left(await world.store.load("run-1"), "completed")
+    _assert_not_displaced(first)
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["result", "approval"])
+async def test_a_delivery_waits_until_recovery_cleared_a_dead_lease(monkeypatch, held):
+    """The process died as it let the parked Run go. A pass under its lease
+    would be ended as interrupted while it works."""
+    world = (
+        await _held_step(monkeypatch, answer("the late answer"))
+        if held
+        else await _composed_step(monkeypatch, _agent(waiting()))
+    )
+    await _prompt(world)
+    run = await world.store.load("run-1")
+    claimed = await world.store.claim_recovery(
+        "run-1",
+        expected_state_version=run.state_version,
+        owner_id="session:dead",
+        lease_expires_at=NOW + timedelta(seconds=60),
+        claimed_at=NOW,
+        allow_scheduled=True,
+    )
+    assert claimed.outcome == "accepted"
+    world.clock.value = NOW + timedelta(seconds=61)
+    cas, recovered = world.store.cas_mutate, []
+
+    async def recover_after_the_first_write(run, *, expected_state_version, command_id):
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if command_id.startswith("tool-observation:") and not recovered:
+            recovered.append(True)
+            await asyncio.create_task(_generic_recovery(world.runtime))
+        return result
+
+    async def deliver():
+        if held:
+            return await _approve(world)()
+        late = await _late_answer(world)
+        return await world.runtime.observation_sink.deliver("run-1", late)
+
+    world.store.cas_mutate = recover_after_the_first_write
+    with contextlib.suppress(KernelConflict):
+        await deliver()
+    assert (await world.store.load("run-1")).status != "failed"
+
+    # Recovery clears the lease, and the next cycle delivers the row.
+    recovered.append(True)
+    await _generic_recovery(world.runtime)
+    with contextlib.suppress(KernelConflict):
+        await deliver()
+    run = await world.store.load("run-1")
+    _assert_left(run, "completed")
+    assert _final_text(run) == "the late answer"
+
+
+@pytest.mark.parametrize("second", ["question", "result"])
+async def test_a_slow_delivery_never_writes_to_a_run_another_resumed(
+    monkeypatch, second
+):
+    """Both read the parked Run. One resumes it; the other is slow and then
+    still wants to move the watchdog."""
+    from execution.orchestrator.a2a_runtime import observations
+
+    world = await _composed_step(monkeypatch, _agent(waiting()))
+    await _prompt(world)
+    sink, cas = world.runtime.observation_sink, world.store.cas_mutate
+    schedule = observations.schedule_run_recovery
+    entered, resumed, slow_ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_schedule(*args, **kwargs):
+        if entered.is_set():
+            return await schedule(*args, **kwargs)
+        entered.set()
+        await resumed.wait()
+        try:
+            return await schedule(*args, **kwargs)
+        finally:
+            slow_ended.set()
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if command_id == "tool-observation:the-question" and not resumed.is_set():
+            resumed.set()
+            await slow_ended.wait()
+        return result
+
+    monkeypatch.setattr(observations, "schedule_run_recovery", slow_schedule)
+    world.store.cas_mutate = cas_mutate
+    asked = _row(world, question(), "the-question")
+    late = (
+        await _row(world, question(), "other-row")()
+        if second == "question"
+        else await _late_answer(world)
+    )
+    async with asyncio.timeout(10):
+        slow = asyncio.create_task(sink.deliver("run-1", late))
+        await entered.wait()
+        # The two deliveries compute different deadlines.
+        world.clock.value += timedelta(milliseconds=5)
+        fast = asyncio.create_task(sink.deliver("run-1", await asked()))
+        (won, _lost) = await asyncio.gather(fast, slow, return_exceptions=True)
+    await _redeliver(world, asked)
+
+    run = await world.store.load("run-1")
+    _assert_left(run, "awaiting_user")
+    assert len(world.agent.published) == 1
+    _assert_not_displaced(won)
+
+
+@pytest.mark.parametrize("unseen", [False, True], ids=["still ends", "unseen"])
+async def test_a_delivery_waits_for_the_recovery_pass_that_claims_its_run(
+    monkeypatch, unseen
+):
+    """A recovery pass over the parked Run starts between the delivery's
+    re-arm and its first write. It still ends when the delivery reads the Run
+    again, or is over by then and the delivery never sees it. The process dies
+    right after the write."""
+    world = await _composed_step(monkeypatch, _agent(waiting()))
+    await _prompt(world)
+    store = world.store
+    due = NOW + timedelta(seconds=300)
+    await schedule_run_recovery(store, "run-1", next_attempt_at=due)
+    world.clock.value = due
+    schedule, release, cas = (
+        store.schedule_recovery,
+        store.release_recovery,
+        store.cas_mutate,
+    )
+    recovery: list[asyncio.Task] = []
+    releasing = asyncio.Event()
+
+    async def then_recovery_claims(*args, **kwargs):
+        result = await schedule(*args, **kwargs)
+        if not recovery:
+            recovery.append(asyncio.create_task(_generic_recovery(world.runtime)))
+            await (recovery[0] if unseen else releasing.wait())
+        return result
+
+    async def slow_release(*args, **kwargs):
+        releasing.set()
+        await asyncio.sleep(0.1)
+        return await release(*args, **kwargs)
+
+    async def dies_after_the_observation(run, *, expected_state_version, command_id):
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if command_id.startswith("tool-observation:"):
+            raise ProcessDied
+        return result
+
+    store.schedule_recovery = then_recovery_claims
+    store.release_recovery = slow_release
+    store.cas_mutate = dies_after_the_observation
+    async with asyncio.timeout(10):
+        with pytest.raises(ProcessDied):
+            await world.runtime.observation_sink.deliver(
+                "run-1", await _late_answer(world)
+            )
+        await recovery[0]
+
+    run = await store.load("run-1")
+    _assert_left(run, "running")
+    # The delivery's own watchdog, not the dormant schedule recovery wrote.
+    assert run.recovery_claim.next_attempt_at == run.budget.deadline_at
+
+
+async def test_a_progress_row_that_waited_does_not_clear_a_newer_question(monkeypatch):
+    world = await _composed_step(monkeypatch, _agent(waiting()))
+    store, sink = world.store, world.runtime.observation_sink
+    release = store.release_recovery
+    rows: list[asyncio.Task] = []
+
+    async def both_rows_arrive(*args, **kwargs):
+        if not rows:
+            for outcome, name in [(waiting(), "working"), (question(), "asks")]:
+                row = await _row(world, outcome, name)()
+                rows.append(asyncio.create_task(sink.deliver("run-1", row)))
+                await asyncio.sleep(0.03)
+        return await release(*args, **kwargs)
+
+    store.release_recovery = both_rows_arrive
+    async with asyncio.timeout(10):
+        await _prompt(world)
+        await asyncio.gather(*rows, return_exceptions=True)
+
+    run = await store.load("run-1")
+    assert run.status == "awaiting_user"
+    assert _agent_entry(run).interaction_id == "interaction-1"
+    assert len(world.agent.published) == 1
+
+
+@pytest.mark.parametrize(
+    "after", ["suspend-tool-batch:", "public-tool-suspended:", "present-interactions:"]
+)
+async def test_an_approved_calls_question_is_shown_once_among_deliveries(
+    monkeypatch, after
+):
+    # The approved call's pass runs in the sink and holds no lease.
+    world = await _held_step(monkeypatch, question())
+    await _prompt(world)
+
+    run, _first = await _race(
+        world,
+        _approve(world),
+        after=after,
+        deliveries=[
+            _row(world, question(), "the-question"),
+            _row(world, question(), "the-question-again"),
+        ],
+    )
+
+    _assert_left(run, "awaiting_user")
+    assert len(world.agent.published) == 1
 
 
 # -- A Step resumed late ----------------------------------------------------
