@@ -590,6 +590,26 @@ class Flow:
             watchdog=nothing,
         ).run_once()
 
+    def during_park(self, interaction_id: str, step) -> None:
+        """Run ``step`` once inside the next park on ``interaction_id``: its
+        question is stored, and the call has not moved to it yet."""
+        create = self.hitl.create_or_replay
+
+        async def create_then_step(**kwargs):
+            stored = await create(**kwargs)
+            if kwargs["interaction"].interaction_id == interaction_id:
+                self.hitl.create_or_replay = create
+                await step()
+            return stored
+
+        self.hitl.create_or_replay = create_then_step
+
+    async def recovery_pass_now(self, phase: str) -> None:
+        """One phase of a recovery cycle that runs at this moment, so a lease
+        another pass holds keeps it out."""
+        service = {"calls": self.call_recovery, "observations": self.inbox_recovery}
+        await service[phase].recover_due(due_at=datetime.now(UTC))
+
     async def recover_one_call(self) -> bool:
         """Run general call recovery on the call, due now."""
         call = await self.call()

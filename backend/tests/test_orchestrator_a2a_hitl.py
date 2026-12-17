@@ -25,6 +25,13 @@ from tests.orchestrator_harness.a2a_in_memory import InMemoryHITLApplicationPort
 
 from ._kernel_builder import build_kernel, stored
 from ._orchestrator_a2a_helpers import ledger_record
+from ._reply_harness import (
+    Flow,
+    accepted_receipt,
+    interaction_observation,
+    question_receipt,
+    question_spec,
+)
 
 
 def interaction():
@@ -334,6 +341,228 @@ async def test_hitl_wake_inbox_read_failure_is_best_effort():
     await DualRuntimeRouter(runtime=runtime)._wake_after_hitl_resume("record-1")
 
     runtime.observation_processor.process.assert_not_awaited()
+
+
+# -- A second question, and another pass inside its park (#350) --------------------
+
+FIRST = "interaction-1"
+SECOND = "interaction-2"
+
+
+async def _asks_twice(
+    *, kind: str = "questionnaire", observed_at: datetime | None = None
+) -> Flow:
+    """The first question is on the owner's card; its answer gets a second."""
+    flow = await Flow.start(kinds=("policy_decision",))
+    second = question_receipt(question_spec(SECOND), observation_id="ask-2")
+    observation = interaction_observation(
+        question_spec(SECOND, prompt="Which date?", kind=kind),
+        observation_id="ask-2",
+        observed_at=observed_at,
+    )
+    flow.agent.continuations.append(
+        second.model_copy(update={"interaction_observation": observation})
+    )
+    return flow
+
+
+async def _owner_answers_first(flow: Flow) -> None:
+    await flow.router.route_hitl_answer(
+        interaction_id=FIRST,
+        answers=[{"request_id": "q1", "user_input": "Rome"}],
+        responder_id="user-1",
+        conversation_id="room-1",
+    )
+
+
+async def _assert_second_question_shown(
+    flow: Flow, *, state: str = "input_required"
+) -> None:
+    """The Run took the second question, once, and its card is on the room."""
+    for _ in range(3):
+        await flow.cycle()
+        await flow.drive()
+    call = await flow.call()
+    row = await flow.ingress.inbox.load("ask-2")
+    seen = (call.state, call.pending_interaction_id, row.state, row.delivery_route)
+    assert (await flow.entry()).processed_observation_ids.count("ask-2") == 1, seen
+    assert seen == (state, SECOND, "completed", "observation_sink")
+    assert (await flow.run()).status == "awaiting_user"
+    cards = [
+        record["payload_public"]["interaction_id"]
+        for record in flow.of_kind("hitl_request")
+    ]
+    assert cards == [FIRST, SECOND]
+    # The answer was sent once.
+    assert [message.interaction_id for message in flow.agent.messages] == [FIRST]
+
+
+@pytest.mark.parametrize("phase", [None, "calls", "observations"])
+@pytest.mark.parametrize(
+    ("kind", "state"),
+    [("questionnaire", "input_required"), ("auth_challenge", "auth_required")],
+)
+async def test_a_second_question_reaches_the_run_with_a_recovery_pass_in_its_park(
+    phase, kind, state
+):
+    flow = await _asks_twice(kind=kind)
+    ran = []
+
+    async def recovery_pass():
+        await flow.recovery_pass_now(phase)
+        ran.append(phase)
+
+    if phase is not None:
+        flow.during_park(SECOND, recovery_pass)
+
+    await _owner_answers_first(flow)
+
+    assert ran == ([phase] if phase else [])
+    await _assert_second_question_shown(flow, state=state)
+
+
+@pytest.mark.parametrize("phase", ["calls", "observations"])
+async def test_a_second_question_observed_before_the_first_s_park_reaches_the_run(
+    phase,
+):
+    """The clock stepped back between the two questions."""
+    flow = await _asks_twice(observed_at=datetime.now(UTC) - timedelta(seconds=5))
+    flow.during_park(SECOND, lambda: flow.recovery_pass_now(phase))
+
+    await _owner_answers_first(flow)
+
+    await _assert_second_question_shown(flow)
+
+
+async def test_a_second_question_survives_a_crash_in_its_park():
+    class Killed(BaseException):
+        pass
+
+    async def killed():
+        raise Killed
+
+    flow = await _asks_twice()
+    flow.during_park(SECOND, killed)
+
+    with pytest.raises(Killed):
+        await _owner_answers_first(flow)
+
+    await _assert_second_question_shown(flow)
+
+
+async def test_a_second_question_is_not_held_by_a_lease_taken_in_its_park():
+    """Another pass has the question's row when the park ends. The park marks
+    the row over that claim, and the claim's 30-s lease must not stay on it."""
+    flow = await _asks_twice()
+    inbox = flow.ingress.inbox
+
+    async def claim_the_row():
+        row = await inbox.load("ask-2")
+        now = datetime.now(UTC)
+        assert await inbox.claim(
+            "ask-2",
+            expected_state_version=row.state_version,
+            owner_id="a2a-observation",
+            claim_token="another-pass",
+            lease_expires_at=now + timedelta(seconds=30),
+            claimed_at=now,
+        )
+
+    flow.during_park(SECOND, claim_the_row)
+
+    await _owner_answers_first(flow)
+
+    # The answer's own wake delivers it, with no recovery cycle.
+    assert "ask-2" in (await flow.entry()).processed_observation_ids
+    await flow.drive()
+    await _assert_second_question_shown(flow)
+
+
+async def test_the_first_question_s_row_is_dropped_inside_the_second_s_park():
+    flow = await _asks_twice()
+    inbox = flow.ingress.inbox
+    row = await inbox.load("first-ask")
+    reopened = row.model_copy(
+        update={
+            "state": "pending",
+            "next_attempt_at": None,
+            "state_version": row.state_version + 1,
+        }
+    )
+    assert (
+        await inbox.cas(reopened, expected_state_version=row.state_version)
+        == "accepted"
+    )
+    outcomes = []
+
+    async def process_the_first_row():
+        outcomes.append(await flow.processor.process("first-ask"))
+
+    flow.during_park(SECOND, process_the_first_row)
+
+    await _owner_answers_first(flow)
+
+    assert outcomes == ["accepted"]
+    assert (await inbox.load("first-ask")).state == "completed"
+    await _assert_second_question_shown(flow)
+
+
+async def test_an_answered_question_read_again_after_working_changes_nothing():
+    """The Agent acknowledges the answer, and a later poll still reads the
+    answered question: its observation is applied already."""
+    flow = await Flow.start(kinds=("policy_decision",))
+    flow.agent.continuations.append(accepted_receipt())
+    await _owner_answers_first(flow)
+    before = await flow.call()
+    assert before.state == "working"
+    flow.agent.inspections.append(question_receipt(question_spec()))
+
+    await flow.recover_one_call()
+
+    after = await flow.call()
+    assert after.state == "working"
+    assert after.recent_observation_ids == before.recent_observation_ids
+    assert after.parked_at == before.parked_at
+    assert len(flow.of_kind("hitl_request")) == 1
+    assert len(flow.agent.messages) == 1
+
+
+async def test_a_reused_question_id_leaves_the_call_to_its_time_limit():
+    """The Agent's second question has the first one's id and another text. It
+    can never be stored, so the call waits for its limit, and no recovery
+    cycle tries again."""
+    flow = await Flow.start(kinds=("policy_decision",))
+    reused = question_receipt(
+        question_spec(FIRST, prompt="Other text"), observation_id="ask-2"
+    )
+    flow.agent.continuations.append(reused)
+    create = AsyncMock(side_effect=flow.hitl.create_or_replay)
+    flow.hitl.create_or_replay = create
+
+    with pytest.raises(HITLConflictError):
+        await _owner_answers_first(flow)
+
+    call = await flow.call()
+    assert (call.state, call.claim_owner) == ("continuation_pending", None)
+    assert call.pending_interaction_id is None
+    assert call.continuation_command is None
+    for _ in range(4):
+        await flow.continuation_phase()
+        await flow.observations_phase()
+        await flow.calls_phase()
+    assert (await flow.call()).state == "continuation_pending"
+    assert create.await_count == 1
+    assert flow.agent.inspected == []
+
+    started = (
+        datetime.now(UTC) - flow.call_recovery.call_wait_ceiling - timedelta(hours=1)
+    )
+    snapshot = call.dispatch_snapshot.model_copy(update={"deadline_at": started})
+    await flow.set_call(
+        accepted_at=started, dispatch_snapshot=snapshot, next_attempt_at=None
+    )
+    await flow.recovery_pass_now("calls")
+    assert (await flow.call()).state == "expired"
 
 
 def test_v1_hitl_route_round_trips_unchanged():

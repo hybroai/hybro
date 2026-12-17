@@ -64,6 +64,9 @@ ObservationNormalizer = Callable[
 ]
 
 
+_LEDGER_APPLIED_ATTEMPTS = 10
+
+
 class InvocationOutcomeCheckpointReader(Protocol):
     async def is_run_terminal(self, run_id: str) -> bool: ...
 
@@ -239,37 +242,37 @@ class A2AObservationIngress(NormalizedObservationRecorder):
 
     async def mark_ledger_applied(self, observation_id: str) -> None:
         """Checkpoint a direct interactive observation already applied to its call."""
-        record = await self.inbox.load(observation_id)
-        if record is None:
-            raise KeyError(observation_id)
-        if record.state in {"completed", "quarantined"} or (
-            record.delivery_route == "executor"
-            and record.delivery_state == "checkpointed"
-            and record.outcome_digest is None
-        ):
-            return
-        updated = record.model_copy(
-            update={
-                "state": "ledger_applied",
-                "delivery_route": "executor",
-                "delivery_state": "checkpointed",
-                "state_version": record.state_version + 1,
-            }
-        )
-        outcome = await self.inbox.cas(
-            updated, expected_state_version=record.state_version
-        )
-        if outcome in {"accepted", "replayed"}:
-            return
-        winner = await self.inbox.load(observation_id)
-        if winner is not None and (
-            winner.state in {"claimed", "completed", "quarantined"}
-            or (
-                winner.delivery_route == "executor"
-                and winner.delivery_state == "checkpointed"
+        for _attempt in range(_LEDGER_APPLIED_ATTEMPTS):
+            record = await self.inbox.load(observation_id)
+            if record is None:
+                raise KeyError(observation_id)
+            if record.state in {"completed", "quarantined"} or (
+                record.delivery_route == "executor"
+                and record.delivery_state == "checkpointed"
+                and record.outcome_digest is None
+            ):
+                return
+            if record.delivery_route == "observation_sink":
+                # Another pass already sent the question to the Run. That route
+                # finishes the row, even if a pass holds it again.
+                return
+            updated = record.model_copy(
+                update={
+                    "state": "ledger_applied",
+                    "delivery_route": "executor",
+                    "delivery_state": "checkpointed",
+                    "claim_owner": None,
+                    "claim_token": None,
+                    "claim_expires_at": None,
+                    "state_version": record.state_version + 1,
+                }
             )
-        ):
-            return
+            outcome = await self.inbox.cas(
+                updated, expected_state_version=record.state_version
+            )
+            if outcome in {"accepted", "replayed"}:
+                return
+            # A pass that held the row renewed or released it: read it again.
         raise ObservationIngressError("interaction ledger checkpoint failed")
 
     async def mark_executor_outcome(
@@ -332,22 +335,31 @@ class A2AObservationProcessor:
         self.policy = policy or A2ARuntimePolicy()
         self.worker_id = worker_id
 
-    async def process(self, observation_id: str) -> str:
+    async def process(
+        self, observation_id: str, *, claim_token: str | None = None
+    ) -> str:
+        """Run one pass over a row.
+
+        A caller that may have to defer the row afterwards passes its own
+        ``claim_token``, so ``defer_poison`` gives back this pass's claim only.
+        """
         try:
-            return await self._process(observation_id)
+            return await self._process(observation_id, claim_token=claim_token)
         except RecoverableAdapterError:
             return "retryable"
         except _ObservationEpochConsumed:
             return "accepted"
 
-    async def _process(self, observation_id: str) -> str:  # noqa: C901
+    async def _process(  # noqa: C901
+        self, observation_id: str, *, claim_token: str | None
+    ) -> str:
         current = await self.inbox.load(observation_id)
         if current is None:
             raise KeyError(observation_id)
         if current.state in {"completed", "quarantined"}:
             return "replayed"
         now = datetime.now(UTC)
-        token = _stable(
+        token = claim_token or _stable(
             "inbox-claim",
             observation_id,
             str(current.state_version),
@@ -423,9 +435,7 @@ class A2AObservationProcessor:
                             _to_tool_observation(record, claimed.observation),
                         )
                     except KernelConflict:
-                        return await self._defer_kernel_conflict(
-                            record.run_id, claimed.observation_id
-                        )
+                        return await self._defer_kernel_conflict(record.run_id, claimed)
                     checkpointed = await self.outcome_reader.is_outcome_checkpointed(
                         record.run_id,
                         record.invocation_id,
@@ -586,7 +596,10 @@ class A2AObservationProcessor:
                 delivery_state="completed",
                 outcome_digest=conflict.persisted_digest,
             )
-        if changed != record:
+        base_version = record.state_version
+        if interaction is not None and changed.state == "continuation_pending":
+            record = changed
+        elif changed != record:
             try:
                 winner = await self._cas_or_load_call_winner(
                     changed, expected_state_version=record.state_version
@@ -676,15 +689,20 @@ class A2AObservationProcessor:
                 pending_interaction_id=interaction_id,
                 interaction_revision=1,
                 interaction_fingerprint=fingerprint,
+                claim_owner=None,
+                claim_expires_at=None,
             )
+            required = required.model_copy(update={"state_version": base_version + 1})
             try:
                 winner = await self._cas_or_load_call_winner(
-                    required, expected_state_version=record.state_version
+                    required, expected_state_version=base_version
                 )
             except RecoverableAdapterError:
                 await self._release_inbox(claimed, state="pending")
                 raise
             if winner.state in TERMINAL_AGENT_CALL_STATES:
+                # The ended call may still name the question before this one.
+                await self._close_terminal_interaction_or_retry(claimed, winner)
                 await self._close_interaction_or_retry(
                     claimed,
                     interaction_id=interaction_id,
@@ -773,9 +791,7 @@ class A2AObservationProcessor:
             try:
                 await self.sink.deliver(record.run_id, tool_observation)
             except KernelConflict:
-                return await self._defer_kernel_conflict(
-                    record.run_id, claimed.observation_id
-                )
+                return await self._defer_kernel_conflict(record.run_id, claimed)
             claimed = await self._renew_and_verify_epoch(claimed, record)
             if claimed is None:
                 return "conflict"
@@ -900,12 +916,18 @@ class A2AObservationProcessor:
         )
 
     async def defer_poison(
-        self, observation_id: str, *, error: str, now: datetime
+        self,
+        observation_id: str,
+        *,
+        claim_token: str | None,
+        error: str,
+        now: datetime,
     ) -> str:
+        """Give back the row a pass failed on, unless it lost its claim."""
         current = await self.inbox.load(observation_id)
         if current is None:
             return "error"
-        if current.state != "claimed" or current.claim_owner != self.worker_id:
+        if current.state != "claimed" or current.claim_token != claim_token:
             return "conflict"
         quarantine = current.attempt_count >= self.policy.max_transport_attempts
         backoff = min(
@@ -920,7 +942,9 @@ class A2AObservationProcessor:
             last_error=error[:500],
         )
 
-    async def _defer_kernel_conflict(self, run_id: str, observation_id: str) -> str:
+    async def _defer_kernel_conflict(
+        self, run_id: str, claimed: A2AObservationInboxRecord
+    ) -> str:
         """Defer an observation the kernel refused.
 
         A Run that is running, not suspended, refuses every observation until
@@ -931,12 +955,15 @@ class A2AObservationProcessor:
         now = datetime.now(UTC)
         if not await self.outcome_reader.is_run_running(run_id):
             return await self.defer_poison(
-                observation_id, error=_kernel_conflict_marker(), now=now
+                claimed.observation_id,
+                claim_token=claimed.claim_token,
+                error=_kernel_conflict_marker(),
+                now=now,
             )
-        current = await self.inbox.load(observation_id)
+        current = await self.inbox.load(claimed.observation_id)
         if current is None:
             return "error"
-        if current.state != "claimed" or current.claim_owner != self.worker_id:
+        if current.state != "claimed" or current.claim_token != claimed.claim_token:
             return "conflict"
         # The claim counted this attempt; give it back.
         uncounted = current.model_copy(

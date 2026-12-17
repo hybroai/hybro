@@ -23,6 +23,9 @@ Points:
   ``kill`` point only. MongoDB keeps a transaction its client left open, and
   its lock on the room's sequence counter, until the transaction outlives
   ``transactionLifetimeLimitSeconds``.
+- ``park``: an Agent's question is stored and its call has not moved to it
+  yet. Its file, ``park.calls`` or ``park.observations``, names a phase of the
+  recovery cycle; that phase runs there once, to its end.
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+PARK_PHASES = ("calls", "observations")
 
 
 def _directory() -> Path:
@@ -105,6 +110,7 @@ def install() -> None:
         "file_copied", MongoRoomSessionLinkStore.set_file
     )
     _install_event_commit()
+    _install_park()
 
 
 def _install_event_commit() -> None:
@@ -141,10 +147,37 @@ def _install_event_commit() -> None:
     AsyncIOMotorClientSession.commit_transaction = commit_transaction  # type: ignore[method-assign]
 
 
+def _install_park() -> None:
+    from execution.adapters.hitl import DurableHITLApplicationPort
+    from execution.orchestrator.a2a_runtime.recovery import A2ARecoveryCycle
+
+    phases: dict[str, Callable[[], Any]] = {}
+    init = A2ARecoveryCycle.__init__
+    create = DurableHITLApplicationPort.create_or_replay
+
+    @functools.wraps(init)
+    def keep_phases(cycle: Any, **kwargs: Any) -> None:
+        init(cycle, **kwargs)
+        phases.update(cycle.phases)
+
+    @functools.wraps(create)
+    async def create_or_replay(port: Any, **kwargs: Any) -> str:
+        interaction_id = await create(port, **kwargs)
+        for phase in PARK_PHASES:
+            armed = _directory() / f"park.{phase}"
+            if armed.exists():
+                armed.unlink()
+                await phases[phase]()
+        return interaction_id
+
+    A2ARecoveryCycle.__init__ = keep_phases  # type: ignore[method-assign]
+    DurableHITLApplicationPort.create_or_replay = create_or_replay  # type: ignore[method-assign]
+
+
 def _last_command(change: dict[str, Any]) -> str:
     state = change.get("loop_state")
     commands = getattr(state, "processed_command_ids", None) or []
     return commands[-1] if commands else ""
 
 
-__all__ = ["fault", "install"]
+__all__ = ["PARK_PHASES", "fault", "install"]

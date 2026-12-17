@@ -109,7 +109,7 @@ class InteractionCasLoserLedger(InMemoryAgentCallLedgerStore):
         self.lost_interaction_cas = False
 
     async def cas(self, record, *, expected_state_version):
-        if record.state == "continuation_pending" and not self.lost_interaction_cas:
+        if record.state == "input_required" and not self.lost_interaction_cas:
             self.lost_interaction_cas = True
             return "conflict"
         return await super().cas(record, expected_state_version=expected_state_version)

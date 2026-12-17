@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
+from uuid import uuid4
 
 from common.dto.hitl import A2AInteractionSpec
 from common.observability import events as E
@@ -786,18 +787,25 @@ class A2AInboxRecoveryService:
         )
         completed = 0
         for record in records:
+            claim_token = uuid4().hex
             try:
-                outcome = await self.processor.process(record.observation_id)
+                outcome = await self.processor.process(
+                    record.observation_id, claim_token=claim_token
+                )
             except KernelConflict:
                 await self.processor.defer_poison(
                     record.observation_id,
+                    claim_token=claim_token,
                     error=_kernel_conflict_marker(),
                     now=due_at,
                 )
                 continue
             except ValueError as exc:
                 await self.processor.defer_poison(
-                    record.observation_id, error=type(exc).__name__, now=due_at
+                    record.observation_id,
+                    claim_token=claim_token,
+                    error=type(exc).__name__,
+                    now=due_at,
                 )
                 continue
             if outcome in {"retryable", "conflict"}:

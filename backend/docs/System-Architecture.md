@@ -3817,6 +3817,37 @@ after `retry_backoff_initial_seconds`, without counting the attempt, so it is
 applied once the pass ends; any other refusal counts and quarantines at
 `max_transport_attempts`.
 
+An Agent's typed question parks its call with one conditional ledger write,
+both in the pass that received the response
+(`interaction_outcome._typed_waiting`) and in the ingress. The question record
+is created first. The write then moves the call straight to `input_required` or
+`auth_required`, adds the observation id to `recent_observation_ids` and clears
+the claim. Until it lands, the pass that received the response keeps its claim
+on the call, and the observation id is not on the call. So a question's id in
+`recent_observation_ids` means that this write landed, except for a reused
+question id (below), and the ingress may complete that row as applied once the
+call has moved on. The question is activated after the write. A pass that
+received the response and lost the write to a park on the same question
+activates it too, because the winner may have stopped before it did. A pass
+that dies before the write, or loses it to another change, leaves the
+question's inbox row due, and the ingress parks the call from it. A lost park
+can leave a question record that is never activated or shown.
+
+The pass that received the response writes no park in two cases. When the
+observation is already applied, or a cancel owns the call, the stored call
+stands. When the Agent reuses the id of another stored question, the call goes
+to `continuation_pending`, with the observation id and without a park, and ends
+at its time limit; the ingress instead leaves the call as it is and defers the
+row until it is quarantined.
+
+After its park, the pass that received the response marks the row
+`ledger_applied` on the executor route (`mark_ledger_applied`). The mark reads
+the row again after a lost write, and clears the claim of a pass that held the
+row, so the row is due at once and not when that lease ends. A row that
+another pass already sent to the Run (the `observation_sink` route) is left as
+it is. A pass that fails after it lost its claim defers nothing:
+`defer_poison` gives back the row only under the claim token of that pass.
+
 A streaming Agent's frames are recorded as pending inbox rows, so a
 `working` or `artifact` frame received before the Agent's question can still
 be due after the call parks. Every park passes through the question branch of
