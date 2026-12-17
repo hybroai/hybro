@@ -681,3 +681,26 @@ async def test_an_answer_an_older_build_applied_is_finished_once():
 
     await assert_nothing_left(world)
     assert (await world.interaction(QUESTION))["status"] == "applied"
+
+
+async def test_an_applied_answer_repeated_after_the_step_ended_reads_as_applied():
+    world = await make_world()
+    await ask(world)
+    await world.respond(QUESTION, "Approve")
+    assert (await world.interaction(QUESTION))["status"] == "applied"
+    world.step.waits, world.step.answer = False, None
+
+    repeated = await world.respond(QUESTION, "Approve")
+
+    assert repeated["status"] == "applied"
+    assert len(await world.log("hitl_response")) == 1
+
+
+@pytest.mark.parametrize("text", ["approve", "Approve ", "yes", ""])
+async def test_only_the_exact_word_approves(text):
+    world = await make_world()
+    await ask(world)
+
+    await world.service.apply_step_answer(await world.interaction(QUESTION), text)
+
+    assert world.step.answer == "reject"

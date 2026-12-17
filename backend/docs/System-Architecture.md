@@ -5052,9 +5052,9 @@ callers one wins. Partial indexes on `session_steps`: `session_step_open_hold`,
 - End without a Run. `ExecutionEngine.end_unstarted` logs the terminal
   `processing_status` (`failed` for a failed hold, else `canceled`) and raises
   when it was not stored. An expired question ends the Step `failed`, "The
-  owner did not answer in time."; unreadable rules, or a question that could
-  not be created for ten minutes, end it `failed` with `run_not_started`. The
-  owner canceling the question reads `rejected`.
+  owner did not answer in time."; unreadable rules, or a question that still
+  cannot be created ten minutes after the Step was sent, end it `failed` with
+  `run_not_started`. The owner canceling the question reads `rejected`.
 - Client cancel, close and delete. A waiting Step ends `canceled` and its
   question is withdrawn; whoever moves the hold first wins, and a final state
   never changes. An approved Step is canceled through its Run. A close

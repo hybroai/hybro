@@ -226,6 +226,37 @@ async def test_a_start_that_fails_is_not_tried_again():
     assert hold_of(await world.step()) == ("approved", "approve", False, False)
 
 
+async def test_a_slow_start_that_fails_during_the_sweep_is_not_tried_again():
+    """It fails after the sweep read the log and before it would schedule."""
+    world = await waiting()
+    start = world.router.process_room_user_message
+    began, fail = asyncio.Event(), asyncio.Event()
+
+    async def slow(*_args, **_kwargs):
+        began.set()
+        await fail.wait()
+        raise RuntimeError("no such agent")
+
+    async def fails_now():
+        world.router.process_room_user_message = start
+        fail.set()
+        await world.idle()
+
+    world.router.process_room_user_message = slow
+    await world.answer("Approve")
+    await began.wait()
+    then(world.router, "has_run", fails_now)
+    world.clock += world.seconds(31)
+    await world.wait.finish_due()
+    await fails_now()
+    assert await world.state() == ("failed", RUN_NOT_STARTED)
+    await world.later()
+
+    assert world.router.started == []
+    assert await world.state() == ("failed", RUN_NOT_STARTED)
+    assert hold_of(await world.step()) == ("approved", "approve", False, False)
+
+
 async def test_an_unknown_skill_fails_after_the_approval_and_sends_nothing():
     """The owner is asked first; only the Run reads the card of the agent.
 
@@ -306,6 +337,7 @@ async def test_a_reject_ends_the_step_and_the_question_is_applied():
     assert await world.statuses() == ["canceled"]
     assert (await world.question())["status"] == "applied"
     assert await world.wait.answered(SESSION, "cr-1", "reject") is True
+    assert await world.wait.answered(SESSION, "cr-1", "approve") is False
     assert await world.later() == 0
     assert world.router.started == []
 
@@ -1032,3 +1064,5 @@ async def test_a_wait_logs_its_ids_and_no_text(caplog):
         r for r in caplog.records if r.getMessage() == "session_rule_ask_failed"
     ]
     assert (record.session_id, record.client_request_id) == (SESSION, "invalid")
+    assert "Plan a trip" not in caplog.text
+    assert not [r for r in caplog.records if "Plan a trip" in repr(vars(r))]

@@ -440,6 +440,10 @@ class OwnerWait:
         """Start an approved Step's Run, once; whether its Run is confirmed."""
         if not self._starts_enabled:
             return False
+        # Before the log is read: a start that fails after that read is not
+        # in it, and would be made again.
+        if self._engine.is_orchestration_pending(step.user_message_id):
+            return False
         outcome = await self._outcome(record, step)
         has_run = await self._has_run(record, step)
         if has_run or outcome.seen or outcome.not_started:
