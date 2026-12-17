@@ -263,6 +263,9 @@ class CorrelatedOutcome:
     # seen: every question of the request, held for the client or not.
     question_tracks: dict[str, QuestionTrack] = field(default_factory=dict)
     _canceled_hitl_runs: set[str] = field(default_factory=set)
+    # interaction id -> an ending logged before its question: a cancel can
+    # end a question while its request is being written.
+    _early_endings: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def held(self) -> bool:
@@ -414,9 +417,15 @@ class CorrelatedOutcome:
             if asks_before_run(payload):
                 # No Run says that it waits: the question is the owner's now.
                 track.move("with_owner", record)
+                ending = self._early_endings.pop(question_id, None)
+                if ending is not None:
+                    question.note_response(ending, at)
+                    track.note_response(ending, record)
             return
         question = self.questions.get(question_id)
-        if question is not None:
+        if question is None:
+            self._early_endings[question_id] = payload
+        else:
             question.note_response(payload, at)
         track = self.question_tracks.get(question_id)
         if track is not None:

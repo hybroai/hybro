@@ -297,6 +297,35 @@ async def test_a_question_logged_after_the_end_does_not_reopen_the_step():
     assert await world.state() == ("failed", CLIENT_CANCELED)
 
 
+async def test_a_question_logged_after_its_own_ending_reads_as_ended():
+    """The cancel ended the question while its request was being logged."""
+    world = await wait_world(opted_in=True)
+    publisher = world.approval.publisher
+    emit = publisher.emit_checked
+
+    async def cancel_first(event):
+        if event.event_type == "hitl_request":
+            publisher.emit_checked = emit
+            await world.cancel()
+        return await emit(event)
+
+    publisher.emit_checked = cancel_first
+    await world.send()
+
+    records = await world.approval.events.read_range(
+        ROOM, after=-1, limit=100, include_skipped=False
+    )
+    kinds = [record["kind"] for record in records]
+    assert kinds.index("hitl_response") < kinds.index("hitl_request")
+    status = await world.facade.step_status(SESSION, "cr-1", owner=OWNER, client=CI)
+    assert (status.state, status.reason) == ("failed", CLIENT_CANCELED)
+    (tracked,) = status.question_states
+    assert tracked.status == "canceled"
+    (step,) = (await world.facade.steps_for_owner(SESSION, owner=OWNER)).steps
+    (question,) = step.questions
+    assert question.outcome == "canceled"
+
+
 async def test_a_reconnect_during_the_wait_continues_where_it_was():
     world = await waiting()
     ((cursor, _event, _data),) = await world.stream()
