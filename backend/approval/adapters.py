@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from common.dto import DeliveryEmitStatus
+
 
 class HITLDeliveryAdapter:
     def __init__(self, event_publisher) -> None:
         self._event_publisher = event_publisher
 
-    async def emit(self, event) -> None:
-        await self._event_publisher.emit(event)
+    async def emit(self, event) -> DeliveryEmitStatus:
+        """Emit and say what became of it: a failed write raises nothing."""
+        return await self._event_publisher.emit_checked(event)
 
 
 class HITLTerminalLifecycleAdapter:

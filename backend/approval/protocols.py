@@ -1,13 +1,14 @@
 """Ports describing Approval's own dependencies: HITL request and lifecycle
-persistence, owning-run terminalization, and event delivery."""
+persistence, owning-run terminalization, a Session's waiting Step, and event
+delivery."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
-from common.dto import HITLRequestEvent, HITLResolvedEvent
+from common.dto import DeliveryEmitStatus, HITLRequestEvent, HITLResolvedEvent
 
 
 class HITLPersistencePort(Protocol):
@@ -303,7 +304,36 @@ class HITLTerminalLifecyclePort(Protocol):
 
 
 class HITLDeliveryPort(Protocol):
-    async def emit(self, event: HITLRequestEvent | HITLResolvedEvent) -> None: ...
+    async def emit(
+        self, event: HITLRequestEvent | HITLResolvedEvent
+    ) -> DeliveryEmitStatus: ...
+
+
+class StepQuestions(Protocol):
+    """The Step behind a ``session_step`` question; ``session`` implements it.
+
+    The reconciler repeats ``answered`` and ``question_ended`` until a call
+    returned, so both must allow a repeat.
+    """
+
+    async def accepts_answer(self, session_id: str, step_id: str) -> bool:
+        """Whether the Step still waits, or has stored an answer already."""
+        ...
+
+    async def answered(
+        self, session_id: str, step_id: str, answer: Literal["approve", "reject"]
+    ) -> bool:
+        """Store the answer and act on it; False when the Step ended without one."""
+        ...
+
+    async def question_ended(
+        self,
+        session_id: str,
+        step_id: str,
+        outcome: Literal["canceled", "expired", "failed"],
+    ) -> None:
+        """The question ended with no answer applied."""
+        ...
 
 
 __all__ = [
@@ -311,4 +341,5 @@ __all__ = [
     "HITLLifecyclePersistencePort",
     "HITLPersistencePort",
     "HITLTerminalLifecyclePort",
+    "StepQuestions",
 ]

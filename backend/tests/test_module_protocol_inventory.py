@@ -74,6 +74,7 @@ EXPECTED_METHODS = {
         "AgentSuggestionService": {"suggest_agents"},
     },
     "approval.protocols": {
+        "StepQuestions": {"accepts_answer", "answered", "question_ended"},
         "HITLDeliveryPort": {"emit"},
         "HITLLifecyclePersistencePort": {
             "attach_interaction_request",

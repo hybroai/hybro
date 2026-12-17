@@ -20,8 +20,11 @@ from approval.validation import (
 from common.dto.hitl import HITLApplicationRoute, HITLRouteSnapshot
 
 
-def test_application_route_is_supervisor_only():
-    assert [route.value for route in HITLApplicationRoute] == ["supervisor_run"]
+def test_no_application_route_leads_to_an_agent():
+    assert [route.value for route in HITLApplicationRoute] == [
+        "supervisor_run",
+        "session_step",
+    ]
 
 
 def test_a2a_route_snapshot_no_longer_validates():

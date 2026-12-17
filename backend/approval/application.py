@@ -72,11 +72,14 @@ RULE_QUESTION_CHOICES = frozenset({"Approve", "Reject"})
 
 
 def _is_rule_question(interaction: dict[str, Any]) -> bool:
-    """A run-level question the system asked for one of the owner's rules."""
+    """A question the system asked for one of the owner's rules."""
+    return interaction.get("public_source") == HITLPublicSource.SYSTEM.value
+
+
+def is_step_question(interaction: dict[str, Any]) -> bool:
+    """The answer goes to a Session's Step; no Run waits for it."""
     return (
-        interaction.get("public_source") == HITLPublicSource.SYSTEM.value
-        and interaction.get("application_route")
-        == HITLApplicationRoute.SUPERVISOR_RUN.value
+        interaction.get("application_route") == HITLApplicationRoute.SESSION_STEP.value
     )
 
 
@@ -611,7 +614,8 @@ class HITLApplicationCoordinator:
     async def _close_answer_of_ended_run(
         self, service, interaction: dict[str, Any]
     ) -> None:
-        """Fail an answered interaction whose Run ended before it was applied.
+        """Fail an answered interaction whose Run or Step ended before it was
+        applied.
 
         For example an answer that waited for the Run's pass to end, then the
         Run failed. The claim fences out an application still in progress.
@@ -629,15 +633,26 @@ class HITLApplicationCoordinator:
         await self.fail_interaction(
             service,
             claimed,
-            reason="The Run ended before the answer was applied",
+            reason=(
+                "The Step ended before the answer was applied"
+                if is_step_question(claimed)
+                else "The Run ended before the answer was applied"
+            ),
             application_claim_id=claim_id,
         )
+
+    @staticmethod
+    async def _still_waits(service, interaction: dict[str, Any]) -> bool:
+        """Whether the Run or the Step behind the question can take an answer."""
+        if is_step_question(interaction):
+            return await service.step_accepts_answer(interaction)
+        allows_resume = getattr(service, "canonical_run_allows_resume", None)
+        return not callable(allows_resume) or await allows_resume(interaction)
 
     async def apply_interaction(  # noqa: C901
         self, service, interaction: dict[str, Any]
     ) -> dict[str, Any]:
-        allows_resume = getattr(service, "canonical_run_allows_resume", None)
-        if callable(allows_resume) and not await allows_resume(interaction):
+        if not await self._still_waits(service, interaction):
             rows = await self._request_rows(service, interaction)
             await self._close_answer_of_ended_run(service, interaction)
             return self._result(rows[0], status="canceled", interaction=interaction)
@@ -714,7 +729,7 @@ class HITLApplicationCoordinator:
         try:
             validate_route_classifications(claimed)
             # Public continuation is ordered answer received → run resumed →
-            # supervisor route effect.
+            # route effect.
             # Fail closed if the durable response projection is incomplete.
             responses_projected = await self.finalize_applied(
                 service,
@@ -728,13 +743,18 @@ class HITLApplicationCoordinator:
             emit_resumed = getattr(service, "emit_canonical_resumed_control", None)
             if callable(emit_resumed):
                 await emit_resumed(claimed)
-            route_result = await self._apply_supervisor(
-                service,
-                request=request,
-                interaction=claimed,
-                claim_id=claim_id,
-                user_input=combined_input,
-            )
+            if is_step_question(claimed):
+                # Repeatable, so the interaction's own lease replays it and no
+                # resume command is stored.
+                await service.apply_step_answer(claimed, combined_input)
+            else:
+                route_result = await self._apply_supervisor(
+                    service,
+                    request=request,
+                    interaction=claimed,
+                    claim_id=claim_id,
+                    user_input=combined_input,
+                )
             claimed = await self._project_run_answers(
                 claimed, rows, combined_input, route_result
             )

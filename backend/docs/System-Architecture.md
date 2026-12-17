@@ -185,6 +185,30 @@ resume, cancellation, pending reads, terminal reconciliation; built by
 Execution reaches it through the `approval` package root; the engine-side
 continuation coordinator stays in Execution.
 
+An interaction's route says where its answer goes:
+
+- `supervisor_run`: to a Run (`orchestration_run_id`).
+- `session_step`: to a Session's Step that waits with no Run (`session_id` and
+  `step_id` in the route snapshot, never a run id). Only a check rule's
+  question uses it. The other side is the `StepQuestions` port, bound with
+  `HITLService.bind_step_questions`; a call while it is not bound is an error.
+  `approval` asks `accepts_answer` before it applies an answer, calls
+  `answered` once the `hitl_response` is in the room log, and calls
+  `question_ended` (`canceled`, `expired` or `failed`) before it marks an ended
+  interaction as reconciled. A call that fails is repeated by the reconciler,
+  from the interaction's own lease; no resume command is stored.
+  `withdraw_interaction` ends the question of a Step that ended, and leaves an
+  answer alone that is being applied.
+
+The room events of a `session_step` question carry the Step id as
+`client_request_id`, no `run_id`, and the same masked and cut text as a Run's,
+plus `interaction_status` and `interaction_version`, which the room page needs
+to cancel it. For this route a room event that was not stored is an error
+(`HITLDeliveryPort.emit` returns the publisher's status), so that the open
+projection, the answer or the ending is tried again; an answer whose event was
+lost is logged also after its Step ended. For a Run's question a failed write
+is ignored, as before.
+
 - Writes: `hitl_requests` (`approval.repository.HITLRequestStore`) and
   `hitl_interactions` and `hitl_resume_commands`
   (`approval.repository.HITLLifecycleStore`). Agent-message HITL projection
@@ -2106,6 +2130,7 @@ port, or facade port, update the exact method inventory in
 | `HITLLifecyclePersistencePort` | `approval.protocols` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore` | internal to `approval` |
 | `HITLPersistencePort` | `approval.protocols` | the `hitl_runtime_store` `SimpleNamespace` port in `container.py` | crosses to composition root |
 | `HITLTerminalLifecyclePort` | `approval.protocols` | `approval.adapters.HITLTerminalLifecycleAdapter` | internal to `approval` |
+| `StepQuestions` | `approval.protocols` | none yet; bound with `HITLService.bind_step_questions` | crosses to `session` |
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
 | `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` |
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |

@@ -23,7 +23,10 @@ def test_hitl_contract_enum_values_are_stable():
         "auth_challenge",
         "policy_decision",
     }
-    assert {item.value for item in HITLApplicationRoute} == {"supervisor_run"}
+    assert {item.value for item in HITLApplicationRoute} == {
+        "supervisor_run",
+        "session_step",
+    }
     assert {item.value for item in HITLPublicSource} == {
         "supervisor",
         "agent",

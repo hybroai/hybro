@@ -86,6 +86,7 @@ def held_for_client(member_kinds: Iterable[str], held_kinds: Collection[str]) ->
 
 class HITLApplicationRoute(StrEnum):
     SUPERVISOR_RUN = "supervisor_run"
+    SESSION_STEP = "session_step"
 
 
 class HITLPublicSource(StrEnum):
@@ -446,6 +447,8 @@ class HITLRouteSnapshot(_HITLContract):
     context_id: _NonBlankId | None = None
     continuation_message_id: _NonBlankId | None = None
     agent_id: _NonBlankId | None = None
+    session_id: _NonBlankId | None = None
+    step_id: _NonBlankId | None = None
 
     @model_validator(mode="after")
     def validate_route(self) -> Self:
@@ -455,10 +458,18 @@ class HITLRouteSnapshot(_HITLContract):
             "continuation_message_id",
             "agent_id",
         )
+        if any(getattr(self, field_name) is not None for field_name in a2a_fields):
+            raise ValueError(f"{self.route.value} must not include an A2A target")
+        if self.route == HITLApplicationRoute.SESSION_STEP:
+            if self.session_id is None or self.step_id is None:
+                raise ValueError("session_step requires session_id and step_id")
+            if self.orchestration_run_id is not None:
+                raise ValueError("session_step must not include a Run")
+            return self
         if self.orchestration_run_id is None:
             raise ValueError("supervisor_run requires orchestration_run_id")
-        if any(getattr(self, field_name) is not None for field_name in a2a_fields):
-            raise ValueError("supervisor_run must not include an A2A target")
+        if self.session_id is not None or self.step_id is not None:
+            raise ValueError("supervisor_run must not include a Step")
         return self
 
     def _fingerprint_payload(self) -> dict[str, object]:
@@ -472,6 +483,8 @@ class HITLRouteSnapshot(_HITLContract):
             "context_id": self.context_id,
             "continuation_message_id": self.continuation_message_id,
             "agent_id": self.agent_id,
+            "session_id": self.session_id,
+            "step_id": self.step_id,
         }
 
     @property
