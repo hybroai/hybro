@@ -75,6 +75,8 @@ class FakeRouter:
     cancel_results: list[Exception | str] = field(default_factory=list)
     # Off: the Run exists, and its log entry does not yet.
     log_start: bool = True
+    # On: the start's task lasts as long as the Run, as the real one does.
+    task_lasts: bool = False
 
     async def process_room_user_message(
         self, request, *, message_id: str, before_run_start: Callable[[], bool]
@@ -92,6 +94,8 @@ class FakeRouter:
         self.runs[message_id] = run
         if self.log_start:
             await self.log(run, "run_started", {"user_message_id": message_id})
+        while self.task_lasts and run.status == "active":
+            await asyncio.sleep(0)
 
     async def log(self, run: FakeRun, kind: str, payload: dict[str, Any]) -> None:
         await append_event(

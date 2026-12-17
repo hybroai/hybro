@@ -5057,7 +5057,9 @@ callers one wins. Partial indexes on `session_steps`: `session_step_open_hold`,
   `run_not_started`. The owner canceling the question reads `rejected`.
 - Client cancel, close and delete. A waiting Step ends `canceled` and its
   question is withdrawn; whoever moves the hold first wins, and a final state
-  never changes. An approved Step is canceled through its Run. A close
+  never changes. An approved Step is canceled through its Run; until its start
+  is confirmed, the client's cancel is marked first, so that no later pass
+  starts it again. A close
   (`OwnerWait.stop`) keeps `close_pending_at` while a hold has work left, so a
   delete answers `session_delete_incomplete` until it is done.
 - Crossings. A canceled hold keeps `pending_at` for 30 s when a question or a

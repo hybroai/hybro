@@ -257,6 +257,109 @@ async def test_a_slow_start_that_fails_during_the_sweep_is_not_tried_again():
     assert hold_of(await world.step()) == ("approved", "approve", False, False)
 
 
+async def test_two_crossing_starts_start_nothing_after_one_failed():
+    """The answer's own start stalls in a read until the sweep is at the same
+    place, then fails."""
+    world = await waiting()
+    start = world.router.process_room_user_message
+    stalled, resume = asyncio.Event(), asyncio.Event()
+
+    async def fails(*_args, **_kwargs):
+        world.router.process_room_user_message = start
+        raise RuntimeError("no such agent")
+
+    async def stall():
+        stalled.set()
+        await resume.wait()
+
+    async def goes_on():
+        resume.set()
+        await answer
+        await world.idle()
+
+    world.router.process_room_user_message = fails
+    then(world.router, "has_run", stall)
+    answer = asyncio.create_task(world.answer("Approve"))
+    await stalled.wait()
+    then(world.router, "has_run", goes_on)
+    world.clock += world.seconds(31)
+    await world.wait.finish_due()
+    await goes_on()
+    await world.later()
+
+    assert world.router.started == []
+    assert await world.state() == ("failed", RUN_NOT_STARTED)
+
+
+async def test_a_lost_cancel_of_a_run_that_goes_on_is_repeated():
+    """The client's cancel crossed the start, and the starter's own cancel
+    failed; the start's task lasts as long as the Run."""
+    world = await waiting()
+    world.router.task_lasts = True
+    schedule = world.engine.schedule_orchestration
+
+    async def cancel_before_the_start():
+        then(world.store, "step", world.cancel)
+
+    async def run_exists():
+        while MESSAGE not in world.router.runs:
+            await asyncio.sleep(0)
+
+    def scheduled(*args):
+        schedule(*args)
+        then(world.store, "get", run_exists)
+        world.router.cancel_results.append(RuntimeError("store down"))
+
+    then(world.router, "has_run", cancel_before_the_start)
+    world.engine.schedule_orchestration = scheduled
+    await world.answer("Approve")
+    run = world.router.runs[MESSAGE]
+    assert (run.status, world.router.cancel_results) == ("active", [])
+
+    world.clock += world.seconds(31)
+    await world.wait.finish_due()
+
+    assert run.status == "canceled"
+    await world.idle()
+    assert await world.state() == ("failed", CLIENT_CANCELED)
+
+
+async def test_a_start_canceled_before_its_run_is_not_made_again():
+    """The sweep crosses the write of the cancel's status: the canceled task
+    has ended, and the log does not show it yet."""
+    world = await waiting()
+    start = world.router.process_room_user_message
+    began, ends = asyncio.Event(), asyncio.Event()
+    emit = world.engine._emit_orchestration_status
+
+    async def slow(*_args, before_run_start, **_kwargs):
+        began.set()
+        await ends.wait()
+        world.router.process_room_user_message = start
+        assert before_run_start() is False
+
+    async def slow_write(*args, **kwargs):
+        world.engine._emit_orchestration_status = emit
+        ends.set()
+        await world.idle()
+        await world.wait.finish_due()
+        return await emit(*args, **kwargs)
+
+    world.router.process_room_user_message = slow
+    await world.answer("Approve")
+    await began.wait()
+    world.clock += world.seconds(31)
+    world.engine._emit_orchestration_status = slow_write
+
+    status = await world.cancel()
+    await world.idle()
+
+    assert (status.state, status.reason) == ("failed", CLIENT_CANCELED)
+    assert world.router.started == []
+    await world.later()
+    assert await world.state() == ("failed", CLIENT_CANCELED)
+
+
 async def test_an_unknown_skill_fails_after_the_approval_and_sends_nothing():
     """The owner is asked first; only the Run reads the card of the agent.
 

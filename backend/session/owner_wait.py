@@ -96,6 +96,8 @@ class OwnerWait:
         self._secrets = secrets
         self._now = now
         self._starts_enabled = False
+        # The messages whose approved start this process works on now.
+        self._starting: set[str] = set()
 
     def enable_starts(self) -> None:
         """Let approvals start Runs; called once the engine can run one. An
@@ -438,17 +440,26 @@ class OwnerWait:
 
     async def _start(self, record: SessionRecord, step: SessionStepRecord) -> bool:
         """Start an approved Step's Run, once; whether its Run is confirmed."""
-        if not self._starts_enabled:
+        message_id = step.user_message_id
+        if not self._starts_enabled or message_id in self._starting:
+            # Two at once could both read that nothing started, and the second
+            # would repeat a start of the first that failed meanwhile.
             return False
-        # Before the log is read: a start that fails after that read is not
-        # in it, and would be made again.
-        if self._engine.is_orchestration_pending(step.user_message_id):
-            return False
-        outcome = await self._outcome(record, step)
-        has_run = await self._has_run(record, step)
-        if has_run or outcome.seen or outcome.not_started:
-            return await self._confirm_start(record, step, outcome, has_run=has_run)
-        return await self._schedule(record, step)
+        self._starting.add(message_id)
+        try:
+            # Read before the log, for the same reason. The task lasts as long
+            # as its Run, so a Run that exists is confirmed, or its cancel
+            # repeated, while it is pending.
+            pending = self._engine.is_orchestration_pending(message_id)
+            outcome = await self._outcome(record, step)
+            has_run = await self._has_run(record, step)
+            if has_run or outcome.seen or outcome.not_started:
+                return await self._confirm_start(record, step, outcome, has_run=has_run)
+            if pending:
+                return False
+            return await self._schedule(record, step)
+        finally:
+            self._starting.discard(message_id)
 
     async def _schedule(self, record: SessionRecord, step: SessionStepRecord) -> bool:
         """Schedule the Run, unless an ending came first; its confirmation
