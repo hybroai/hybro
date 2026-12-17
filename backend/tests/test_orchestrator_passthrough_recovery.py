@@ -21,6 +21,7 @@ from execution.orchestrator.kernel import (
     held_call_answer_observation,
 )
 from execution.orchestrator.models import PendingTermination, ToolObservation
+from execution.orchestrator.run_state import KernelRunBusy
 from tests._kernel_builder import build_kernel, stored
 from tests._orchestrator_helpers import NOW, NeverCancelled
 from tests._rule_ask_helpers import (
@@ -783,7 +784,7 @@ async def test_an_observation_while_the_step_runs_is_refused():
     run = await step.store.load(step.run_id)
     step.store.runs[step.run_id] = run.model_copy(update={"status": "running"})
 
-    with pytest.raises(KernelConflict, match="require a suspended Run"):
+    with pytest.raises(KernelRunBusy, match="require a suspended Run"):
         await step.drive()
 
 

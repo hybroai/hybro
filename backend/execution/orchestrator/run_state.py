@@ -60,6 +60,13 @@ class KernelConflict(RuntimeError):
     pass
 
 
+class KernelRunBusy(KernelConflict):
+    """Another pass holds or moved the Run: no fault of what was refused.
+
+    Only for that: what it refuses is tried again without a limit.
+    """
+
+
 class KernelCancellationPending(RuntimeError):
     """Normal execution lost its CAS to durable cancellation."""
 
@@ -303,6 +310,21 @@ def client_question_action_observation(
     )
 
 
+def held_call_state(
+    run: OrchestratorRunState, call_id: str
+) -> Literal["asked", "approved", "refused"] | None:
+    """The state of the check rule's hold on a call; None without a hold."""
+    return next(
+        (
+            entry.rule_hold.state
+            for batch in run.tool_batches
+            for entry in batch.entries
+            if entry.call_id == call_id and entry.rule_hold is not None
+        ),
+        None,
+    )
+
+
 def run_level_answer_disposition(
     run: OrchestratorRunState, call_id: str
 ) -> Literal["deliver", "busy", "applied"]:
@@ -315,18 +337,10 @@ def run_level_answer_disposition(
     """
     if run.status != "running":
         return "deliver"
-    hold = next(
-        (
-            entry.rule_hold
-            for batch in run.tool_batches
-            for entry in batch.entries
-            if entry.call_id == call_id and entry.rule_hold is not None
-        ),
-        None,
-    )
-    if hold is None:
+    state = held_call_state(run, call_id)
+    if state is None:
         return "deliver"
-    return "busy" if hold.state == "asked" else "applied"
+    return "busy" if state == "asked" else "applied"
 
 
 def run_level_answer_observation(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,11 +12,13 @@ import pytest
 
 from common.dto import CancellationAck
 from execution.adapters.session_host import RoomSessionHost
+from execution.orchestrator.a2a_runtime import observations
 from execution.orchestrator.a2a_runtime.errors import RecoverableCheckpointError
 from execution.orchestrator.a2a_runtime.observations import (
     RunAddressedToolObservationSink,
+    SessionShuttingDown,
 )
-from execution.orchestrator.kernel import OrchestratorKernel
+from execution.orchestrator.kernel import KernelConflict, OrchestratorKernel
 from execution.orchestrator.models import (
     FrozenToolCatalogSnapshot,
     ToolObservation,
@@ -197,7 +199,11 @@ async def test_run_addressed_observation_sink_attaches_lifecycle_listener():
     sink = RunAddressedToolObservationSink(
         run_store=SimpleNamespace(
             load=AsyncMock(
-                return_value=SimpleNamespace(status="running", conversation_id="room-1")
+                return_value=SimpleNamespace(
+                    status="running",
+                    conversation_id="room-1",
+                    recovery_claim=SimpleNamespace(owner_id=None),
+                )
             )
         ),
         kernel_factory=lambda _run: kernel,
@@ -236,6 +242,193 @@ async def test_run_addressed_observation_sink_attaches_lifecycle_listener():
     assert forwarded.event_type == "message_completed"
     assert forwarded.conversation_id == run.conversation_id
     assert forwarded.run_id == run.run_id
+
+
+# -- The sink and another pass's lease --------------------------------------------
+
+
+class RecordingKernel:
+    """Records each observation and the Run as the kernel would read it."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+        self.entered: list[tuple[str, object]] = []
+
+    async def observe_tool(self, run_id, observation, **_kwargs):
+        run = await self.store.load(run_id)
+        self.entered.append((observation.observation_id, run))
+
+
+async def _parked_step(monkeypatch, catalog, outcome):
+    """A parked Step, and a sink that waits briefly and records its passes."""
+    monkeypatch.setattr(observations, "_DRIVER_WAIT_SECONDS", 0.001)
+    runtime = AgentRuntime()
+    runtime.answers[AGENT] = [outcome]
+    host, store = await _hosted_step(catalog, runtime=runtime)
+    await _prompt_step(host)
+    sink, kernel = host.observation_sink(), RecordingKernel(store)
+    sink.kernel_factory = lambda _run: kernel
+    return host, store, sink, kernel
+
+
+async def _lease(store, *, ago: timedelta = timedelta(0)):
+    """Another driver holds the Run's 60 s lease, taken ``ago``."""
+    run = await store.load("run-1")
+    taken = datetime.now(UTC) - ago
+    claimed = await store.claim_recovery(
+        "run-1",
+        expected_state_version=run.state_version,
+        owner_id="session:other",
+        lease_expires_at=taken + timedelta(seconds=60),
+        claimed_at=taken,
+        allow_scheduled=True,
+    )
+    assert claimed.outcome == "accepted"
+    return claimed.run
+
+
+async def _let_go(store):
+    run = await store.load("run-1")
+    released = await store.release_recovery(
+        "run-1",
+        expected_state_version=run.state_version,
+        owner_id="session:other",
+        next_attempt_at=datetime.now(UTC) + timedelta(days=3650),
+    )
+    assert released.outcome == "accepted"
+
+
+async def _write(store, **updates):
+    run = await store.load("run-1")
+    stored = await store.cas_mutate(
+        run.model_copy(update={**updates, "state_version": run.state_version + 1}),
+        expected_state_version=run.state_version,
+        command_id=f"test:{run.state_version}",
+    )
+    assert stored.outcome == "accepted"
+
+
+async def _row(store, outcome, observation_id="row"):
+    entry = _agent_entry(await store.load("run-1"))
+    return ToolObservation(
+        observation_id=observation_id,
+        invocation_id=entry.call_id,
+        outcome=outcome.model_copy(update={"invocation_id": entry.call_id}),
+        observed_at=NOW,
+    )
+
+
+async def _result_row(store):
+    entry = _agent_entry(await store.load("run-1"))
+    return _complete(entry, "late", observation_id="row")
+
+
+async def test_the_sink_enters_once_the_lease_is_let_go(monkeypatch, catalog):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    held = await _lease(store)
+
+    delivery = asyncio.create_task(sink.deliver("run-1", await _result_row(store)))
+    await asyncio.sleep(0.01)
+    assert kernel.entered == []
+    assert await store.load("run-1") == held
+    await _let_go(store)
+    await asyncio.wait_for(delivery, 5)
+
+    ((row, run),) = kernel.entered
+    assert row == "row"
+    # Re-armed after the release, which wrote the dormant schedule.
+    assert run.recovery_claim.next_attempt_at < datetime.now(UTC) + timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    ("status", "ago"),
+    [
+        ("waiting_external", timedelta(0)),
+        ("waiting_external", timedelta(seconds=61)),
+        ("running", timedelta(0)),
+    ],
+    ids=["held", "expired", "running"],
+)
+async def test_the_sink_writes_nothing_to_a_run_another_pass_holds(
+    monkeypatch, catalog, status, ago
+):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _result_row(store)
+    await _write(store, status=status)
+    held = await _lease(store, ago=ago)
+
+    with pytest.raises(KernelConflict):
+        await asyncio.wait_for(sink.deliver("run-1", row), 5)
+
+    assert kernel.entered == []
+    assert await store.load("run-1") == held
+
+
+@pytest.mark.parametrize("outcome", [question, waiting], ids=["question", "progress"])
+async def test_a_row_that_waited_goes_back_when_its_call_asks_something_else(
+    monkeypatch, catalog, outcome
+):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    await _lease(store)
+    row = await _row(store, outcome())
+
+    delivery = asyncio.create_task(sink.deliver("run-1", row))
+    await asyncio.sleep(0.01)
+    # Meanwhile the Agent asked a newer question, and the pass took it.
+    (batch,) = (await store.load("run-1")).tool_batches
+    entry = batch.entries[0].model_copy(
+        update={"state": "input_required", "interaction_id": "interaction-2"}
+    )
+    asked = batch.model_copy(update={"entries": [entry]})
+    await _write(store, tool_batches=[asked], status="awaiting_user")
+    await _let_go(store)
+
+    with pytest.raises(KernelConflict):
+        await asyncio.wait_for(delivery, 5)
+    assert kernel.entered == []
+
+    # The inbox checked the order of a row that did not wait.
+    await sink.deliver("run-1", row)
+    assert [entered for entered, _run in kernel.entered] == ["row"]
+
+
+async def test_a_waiting_delivery_stops_when_shutdown_begins(monkeypatch, catalog):
+    host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    held = await _lease(store)
+    row = await _result_row(store)
+
+    delivery = asyncio.create_task(sink.deliver("run-1", row))
+    await asyncio.sleep(0.01)
+    await host.shutdown()
+
+    with pytest.raises(SessionShuttingDown):
+        await asyncio.wait_for(delivery, 5)
+    assert kernel.entered == []
+    assert await store.load("run-1") == held
+
+
+@pytest.mark.parametrize("leased", [False, True], ids=["free", "leased"])
+async def test_the_sink_does_not_wait_for_a_canceling_run(monkeypatch, catalog, leased):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _result_row(store)
+    if leased:
+        await _lease(store)
+    run = await store.load("run-1")
+    store.runs["run-1"] = run.model_copy(update={"status": "canceling"})
+    monkeypatch.setattr(observations, "_DRIVER_WAIT_SECONDS", 60)
+
+    # The kernel refuses it, as before.
+    await asyncio.wait_for(sink.deliver("run-1", row), 5)
+    assert [run.status for _row, run in kernel.entered] == ["canceling"]
+
+
+async def test_the_kernel_refuses_a_running_run_nobody_holds(monkeypatch, catalog):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _result_row(store)
+    await _write(store, status="running")
+
+    await sink.deliver("run-1", row)
+    assert [run.status for _row, run in kernel.entered] == ["running"]
 
 
 # -- A Step's session -----------------------------------------------------------

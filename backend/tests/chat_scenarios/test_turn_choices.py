@@ -158,6 +158,32 @@ async def test_a_question_survives_a_recovery_pass_inside_its_park(
     assert done.turn["status"] == "completed"
 
 
+@pytest.mark.parametrize("write", ["suspend-tool-batch:", "public-tool-suspended:"])
+async def test_a_first_question_is_shown_when_the_inbox_delivers_it_too(rig, write):
+    """The inbox delivers the question while the pass that got it still holds
+    the Run. The card must not wait for the Run's deadline."""
+
+    agent_id, agent = await rig.add_agent(
+        reply="Paris it is", asks=[{"question": "Which city?"}]
+    )
+    room_id = await rig.create_room([agent_id])
+    tag = marker("surface")
+    try:
+        rig.arm("suspended", "write", content=write)
+        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+        card = await _card(rig, room_id)
+        assert not rig.armed("suspended", "write")
+    finally:
+        rig.disarm("suspended")
+    response = await _answer(rig, room_id, card, "Paris")
+    assert response.status_code == 200, response.text
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert agent.follow_ups == ["Paris"]
+    assert done.turn["status"] == "completed"
+    assert len(await _decisions(done, "interaction_received")) == 1
+
+
 # -- 5: reply -----------------------------------------------------------------------
 
 

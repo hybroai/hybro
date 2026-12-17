@@ -23,6 +23,7 @@ from ..models import (
     ToolSuspension,
 )
 from ..ports import InvocationCheckpointReader
+from ..run_state import KernelRunBusy
 from .errors import (
     ObservationIngressError,
     RecoverableAdapterError,
@@ -434,8 +435,10 @@ class A2AObservationProcessor:
                             record.run_id,
                             _to_tool_observation(record, claimed.observation),
                         )
-                    except KernelConflict:
-                        return await self._defer_kernel_conflict(record.run_id, claimed)
+                    except KernelConflict as conflict:
+                        return await self._defer_kernel_conflict(
+                            record.run_id, claimed, conflict
+                        )
                     checkpointed = await self.outcome_reader.is_outcome_checkpointed(
                         record.run_id,
                         record.invocation_id,
@@ -790,8 +793,10 @@ class A2AObservationProcessor:
         if suspension_checkpointed:
             try:
                 await self.sink.deliver(record.run_id, tool_observation)
-            except KernelConflict:
-                return await self._defer_kernel_conflict(record.run_id, claimed)
+            except KernelConflict as conflict:
+                return await self._defer_kernel_conflict(
+                    record.run_id, claimed, conflict
+                )
             claimed = await self._renew_and_verify_epoch(claimed, record)
             if claimed is None:
                 return "conflict"
@@ -943,17 +948,23 @@ class A2AObservationProcessor:
         )
 
     async def _defer_kernel_conflict(
-        self, run_id: str, claimed: A2AObservationInboxRecord
+        self,
+        run_id: str,
+        claimed: A2AObservationInboxRecord,
+        conflict: KernelConflict,
     ) -> str:
         """Defer an observation the kernel refused.
 
-        A Run that is running, not suspended, refuses every observation until
-        its pass ends; an approved held call runs inside such a pass. That
-        refusal is not a fault of the observation, so it waits without
-        counting an attempt. Any other refusal counts and may quarantine.
+        ``KernelRunBusy`` says that another pass held or moved the Run, also
+        when that pass has let it go since. A Run that is still running
+        refuses every observation until its pass ends. Neither is a fault of
+        the observation, so it waits without counting an attempt. Any other
+        refusal counts and may quarantine.
         """
         now = datetime.now(UTC)
-        if not await self.outcome_reader.is_run_running(run_id):
+        if not isinstance(
+            conflict, KernelRunBusy
+        ) and not await self.outcome_reader.is_run_running(run_id):
             return await self.defer_poison(
                 claimed.observation_id,
                 claim_token=claimed.claim_token,

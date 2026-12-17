@@ -708,7 +708,7 @@ class Rig:
         return (self.home / "faults" / f"{point}.{action}").exists()
 
     def disarm(self, point: str) -> None:
-        for action in ("kill", "raise", *PARK_PHASES):
+        for action in ("kill", "raise", "write", *PARK_PHASES):
             (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
 
     async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:

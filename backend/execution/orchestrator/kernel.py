@@ -75,6 +75,7 @@ from .run_state import (
     KernelCancellationPending,
     KernelConflict,
     KernelLifecycle,
+    KernelRunBusy,
     KernelRunEnded,
     KernelRunResult,
     SupervisorHITLPort,
@@ -627,6 +628,8 @@ class OrchestratorKernel:
             if observation.observation_id in entry.processed_observation_ids:
                 return KernelRunResult(_outcome_for_status(run.status), run)
             raise KernelConflict("terminal Run cannot accept a new tool observation")
+        if run.status == "running":
+            raise KernelRunBusy("tool observations require a suspended Run")
         if run.status not in SUSPENDED_RUN_STATUSES:
             raise KernelConflict("tool observations require a suspended Run")
         was_awaiting_user = run.status == "awaiting_user"
@@ -3903,7 +3906,7 @@ class OrchestratorKernel:
             if current_entry == desired_entry:
                 return current
             if current_entry != original_entry:
-                raise KernelConflict("tool entry changed during CAS retry") from None
+                raise KernelRunBusy("tool entry changed during CAS retry") from None
             current_batches = list(current.tool_batches)
             current_batch = current_batches[current_batch_index]
             current_entries = list(current_batch.entries)
@@ -3994,6 +3997,9 @@ class OrchestratorKernel:
                 raise KernelCancellationPending
             if command_id in current.processed_command_ids:
                 return current
+            if current.state_version != run.state_version:
+                raise KernelRunBusy(f"checkpoint failed: {command_id}:conflict")
+            # Nobody moved the Run: the store refuses the change itself.
         raise KernelConflict(f"checkpoint failed: {command_id}:{result.outcome}")
 
     async def _load(self, run_id: str) -> OrchestratorRunState:

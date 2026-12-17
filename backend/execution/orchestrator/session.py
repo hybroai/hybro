@@ -594,13 +594,23 @@ class RoomAgentSession:
 
 
 async def schedule_run_recovery(
-    run_store: OrchestratorRunStore, run_id: str, *, next_attempt_at: datetime
+    run_store: OrchestratorRunStore,
+    run_id: str,
+    *,
+    next_attempt_at: datetime,
+    only_suspended: bool = False,
 ) -> None:
-    """Share version-fenced early admission across hosted and run-addressed work."""
+    """Share version-fenced early admission across hosted and run-addressed work.
+
+    ``only_suspended`` writes nothing to a Run another pass has resumed: the
+    write raises the Run's version and would break that pass.
+    """
     for _attempt in range(4):
         run = await run_store.load(run_id)
         if run is None:
             raise SessionConflict("active Run is missing")
+        if only_suspended and run.status not in SUSPENDED_RUN_STATUSES:
+            return
         result = await run_store.schedule_recovery(
             run.run_id,
             expected_state_version=run.state_version,

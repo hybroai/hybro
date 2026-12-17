@@ -2826,13 +2826,11 @@ async def deliver_client_question_action(runtime: Any, run: Any, observation: An
 
 
 async def _deliver_run_level_answer(runtime: Any, run: Any, observation: Any):
-    """Deliver through the Run's live session, or the run-addressed sink."""
-    session = runtime.session_host.get_session(run.run_id)
-    if session is not None and session.owns_run(run.run_id):
-        return await runtime.session_host.observe_tool(run.run_id, observation)
-    # Suspended Runs may outlive their process-local session (restart or
-    # recovery). The run-addressed sink re-enters the same kernel observation
-    # path with a fresh lifecycle emitter.
+    """Deliver through the run-addressed sink, never a live session.
+
+    A session still registered is ending the pass that asked. The sink waits
+    until that pass has let the Run go.
+    """
     return await runtime.observation_sink.deliver(run.run_id, observation)
 
 
@@ -2896,14 +2894,10 @@ def supervisor_resume_port(
                 answers,
                 datetime.now(UTC),
             )
-            resume_result = await _deliver_run_level_answer(
-                orchestrator_runtime, run, observation
-            )
-            if getattr(resume_result, "outcome", None) == "cancellation_pending":
-                return False
+            await _deliver_run_level_answer(orchestrator_runtime, run, observation)
         except (SessionConflict, KernelConflict) as exc:
-            # Another held call's approval may have started a pass
-            # between the read above and the delivery.
+            # Another pass may have held or moved the Run since the read
+            # above, or already applied this answer.
             if await rule_answer_applied_after_conflict(
                 orchestrator_runtime.run_store,
                 run_id,
@@ -2944,14 +2938,14 @@ async def rule_answer_applied_after_conflict(
 ) -> bool:
     """Re-read the Run after a refused delivery of a run-level answer.
 
-    Returns True when the held call's decision is already durable (the same
-    answer was applied concurrently). Raises ``HITLRunBusyError`` when the
-    held call is still asked while another held call's approved pass runs;
-    the reconciler applies the answer later. Returns False otherwise, and
-    the caller logs and raises the original conflict.
+    Returns True when the held call's decision is already durable, also on a
+    Run that has parked again or ended since. Raises ``HITLRunBusyError``
+    when the held call is still asked and another pass holds the Run; the
+    answer is applied later. Returns False otherwise, and the caller logs and
+    raises the original conflict.
     """
     from approval.exceptions import HITLRunBusyError
-    from execution.orchestrator.kernel import run_level_answer_disposition
+    from execution.orchestrator.run_state import KernelRunBusy, held_call_state
 
     try:
         current = await run_store.load(run_id)
@@ -2967,10 +2961,17 @@ async def rule_answer_applied_after_conflict(
         return False
     if current is None:
         return False
-    disposition = run_level_answer_disposition(current, call_id)
-    if disposition == "busy":
+    state = held_call_state(current, call_id)
+    if state is None:
+        return False
+    if state != "asked":
+        return True
+    if current.status == "running" or (
+        isinstance(cause, KernelRunBusy)
+        and current.status not in {"canceling", *TERMINAL_RUN_STATUSES}
+    ):
         raise HITLRunBusyError("the Run is executing") from cause
-    return disposition == "applied"
+    return False
 
 
 def parked_run_check(

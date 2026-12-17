@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +21,7 @@ from execution.orchestrator.models import (
     ToolSuspension,
 )
 from execution.orchestrator.public_projection import canonical_settlement_payload
-from execution.orchestrator.run_state import KernelCancellationPending
+from execution.orchestrator.run_state import KernelCancellationPending, KernelRunBusy
 from execution.orchestrator_routing import request_run_cancellation
 from tests._kernel_builder import build_kernel, stored
 from tests._orchestrator_helpers import (
@@ -950,7 +951,7 @@ async def test_an_entry_write_never_replaces_a_result_stored_first(same):
         assert await write(winner) == store.runs[run_id]
         assert store.runs[run_id].state_version == run.state_version + 1
     else:
-        with pytest.raises(KernelConflict, match="entry changed"):
+        with pytest.raises(KernelRunBusy, match="entry changed"):
             await write(loser)
 
     assert store.raced
@@ -965,7 +966,7 @@ async def test_a_lost_checkpoint_stops_the_pass_and_the_next_one_goes_on():
     store = RacingStore(RESERVE, _unchanged)
     kernel, store, runtime, history, run_id = await _step(answer("ok"), store=store)
 
-    with pytest.raises(KernelConflict, match="tool-budget-reserve"):
+    with pytest.raises(KernelRunBusy, match="tool-budget-reserve"):
         await kernel.run(run_id, signal=NeverCancelled(), lifecycle=history.lifecycle)
 
     assert runtime.accept_log == runtime.execute_log == []
@@ -979,6 +980,21 @@ async def test_a_lost_checkpoint_stops_the_pass_and_the_next_one_goes_on():
     assert result.outcome == "final_answer"
     assert len(runtime.execute_log) == 1
     assert result.run.budget.agent_calls_used == 1
+
+
+async def test_a_change_the_store_refuses_is_not_another_passs_fault():
+    """A busy Run is retried without a limit, so nothing else may read as one."""
+    kernel, store, _, _history, run_id = await _step(answer("unused"))
+    run = store.runs[run_id]
+
+    async def refuse(_run, **_kwargs):
+        return SimpleNamespace(outcome="conflict", run=run)
+
+    store.cas_mutate = refuse
+
+    with pytest.raises(KernelConflict, match="checkpoint failed") as refused:
+        await kernel._checkpoint(run, updates={}, command_id="refused")
+    assert not isinstance(refused.value, KernelRunBusy)
 
 
 @pytest.mark.parametrize("command", [RESERVE, "complete:"])

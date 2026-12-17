@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 from datetime import timedelta
 
@@ -17,6 +18,7 @@ from execution.orchestrator import (
 )
 from execution.orchestrator.ports import OrchestratorRunStore
 from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
+from tests._in_memory_mongo import collection
 from tests.orchestrator_harness.contract_harness import (
     InMemoryOrchestratorContractHarness,
 )
@@ -685,3 +687,86 @@ async def test_mongo_early_schedule_advances_released_dedicated_row():
         run.run_id for run in await store.list_due_runs(due_at=requested, limit=10)
     ] == [original.run_id]
     assert leases.values[0]["next_attempt_at"] == requested
+
+
+# -- Two passes over one Run on the Mongo store ---------------------------------
+#
+# This store releases a lease in two writes, the lease row and then the Run's
+# version; the in-memory one does it in one.
+
+
+def _mongo_run_store() -> MongoOrchestratorRunStore:
+    # The raw collections, as production binds them: the adapter's plain
+    # booleans would make the store take every write for a replay.
+    return MongoOrchestratorRunStore(
+        collection("orchestrator_runs").raw_collection,
+        collection("orchestrator_recovery").raw_collection,
+    )
+
+
+async def test_a_first_question_survives_its_inbox_delivery_on_the_mongo_store(
+    monkeypatch,
+):
+    from tests import test_orchestrator_wait_semantics as passes
+
+    world = await passes._composed_step(
+        monkeypatch, passes._agent(passes.question()), store=_mongo_run_store()
+    )
+
+    run, first = await passes._race(
+        world,
+        lambda: passes._prompt(world),
+        after="suspend-tool-batch:",
+        deliveries=[passes._row(world, passes.question(), "the-question")],
+    )
+
+    passes._assert_left(run, "awaiting_user")
+    assert len(world.agent.published) == 1
+    passes._assert_not_displaced(first)
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "first-write"])
+async def test_a_result_between_the_two_writes_of_a_release_is_applied(
+    monkeypatch, whole
+):
+    """The lease row is free and the Run's version has not moved yet."""
+    from tests import test_orchestrator_wait_semantics as passes
+
+    store = _mongo_run_store()
+    world = await passes._composed_step(
+        monkeypatch, passes._agent(passes.waiting()), store=store
+    )
+    free_row, cas = store._update_dedicated_recovery_lease, store.cas_mutate
+    delivery: list[asyncio.Task] = []
+    entered, released = asyncio.Event(), asyncio.Event()
+
+    async def free_the_row_then_deliver(*args, **kwargs):
+        freed = await free_row(*args, **kwargs)
+        if freed and not delivery:
+            late = await passes._late_answer(world)
+            delivery.append(
+                asyncio.create_task(
+                    world.runtime.observation_sink.deliver("run-1", late)
+                )
+            )
+            await (asyncio.wait(delivery) if whole else entered.wait())
+        return freed
+
+    async def cas_mutate(run, *, expected_state_version, command_id):
+        result = await cas(
+            run, expected_state_version=expected_state_version, command_id=command_id
+        )
+        if command_id == "tool-observation:late" and not whole:
+            entered.set()
+            await released.wait()
+        return result
+
+    store._update_dedicated_recovery_lease = free_the_row_then_deliver
+    store.cas_mutate = cas_mutate
+    async with asyncio.timeout(10):
+        await passes._prompt(world)
+        released.set()
+        await asyncio.gather(*delivery)
+
+    run = await store.load("run-1")
+    passes._assert_left(run, "completed")
