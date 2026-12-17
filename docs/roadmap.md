@@ -19,7 +19,7 @@ flowchart LR
 | 1 | Clean up and break down | Remove what is dead, and split `execution` without changing behaviour. | Done |
 | 2 | Client identity and remote access | Each client has a token and the owner has an account, so Hybro knows which client sent a step, and a client on another machine can reach the Client API. | Done |
 | 3 | Owner check rules and the step view | The owner gates agent calls with rules, and sees each step of a session. | Done |
-| 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Now |
+| 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Done |
 | 5 | Migrate to the target modules | The remaining modules and their stored collections take their target names, one at a time, with a data migration. | Next |
 | 6 | Build what does not exist yet | Routing without a named agent, and evaluation by hand. | Later |
 | 7 | The enterprise edition | The `enterprise/` folders, the license key, and the features a team or a company adds. | Later |
@@ -366,21 +366,20 @@ what each step did.
    A rule matches one agent or any agent and answers allow, deny or ask, such
    as "ask me before any call goes to the coder agent". The rules are an
    ordered list: the first rule that is on and matches decides, and no match
-   means allow. A rule gates a new agent call only: a call already accepted
-   is not checked again, and a reply to an agent that asked a question is
-   never checked.
+   means allow. A rule gates the start of a call only. By the owner's
+   decision, a client's reply, or the owner's answer, to a running call's
+   question is not checked, also when a rule added since would deny the call.
+   To end a running call, the owner stops it.
    - Deny: in Room chat the model is told the call was refused; a step from
      the Client API ends as `denied`, with the rule named in its reason.
-   - Ask: the call is held, and a Question asks the owner to approve or
-     reject it in the Panel. A refusal ends a step from the Client API as
-     `rejected`; in Room chat the model is told. One owner Question of a
-     batch of calls is open at a time. Another call the rules ask about
-     waits, not yet held, and the rules are asked about it again once that
-     Question is answered.
-2. **One place for the check.** Done. Until phase 4, Room chat calls agents on
-   its own path and not through the Client API. The check sits where an agent
-   call is accepted, which both paths pass, so one check covers Room chat and
-   the `/sessions` routes. Phase 4 moves its caller up into `session`.
+   - Ask: the step waits, with no call started, and a Question asks the
+     owner to approve or reject it in the Panel. A refusal ends a step from
+     the Client API as `rejected`; in Room chat the model is told. Several
+     steps can wait at once, each with its own Question; Room chat shows the
+     cards of one batch of calls one at a time.
+2. **One place for the check.** Done. `session` asks the rules when a step is
+   sent. Room chat sends its agent calls as steps too, since phase 4, so one
+   check covers Room chat and the `/sessions` routes.
 3. **The grant.** Done. The owner can grant a client the right to answer
    permission questions, under Access, Clients. It is a flag per client, so any
    number of clients with a token may hold it; it can never be given to the
@@ -464,12 +463,12 @@ flowchart TB
     end
 ```
 
-**Status.** Now (tracking issue #289). The work has three stages, one for
-each item below. Each change of stage A merges on its own. No release ships
-until Phase 4 is finished. Stage B built the new path in several changes,
-and its switch change (B7) wired chat to it: room chat runs on the bundled
-orchestrator. The last one (B8) removed the old path. What is left is the rest
-of stage C: the check's caller moves into `session`.
+**Status.** Done (tracking issue #289). The work had three stages, one for
+each item below. Stage B built the new path in several changes, and its switch
+change (B7) wired chat to it: room chat runs on the bundled orchestrator. The
+last one (B8) removed the old path. Stage C ended with the check: `session`
+asks the owner's rules, and nothing of that is left for phase 5. One question
+that changes no behaviour is still open, see "Carried from phase 3" below.
 
 **Work.**
 
@@ -571,8 +570,9 @@ of stage C: the check's caller moves into `session`.
      release.
 3. **Stage C: Room chat switches over** in stage B's last two changes: one
    wires chat to the orchestrator and ends chat Runs open at the upgrade
-   (done, B7), one removes the old path (done, B8). The check's caller then moves into
-   `session`, a change of its own.
+   (done, B7), one removes the old path (done, B8). Then the check's caller
+   moved into `session` (done), a change of its own: the step asks the rules
+   before its call starts, and the step itself waits for the owner.
 
 **Where this phase departs from the design.** `design.md` is updated by the
 change that builds each of these:
@@ -641,8 +641,8 @@ imports and the old path.
 
 **Carried from phase 3.**
 
-- The check rules: today the check sits where `execution` accepts an agent
-  call. This phase moves its caller up into `session`.
+- The check rules: done. `session` asks them when a step is sent, and
+  `execution` knows no rules.
 - Open question: whether `orchestrator_run_events` stays or is replaced.
   Today every Run writes it, and no product feature reads it; the step view
   does not read it.
@@ -668,6 +668,9 @@ An existing client or owner can notice these changes:
   makes them again, empty: chat there has no history from before either.
 - A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
   300 s by default.
+- A step that waits for the owner's answer to a check rule has no Run until
+  the owner approves. A call an unreleased build held for the owner ends at
+  the upgrade, and its question closes.
 - The backend refuses to start under gunicorn.
 - The retired chat and event bus settings are ignored in `config.json` and on
   `PUT /settings`, with a startup warning.
