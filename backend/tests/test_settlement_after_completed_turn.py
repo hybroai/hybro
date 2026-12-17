@@ -17,7 +17,7 @@ import pytest
 
 from delivery.snapshot import RoomEventFold, SnapshotService
 from tests._orchestrator_helpers import NeverCancelled
-from tests._rule_ask_helpers import RoomLog
+from tests._room_log import RoomLog
 from tests.test_canonical_delivery_snapshot import NOW as SNAPSHOT_NOW
 from tests.test_canonical_delivery_snapshot import _run_event, _tool_turn_events
 from tests.test_orchestrator_passthrough import AGENT, answer, make_passthrough_kernel

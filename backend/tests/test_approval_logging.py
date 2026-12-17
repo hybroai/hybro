@@ -622,11 +622,10 @@ async def test_unexpected_apply_failure_emits_hitl_answer_application_failed(
     monkeypatch.setattr(
         "approval.application.validate_route_classifications", _raise_sync
     )
-    service = MagicMock()
-    service.canonical_run_allows_resume = AsyncMock(return_value=True)
+    application._still_waits = AsyncMock(return_value=True)
 
     with pytest.raises(HITLRoutingFailedError):
-        await application.apply_interaction(service, aggregate)
+        await application.apply_interaction(MagicMock(), aggregate)
 
     record = _one(caplog, "hitl_answer_application_failed")
     _assert_failure(record, logging.ERROR)

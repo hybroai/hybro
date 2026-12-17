@@ -36,7 +36,7 @@ from tests._reply_harness import (
     question_receipt,
     question_spec,
 )
-from tests._rule_ask_helpers import RoomLog
+from tests._room_log import RoomLog
 from tests.orchestrator_harness.fake_tools import RecordingFakeToolRuntime
 from tests.test_orchestrator_passthrough import (
     AGENT,

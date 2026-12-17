@@ -187,7 +187,12 @@ continuation coordinator stays in Execution.
 
 An interaction's route says where its answer goes:
 
-- `supervisor_run`: to a Run (`orchestration_run_id`).
+- `supervisor_run`: to a Run (`orchestration_run_id`). Nothing asks on this
+  route any more; stored questions of older builds have it (a held call, or a
+  question of the old chat path). Their cancel and expiry work, but an answer
+  resumes nothing: the question ends as no longer pending (the interaction
+  `failed`, the result `canceled`). The reconciler still finishes the resume
+  commands an older build stored.
 - `session_step`: to a Session's Step that waits with no Run (`session_id` and
   `step_id` in the route snapshot, never a run id). Only a check rule's
   question uses it. The other side is the `StepQuestions` port, bound with
@@ -1011,7 +1016,9 @@ registered on `events.CATALOG`. Code logs through
 - The startup step that ends the old path's open `fast` and `ultimate` Runs
   logs `model_loop_run_upgrade_skipped` (warning: `run_id` through `log_id`,
   the error class) and `model_loop_runs_ended_at_upgrade` (the counts). The
-  step after it logs `room_memory_collections_dropped`, with no fields, when it
+  step that ends the Runs an older build held for the owner logs
+  `held_run_upgrade_skipped` and `held_runs_ended_at_upgrade` the same way. The
+  step after them logs `room_memory_collections_dropped`, with no fields, when it
   dropped a collection.
 - `chat.orchestrator` logs `chat_client_api_unavailable` (`reason`:
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
@@ -2051,8 +2058,6 @@ port, or facade port, update the exact method inventory in
 | `AuthReferenceVerificationPort` | `execution.orchestrator.a2a_runtime.hitl` | `FailingAuthReferenceVerification`, local to `orchestrator_composition.create_orchestrator_runtime` (always refuses) | crosses to composition root |
 | `InvocationOutcomeCheckpointReader` | `execution.orchestrator.a2a_runtime.ingress` | `execution.orchestrator.a2a_runtime.in_memory.RunCheckpointReader` | internal to `execution` |
 | `A2ADispatchPort` | `execution.orchestrator.a2a_runtime.ports` | `execution.orchestrator.a2a_runtime.dispatch.DirectA2ADispatchAdapter` | internal to `execution` |
-| `AgentCallAnswer` | `execution.orchestrator.a2a_runtime.ports` | `policy.evaluate.RuleDecision` | crosses to `policy`; composition root |
-| `AgentCallCheckPort` | `execution.orchestrator.a2a_runtime.ports` | `policy.service.PolicyService` | crosses to `policy`; composition root |
 | `AgentCallLedgerStore` | `execution.orchestrator.a2a_runtime.ports` | `execution.repository.orchestrator.stores.MongoAgentCallLedgerStore` | internal to `execution` |
 | `AgentToolBindingStore` | `execution.orchestrator.a2a_runtime.ports` | `execution.repository.orchestrator.stores.MongoAgentToolBindingStore` | internal to `execution` |
 | `AuthorizationRefreshPort` | `execution.orchestrator.a2a_runtime.ports` | `execution.adapters.authorization.MembershipAuthorizationRefresh` | internal to `execution` |
@@ -3256,23 +3261,20 @@ from the root.
    it ends, settled, suspended or raised. A suspended `passthrough` Run
    always resumes through the run-addressed observation sink, also while its
    session is still registered: the sink starts no pass before the first pass
-   has let the Run go. A pass the sink delivers, such as the pass after the
-   owner answers a held call, differs from a hosted pass in four ways:
+   has let the Run go. A pass the sink delivers, such as the pass that takes
+   in an Agent's late result, differs from a hosted pass in four ways:
    - Its cancellation signal is new and nothing sets it;
      `signal_run_cancellation` finds no session for it. A Stop still ends
      the Run at once: `cancel_run` closes the call and the Stop route settles
-     the Run `canceled` with the Stop's cause. The Agent call ends only when
-     the dispatch heartbeat finds its claim gone, within one
-     `claim_renew_interval_seconds`, and cancels the stream. The pass's late
-     outcome is discarded (see the ended-Run rule under Cancellation).
+     the Run `canceled` with the Stop's cause. The pass's late outcome is
+     discarded (see the ended-Run rule under Cancellation).
    - It takes no `session:` execution lease, so a crash during the pass is
      recovered as a resume, not settled as `interrupted`.
    - `RoomSessionHost.shutdown` does not settle it; the Run stays
      non-terminal until recovery picks it up.
-   - `deliver` returns no result. An answer is refused for a Run that is
-     canceling or ended when the port reads it (before delivery), that is
-     canceling when the kernel loads it, or that turns canceling or ends
-     before the answer's checkpoint (`KernelConflict` from the kernel).
+   - `deliver` returns no result. An observation is refused for a Run that is
+     canceling or ended when the kernel loads it, or that turns canceling or
+     ends before the observation's checkpoint (`KernelConflict`).
    `signal_run_cancellation` and `interrupt_run` look a hosted session up by
    Run id; an answer is never delivered to one. The lease owner is
    `session:room:{conversation_id}:epoch:{epoch}`; leases are filtered per
@@ -3587,7 +3589,18 @@ waits for Stop (its CAS writes a fresh cancellation claim). A Run whose load or 
 (`model_loop_run_upgrade_skipped`, warning) and skipped; the step logs
 `model_loop_runs_ended_at_upgrade` with the counts `requested`,
 `already_canceling`, `left_finalizing` and `skipped`. A failure of the read
-fails the startup. Cancellation recovery closes the Run's calls (a remote
+fails the startup.
+
+`end_held_runs`, right after it, does the same for each open Run whose call an
+older build held for the owner's answer to a check rule (`list_held_run_ids`:
+a batch entry with `rule_hold.state` `asked`, paged by `run_id`). The Session's
+Step waits for the owner now (see [Waiting for the owner](#waiting-for-the-owner)),
+so nothing resumes such a Run: its Step ends and its question closes with it. A
+call the owner had already approved is not held any more and goes on: recovery
+sends it once. `tests/fixtures/held_calls/` holds such a Run as an older build
+stored it.
+
+Cancellation recovery closes the Run's calls (a remote
 cancel for one with a task), its `approval` rows, and the call's parked
 question; unlike Stop, it leaves open an interaction outside a call's pending
 one.
@@ -3682,8 +3695,7 @@ observation excludes local `observed_at`, so it replays rather than conflicts.
 Exact-call wake queries use the denormalized `call_record_id` under a compound
 due-work index. When the sink or the kernel refuses a delivered observation
 with a `KernelConflict`, the exception's type says whose fault it is, never
-its text. `KernelRunBusy` means only that another pass holds or moved the Run
-(for example while an approved held call executes, see [`policy`](#policy)):
+its text. `KernelRunBusy` means only that another pass holds or moved the Run:
 the inbox defers the row as pending, retried after
 `retry_backoff_initial_seconds`, without counting the attempt, so it is
 applied once that pass has ended, also when the Run has parked since. Any
@@ -4229,17 +4241,14 @@ the same stop. It writes nothing more, returns the ended Run's outcome, and
 logs `orchestrator_ended_run_pass_stopped` with the Run's id and status and the
 ids, tools, and result statuses of the call outcomes the pass discards (no
 content). The late result stays on the call ledger. The one refusal that is
-not a quiet stop is the checkpoint that takes a new tool observation (an
-Agent's result or the owner's answer): there the kernel raises
+not a quiet stop is the checkpoint that takes a new tool observation (for
+example an Agent's result): there the kernel raises
 `KernelConflict("terminal Run cannot accept a new tool observation")`, as
 when the observation finds the Run already ended. If cancellation races the
 write, the kernel checks the observation ID on the targeted call. A recorded
 observation returns the ended Run's outcome or `cancellation_pending` without
 repeating effects. An unrecorded one raises `KernelConflict`, so inbox recovery
-can defer it instead of aborting the recovery batch. The HITL resume port
-therefore does not count an answer whose Run ended before that checkpoint;
-the answer's interaction stays `applying` and the next application fails it
-as "The Run ended before the answer was applied". No public run event
+can defer it instead of aborting the recovery batch. No public run event
 follows the terminal commit (the session host's run-level events after a pass
 publish nothing), so the session-event listener drops a public event for an
 ended Run and logs `orchestrator_ended_run_event_dropped`. That also covers an
@@ -4746,12 +4755,13 @@ persistence.
 
 HITL uses three durable projections: `hitl_requests` for question APIs,
 `hitl_interactions` for questionnaire, deadline, and application ownership, and
-`hitl_resume_commands` for fenced remote continuation delivery. Interactions use
-the `supervisor_run` application route. Canonical Agent interactions live in
-`orchestrator_hitl_interactions` and carry no expiry. Supervisor `ask_user`
-interactions take their deadline from `approval_deadline_hours`; the default
+`hitl_resume_commands`, which only older builds wrote. New interactions use the
+`session_step` application route (see [`approval`](#approval)). Canonical Agent
+interactions live in
+`orchestrator_hitl_interactions` and carry no expiry. A check rule's question
+takes its deadline from `approval_deadline_hours`; the default
 `None` stores no `expires_at`, so the interaction never appears in
-`iter_due_interactions`; a set value expires the interaction and fails its Run.
+`iter_due_interactions`; a set value expires the interaction and fails its Step.
 The stale-task checker's leader lease gates HITL lifecycle reconciliation, and
 HITL terminal reconciliation persists every member response and clears aggregate
 ownership before invoking the Run terminalizer.

@@ -48,11 +48,9 @@ class RunPassEndHooks:
     """Runs ``hook`` in the background each time a pass over a Run ends.
 
     The runtime's hook projects a Run the pass ended (``nudge_after_pass``),
-    so its ``run_settled`` does not wait for the periodic projection pass,
-    then applies owner answers that came in while the pass ran, so the
-    caller of the pass does not wait for the next one. A failure is logged;
-    the periodic projection pass and the HITL reconciler catch up anyway. A
-    pass that was cancelled reports nothing, and after ``close`` no hook
+    so its ``run_settled`` does not wait for the periodic projection pass. A
+    failure is logged; the periodic pass catches up anyway. A pass that was
+    cancelled reports nothing, and after ``close`` no hook
     starts.
     """
 

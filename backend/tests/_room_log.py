@@ -1,4 +1,4 @@
-"""Harness for a check rule that answers "ask".
+"""The Room of a test: production events in, the production snapshot out.
 
 ``RoomLog`` sends every kernel lifecycle event through the production
 translator and the real ``EventPublisherImpl`` into an in-memory room event
@@ -17,16 +17,13 @@ from common.dto import (
 from delivery.snapshot import SnapshotService
 from execution.orchestrator.lifecycle import SessionEvent
 from execution.orchestrator.models import AssistantMessage, TextPart
-from execution.orchestrator.ports import AgentCallNeedsAnswer
 from execution.orchestrator.public_projection import (
     PublicProjectionTranslator,
     canonical_settlement_payload,
 )
 from tests._orchestrator_helpers import NOW
 from tests.fakes.room_events import InMemoryRoomEventStore
-from tests.orchestrator_harness.fake_tools import RecordingFakeToolRuntime
 from tests.test_delivery_event_publisher import make_publisher
-from tests.test_orchestrator_passthrough import AgentRuntime
 
 ACCEPTED = {DeliveryEmitStatus.DELIVERED, DeliveryEmitStatus.ALREADY_DELIVERED}
 
@@ -157,50 +154,3 @@ class RoomLog:
 
 class ProcessDied(BaseException):
     """Simulates the process dying between two writes."""
-
-
-class RecordingRuleQuestion:
-    """The kernel's port that creates a check rule's permission Question."""
-
-    def __init__(self, *, fail: bool = False) -> None:
-        self.calls: list[dict[str, object]] = []
-        self.fail = fail
-
-    async def __call__(self, **kwargs) -> None:
-        self.calls.append(kwargs)
-        if self.fail:
-            raise RuntimeError("question store secret-detail")
-
-
-class _AskingAccept:
-    """``accept`` asks the owner for the named tools until the call is approved."""
-
-    ask: dict[str, str]
-    accept_calls: list[tuple[str, bool]]
-    die_on_approved_accept: bool
-
-    async def accept(self, invocation, *, rule_approved: bool = False):
-        self.accept_calls.append((invocation.invocation_id, rule_approved))
-        if rule_approved and self.die_on_approved_accept:
-            self.die_on_approved_accept = False
-            raise ProcessDied
-        rule_id = self.ask.get(invocation.tool.definition.name)
-        if rule_id is not None and not rule_approved:
-            raise AgentCallNeedsAnswer(rule_id)
-        return await super().accept(invocation)  # type: ignore[misc]
-
-
-class AskingToolRuntime(_AskingAccept, RecordingFakeToolRuntime):
-    def __init__(self, ask: dict[str, str], **kwargs) -> None:
-        RecordingFakeToolRuntime.__init__(self, **kwargs)
-        self.ask = ask
-        self.accept_calls = []
-        self.die_on_approved_accept = False
-
-
-class AskingAgentRuntime(_AskingAccept, AgentRuntime):
-    def __init__(self, ask: dict[str, str]) -> None:
-        AgentRuntime.__init__(self)
-        self.ask = ask
-        self.accept_calls = []
-        self.die_on_approved_accept = False

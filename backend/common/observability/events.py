@@ -896,6 +896,12 @@ MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
     INFO,
     required={"requested", "already_canceling", "left_finalizing", "skipped"},
 )
+HELD_RUN_UPGRADE_SKIPPED = define(
+    "held_run_upgrade_skipped", WARNING, required={"run_id", "error_class"}
+)
+HELD_RUNS_ENDED_AT_UPGRADE = define(
+    "held_runs_ended_at_upgrade", INFO, required={"requested", "skipped"}
+)
 ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
 ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
     "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}
@@ -928,11 +934,6 @@ HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
     "hitl_wake_observation_processing_failed",
     WARNING,
     required={"call_record_id", "observation_id"},
-)
-RULE_ASK_CREATION_FAILED = define(
-    "rule_ask_creation_failed",
-    ERROR,
-    required={"run_id", "conversation_id", "call_id", "interaction_id"},
 )
 INTERRUPTED_RUN_SETTLEMENT_FAILED = define(
     "interrupted_run_settlement_failed", WARNING, required={"run_id"}

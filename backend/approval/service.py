@@ -50,7 +50,6 @@ from common.public_prompt import (
     GENERIC_AGENT_INPUT_PROMPT,
     concrete_agent_input_prompt,
 )
-from common.run_status import TERMINAL_RUN_STATUSES
 from common.utils.a2a_helpers import (
     is_authoritative_a2a_id as _is_authoritative_a2a_id,
 )
@@ -185,7 +184,6 @@ class HITLService:
         room_files=None,
         canonical_control_publisher=None,
         canonical_run_state_reader=None,
-        supervisor_resume=None,
         canonical_cancellation_requester=None,
         public_secret_values=(),
         approval_deadline_hours: float | None = None,
@@ -200,7 +198,6 @@ class HITLService:
         self._room_files = room_files
         self._canonical_control_publisher = canonical_control_publisher
         self._canonical_run_state_reader = canonical_run_state_reader
-        self._supervisor_resume = supervisor_resume
         self._canonical_cancellation_requester = canonical_cancellation_requester
         if callable(public_secret_values):
             source = public_secret_values
@@ -860,20 +857,6 @@ class HITLService:
                 await result
         return projected_count
 
-    async def emit_canonical_resumed_control(self, interaction: dict[str, Any]) -> None:
-        if (
-            not await self._is_canonical_run(interaction.get("orchestration_run_id"))
-            or not self._canonical_control_publisher
-        ):
-            return
-        result = self._canonical_control_publisher(
-            "run_resumed",
-            interaction,
-            list(interaction.get("request_ids") or []),
-        )
-        if inspect.isawaitable(result):
-            await result
-
     # ------------------------------------------------------------------
     # Handle user response
     # ------------------------------------------------------------------
@@ -946,47 +929,6 @@ class HITLService:
             )
             return False
         return True
-
-    # ------------------------------------------------------------------
-    # Supervisor response routing
-    # ------------------------------------------------------------------
-
-    async def _handle_supervisor_response(
-        self,
-        request: HITLRequest,
-        user_input: str,
-        *,
-        effect_id: str | None = None,
-    ) -> None:
-        """Resume the suspended orchestrator Run with the recorded answer.
-
-        The ask_user declaration persisted ``source_step_id`` as its tool call
-        identity; the answer is delivered as the deterministic ToolObservation
-        for that call, after which the kernel continues the model loop.
-        """
-        del effect_id
-        if not request.orchestration_run_id:
-            raise ContinuationLostError(
-                "Supervisor HITL request is missing orchestration_run_id"
-            )
-        call_id = request.source_step_id
-        if not call_id:
-            raise ContinuationLostError(
-                "Supervisor HITL request is missing its tool call identity"
-            )
-        if self._supervisor_resume is None:
-            raise ContinuationLostError(
-                "Supervisor HITL resume port has not been bound"
-            )
-        resumed = await self._supervisor_resume(
-            run_id=request.orchestration_run_id,
-            call_id=call_id,
-            answers=user_input,
-        )
-        if resumed is False:
-            raise ContinuationLostError(
-                "Supervisor Run became non-resumable during HITL continuation"
-            )
 
     # ------------------------------------------------------------------
     # A Session's waiting Step
@@ -1639,10 +1581,6 @@ class HITLService:
                         lookup="fallback",
                     )
         return None
-
-    async def canonical_run_allows_resume(self, interaction: dict[str, Any]) -> bool:
-        state = await self._canonical_run_state(interaction.get("orchestration_run_id"))
-        return state is None or state not in {"canceling", *TERMINAL_RUN_STATUSES}
 
     async def _is_canonical_run(self, run_id: object) -> bool:
         return await self._canonical_run_state(run_id) is not None

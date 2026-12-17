@@ -14,22 +14,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from execution.orchestrator.kernel import (
-    held_call_answer_observation,
-    supervisor_answer_observation,
-)
 from execution.orchestrator.models import (
     AssistantMessage,
     PendingTermination,
     SessionNotice,
     TextPart,
-    ToolBatchEntry,
-    ToolCall,
     ToolObservation,
     ToolResult,
 )
 from tests._kernel_builder import build_kernel, stored
-from tests._model_loop_runs import stored_run
+from tests._model_loop_runs import owner_answer, stored_run
 from tests._orchestrator_helpers import NOW, NeverCancelled, make_run
 from tests.test_orchestrator_model_first_kernel import InteractionRuntime
 from tests.test_orchestrator_passthrough import question
@@ -103,11 +97,7 @@ def _late_result(run) -> ToolObservation:
 
 
 def _ask_answer(run) -> ToolObservation:
-    return supervisor_answer_observation(run.run_id, "ask-1", "Rome", NOW)
-
-
-def _approval(run) -> ToolObservation:
-    return held_call_answer_observation(run.run_id, "call-1", "Approve", NOW)
+    return owner_answer(run.run_id, "ask-1", "Rome")
 
 
 @pytest.mark.parametrize(
@@ -116,7 +106,6 @@ def _approval(run) -> ToolObservation:
         ("0_4_10_fast_waiting_external", _late_result),
         ("0_4_10_ultimate_ask", _ask_answer),
         ("0_4_10_ultimate_agent_question", _late_result),
-        ("fast_rule_hold", _approval),
     ],
 )
 async def test_an_observation_or_an_answer_ends_the_parked_run(name, observation):
@@ -138,65 +127,6 @@ async def test_an_observation_or_an_answer_ends_the_parked_run(name, observation
     if observation is _ask_answer:
         # The person's answer is private: the call's end does not carry it.
         assert [payload["result_text"] for payload in ends] == [""]
-
-
-def _held_beside(*siblings: dict[str, object]):
-    """A stored Run whose batch holds the asked call and its siblings."""
-    run = stored_run("fast_rule_hold")
-    batch = run.tool_batches[0]
-    added = [
-        ToolBatchEntry(
-            assistant_message_id=batch.assistant_message_id,
-            source_index=index,
-            tool_name="fake_agent_echo",
-            **sibling,
-        )
-        for index, sibling in enumerate(siblings, start=1)
-    ]
-    calls = [
-        ToolCall(call_id=entry.call_id, tool_name=entry.tool_name, arguments={})
-        for entry in added
-    ]
-    transcript = [
-        item.model_copy(update={"tool_calls": [*item.tool_calls, *calls]})
-        if isinstance(item, AssistantMessage)
-        else item
-        for item in run.transcript
-    ]
-    batch = batch.model_copy(update={"entries": [*batch.entries, *added]})
-    return run.model_copy(update={"transcript": transcript, "tool_batches": [batch]})
-
-
-def _refusal(run) -> ToolObservation:
-    return held_call_answer_observation(run.run_id, "call-1", "Reject", NOW)
-
-
-async def test_a_refusal_beside_a_call_that_waited_for_the_rule_ends_the_run():
-    """The Run does not go back to waiting on the batch's working Agent."""
-    run = _held_beside(
-        {"call_id": "call-2", "state": "pending", "rule_deferred": True},
-        {"call_id": "call-3", "state": "waiting_external"},
-    )
-    kernel, _store, tools = await _kernel(run)
-
-    result = await kernel.observe_tool(
-        run.run_id, _refusal(run), signal=NeverCancelled(), lifecycle=None
-    )
-
-    _assert_interrupted(result, tools)
-
-
-async def test_a_refusal_beside_a_working_agent_leaves_the_run_waiting_on_it():
-    run = _held_beside({"call_id": "call-2", "state": "waiting_external"})
-    kernel, store, tools = await _kernel(run)
-
-    result = await kernel.observe_tool(
-        run.run_id, _refusal(run), signal=NeverCancelled(), lifecycle=None
-    )
-
-    assert result.outcome == "waiting_external"
-    assert (await store.load(run.run_id)).status == "waiting_external"
-    assert tools.accept_log == []
 
 
 def _with_an_earlier_batch(entry_update: dict[str, object]):
@@ -238,6 +168,18 @@ def _with_an_earlier_batch(entry_update: dict[str, object]):
             "tool_batches": [earlier, batch],
         }
     )
+
+
+async def test_a_result_beside_a_call_that_waited_for_a_rule_ends_the_run():
+    """Nothing asks the owner about the deferred call any more."""
+    run = _with_an_earlier_batch({"state": "pending", "rule_deferred": True})
+    kernel, _store, tools = await _kernel(run)
+
+    result = await kernel.observe_tool(
+        run.run_id, _late_result(run), signal=NeverCancelled(), lifecycle=None
+    )
+
+    _assert_interrupted(result, tools)
 
 
 async def test_a_result_beside_another_working_batch_leaves_the_run_waiting():

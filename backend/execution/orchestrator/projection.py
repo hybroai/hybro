@@ -376,42 +376,18 @@ class ProjectionOutboxWorker:
 
 
 def nudge_after_pass(
-    *,
-    run_store: OrchestratorRunStore,
-    worker: ProjectionOutboxWorker,
-    then: PassEnded | None,
+    *, run_store: OrchestratorRunStore, worker: ProjectionOutboxWorker
 ) -> PassEnded:
-    """Pass-end hook: project a Run the pass ended, then call ``then``.
-
-    The nudge comes first, so ``run_settled`` does not wait for ``then``.
-    A failed load or nudge still calls ``then`` and is raised after it, for
-    the hooks to log (as the cause of ``then``'s own failure, if it fails
-    too); a cancelled hook task calls nothing more.
-    """
+    """Pass-end hook: project a Run the pass ended."""
 
     async def after_pass(run_id: str) -> None:
-        failure: Exception | None = None
-        try:
-            run = await run_store.load(run_id)
-            if (
-                run is not None
-                and run.status in TERMINAL_RUN_STATUSES
-                and run.projection_state == "pending"
-            ):
-                await worker.nudge()
-        except Exception as exc:
-            failure = exc
-        if then is not None:
-            try:
-                await then(run_id)
-            except Exception as exc:
-                if failure is not None:
-                    # Both failed: the hooks log ``then``'s, with the load's
-                    # or the nudge's as its cause.
-                    raise exc from failure
-                raise
-        if failure is not None:
-            raise failure
+        run = await run_store.load(run_id)
+        if (
+            run is not None
+            and run.status in TERMINAL_RUN_STATUSES
+            and run.projection_state == "pending"
+        ):
+            await worker.nudge()
 
     return after_pass
 

@@ -1,4 +1,7 @@
-"""End, at startup, the chat Runs a model loop still holds open.
+"""End, at startup, the open Runs that nothing drives any more.
+
+There are two kinds: a chat Run of the old model loop, and a Run whose call an
+older build held for the owner's answer to a check rule.
 
 Room chat runs on the bundled orchestrator; no new Run of a model-loop
 profile (``fast``, ``ultimate``) starts. A database from before the switch
@@ -12,6 +15,10 @@ A ``canceling`` Run is left to the cancellation recovery already due, and a
 ``finalizing`` Run, which is not cancelable, to ordinary recovery. A Run
 whose cancel fails is logged and skipped; the step goes on with the others.
 A failure of the read itself fails the startup.
+
+A held Run (``end_held_runs``) is ended the same way. The owner's answer goes to
+the Session's Step now, so nothing resumes such a Run; its question closes with
+it. A call the owner had already approved is not held and goes on.
 """
 
 from __future__ import annotations
@@ -21,15 +28,11 @@ from dataclasses import dataclass
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
+from execution.orchestrator.persistence import CANCELABLE_RUN_STATUSES
 from execution.orchestrator.ports import OrchestratorRunStore
 from execution.orchestrator_routing import request_run_cancellation
 
 logger = get_logger(__name__)
-
-# The statuses Stop's CAS can move to ``canceling``.
-_CANCELABLE_STATUSES = frozenset(
-    {"queued", "running", "waiting_external", "awaiting_user"}
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +50,7 @@ async def end_model_loop_runs(run_store: OrchestratorRunStore) -> UpgradeCounts:
         if listed.status == "canceling":
             already_canceling += 1
             continue
-        if listed.status not in _CANCELABLE_STATUSES:
+        if listed.status not in CANCELABLE_RUN_STATUSES:
             left_finalizing += 1
             continue
         try:
@@ -87,4 +90,27 @@ async def end_model_loop_runs(run_store: OrchestratorRunStore) -> UpgradeCounts:
     return counts
 
 
-__all__ = ["UpgradeCounts", "end_model_loop_runs"]
+async def end_held_runs(run_store: OrchestratorRunStore) -> int:
+    """Request the cancellation of every Run held for the owner; how many."""
+    requested = skipped = 0
+    for run_id in await run_store.list_held_run_ids():
+        try:
+            run = await run_store.load(run_id)
+            if run is None:
+                raise LookupError("listed Run is missing")
+            await request_run_cancellation(run_store, run, cause="user_requested")
+        except Exception as exc:
+            # One Run's failure must not keep the others open.
+            logger.emit(
+                E.HELD_RUN_UPGRADE_SKIPPED,
+                run_id=log_id(run_id),
+                error_class=type(exc).__name__,
+            )
+            skipped += 1
+            continue
+        requested += 1
+    logger.emit(E.HELD_RUNS_ENDED_AT_UPGRADE, requested=requested, skipped=skipped)
+    return requested
+
+
+__all__ = ["UpgradeCounts", "end_held_runs", "end_model_loop_runs"]

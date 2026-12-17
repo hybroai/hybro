@@ -851,7 +851,6 @@ class ModelLoopWorld:
     async def _build(  # noqa: C901
         self, monkeypatch, frozen: dict[str, Any]
     ) -> None:
-        import container
         import orchestrator_composition as composition
         from approval.adapters import HITLDeliveryAdapter
         from approval.application import HITLApplicationCoordinator
@@ -859,7 +858,7 @@ class ModelLoopWorld:
         from approval.repository import HITLLifecycleStore, HITLRequestStore
         from execution.adapters.hitl import DurableHITLApplicationPort
         from execution.orchestrator.models import TERMINAL_RUN_STATUSES
-        from tests._rule_ask_helpers import RoomLog
+        from tests._room_log import RoomLog
         from tests.orchestrator_harness.a2a_in_memory import (
             InMemoryHITLApplicationStore,
         )
@@ -974,7 +973,6 @@ class ModelLoopWorld:
                 request_ids,
             )
 
-        runtime_ref: list[Any] = []
         self.service = create_hitl_service(
             persistence=_ApprovalPersistence(requests, self),
             delivery=HITLDeliveryAdapter(room.publisher),
@@ -983,9 +981,6 @@ class ModelLoopWorld:
             room_files=_RoomFiles(),
             canonical_control_publisher=publish_control,
             canonical_run_state_reader=run_state,
-            supervisor_resume=container.supervisor_resume_port(
-                lambda: runtime_ref[0] if runtime_ref else None
-            ),
             public_text_sanitizer=lambda text, *_args, **_kwargs: text,
         )
         service = self.service
@@ -1037,7 +1032,6 @@ class ModelLoopWorld:
             canonical_hitl_control=control,
             supervisor_hitl_cancellation=cancel_questions,
         )
-        runtime_ref.append(self.runtime)
         a2a.hitl_delivery = room.publisher
         a2a.canonical_hitl_control = control
 

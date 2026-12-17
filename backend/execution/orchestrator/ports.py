@@ -64,36 +64,8 @@ class ToolCatalog(Protocol):
     def resolve(self, run: OrchestratorRunState, tool_name: str) -> ResolvedTool: ...
 
 
-class AgentCallDenied(Exception):
-    """``accept`` refused a new Agent call because a check rule denies it.
-
-    It carries the id of the rule that decided and no other text, so nothing
-    an owner wrote and no exception detail reaches the model or the client.
-    """
-
-    def __init__(self, rule_id: str | None) -> None:
-        super().__init__("agent call denied by a check rule")
-        self.rule_id = rule_id
-
-
-class AgentCallNeedsAnswer(Exception):
-    """``accept`` holds a new Agent call because a check rule answers "ask".
-
-    Nothing is recorded for the call. It carries the id of the rule that
-    decided and no other text.
-    """
-
-    def __init__(self, rule_id: str | None) -> None:
-        super().__init__("agent call needs the owner's answer")
-        self.rule_id = rule_id
-
-
 class ToolRuntime(Protocol):
-    async def accept(
-        self, invocation: ToolInvocation, *, rule_approved: bool = False
-    ) -> ToolAcceptance:
-        """Accept a new call. ``rule_approved`` skips only the rule check."""
-        ...
+    async def accept(self, invocation: ToolInvocation) -> ToolAcceptance: ...
 
     async def execute(
         self,
@@ -216,6 +188,10 @@ class OrchestratorRunStore(Protocol):
 
     async def list_open_model_loop_runs(self) -> list[OpenModelLoopRun]:
         """Every open Run of a model-loop profile, whatever its lease."""
+        ...
+
+    async def list_held_run_ids(self) -> list[str]:
+        """Every open Run whose call an older build held for the owner."""
         ...
 
     async def claim_projection_intent(

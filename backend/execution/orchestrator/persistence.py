@@ -30,6 +30,9 @@ NON_TERMINAL_RUN_STATUSES = (
     "finalizing",
 )
 
+# The statuses Stop's CAS can move to ``canceling``.
+CANCELABLE_RUN_STATUSES = ("queued", "running", "waiting_external", "awaiting_user")
+
 # The profiles a model loop drives (``ModelProfileId``); a test ties the two.
 # A Room has at most one active Run of these; ``passthrough`` Runs, one per
 # Session step, may run several at once.

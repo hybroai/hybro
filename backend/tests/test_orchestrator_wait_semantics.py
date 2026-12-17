@@ -19,7 +19,6 @@ from execution.orchestrator.a2a_runtime.ledger import transition_call
 from execution.orchestrator.budget import resumed_deadline_at
 from execution.orchestrator.kernel import (
     OrchestratorKernel,
-    held_call_answer_observation,
 )
 from execution.orchestrator.models import (
     BudgetState,
@@ -54,12 +53,7 @@ from ._orchestrator_helpers import (
     patch_fake_projectors,
     user_message,
 )
-from ._rule_ask_helpers import (
-    AskingAgentRuntime,
-    ProcessDied,
-    RecordingRuleQuestion,
-    RoomLog,
-)
+from ._room_log import ProcessDied, RoomLog
 from .test_orchestrator_a2a_recovery import Dispatch, service
 from .test_orchestrator_passthrough import (
     AGENT,
@@ -180,46 +174,6 @@ async def test_a_suspended_step_outlives_its_deadline_and_resumes(pause, status)
     assert runtime.tasks == ["hello"]
     await room.settle(resumed.run)
     assert (await room.snapshot_turn(resumed.run))["state"] == "completed"
-
-
-async def test_active_time_still_counts_after_a_steps_approval():
-    """The stopped clock is a pause, not a reset: the approved call waits a
-    day, then its Run runs past the extended deadline before it is sent."""
-    clock = MutableClock()
-    runtime = AskingAgentRuntime({AGENT: "rule-1"})
-    runtime.answers[AGENT] = [answer("never")]
-    kernel, store, room, run_id = await _step_kernel(
-        runtime, clock=clock, rule_question=RecordingRuleQuestion()
-    )
-    held = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=room.lifecycle)
-    assert held.outcome == "awaiting_user"
-
-    clock.value = NOW + timedelta(days=1)
-    resumed_deadline = NOW + timedelta(days=1) + STEP_DEADLINE
-    cas_mutate = store.cas_mutate
-
-    async def then_late(candidate, **kwargs):
-        saved = await cas_mutate(candidate, **kwargs)
-        if candidate.status == "running":
-            clock.value = resumed_deadline + timedelta(seconds=1)
-        return saved
-
-    store.cas_mutate = then_late
-    result = await kernel.observe_tool(
-        run_id,
-        held_call_answer_observation(
-            run_id, _agent_entry(held.run).call_id, "Approve", clock.value
-        ),
-        signal=NeverCancelled(),
-        lifecycle=room.lifecycle,
-    )
-
-    assert result.outcome == "budget_exhausted"
-    assert result.run.terminal_reason == "deadline"
-    assert result.run.budget.deadline_at == resumed_deadline
-    assert runtime.tasks == []
-    await room.settle(result.run)
-    assert (await room.snapshot_turn(result.run))["state"] == "failed"
 
 
 async def test_checkpoint_keeps_the_clock_stopped_across_suspended_statuses():
@@ -484,22 +438,28 @@ async def test_generic_recovery_leaves_a_suspended_step_dormant(monkeypatch):
     )
 
 
-async def _reporting_step(monkeypatch, *answers):
-    """A composed Step that lists the Runs whose pass ended."""
+def _ended_passes(world) -> list[str]:
+    """The Runs whose pass end the hook has handled, as they come in."""
     ended: list[str] = []
+    hooks = world.runtime.pass_end_hooks
+    hook = hooks._hook
 
-    async def pass_ended(run_id: str) -> None:
+    async def recorded(run_id: str) -> None:
+        await hook(run_id)
         ended.append(run_id)
 
-    world = await _composed_step(
-        monkeypatch, _agent(*answers), run_pass_ended=pass_ended
-    )
-    return world, ended
+    hooks._hook = recorded
+    return ended
+
+
+async def _reporting_step(monkeypatch, *answers):
+    """A composed Step that lists the Runs whose pass ended."""
+    world = await _composed_step(monkeypatch, _agent(*answers))
+    return world, _ended_passes(world)
 
 
 async def test_every_pass_end_of_a_step_reports_its_run(monkeypatch):
-    # An answer parked while the Run was busy is applied when a pass ends:
-    # the live session, recovery and the run-addressed sink each report the
+    # The live session, recovery and the run-addressed sink each report the
     # end of their pass.
     world, ended = await _reporting_step(monkeypatch, question())
 
@@ -868,26 +828,6 @@ def _row(world, outcome, observation_id):
     return build
 
 
-def _approve(world):
-    async def deliver():
-        entry = _agent_entry(await world.store.load("run-1"))
-        return await world.runtime.observation_sink.deliver(
-            "run-1",
-            held_call_answer_observation("run-1", entry.call_id, "Approve", NOW),
-        )
-
-    return deliver
-
-
-async def _held_step(monkeypatch, *answers):
-    """A Step whose call a check rule holds until the owner answers."""
-    agent = AskingAgentRuntime({AGENT: "rule-1"})
-    agent.answers[AGENT] = list(answers)
-    return await _composed_step(
-        monkeypatch, agent, rule_question=RecordingRuleQuestion()
-    )
-
-
 def _assert_left(run, status) -> None:
     """Nobody holds the Run, and it is not ``running`` with nobody on it."""
     assert run.status == status
@@ -1038,15 +978,10 @@ async def test_a_delivery_that_read_the_run_before_it_parked_leaves_it_alone(
     _assert_not_displaced(first)
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["result", "approval"])
-async def test_a_delivery_waits_until_recovery_cleared_a_dead_lease(monkeypatch, held):
+async def test_a_delivery_waits_until_recovery_cleared_a_dead_lease(monkeypatch):
     """The process died as it let the parked Run go. A pass under its lease
     would be ended as interrupted while it works."""
-    world = (
-        await _held_step(monkeypatch, answer("the late answer"))
-        if held
-        else await _composed_step(monkeypatch, _agent(waiting()))
-    )
+    world = await _composed_step(monkeypatch, _agent(waiting()))
     await _prompt(world)
     run = await world.store.load("run-1")
     claimed = await world.store.claim_recovery(
@@ -1071,8 +1006,6 @@ async def test_a_delivery_waits_until_recovery_cleared_a_dead_lease(monkeypatch,
         return result
 
     async def deliver():
-        if held:
-            return await _approve(world)()
         late = await _late_answer(world)
         return await world.runtime.observation_sink.deliver("run-1", late)
 
@@ -1230,30 +1163,6 @@ async def test_a_progress_row_that_waited_does_not_clear_a_newer_question(monkey
     assert len(world.agent.published) == 1
 
 
-@pytest.mark.parametrize(
-    "after", ["suspend-tool-batch:", "public-tool-suspended:", "present-interactions:"]
-)
-async def test_an_approved_calls_question_is_shown_once_among_deliveries(
-    monkeypatch, after
-):
-    # The approved call's pass runs in the sink and holds no lease.
-    world = await _held_step(monkeypatch, question())
-    await _prompt(world)
-
-    run, _first = await _race(
-        world,
-        _approve(world),
-        after=after,
-        deliveries=[
-            _row(world, question(), "the-question"),
-            _row(world, question(), "the-question-again"),
-        ],
-    )
-
-    _assert_left(run, "awaiting_user")
-    assert len(world.agent.published) == 1
-
-
 # -- A Step resumed late ----------------------------------------------------
 
 
@@ -1271,32 +1180,32 @@ async def test_a_step_waiting_for_its_agent_completes_from_a_late_result(monkeyp
     assert _final_text(completed) == "the late answer"
 
 
-async def test_a_steps_late_approval_rearms_the_watchdog_at_the_new_deadline(
+async def test_a_steps_late_result_rearms_the_watchdog_at_the_new_deadline(
     monkeypatch,
 ):
-    # The process dies as it sends the call the owner approved five hours
-    # late. Recovery takes the Run up at its extended deadline, and it is then
-    # too late to send the call.
-    agent = AskingAgentRuntime({AGENT: "rule-1"})
-    agent.answers[AGENT] = [answer("never")]
-    agent.die_on_approved_accept = True
-    world = await _composed_step(
-        monkeypatch, agent, rule_question=RecordingRuleQuestion()
-    )
-    held = await _prompt(world)
-    assert held.outcome == "awaiting_user"
+    # The process dies as it takes in a result that came five hours late.
+    # Recovery takes the Run up at its extended deadline, not before.
+    agent = _agent(waiting())
+    world = await _composed_step(monkeypatch, agent)
+    parked = await _prompt(world)
+    assert parked.outcome == "waiting_external"
 
     world.clock.value = NOW + timedelta(hours=5)
+    cas_mutate = world.store.cas_mutate
+
+    async def die_once_running(run, **kwargs):
+        saved = await cas_mutate(run, **kwargs)
+        if run.status == "running":
+            raise ProcessDied
+        return saved
+
+    world.store.cas_mutate = die_once_running
     with pytest.raises(ProcessDied):
-        await world.runtime.observation_sink.deliver(
-            "run-1",
-            held_call_answer_observation(
-                "run-1", _agent_entry(held.run).call_id, "Approve", world.clock.value
-            ),
-        )
+        await world.runtime.observation_sink.deliver("run-1", await _late_answer(world))
+    world.store.cas_mutate = cas_mutate
 
     crashed = await world.store.load("run-1")
-    new_deadline = held.run.budget.deadline_at + timedelta(hours=5)
+    new_deadline = parked.run.budget.deadline_at + timedelta(hours=5)
     assert crashed.status == "running"
     assert crashed.budget.deadline_at == new_deadline
     assert crashed.recovery_claim.next_attempt_at == new_deadline
@@ -1308,14 +1217,13 @@ async def test_a_steps_late_approval_rearms_the_watchdog_at_the_new_deadline(
     assert (await world.store.load("run-1")).status == "running"
 
     world.clock.value = new_deadline + timedelta(seconds=1)
-    events_before = len(world.room.emitted)
     await _generic_recovery(world.runtime)
     recovered = await world.store.load("run-1")
     assert len(world.constructed) == kernels_before + 1
-    assert "run_started" in dict(world.room.emitted[events_before:])
-    assert recovered.status == "budget_exhausted"
-    assert recovered.terminal_reason == "deadline"
-    assert agent.tasks == []
+    # The result was stored before the crash, so the Step keeps it.
+    assert recovered.status == "completed"
+    assert _final_text(recovered) == "the late answer"
+    assert agent.tasks == ["hello"]
 
 
 # -- Agent-call deadline ----------------------------------------------------

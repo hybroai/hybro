@@ -1679,7 +1679,7 @@ async def test_inbox_cancel_replays_a_checkpoint_after_recovery_advanced(
     """Mongo replays the latest Run, not the snapshot at the requested write."""
     from dataclasses import replace
 
-    from tests._rule_ask_helpers import ProcessDied
+    from tests._room_log import ProcessDied
 
     world = await _canonical_hitl_world()
     store = world.store

@@ -44,7 +44,7 @@ from ._orchestrator_helpers import (
     NOW,
     user_message,
 )
-from ._rule_ask_helpers import RoomLog
+from ._room_log import RoomLog
 from .test_orchestrator_passthrough import (
     AGENT,
     AgentRuntime,

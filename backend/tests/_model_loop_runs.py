@@ -12,7 +12,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from execution.orchestrator.models import OrchestratorRunState
+from execution.orchestrator.models import (
+    OrchestratorRunState,
+    TextPart,
+    ToolObservation,
+    ToolResult,
+)
+from tests._orchestrator_helpers import NOW
 
 FIXTURES = Path(__file__).parent / "fixtures" / "model_loop_runs"
 
@@ -36,6 +42,22 @@ def stored_run(name: str, **updates: Any) -> OrchestratorRunState:
     return run.model_copy(update=updates) if updates else run
 
 
+def owner_answer(run_id: str, call_id: str, text: str) -> ToolObservation:
+    """The owner's answer to a Run's own question, as older builds delivered it."""
+    return ToolObservation(
+        observation_id=f"{run_id}:ask-answer:{call_id}",
+        invocation_id=call_id,
+        outcome=ToolResult(
+            call_id=call_id,
+            tool_name="request_user_input",
+            status="completed",
+            content=[TextPart(text=text)],
+            artifact_refs=[],
+        ),
+        observed_at=NOW,
+    )
+
+
 async def append_room_log(store, room_id: str, rows: list[dict[str, Any]]) -> None:
     """Write a fixture's room history into a room event store."""
     for index, row in enumerate(rows, start=1):
@@ -50,6 +72,7 @@ __all__ = [
     "WORLDS",
     "append_room_log",
     "document",
+    "owner_answer",
     "run_document",
     "stored_run",
 ]

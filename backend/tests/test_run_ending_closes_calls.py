@@ -59,7 +59,12 @@ from tests.test_orchestrator_remote_cancellation import (
     _coordinator,
     _settle,
 )
-from tests.test_orchestrator_wait_semantics import _agent, _composed_step, _prompt
+from tests.test_orchestrator_wait_semantics import (
+    _agent,
+    _composed_step,
+    _ended_passes,
+    _prompt,
+)
 
 SIGNAL = NeverCancelled()
 CLOSEOUT_FAILED = "run_call_closeout_failed"
@@ -731,14 +736,8 @@ async def test_an_ended_step_cancels_its_open_call_on_the_ledger():
 async def test_a_stop_of_a_parked_step_projects_it_and_reports_it(
     monkeypatch, recovered, reports
 ):
-    ended: list[str] = []
-
-    async def pass_ended(run_id: str) -> None:
-        ended.append(run_id)
-
-    world = await _composed_step(
-        monkeypatch, _agent(question()), run_pass_ended=pass_ended
-    )
+    world = await _composed_step(monkeypatch, _agent(question()))
+    ended = _ended_passes(world)
     run_id = (await _prompt(world)).run.run_id
     await drain_pass_end_hooks(world.runtime.pass_end_hooks)
     ended.clear()

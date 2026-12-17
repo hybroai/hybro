@@ -307,6 +307,22 @@ async def test_an_answer_the_step_could_not_store_is_applied_by_the_reconciler()
     await assert_nothing_left(world)
 
 
+async def test_the_step_gets_no_answer_before_it_is_in_the_log():
+    world = await asked()
+    world.publisher.lose.append("hitl_resolved")
+
+    with pytest.raises(HITLError):
+        await world.respond(QUESTION, "Approve")
+
+    assert await world.log("hitl_response") == []
+    assert world.step.calls == []
+
+    assert (await reconcile(world))["applications"] == 1
+    assert len(await world.log("hitl_response")) == 1
+    assert world.step.calls == [("answered", "approve")]
+    await assert_nothing_left(world)
+
+
 async def test_an_answer_for_a_step_that_ended_is_not_pending():
     world = await asked()
     world.step.waits = False

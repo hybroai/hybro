@@ -277,24 +277,15 @@ def test_hitl_service_has_no_lifecycle_family_reader():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("state", "canonical", "allows_resume"),
-    [
-        ("missing", False, True),
-        ("running", True, True),
-        ("canceling", True, False),
-        ("completed", True, False),
-    ],
+    ("state", "canonical"),
+    [("missing", False), ("running", True), ("canceling", True), ("completed", True)],
 )
-async def test_hitl_service_reads_canonical_ownership_from_run_state(
-    state, canonical, allows_resume
-):
+async def test_hitl_service_reads_canonical_ownership_from_run_state(state, canonical):
     from approval.service import HITLService
 
     service = HITLService(canonical_run_state_reader=AsyncMock(return_value=state))
-    interaction = {"orchestration_run_id": "run-1"}
 
     assert await service._is_canonical_run("run-1") is canonical
-    assert await service.canonical_run_allows_resume(interaction) is allows_resume
 
 
 def test_container_has_no_legacy_orchestrator_projection():
