@@ -737,10 +737,9 @@ class SessionFacade:
         waiting on the owner and no question of its Run was canceled: a step
         that ended, or whose question the owner canceled, keeps what it reads.
         The step is marked canceled by its client only when the engine applied
-        the cancel, or before that while an approved start is not confirmed. A
-        step already marked whose Run has not settled is asked for again (the
-        engine's cancel is idempotent), so a retry recovers a cancel that
-        failed after the mark.
+        the cancel. A step already marked whose Run has not settled is asked
+        for again (the engine's cancel is idempotent), so a retry recovers a
+        cancel that failed after the mark.
 
         A step that waits for the owner's answer to a check rule has no Run:
         its wait ends instead. When the answer came first, the step keeps what
@@ -759,15 +758,6 @@ class SessionFacade:
             or outcome.question_canceled
         ):
             return status
-        hold = step.hold
-        if hold is not None and hold.state == "approved" and hold.pending_at:
-            # An approved step whose start is not confirmed: the owner's wait
-            # makes that start again unless it reads the mark, also while the
-            # engine still writes that it canceled the first one. It repeats a
-            # cancel that fails after the mark.
-            step = await self._mark_canceled(
-                record, step, failure="The step could not be canceled"
-            )
         try:
             ack = await self._cancel_step_run(record, step, owner)
         except NotFoundError:

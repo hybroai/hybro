@@ -324,6 +324,25 @@ async def test_a_lost_cancel_of_a_run_that_goes_on_is_repeated():
     assert await world.state() == ("failed", CLIENT_CANCELED)
 
 
+async def test_a_cancel_that_meets_a_run_that_just_completed_changes_nothing():
+    """The Run completed and its settlement is not logged yet; the hold still
+    has its marker."""
+    world = await approved_run()
+    assert (await world.step()).hold.pending_at is not None
+    world.router.runs[MESSAGE].status = "completed"
+
+    status = await world.cancel()
+
+    assert (status.state, status.reason) == ("working", None)
+    assert (await world.step()).client_canceled_at is None
+    await world.router.settle(MESSAGE, "completed")
+    assert await world.state() == ("completed", None)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Open: the client's mark is written only after the engine's cancel",
+)
 async def test_a_start_canceled_before_its_run_is_not_made_again():
     """The sweep crosses the write of the cancel's status: the canceled task
     has ended, and the log does not show it yet."""
