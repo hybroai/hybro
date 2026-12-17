@@ -261,7 +261,7 @@ class FakeSessionStore:
             for s in self._holds()
             if s.session_id in session_ids and s.hold.state == "waiting"
         ]
-        return list(dict.fromkeys(waiting[:limit]))
+        return list(dict.fromkeys(waiting))[:limit]
 
     async def delete_step(self, session_id: str, step_id: str) -> None:
         steps = self.steps_by_session.get(session_id, [])

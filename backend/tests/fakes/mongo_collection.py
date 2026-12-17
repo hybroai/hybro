@@ -166,6 +166,10 @@ class FakeCollection:
         rows = await self.find(query, **kwargs, limit=1)
         return rows[0] if rows else None
 
+    async def distinct(self, key: str, query: dict | None = None) -> list:
+        values = [_value(row, key) for row in self.rows if matches(row, query or {})]
+        return list(dict.fromkeys(value for value in values if value is not _MISSING))
+
     async def find(self, query: dict, **kwargs: Any) -> list[dict]:
         rows = [row for row in self.rows if matches(row, query)]
         for key, direction in reversed(kwargs.get("sort") or []):

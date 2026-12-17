@@ -217,6 +217,16 @@ async def test_waiting_sessions_are_found_among_the_ones_asked_for():
     assert await store.sessions_waiting(["sess-1", "sess-2"], limit=10) == ["sess-1"]
 
 
+async def test_one_session_with_many_waiting_steps_hides_no_other():
+    store, _rows = await store_with(
+        *(step(f"a-{index}", hold=hold()) for index in range(3)),
+        step("b", session_id="sess-2", hold=hold()),
+    )
+
+    found = await store.sessions_waiting(["sess-1", "sess-2"], limit=2)
+    assert sorted(found) == ["sess-1", "sess-2"]
+
+
 async def test_one_step_is_deleted_alone():
     store, _rows = await store_with(step("a", hold=hold()), step("b"))
 

@@ -459,18 +459,17 @@ class MongoSessionRepository:
     async def sessions_waiting(
         self, session_ids: list[str], *, limit: int
     ) -> list[str]:
-        """Which of these sessions have a step that waits for the owner, from
-        at most ``limit`` such steps."""
-        docs = await self._steps.find(
+        """At most ``limit`` of these sessions that have a step waiting for the
+        owner, however many such steps one of them has."""
+        found = await self._steps.distinct(
+            "session_id",
             {
                 "session_id": {"$in": session_ids},
                 "hold.open": True,
                 "hold.state": "waiting",
             },
-            projection={"_id": 0, "session_id": 1},
-            limit=limit,
         )
-        return list(dict.fromkeys(doc["session_id"] for doc in docs))
+        return found[:limit]
 
     async def delete_step(self, session_id: str, step_id: str) -> None:
         """Delete one step: a send stored it after its session was deleted."""
