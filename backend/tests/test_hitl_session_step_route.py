@@ -594,3 +594,46 @@ async def test_a_run_question_keeps_ignoring_a_failed_write():
 
     assert created
     assert await world.log("hitl_request") == []
+
+
+@pytest.mark.parametrize(
+    "status", ["retryable_error", "acknowledged", "projected", "delivering"]
+)
+async def test_the_resume_command_of_an_older_build_is_retired(status):
+    """Nothing resumes a Run from an answer, so its command is read once."""
+    world = await make_world()
+    await ask(
+        world,
+        application_route=HITLApplicationRoute.SUPERVISOR_RUN,
+        route_snapshot=HITLRouteSnapshot(
+            route="supervisor_run", orchestration_run_id="run-1"
+        ),
+        orchestration_run_id="run-1",
+    )
+    await world.respond(QUESTION, "Approve")
+    request_id = (await world.row(QUESTION))["request_id"]
+    past = utcnow() - timedelta(minutes=1)
+    await world.commands.insert_one(
+        {
+            "schema_version": 3,
+            "command_id": "command-1",
+            "kind": "supervisor_resume",
+            "interaction_id": QUESTION,
+            "application_revision": 1,
+            "orchestration_run_id": "run-1",
+            "answer_request_ids": [request_id],
+            "answer_digest": "digest",
+            "status": status,
+            "version": 1,
+            "claim_id": "claim-1" if status == "delivering" else None,
+            "lease_expires_at": past,
+            "next_attempt_at": past,
+        }
+    )
+
+    for _pass in range(2):
+        assert (await reconcile(world))["errors"] == 0
+
+    due = [row async for row in world.lifecycle.iter_due_resume_commands(utcnow())]
+    assert due == []
+    assert (await world.interaction(QUESTION))["status"] == "failed"

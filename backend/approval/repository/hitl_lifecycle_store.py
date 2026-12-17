@@ -21,10 +21,6 @@ _INTERACTION_TERMINAL = {
     HITLInteractionStatus.EXPIRED.value,
     HITLInteractionStatus.FAILED.value,
 }
-_COMMAND_CLAIMABLE = {
-    HITLResumeCommandStatus.PENDING.value,
-    HITLResumeCommandStatus.RETRYABLE_ERROR.value,
-}
 
 
 class HITLLifecycleStore:
@@ -291,30 +287,6 @@ class HITLLifecycleStore:
             return_document=ReturnDocument.AFTER,
         )
 
-    async def renew_interaction_application(
-        self,
-        interaction_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> bool:
-        result = await self._interactions.update_one(
-            {
-                "interaction_id": interaction_id,
-                "status": HITLInteractionStatus.APPLYING.value,
-                "application_claim_id": claim_id,
-            },
-            {
-                "$set": {
-                    "application_lease_expires_at": utcnow()
-                    + timedelta(seconds=lease_seconds),
-                    "updated_at": utcnow(),
-                },
-                "$inc": {"version": 1},
-            },
-        )
-        return bool(getattr(result, "matched_count", result))
-
     async def resume_uncertain_interaction(
         self,
         interaction_id: str,
@@ -376,30 +348,6 @@ class HITLLifecycleStore:
             },
             return_document=ReturnDocument.AFTER,
         )
-
-    async def renew_run_answer_projection(
-        self,
-        interaction_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> bool:
-        result = await self._interactions.update_one(
-            {
-                "interaction_id": interaction_id,
-                "run_projection_status": "applying",
-                "run_projection_claim_id": claim_id,
-            },
-            {
-                "$set": {
-                    "run_projection_lease_expires_at": utcnow()
-                    + timedelta(seconds=lease_seconds),
-                    "updated_at": utcnow(),
-                },
-                "$inc": {"version": 1},
-            },
-        )
-        return bool(getattr(result, "matched_count", result))
 
     async def mark_run_answer_projection(
         self,
@@ -645,37 +593,6 @@ class HITLLifecycleStore:
         for row in rows:
             yield row
 
-    async def create_resume_command(
-        self, command_data: dict[str, Any]
-    ) -> dict[str, Any]:
-        doc = dict(command_data)
-        try:
-            await self._resume_commands.insert_one(doc)
-            return doc
-        except DuplicateKeyError:
-            existing = await self.get_resume_command_strict(doc["command_id"])
-            if existing is None:
-                raise
-            immutable = (
-                "kind",
-                "interaction_id",
-                "application_revision",
-                "task_id",
-                "context_id",
-                "continuation_message_id",
-                "agent_id",
-                "outbound_message_id",
-                "orchestration_run_id",
-                "answer_request_ids",
-                "answer_digest",
-            )
-            if any(existing.get(key) != doc.get(key) for key in immutable):
-                raise ValueError("conflicting HITL resume command metadata") from None
-            return existing
-
-    async def get_resume_command_strict(self, command_id: str) -> dict[str, Any] | None:
-        return await self._resume_commands.find_one({"command_id": command_id})
-
     async def get_resume_command_for_interaction_strict(
         self, interaction_id: str, application_revision: int
     ) -> dict[str, Any] | None:
@@ -685,59 +602,6 @@ class HITLLifecycleStore:
                 "application_revision": application_revision,
             }
         )
-
-    async def claim_resume_command(
-        self,
-        command_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> dict[str, Any] | None:
-        now = utcnow()
-        return await self._resume_commands.find_one_and_update(
-            {
-                "command_id": command_id,
-                "status": {"$in": sorted(_COMMAND_CLAIMABLE)},
-                "$or": [
-                    {"next_attempt_at": None},
-                    {"next_attempt_at": {"$exists": False}},
-                    {"next_attempt_at": {"$lte": now}},
-                ],
-            },
-            {
-                "$set": {
-                    "status": HITLResumeCommandStatus.DELIVERING.value,
-                    "claim_id": claim_id,
-                    "lease_expires_at": now + timedelta(seconds=lease_seconds),
-                    "updated_at": now,
-                },
-                "$inc": {"attempts": 1, "version": 1},
-            },
-            return_document=ReturnDocument.AFTER,
-        )
-
-    async def renew_resume_command(
-        self,
-        command_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> bool:
-        result = await self._resume_commands.update_one(
-            {
-                "command_id": command_id,
-                "status": HITLResumeCommandStatus.DELIVERING.value,
-                "claim_id": claim_id,
-            },
-            {
-                "$set": {
-                    "lease_expires_at": utcnow() + timedelta(seconds=lease_seconds),
-                    "updated_at": utcnow(),
-                },
-                "$inc": {"version": 1},
-            },
-        )
-        return bool(getattr(result, "matched_count", result))
 
     async def reclaim_stale_resume_command(
         self,

@@ -202,6 +202,22 @@ class HITLLifecycleReconciler:
         if interaction.get("status") == HITLInteractionStatus.APPLYING.value:
             await self._application.apply_interaction(self._service, interaction)
 
+    async def _retire_command(self, command: dict) -> None:
+        """Take a command off the due list: nothing resumes a Run from it."""
+        if command["status"] != HITLResumeCommandStatus.PROJECTED.value:
+            await self._lifecycle.mark_resume_command_state(
+                command["command_id"],
+                claim_id=None,
+                expected_statuses=[command["status"]],
+                status=HITLResumeCommandStatus.PROJECTED.value,
+                response_snapshot=command.get("response_snapshot"),
+                error_code=command.get("error_code"),
+                error_message=command.get("error_message"),
+            )
+        await self._lifecycle.mark_resume_command_aggregate_applied(
+            command["command_id"]
+        )
+
     async def _reconcile_commands(self) -> int:  # noqa: C901
         repaired = 0
         async for command in self._lifecycle.iter_due_resume_commands(
@@ -249,6 +265,7 @@ class HITLLifecycleReconciler:
                             continue
                         command = projected
                     await self._finish_confirmed_command(command)
+                    await self._retire_command(command)
                     repaired += 1
                     continue
                 if status == HITLResumeCommandStatus.PERMANENT_FAILURE.value:
@@ -267,6 +284,7 @@ class HITLLifecycleReconciler:
                     await self._application.apply_interaction(
                         self._service, interaction
                     )
+                    await self._retire_command(command)
                     repaired += 1
                     continue
             except Exception as exc:

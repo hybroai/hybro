@@ -548,11 +548,6 @@ SHUTDOWN_STARTED = define(
 RESYNC_SNAPSHOT_BUILD_FAILED = define(
     "resync_snapshot_build_failed", WARNING, required={"conversation_id"}
 )
-SUPERVISOR_ASK_USER_RESUME_FAILED = define(
-    "supervisor_ask_user_resume_failed",
-    WARNING,
-    required={"run_id", "call_id", "conversation_id"},
-)
 REDIS_DISABLED = define("redis_disabled", INFO)
 REDIS_KV_CONNECTED = define("redis_kv_connected", INFO)
 REDIS_KV_CONNECTION_FAILED = define("redis_kv_connection_failed", WARNING)

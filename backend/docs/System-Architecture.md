@@ -4750,14 +4750,14 @@ requests, and emits HITL frames with `related_message_id` when available.
 `ExecutionFacade` exposes these operations as `HITLManager`. Storage is a focused
 startup adapter over the `approval.repository` stores, the conversation message
 store, and the `client_request_id` store; `HITLService` uses store ports for
-request creation, CAS/fenced updates, interaction-application and resume-command claims, and continuation
+request creation, CAS/fenced updates, interaction-application claims, and continuation
 persistence.
 
 HITL uses three durable projections: `hitl_requests` for question APIs,
 `hitl_interactions` for questionnaire, deadline, and application ownership, and
-`hitl_resume_commands`, which only older builds wrote. New interactions use the
-`session_step` application route (see [`approval`](#approval)). Canonical Agent
-interactions live in
+`hitl_resume_commands`, which only older builds wrote: the reconciler reads a
+stored command once and retires it. New interactions use the `session_step`
+application route (see [`approval`](#approval)). Canonical Agent interactions live in
 `orchestrator_hitl_interactions` and carry no expiry. A check rule's question
 takes its deadline from `approval_deadline_hours`; the default
 `None` stores no `expires_at`, so the interaction never appears in

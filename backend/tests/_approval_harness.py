@@ -83,9 +83,10 @@ async def approval_world(
     publisher = LossyPublisher(events)
     rows = collection("hitl_requests")
     interactions = collection("hitl_interactions")
+    commands = collection("hitl_resume_commands")
     lifecycle = HITLLifecycleStore(
         interactions=interactions,
-        resume_commands=collection("hitl_resume_commands"),
+        resume_commands=commands,
         hitl_requests=rows,
     )
     requests = HITLRequestStore(hitl_requests=rows, message_writer=None)
@@ -155,6 +156,7 @@ async def approval_world(
         lifecycle=lifecycle,
         requests=requests,
         rows=rows,
+        commands=commands,
         reconciler=reconciler,
         publisher=publisher,
         events=events,

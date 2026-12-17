@@ -1,11 +1,11 @@
 """A kernel with no model loop ends a model-loop Run instead of running it.
 
 Room chat runs on the bundled orchestrator, so production builds kernels with
-no model loop. A ``fast`` or ``ultimate`` Run that an answer, an observation,
-a parked answer or a recovery still reaches ends ``failed`` ``interrupted``,
-and the kernel makes no model turn and no tool call for it. A ``passthrough``
-Run needs no loop; a ``canceling``, terminal, pending-termination or
-``finalizing`` Run keeps its own branch.
+no model loop. A ``fast`` or ``ultimate`` Run that an answer, an observation or
+a recovery still reaches ends ``failed`` ``interrupted``, and the kernel makes
+no model turn and no tool call for it. A ``passthrough`` Run needs no loop; a
+``canceling``, terminal, pending-termination or ``finalizing`` Run keeps its own
+branch.
 """
 
 from __future__ import annotations

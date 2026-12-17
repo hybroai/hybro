@@ -166,13 +166,6 @@ class HITLLifecyclePersistencePort(Protocol):
         claim_id: str,
         lease_seconds: int,
     ) -> dict[str, Any] | None: ...
-    async def renew_interaction_application(
-        self,
-        interaction_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> bool: ...
     async def resume_uncertain_interaction(
         self, interaction_id: str, *, claim_id: str
     ) -> dict[str, Any] | None: ...
@@ -184,13 +177,6 @@ class HITLLifecyclePersistencePort(Protocol):
         claim_id: str,
         lease_seconds: int,
     ) -> dict[str, Any] | None: ...
-    async def renew_run_answer_projection(
-        self,
-        interaction_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> bool: ...
     async def mark_run_answer_projection(
         self,
         interaction_id: str,
@@ -220,29 +206,9 @@ class HITLLifecyclePersistencePort(Protocol):
     async def mark_interaction_terminal_reconciled(
         self, interaction_id: str, *, version: int
     ) -> bool: ...
-    async def create_resume_command(
-        self, command_data: dict[str, Any]
-    ) -> dict[str, Any]: ...
     async def get_resume_command_for_interaction_strict(
         self, interaction_id: str, application_revision: int
     ) -> dict[str, Any] | None: ...
-    async def claim_resume_command(
-        self,
-        command_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> dict[str, Any] | None: ...
-    async def get_resume_command_strict(
-        self, command_id: str
-    ) -> dict[str, Any] | None: ...
-    async def renew_resume_command(
-        self,
-        command_id: str,
-        *,
-        claim_id: str,
-        lease_seconds: int,
-    ) -> bool: ...
     async def reclaim_stale_resume_command(
         self,
         command_id: str,
