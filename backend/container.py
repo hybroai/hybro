@@ -108,6 +108,7 @@ from execution.orchestrator.a2a_runtime.call_counting import AgentCallCounter
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
 from execution.repository.active_runs import has_settling_run
+from execution.repository.user_message_runs import UserMessageRunReader
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -1487,13 +1488,28 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # Before any route serves: existing sessions' steps move to their own
         # collection, once; a failure stops startup.
         await session_repository.copy_requests_to_steps()
+        user_message_runs = UserMessageRunReader(mongo_dal)
+        execution_facade.bind_user_message_runs(user_message_runs)
+        session_waiter = SessionWaiter(
+            _room_event_store,
+            start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
+        )
+        owner_wait = OwnerWait(
+            store=session_repository,
+            engine=_execution_deps.execution_engine,
+            rules=app.state.policy_rules,
+            questions=hitl_manager,
+            waiter=session_waiter,
+            sanitize=sanitize_public_text,
+            secrets=question_secrets,
+        )
+        # Before approval's first pass, which applies the answers stored
+        # before this start.
+        hitl_manager.bind_step_questions(owner_wait)
         if _execution_deps is not None:
-            from execution.repository.user_message_runs import UserMessageRunReader
             from execution.unstarted_sends import UnstartedSendSweep
             from jobs.stale_task_checker import StaleHITLDeps
 
-            user_message_runs = UserMessageRunReader(mongo_dal)
-            execution_facade.bind_user_message_runs(user_message_runs)
             unstarted_sends = UnstartedSendSweep(
                 sends=_room_event_store,
                 runs=user_message_runs,
@@ -1534,19 +1550,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         # Sessions bind to the conversation container, Execution (engine and
         # approvals), and the durable room event log for the bounded wait.
-        session_waiter = SessionWaiter(
-            _room_event_store,
-            start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
-        )
-        owner_wait = OwnerWait(
-            store=session_repository,
-            engine=_execution_deps.execution_engine,
-            rules=app.state.policy_rules,
-            questions=hitl_manager,
-            waiter=session_waiter,
-            sanitize=sanitize_public_text,
-            secrets=question_secrets,
-        )
         session_facade = SessionFacade(
             store=session_repository,
             rooms=_room_deps.room_management,
@@ -1950,9 +1953,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 canonical_hitl_control=publish_orchestrator_hitl_control,
                 rule_question=rule_question_port(hitl_manager),
                 supervisor_hitl_cancellation=(hitl_manager.cancel_requests_for_message),
-                # The owner's check rules, asked when a new Agent call is
-                # accepted.
-                agent_call_check=app.state.policy_rules,
                 # Answers that found the Run busy are applied when its pass
                 # ends, not at the next stale-task sweep.
                 run_pass_ended=hitl_reconciler.apply_parked_run_answers,
@@ -2245,6 +2245,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             await orchestrator_projection_job.start()
             await orchestrator_canary_job.start()
 
+        # Execution can run a Run now; the sweep starts what the owner approved
+        # before.
+        owner_wait.enable_starts()
         # Started once Execution's router and active-Run reader are bound,
         # which the sweep's cancels use.
         await _session_close_sweep.start()

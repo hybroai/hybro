@@ -282,7 +282,12 @@ async def test_a_question_logged_after_the_end_does_not_reopen_the_step():
             ROOM, after=-1, limit=100, include_skipped=False
         )
     ]
-    assert kinds == ["processing_status", "hitl_request", "hitl_response"]
+    assert kinds == [
+        "processing_status",  # processing
+        "processing_status",  # canceled
+        "hitl_request",
+        "hitl_response",
+    ]
     frames = await world.stream()
     assert [(event, data["state"]) for _id, event, data in frames] == [
         ("step_state", "failed")

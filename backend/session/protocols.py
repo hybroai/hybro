@@ -371,7 +371,7 @@ class SessionStore(Protocol):
         self, session_id: str, step_id: str, at: datetime
     ) -> SessionStepRecord | None: ...
     async def add_hold(
-        self, session_id: str, step_id: str, hold: StepHold
+        self, step: SessionStepRecord, hold: StepHold
     ) -> SessionStepRecord | None: ...
     async def move_hold(
         self,

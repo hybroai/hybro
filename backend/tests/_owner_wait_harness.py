@@ -16,9 +16,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from common.dto import AgentInfo, CancellationAck, RunInfo
+from common.dto import AgentInfo, CancellationAck, RoomInfo, RunInfo
 from execution.facade import ExecutionFacade
 from execution.orchestrator.public_text import sanitize_public_text
+from models.response import RoomCenterUserMessageResponse
+from models.session import SessionMessageRequest, SessionMessageResponse
 from session.facade import SessionFacade
 from session.models import HoldStart, SessionRecord, SessionStepRecord
 from session.owner_wait import OwnerWait
@@ -171,6 +173,46 @@ class _NoResults:
         return []
 
 
+@dataclass
+class FakeRoomCenter:
+    """The room service under ``execute``: stores each request's message once."""
+
+    message_ids: dict[str, str] = field(default_factory=dict)
+
+    def _response(
+        self, request_id: str, *, starts: bool
+    ) -> RoomCenterUserMessageResponse:
+        message_id = self.message_ids[request_id]
+        return RoomCenterUserMessageResponse(
+            conversation_id=ROOM,
+            message_id=message_id,
+            dispatch_root_message_id=message_id if starts else None,
+            success=True,
+            preflight_outcome="ready",
+        )
+
+    async def get_idempotent_user_message(self, *, client_request_id: str, **_: Any):
+        if client_request_id not in self.message_ids:
+            return None
+        return self._response(client_request_id, starts=False)
+
+    async def persist_message_to_room(self, request: Any, *_args: Any, **_kwargs: Any):
+        request_id = request.client_request_id
+        self.message_ids[request_id] = f"msg-{len(self.message_ids) + 1}"
+        return self._response(request_id, starts=True), request_id
+
+    async def run_message_preflight_to_room(self, context: str):
+        return self._response(context, starts=True)
+
+    def discard_message_preflight(self, context: str) -> None:
+        return None
+
+
+class _Resolver:
+    async def resolve_target(self, _agent_id: str, _group: str | None = None):
+        return agent()
+
+
 class World:
     """One open Session of the client CI with the conversation ``room-1``."""
 
@@ -187,7 +229,10 @@ class World:
         self.rooms = FakeRooms()
         self.grants: Any = NoGrants()
         self.wakeups = FakeWakeups()
-        self._messages_sent = 0
+        self.rooms.rooms[ROOM] = RoomInfo(
+            conversation_id=ROOM, room_name="CI bot", owner_id=OWNER.user_id
+        )
+        self.room_center = FakeRoomCenter()
 
     def now(self) -> datetime:
         return self.clock
@@ -195,7 +240,7 @@ class World:
     def restart(self, *, starts: bool = True) -> None:
         """A new process over the same stores."""
         self.engine = ExecutionFacade(
-            room_center=SimpleNamespace(),
+            room_center=self.room_center,
             hitl_manager=self.approval.service,
             hitl_message_cancellation=self.approval.service,
             event_publisher=self.approval.publisher,
@@ -243,8 +288,9 @@ class World:
     async def ask(
         self, step_id: str = "cr-1", *, text: str = "Plan a trip", **start: Any
     ) -> SessionStepRecord:
-        """Store a Step with the hold the rules give it; the send's first half."""
-        self._messages_sent += 1
+        """Store a Step with the hold the rules give it, and stop there."""
+        sent = self.room_center.message_ids
+        sent[step_id] = f"msg-{len(sent) + 1}"
         record = await self.record()
         hold = await self.wait.ask(
             record,
@@ -257,7 +303,7 @@ class World:
         step = SessionStepRecord(
             session_id=SESSION,
             step_id=step_id,
-            user_message_id=f"msg-{self._messages_sent}",
+            user_message_id=sent[step_id],
             agent_id=AGENT,
             client_id=CI.client_id,
             sent_at=self.clock,
@@ -267,11 +313,22 @@ class World:
         await self.store.record_step(step)
         return step
 
-    async def send(self, step_id: str = "cr-1", **values: Any) -> SessionStepRecord:
-        """Send a Step the rules hold, up to its receipt."""
-        step = await self.ask(step_id, **values)
-        await self.wait.begin(await self.record(), step)
-        return await self.step(step_id)
+    async def send(
+        self, step_id: str = "cr-1", *, text: str = "Plan a trip", **values: Any
+    ) -> SessionMessageResponse:
+        """The client's send, up to its receipt."""
+        return await self.facade.send(
+            SessionMessageRequest(
+                session_id=SESSION,
+                agent_id=AGENT,
+                text=text,
+                client_request_id=step_id,
+                **values,
+            ),
+            owner=OWNER,
+            client=CI,
+            resolver=_Resolver(),
+        )
 
     async def answer(self, text: str, step_id: str = "cr-1") -> dict[str, Any]:
         step = await self.step(step_id)
@@ -373,7 +430,8 @@ class World:
 
     async def statuses(self) -> list[str]:
         """The terminal statuses in the room log."""
-        return [p["status"] for p in await self.approval.log("processing_status")]
+        statuses = [p["status"] for p in await self.approval.log("processing_status")]
+        return [status for status in statuses if status != "processing"]
 
     async def nothing_due(self) -> bool:
         """Whether no Step has work left."""

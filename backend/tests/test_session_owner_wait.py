@@ -14,6 +14,7 @@ import logging
 import pytest
 
 from common.errors import AppError
+from execution.orchestrator_routing import UnsupportedEnvelopeError
 from session.owner_wait import QUESTION_EXPIRED
 from session.projection import CLIENT_CANCELED, RUN_NOT_STARTED, denied_reason
 from tests._owner_wait_harness import (
@@ -27,7 +28,7 @@ from tests._owner_wait_harness import (
     then,
     wait_world,
 )
-from tests.test_session_facade import AGENT, OWNER
+from tests.test_session_facade import AGENT
 
 MESSAGE = "msg-1"
 
@@ -127,25 +128,31 @@ async def test_unreadable_rules_fail_the_step(caplog):
 
 
 async def test_approval_starts_the_run_with_the_request_a_direct_allow_uses():
-    world = await wait_world()
-    await world.send(
-        skill_id="book", time_limit_seconds=90, client_question_kinds=["auth_challenge"]
-    )
+    world = await wait_world(opted_in=True)
+    world.rules.answer = "allow"
+    await world.send("direct", skill_id="book", time_limit_seconds=90)
+    await world.idle()
+    (direct,) = world.router.started
+    world.router.started.clear()
+    world.rules.answer = "ask"
+    await world.send(skill_id="book", time_limit_seconds=90)
 
     await world.answer("Approve")
     await world.idle()
 
     (request,) = world.router.started
-    assert (request.conversation_id, request.sender_id) == (ROOM, OWNER.user_id)
-    assert (request.client_request_id, request.mode) == ("cr-1", "passthrough")
-    assert request.agent_scope.model_dump() == {
-        "source": "mention",
-        "agent_ids": [AGENT],
+    # The Run reads the text and the files from the stored message.
+    stored = {"message", "inline_file_ids", "sender_name"}
+    assert request.model_dump(exclude=stored) == {
+        **direct.model_dump(exclude=stored),
+        "client_request_id": "cr-1",
     }
-    assert request.skill_id == "book"
-    assert request.time_limit_seconds == 90
-    assert request.client_question_kinds == ["auth_challenge"]
-    assert list(world.router.runs) == [MESSAGE]
+    assert (request.skill_id, request.time_limit_seconds) == ("book", 90)
+    assert request.client_question_kinds == [
+        "auth_challenge",
+        "policy_decision",
+        "questionnaire",
+    ]
     assert await world.state() == ("working", None)
 
 
@@ -217,6 +224,43 @@ async def test_a_start_that_fails_is_not_tried_again():
     await world.later()
     assert world.router.started == []
     assert hold_of(await world.step()) == ("approved", "approve", False, False)
+
+
+async def test_an_unknown_skill_fails_after_the_approval_and_sends_nothing():
+    """The owner is asked first; only the Run reads the card of the agent.
+
+    That such a Run calls no agent is
+    ``test_a_named_skill_the_agent_lacks_fails_before_any_call``.
+    """
+    world = await wait_world()
+    await world.send(skill_id="cars")
+    assert await world.state() == ("waiting_on_owner", None)
+    (shown,) = await world.approval.log("hitl_request")
+    assert "cars" in shown["prompt"]
+
+    await world.answer("Approve")
+    await world.idle()
+    (started,) = world.router.started
+    assert started.skill_id == "cars"
+    await world.router.settle(MESSAGE, "failed")
+
+    assert (await world.state())[0] == "failed"
+    await world.later()
+    assert len(world.router.started) == 1
+
+
+async def test_an_agent_removed_during_the_wait_fails_the_step():
+    """The agent is read when the Run starts, not when the owner was asked."""
+    world = await waiting()
+    world.router.start_error = UnsupportedEnvelopeError(
+        "orchestrator candidate scope resolved to zero agents"
+    )
+
+    await world.answer("Approve")
+    await world.idle()
+
+    assert await world.state() == ("failed", RUN_NOT_STARTED)
+    assert world.router.started == []
 
 
 async def test_two_waiting_steps_are_answered_apart():
@@ -712,7 +756,7 @@ async def test_a_close_between_the_session_read_and_the_question():
     step = await world.ask()
     then(world.approval.service, "request_interaction", world.close)
 
-    record, _step = await world.wait.begin(await world.record(), step)
+    record, _step = await world.wait.begin(await world.record(), step, step.hold)
 
     assert record.status == "closed"
     assert await world.state() == ("closed", None)
@@ -726,7 +770,7 @@ async def test_a_close_before_the_question_creates_none():
     record, step = await world.record(), await world.ask()
     await world.close()
 
-    record, _step = await world.wait.begin(record, step)
+    record, _step = await world.wait.begin(record, step, step.hold)
 
     assert record.status == "closed"
     assert await world.question() is None
@@ -960,7 +1004,7 @@ async def test_open_work_always_has_a_marker():
     world = await wait_world()
     step = await world.ask()
     assert step.hold.pending_at is not None
-    await world.wait.begin(await world.record(), step)
+    await world.wait.begin(await world.record(), step, step.hold)
     assert (await world.step()).hold.pending_at is None
     assert await world.question_is_open()
 

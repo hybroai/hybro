@@ -64,7 +64,7 @@ flowchart TD
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
 | Support | `client` | The clients that send work through the Client API: their names, token hashes, rotation and revocation, the token check, and the owner's grant to answer permission questions. |
-| Support | `policy` | The owner's check rules: an ordered list that answers allow, deny or ask for an agent. Asked before each new Agent call. |
+| Support | `policy` | The owner's check rules: an ordered list that answers allow, deny or ask for an agent. Asked when a Step is sent, before its Run exists. |
 | Support | `account` | The owner account: the instance's one user record, its password hash, the signed-in browsers, the setup code, and the attempt limit of sign-in and setup. |
 | Support | `instance_settings` | The admin settings API: the curated field registry, validated `config.json` writes, the live log level, and the in-place service restart trigger. |
 | Infrastructure | `api_gateway`, `jobs`, `dal`, `a2a_adapter`, `common`, `models` | Routes, workers, Mongo/Redis connections and generic clients, the A2A SDK boundary, and shared contracts. |
@@ -975,6 +975,12 @@ registered on `events.CATALOG`. Code logs through
   `subscription_limit` (the instance's room subscription limit) or
   `subscribe_failed`, both WARNING. The stream route ends such a stream
   without also logging `sse_connection_failed`.
+- `session.owner_wait` logs three failures of the owner's check rules, each
+  with `session_id` and `client_request_id` (both through `log_id`):
+  `session_rule_check_failed` (ERROR, also `agent_id`; the rules could not be
+  read, so the Step failed), `session_rule_ask_failed` (ERROR; the question was
+  not created or not withdrawn) and `session_owner_wait_failed` (WARNING; a
+  Step was not started or ended). The sweep repeats the last two.
 - `agent` logs a stored status change once, after the write succeeds:
   `agent_deactivated` (WARNING) and `agent_reactivated` (INFO), each with
   `agent_id` and `trigger`: `health_check`, `liveness`, `provider_gating`
@@ -1344,6 +1350,10 @@ Owns orchestration after a user message is accepted.
   `cancel`, HITL batch answers, pending reads, and interaction cancellation are
   routed to the orchestrator. `step_results` reads what settled passthrough
   Runs returned from the bound Run store (see [Sessions](#sessions)).
+  For a Step that waits for the owner, `has_run` tells whether a message has a
+  Run, `end_unstarted` logs the terminal status of a message that gets none,
+  and `release_unstarted` drops the claim `execute` kept for its start.
+  Execution asks no check rule.
 - `orchestrator_routing.DualRuntimeRouter`: `process_room_user_message`
   freezes the candidate scope, resource manifest, and Agent tool catalog,
   creates the Run, and prompts the room's `RoomSessionHost`; it also routes
@@ -1492,7 +1502,9 @@ the `room_files` deletion lifecycle through a narrow port.
 
 A Session is a conversation that a client of the instance owner opens with the
 owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess`,
-`SessionWaiter`, the projection helpers, the Step view (`session/steps.py`),
+`SessionWaiter`, `OwnerWait`, the text of a check rule's question
+(`session/rule_question.py`), the projection helpers, the Step view
+(`session/steps.py`),
 `PermissionQuestions` (`session/questions.py`), `ClientQuestions`
 (`session/client_questions.py`) and `MongoSessionRepository` live here.
 
@@ -1507,8 +1519,13 @@ owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess
   `ClientDirectory` and `AnswerGrants` (both implemented by `ClientService`),
   and `SessionFiles` (implemented by `RoomFiles`).
 - Consumes: `ExecutionEngine`, `HITLManager`, `AgentNetworkTargetResolver`,
-  `RoomHistoryReader`, `ClientDirectory`, `AnswerGrants`, `SessionFiles`, and
-  `MongoDAL`.
+  `RoomHistoryReader`, `ClientDirectory`, `AnswerGrants`, `SessionFiles`,
+  `CallRules` (implemented by `PolicyService`), `OwnerQuestions` (implemented
+  by `HITLService`), and `MongoDAL`.
+- `OwnerWait` (`session/owner_wait.py`) implements Approval's `StepQuestions`.
+  It is the only caller of `ExecutionEngine.schedule_orchestration`, and
+  `SessionFacade.send` the only caller of `execute`;
+  `tests/test_module_boundaries.py` checks both.
 
 ### `client`
 
@@ -1683,204 +1700,24 @@ deciding `rule_id`, or `None` when no rule matched). `policy` imports only
 `container.create_policy_rules` binds the service to `app.state.policy_rules`.
 
 Enforcement. `PolicyService.check_agent_call(agent_id)` evaluates the stored
-rules and implements `execution`'s `AgentCallCheckPort`
-(`execution/orchestrator/a2a_runtime/ports.py`); the container passes
-`app.state.policy_rules` to `create_orchestrator_runtime` as
-`agent_call_check`. `A2AAgentToolRuntime.accept` asks it for each new Agent
-call until the call is accepted, held or refused, after the binding, room epoch and Run checks and before
-authorization and the ledger insert, so one check covers Room chat and the
-`/sessions` routes. A replayed acceptance returns before the check, and an
-answer continuation, a client's reply and a recovery re-dispatch never pass
-through `accept`: an accepted call is never checked again. The answer `ask` raises
-`AgentCallNeedsAnswer` and any other answer than `allow` raises
-`AgentCallDenied`, each with the deciding `rule_id` and no other text. With
-no rules, or none that matches, the answer is allow.
+rules and implements Session's `CallRules`. `session.owner_wait.OwnerWait` asks
+it once for each new Step, when the Step is sent and before any Run exists, so
+one check covers the `/sessions` routes and room chat, whose Agent calls are
+Steps. `allow` starts the Run, `ask` makes the Step wait for the owner, and any
+other answer denies it; see
+[Waiting for the owner](#waiting-for-the-owner). With no rules, or none that
+matches, the answer is allow.
 
-- Room chat: each Agent call of a turn is a Step, so a denied call is a Step
-  that ends `denied`, as below. The chat host turns it into a refused tool
-  result (`error_code` `agent_call_denied`, one fixed sentence) and returns it
-  to the model on the next turn. The turn goes on; sibling calls in the batch
-  still run.
-  A declaration the host itself rejects closes its turn as `error` followed by
-  a `retry_scheduled` row (`error_class` `tool_failure`, attempt 2), because
-  the model is called again on a new turn; the Room fold settles a completed
-  Run only when every earlier `error` turn has such a row.
-  The turn's Agent-call budget unit is reserved before the Step is sent and
-  stays spent, so `max_agent_calls` bounds a model that keeps calling a denied
-  agent.
-- `/sessions` (`passthrough`): the Run ends `canceled` with the cause
-  `policy` and the terminal reason `agent_call_denied`. The Run records
-  `denied_rule_id`, and the `run_settled` payload carries it as `rule_id`
-  (allowed only with `cancellation_code: policy`). The session projection
-  maps that to the state `denied`.
-- The refused entry is marked `denied_by_rule`, written in the same
-  checkpoint as the Run's `denied_rule_id`. Restart and settlement read that
-  mark, never the error code alone: a remote Agent may return its own
-  `agent_call_denied` code, which then ends its call as an ordinary Agent
-  failure.
-- A restart inside a refused call ends it the same way: recovery never
-  re-asks the rules and never counts the budget unit twice. In `passthrough`
-  it closes the turn as an error and settles the Run as denied; in Room chat
-  it closes the turn as it does for any locally rejected declaration and the
-  model reads the refusal next. A Stop that reaches a Run first keeps its own
-  cause.
-- The budget unit and the entry's `budget_reserved` mark are stored in one
-  checkpoint. A restart after that checkpoint and before the call is decided
-  (Room chat or `passthrough`) goes on to `accept` instead of reserving a
-  second unit: `accept` asks the rules for a call it never accepted, and
-  replays an acceptance the ledger already holds. The
-  mark skips only the count check: a restart past the deadline still ends
-  the Run.
-- A failure to read the rules is not a deny: it fails the Run as any other
-  acceptance error does.
-
-Ask. A rule that answers `ask` holds the call for the owner's answer. Nothing
-is recorded in the ledger for a held call.
-
-- Hold. The kernel creates the owner's Question through its `rule_question`
-  port (`container.rule_question_port`): a run-level interaction on the
-  `supervisor_run` route, source and evidence origin `system`, prompt type
-  `approval`, choices `Approve` and `Reject`, `source_step_id` the call id,
-  and the interaction id `sha256("{run}:rule-ask:{call}")`. The prompt is
-  "Allow this call to {agent}?" (the label made one line, with at most two
-  combining marks on a character, and cut to 200 characters), then the kernel's notes, each on its own line, then a blank
-  line and the call's `task` text. The task text is passed through the
-  public text sanitizer; then each control (other than newline and tab),
-  format, line or paragraph separator, private-use, surrogate or unassigned
-  character,
-  variation selector, blank-rendering filler (Hangul fillers, the braille
-  blank, the combining grapheme joiner), and each combining mark past the
-  first two on one character is shown as "?"; other spaces become a plain
-  space and runs of blank lines collapse to one; the result is sanitized
-  again and cut to 2,000 characters, so a cut never splits a secret before
-  it is masked. A longer text adds the note "The task text is {N} characters
-  long; only the first 2,000 are shown below.", N being the length as shown;
-  hidden characters add "The task text has {N} hidden or control characters,
-  shown as "?"."; a call without a `task` string adds "The call has no task
-  text."; and a call
-  with other arguments adds "The call also sends these arguments, not shown:
-  {names}.", the names in sorted order, reduced to ASCII letters, digits,
-  `_`, `-` and `.`, each cut to 64 characters, at most ten and then "and {k}
-  more". The notes come before the task text, so the task text cannot add to
-  or move them, and the whole prompt stays within the 4,000 characters the
-  Room shows. Then one
-  checkpoint writes the entry `input_required` with its invocation, public
-  call id and `rule_hold` `{rule_id, state: asked}`, and only then the tool
-  row's start is emitted under the explicit event id
-  `public:{run}:{public call id}:start`. Every later pass, and the dispatch of
-  the approved call, emits that start again under the same id; the store
-  drops the repeat, which heals a restart between the checkpoint and the
-  start. The batch suspends as `awaiting_user`. A failure of the port logs
-  `rule_ask_creation_failed` (call and interaction ids through `log_id`) and
-  fails the Run with no tool row started.
-- One Question at a time. A `passthrough` Run makes one Agent call and each of
-  its batches holds one entry, so it never has two owner Questions open. The
-  entry field `rule_deferred` and the Run field `consecutive_model_joins` were
-  stored by the old model loop. Nothing in the core writes them; an answer to
-  such a Run reads `rule_deferred` to drive the Run to its end at once.
-- Answer. `approval` refuses any answer to such a question other than exactly
-  `Approve` or `Reject` (409) before it records anything, so the Question
-  stays pending. The resume port builds the observation with
-  `run_level_answer_observation`, which reads the entry: a held entry gets a
-  `HeldCallAnswer` (`approved` only for exactly `Approve`), anything else the
-  `request_user_input` answer. `HeldCallAnswer` is a `ToolObservation`
-  outcome only, never a tool result, so an Agent cannot produce one; its
-  observation id is a pure function of the Run, the call and the decision.
-  Before that, the port reads `run_level_answer_disposition`: while the Run
-  is `running` (the pass that asks has stored the question and not yet that
-  the Run waits), an answer to a call still `asked` raises
-  `HITLRunBusyError`, which `approval` treats as not yet applied: the
-  interaction stays `applying` (error `run_busy`, lease expired) and the
-  route answers `accepted`. When the Run waits but another pass still holds
-  its lease, the sink waits up to 2 s for that pass
-  ([Wait semantics](#wait-semantics)), then the answer goes in; if the lease
-  stays, or has expired, the answer is stored as `run_busy` too. After any
-  refusal by the sink or the kernel the port reads the call's hold
-  (`rule_answer_applied_after_conflict`): no longer `asked` means the
-  decision is stored, so the answer counts as applied, also on a Run that has
-  parked again or ended since. When a pass over the Run ends and its driver has
-  let it go (the live session through `RoomSessionHost`, the run-addressed
-  `RunAddressedToolObservationSink`, or generic recovery after it releases
-  its claim), the driver notifies the runtime's one `RunPassEndHooks`, which
-  runs its hook in the background. `RoomSessionHost.reconcile_cancellation`
-  (a Stop, a question cancel, the HITL terminal cancel, recovery's
-  cancellation branch) and the HITL terminal failure path
-  (`terminalize_canonical_hitl_run`) notify too, after their terminalize
-  returns (`reconcile_cancellation` also when it fails, as a pass does);
-  recovery's cancellation branch therefore notifies once inside its claim
-  and once after it releases it. The hook (`nudge_after_pass`) first nudges
-  the projection worker for an ended Run whose projection is `pending`, then
-  calls the `run_pass_ended` hook, which the container binds to
-  `HITLLifecycleReconciler.apply_parked_run_answers`; that applies the
-  Run's `run_busy` interactions (`iter_run_busy_applications`). A cancelled
-  pass calls no hook, and shutdown closes the hooks (none starts) before it
-  settles in-flight Runs. A pass that a running hook started runs in the
-  sink, so shutdown does not settle it and recovery resumes its Run after
-  the restart. Once `RoomSessionHost.shutdown`
-  begins, no pass starts: the host refuses new sessions and deliveries, the
-  run-addressed sink refuses deliveries, and a session refuses a pass whose
-  lease it was still taking (it releases the lease). A prompt whose Run was
-  written as shutdown began ends that Run as `failed`/`interrupted` under
-  its execution claim, which it keeps if that fails, so recovery ends it. A
-  refused answer stays durable and the HITL reconciler applies it after the
-  restart, once its application lease expires. A pass can end between the port's busy
-  read and the park, so after parking `approval` calls the container's
-  `parked_run_check`: when the Run is neither `running` nor claimed by a
-  driver, it calls the hook itself. Otherwise a driver writes the Run's
-  status and releases its claim after the park, and the end of its pass
-  applies the answer; a `running` Run with no live pass (recovery scheduled,
-  or a driver that died) waits for its next generic-recovery pass. An answer
-  that finds the Run busy again is parked again for the end of that pass. A
-  failed hook logs `run_pass_end_hook_failed`; each HITL reconciler pass
-  (`StaleTaskChecker`, every 5 minutes by default) still applies a parked
-  answer, for example one parked on another process. An answer that loses the race to a pass that
-  starts after the port read the Run is treated the same way. A
-  replayed answer to a call already decided on a `running` Run returns as
-  applied without reaching the kernel. An answered interaction whose Run
-  ended before the answer was applied (for example a `run_busy` answer,
-  then the Run failed) is claimed and failed by `apply_interaction`
-  instead of staying `applying`. A terminal interaction is marked
-  reconciled once each member is either canceled with its event sent or
-  `responded` with its received event sent (`application_projected`).
-- When a Run ends by any path through the kernel's terminal commit (a
-  failed call, the budget, an interrupted driver, as well as a Stop),
-  the kernel calls its `run_question_closeout` port after the terminal
-  status is stored. The composition binds it to the Stop cleanup
-  (`cancel_requests_for_message` for the Run's user message, with a
-  failure reason unless the Run was canceled), which closes the owner
-  Questions of the ended Run, a check rule's or an `ask_user` one. It is
-  best effort: a failed closeout logs `run_question_closeout_failed`, a
-  crash after the terminal commit skips it, and an answer to a Question it
-  missed is failed when applied (above).
-- `observe_tool` takes a `HeldCallAnswer` only for an entry whose
-  `rule_hold` is `asked`, and such an entry takes nothing else. A replayed
-  answer is recognised by the recorded observation id before the suspended
-  check; it returns the Run's state, and on a `running` Run it raises
-  `KernelConflict` instead of driving it, since that Run's own pass may still
-  run. After a crash between the approval and `accept`, the Run recovery
-  watchdog resumes the Run when its recovery is due; for a Run driven
-  through the run-addressed sink that is the time armed when the answer
-  arrived, at the latest the Run's deadline. Refuse ends the entry with a `rejected` tool result
-  (`agent_call_refused`, one fixed sentence) and `rule_hold` `refused` in one
-  checkpoint. Approve writes `rule_hold` `approved`, the entry `pending` and
-  the Run `running` in one checkpoint, emits the row's `running` update, and
-  runs the batch again: the approved entry calls
-  `accept(invocation, rule_approved=True)`, which skips only the rule check
-  (the Run fence, authorization and the ledger write still run). The owner's
-  answer decides the call even if the rule changed or was deleted meanwhile.
-- Refusal exits. Room chat returns the refused result to the model; the
-  budget unit stays spent. `passthrough` opens a turn of its own and ends the
-  Run `canceled` with the cause `owner_refused`, which the session
-  projection maps to `rejected`. Both decide from `rule_hold`, never from the
-  error code: an Agent's own `agent_call_refused` is an ordinary failure.
-- Each pass after an answered owner Question of the batch (a held call
-  approved or refused, an ended `request_user_input` or
-  `surface_agent_questions` call) writes its own suspend checkpoint
-  (`suspend-tool-batch:{message}:{answered questions}`), so an approved call
-  that then parks is stored.
-- Stop, a canceled Question and expiry close a held entry like a parked
-  `request_user_input` entry: the terminal closure plan closes a parked entry
-  that has neither a ledger record id nor an interaction id.
+- A rule gates the start of a call only. A repeated send, a client's reply to
+  an agent's question, an answer, and a recovered or re-dispatched call are
+  never checked again, also when a rule was added or changed meanwhile.
+- A failure to read the rules is not an allow: the Step ends `failed` and
+  nothing is sent.
+- In room chat a denied or refused call is a Step that ends `denied` or
+  `rejected`. The chat host returns it to the model as a tool result, the turn
+  goes on, and the sibling calls of the batch still run. The turn's Agent-call
+  budget unit is reserved before the Step is sent and stays spent, so
+  `max_agent_calls` bounds a model that keeps calling a denied agent.
 
 Reorders: each `set_positions` claims the next value of a counter document in
 `rules` (`rule_id` and `kind` `order_revision`, never read as a rule), and a
@@ -2130,7 +1967,7 @@ port, or facade port, update the exact method inventory in
 | `HITLLifecyclePersistencePort` | `approval.protocols` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore` | internal to `approval` |
 | `HITLPersistencePort` | `approval.protocols` | the `hitl_runtime_store` `SimpleNamespace` port in `container.py` | crosses to composition root |
 | `HITLTerminalLifecyclePort` | `approval.protocols` | `approval.adapters.HITLTerminalLifecycleAdapter` | internal to `approval` |
-| `StepQuestions` | `approval.protocols` | none yet; bound with `HITLService.bind_step_questions` | crosses to `session` |
+| `StepQuestions` | `approval.protocols` | `session.owner_wait.OwnerWait` (bound with `HITLService.bind_step_questions`) | crosses to composition root; `session` |
 | `ChatRooms` | `chat.protocols` | `chat.service.ChatService` | crosses to `api_gateway` |
 | `ChatOrchestratorPort` | `chat.protocols` | `chat.orchestrator.facade.ChatOrchestrator` | crosses to `api_gateway` |
 | `TurnWaits` | `chat.orchestrator.client` | `chat.orchestrator.task.TurnTask`, `chat.orchestrator.client.DirectWaits` | internal to `chat` |
@@ -5158,6 +4995,90 @@ logs `session_results_read_failed` (`session_id`, the exception) and is 503
 as any read failure does, and the client resumes with `Last-Event-ID`. A 503
 from the cancel can follow a cancel that was applied; a retry is safe.
 
+#### Waiting for the owner
+
+A send whose engine call created the message asks the owner's check rules
+(`OwnerWait.ask`) before it stores the Step. "Allow" starts the Run. Any other
+answer is a `StepHold`, stored with the Step as `hold`, and no Run starts:
+
+| Field | Meaning |
+|---|---|
+| `state` | `waiting`, `approved`, or ended: `denied`, `refused`, `failed`, `canceled` |
+| `answer` | what the owner said: `approve`, `reject`, or none |
+| `rule_id`, `reason` | the rule that answered, and the fixed reason a failed Step shows |
+| `question`, `agent_label` | the finished, masked question text, and the agent's name in it |
+| `start` | `skill_id`, `time_limit_seconds` and `client_question_kinds` of the Run; the rest is on the message, the Step and the Session |
+| `open` | true while waiting, and while approved with the Run not yet confirmed |
+| `pending_at` | set while work is due; absent, not null, when none is |
+| `changed_at` | the last change; the end time of a Step that ended here |
+
+Every change names the state it read (`SessionStore.move_hold`), so of two
+callers one wins. Partial indexes on `session_steps`: `session_step_open_hold`,
+`session_step_open_hold_message` and `session_step_hold_pending`.
+
+- Question. `approval` keeps it: one interaction on the `session_step` route
+  with the source `system`, the prompt type `approval`, the choices `Approve`
+  and `Reject`, and an id made from the message id. The text is "Allow this
+  call to {agent}?" (the label on one line, cut to 200 characters), then the
+  notes, then the task text without its mention tokens. The task text is
+  masked, its hidden and control characters shown as "?", masked again, and
+  cut to 2,000 characters. The notes say when the text was cut, how many
+  characters were replaced, and which arguments (names only) are not shown;
+  they come first, so the task text cannot imitate them.
+- Answer. Only exactly `Approve` or `Reject` is taken (409 otherwise, and the
+  question stays open). `OwnerWait.answered` stores the answer, then starts the
+  Run or ends the Step. It may be repeated: an error after the answer is
+  stored is logged (`session_owner_wait_failed`) and is the sweep's. The
+  owner's approval counts for this Step: the rules are not asked again. The
+  agent and its card are read when the Run starts, so an unknown skill, a file
+  type the agent does not take, or an agent that was removed ends the Step
+  after the approval, and nothing is sent. The wait does not count toward the
+  Step's time limit.
+- Start, at most once. `OwnerWait` starts nothing when the message has a Run
+  (`ExecutionEngine.has_run`) or the log has a terminal status for the Step: a
+  start that failed is not tried again. Right before it schedules, it reads the
+  Session and the Step again; right after, it reads them once more and cancels
+  its own start when the Session closed or its client canceled the Step.
+- End without a Run. `ExecutionEngine.end_unstarted` logs the terminal
+  `processing_status` (`failed` for a failed hold, else `canceled`) and raises
+  when it was not stored. An expired question ends the Step `failed`, "The
+  owner did not answer in time."; unreadable rules, or a question that could
+  not be created for ten minutes, end it `failed` with `run_not_started`. The
+  owner canceling the question reads `rejected`.
+- Client cancel, close and delete. A waiting Step ends `canceled` and its
+  question is withdrawn; whoever moves the hold first wins, and a final state
+  never changes. An approved Step is canceled through its Run. A close
+  (`OwnerWait.stop`) keeps `close_pending_at` while a hold has work left, so a
+  delete answers `session_delete_incomplete` until it is done.
+- Crossings. A canceled hold keeps `pending_at` for 30 s when a question or a
+  Run may still appear: the caller that was creating or starting it read the
+  Step before the end. The next pass then withdraws or cancels it. A cancel
+  that failed or is not finished keeps the marker, whatever its age.
+- Sweep. `OwnerWait.finish_due`, the third pass of `session_close_sweep`
+  (every 60 s, leader only), reads a page of 50 holds whose `pending_at` is at
+  least 30 s old, oldest first, and repeats the work: it creates the question,
+  logs one whose event was lost (`log_open_interaction`), starts, confirms or
+  ends. One it cannot finish moves behind the others. It logs ids only, through
+  `log_id`.
+- Startup. The wait is built and bound to `approval` before the first
+  stale-task check, which applies stored answers. Starts are enabled
+  (`enable_starts`) once Execution can run a Run; an approval before that is
+  stored, and the sweep starts it.
+- A failed Step write starts an allowed call as before. One that is not
+  allowed starts nothing: when the Step was stored after all, the sweep goes on
+  from its hold; when not, `UnstartedSendSweep` fails the message.
+
+Reads. A hold that ended `denied`, `refused` or `failed` gives the Step's state
+(`denied`, `rejected`, `failed`) before anything else. A waiting Step reads
+`waiting_on_owner` once the log shows its question, and `working` before that,
+since the owner has no card yet. An approved Step reads `working` until the log
+shows its Run or a terminal status; from then on the log decides. Such a Step
+has no `started_at` and no duration; its end is `changed_at`, which also counts
+for the Session's `updated_at`. `active_steps` and the owner's list include
+Steps and Sessions with an open hold, however old. In the room log a wait is
+`processing`, `hitl_request`, `hitl_response`, then the Run's events or a
+terminal `processing_status`, each with `client_request_id`.
+
 `ExecutionFacade.step_results` reads the Run store bound at composition
 (`bind_run_store`, the orchestrator's `MongoOrchestratorRunStore`), one
 `OrchestratorRunStore.load_step_results` aggregate per 500 distinct run ids.
@@ -5206,7 +5127,10 @@ server holds no frames for it.
 - Events. `step_state` (`SessionStepEvent`: `session_id`, `step_id`,
   `client_request_id`, `state`, `reason`, `at`) has `id: <room_seq>`.
   `run_started` and `run_resumed` give `working`, `run_waiting_input` gives
-  `waiting_on_owner`. On an opted-in Session a `client_question` `held`
+  `waiting_on_owner`. So does a `hitl_request` with the source `system` and no
+  `run_id` (a check rule's question before the Run), with the `question` event
+  first on an opted-in Session, unless the log up to it has the Step's terminal
+  status: a cancel can cross the creation of the question. On an opted-in Session a `client_question` `held`
   record gives a `question` event, only when the record's round equals the
   question list's `round`, and then `waiting_on_client`. The reader keeps,
   per Step and in log order, the (question, round) pair held last; a
@@ -5612,7 +5536,10 @@ body that names a person on any other Session is 422 `invalid_request` with
   `agent_scope={"source": "mention", "agent_ids": [agent_id]}`, and carries the
   body's `skill_id` and `time_limit_seconds` on every send, a replay's too
   (both are part of the fingerprint); the facade never accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
-  `request_conflict`; any other 409 is `request_rejected`. An
+  `request_conflict`; any other 409 is `request_rejected`. The send whose
+  engine call created the message asks the owner's check rules; a repeat reads
+  the stored Step and never asks (see
+  [Waiting for the owner](#waiting-for-the-owner)). An
   accepted new send records one Step in `session_steps` (below) with an upsert
   that writes only when the Step is new, and moves the session's
   `last_activity_at` forward with `$max`; if a concurrent send of the same id
@@ -5621,11 +5548,12 @@ body that names a person on any other Session is 422 `invalid_request` with
   execute; a send that the engine replays but the session never recorded (its
   first write failed) records 0, so state resolution reads the events of a run
   that already started from the start of the log. The send whose engine call
-  created the message always schedules its run, after this session write, or
-  before raising if the write fails, so a failed write cannot leave the stored
-  message without a run. A duplicate that misses the Step on its first read
-  finds it at its own Step write and returns the recorded Step's receipt. The
-  facade calls `schedule_orchestration` (never `start_orchestration`), then adds
+  created the message schedules the run of an allowed call after this session
+  write, or before raising if the write fails, so a failed write cannot leave
+  the stored message without a run. A duplicate that misses the Step on its first read
+  finds it at its own Step write and returns the recorded Step's receipt; when
+  it stored the Step first, the creating send adds its hold to that Step. The
+  facade starts the Run through `OwnerWait`, then adds
   the agent to the container membership with the atomic `add_agent`, so two
   Steps to two new agents at once add both.
 - Each session stores the `client_id` that opened it, and each Step the
@@ -5673,7 +5601,8 @@ body that names a person on any other Session is 422 `invalid_request` with
   the sweep finds the Run of a Step with no record, and a read that fails
   logs `session_close_step_cancel_failed`) and raises the write's own error. The close marks then reads the pending starts, the send
   schedules then reads the session, so one of them sees the other. Closed
-  sessions keep their record.
+  sessions keep their record. A Step that waits for the owner is ended by the
+  close instead ([Waiting for the owner](#waiting-for-the-owner)).
 - The close sweep (`jobs.session_close_sweep.SessionCloseSweep`, leader-held,
   every 60 s) calls `SessionFacade.finish_closes`: it reads a page of 50
   closed sessions whose `close_pending_at` is at least
@@ -5691,7 +5620,7 @@ body that names a person on any other Session is 422 `invalid_request` with
   `session_not_found` on every route but the delete, a retried open or first
   send of its request id included, and the owner's list leaves it out. Then `_finish_delete` cancels the Steps again, and stops
   with 503 `session_delete_incomplete` while the Room still has an active Run
-  or a pending start: the container's deletion cancels nothing, so a Run
+  or a pending start, or a Step's hold has work left: the container's deletion cancels nothing, so a Run
   still going would write into a room being deleted. Otherwise it deletes the
   container through `SessionContainerDeletion` (deletion id
   `session:{session_id}`; a refusal is `session_delete_incomplete` too), then

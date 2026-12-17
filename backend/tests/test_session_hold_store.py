@@ -86,9 +86,12 @@ async def test_a_hold_is_added_only_to_a_step_with_none():
         step("held", hold=hold("denied")),
     )
 
-    assert (await store.add_hold("sess-1", "free", hold())).hold == hold()
-    assert await store.add_hold("sess-1", "canceled", hold()) is None
-    assert await store.add_hold("sess-1", "held", hold()) is None
+    sent = step("free", user_message_id="msg-new")
+    added = await store.add_hold(sent, hold())
+    # The question and the Run go by the message this send created.
+    assert (added.hold, added.user_message_id) == (hold(), "msg-new")
+    assert await store.add_hold(step("canceled"), hold()) is None
+    assert await store.add_hold(step("held"), hold()) is None
     assert (await store.step("sess-1", "held")).hold.state == "denied"
 
 

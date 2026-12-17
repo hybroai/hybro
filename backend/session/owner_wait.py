@@ -161,12 +161,17 @@ class OwnerWait:
             "waiting", rule_id=checked.rule_id, question=question, agent_label=label
         )
 
-    async def begin(
-        self, record: SessionRecord, step: SessionStepRecord
-    ) -> tuple[SessionRecord | None, SessionStepRecord | None]:
-        """Act on the hold a send has just stored.
+    def start_allowed(self, request: ExecutionRequest, ack: ExecutionAck) -> None:
+        """Start the Run of a call the rules allow."""
+        self._engine.schedule_orchestration(request, ack)
 
-        Creates the question of a waiting Step and finishes the end of any
+    async def begin(
+        self, record: SessionRecord, step: SessionStepRecord, hold: StepHold | None
+    ) -> tuple[SessionRecord | None, SessionStepRecord | None]:
+        """Act on the hold of a Step whose send starts no Run.
+
+        Adds ``hold`` when a faster repeat stored the Step without one. Then
+        creates the question of a waiting Step and finishes the end of any
         other. A failure of either is logged and left to the sweep. Returns
         the Session and the Step as last read: the caller refuses the send
         when the Session closed or is gone.
@@ -176,12 +181,18 @@ class OwnerWait:
         self._engine.release_unstarted(
             record.conversation_id, step.user_message_id, step.step_id
         )
+        if step.hold is None:
+            assert hold is not None
+            await self._store.add_hold(step, hold)
         current, latest = await self._read(step)
         if current is None or latest is None:
             await self._settle(step, self._drop(step))
             return current, latest
         hold = latest.hold
-        assert hold is not None
+        if hold is None:
+            # Its client canceled it before the hold was there.
+            await self._settle(latest, self._end_unheld(current, step))
+            return current, latest
         if hold.ended:
             await self._settle(latest, self._finish_end(current, latest))
         elif hold.state == "waiting" and _stopping(current):
@@ -558,10 +569,16 @@ class OwnerWait:
             return False
         return await self._store.clear_hold_pending(step, open=False)
 
+    async def _end_unheld(self, record: SessionRecord, step: SessionStepRecord) -> bool:
+        assert record.conversation_id is not None
+        await self._engine.end_unstarted(
+            record.conversation_id, step.user_message_id, step.step_id, "canceled"
+        )
+        return True
+
     async def _drop(self, step: SessionStepRecord) -> bool:
         """Remove a Step its send stored after the Session was deleted."""
-        assert step.hold is not None
-        if step.hold.question is not None:
+        if step.hold is not None and step.hold.question is not None:
             await self._questions.withdraw_interaction(
                 step_question_id(step.user_message_id)
             )

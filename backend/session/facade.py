@@ -27,6 +27,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from client.protocols import NO_TOKEN_CLIENT_ID, ClientIdentity
 from common.dto import (
+    AgentInfo,
     CancellationAck,
     CreateRoomRequest,
     ExecutionAck,
@@ -93,9 +94,11 @@ from session.events import (
     wait_for_signal,
 )
 from session.models import (
+    HoldStart,
     RecordedStep,
     SessionRecord,
     SessionStepRecord,
+    StepHold,
     new_session_id,
 )
 from session.owner_wait import OwnerWait
@@ -358,7 +361,7 @@ class SessionFacade:
     ) -> SessionMessageResponse:
         client_request_id = _validated_request_id(request.client_request_id)
         text = _validated_text(request.text)
-        await _resolve_agent(resolver, request.agent_id, request.subnet_id)
+        agent = await _resolve_agent(resolver, request.agent_id, request.subnet_id)
         opening_granted = await self._opening_grant(request, client)
         record = await self._session_for_send(
             request, owner, client, client_request_id, text
@@ -407,25 +410,32 @@ class SessionFacade:
         if not ack.message_id:
             raise _error("execution_error", "The message was not recorded")
 
+        # Only the engine call that created the message may start its run, so
+        # only it asks the owner's check rules; a repeat reads the stored step.
+        new = ack.should_start_orchestration
         if recorded is not None:
             # The engine replays a recorded step; no run starts unless the
             # engine stored the message only now.
-            if ack.should_start_orchestration:
+            if new:
                 # The session was read before the engine call; a delete that
                 # began meanwhile gets no Run.
                 await self._refuse_if_deleted(record.session_id)
-                self._engine.schedule_orchestration(execution_request, ack)
-                recorded = (
-                    await self._stop_then_accept(
-                        record, request.agent_id, client_request_id, ack.message_id
-                    )
-                    or recorded
+                hold = recorded.hold or await self._ask_rules(
+                    record, execution_request, agent, text
+                )
+                recorded = await self._start_or_hold(
+                    record, execution_request, ack, request.agent_id, recorded, hold
                 )
             return await self._earlier_receipt(record, recorded, request.agent_id)
+        hold = (
+            await self._ask_rules(record, execution_request, agent, text)
+            if new
+            else None
+        )
         # A replay of a request this session never recorded (its first session
         # write failed) may already have run; its own first send read a log
         # position no record kept, so read from the start of the log.
-        after = seq_before if ack.should_start_orchestration else 0
+        after = seq_before if new else 0
         written = await self._record_step_or_start(
             record,
             execution_request,
@@ -438,6 +448,7 @@ class SessionFacade:
                 client_id=client.client_id,
                 sent_at=self._now(),
                 event_seq=after,
+                hold=hold,
             ),
         )
         # No session read back: read it again; gone means deleted meanwhile.
@@ -450,30 +461,25 @@ class SessionFacade:
             # The delete removes the step with the session's others.
             raise _error("session_not_found", "Session not found")
         record = current
-        # Only the engine call that created the message may start its run, and
-        # it can still lose the step to a faster replay of the same request.
-        stopped: SessionStepRecord | None = None
-        if ack.should_start_orchestration:
-            self._engine.schedule_orchestration(execution_request, ack)
-            stopped = await self._stop_then_accept(
-                record, request.agent_id, client_request_id, ack.message_id
+        # The send that starts the step can still lose its record to a faster
+        # replay of the same request.
+        step = written.step
+        if new:
+            step = await self._start_or_hold(
+                record, execution_request, ack, request.agent_id, step, hold
             )
         if written.created:
             # After the run starts: a failed name must not stop the step.
             record = await self._name_by_first_step(record, text)
         if not written.created:
             # Report the recorded step, not this send's view of the log.
-            return await self._earlier_receipt(
-                record, stopped or written.step, request.agent_id
-            )
+            return await self._earlier_receipt(record, step, request.agent_id)
 
         # The receipt returns at once; the client queries for the responses.
         outcome = await self._waiter.scan(
             conversation_id, client_request_id, after=after
         )
-        state, _reason = self._step_state(
-            stopped or written.step, outcome, closed=False
-        )
+        state, _reason = self._step_state(step, outcome, closed=False)
         return self._receipt(
             record,
             client_request_id,
@@ -481,6 +487,63 @@ class SessionFacade:
             status=_receipt_status(record, client_request_id),
             state=state,
         )
+
+    async def _ask_rules(
+        self,
+        record: SessionRecord,
+        request: ExecutionRequest,
+        agent: AgentInfo,
+        text: str,
+    ) -> StepHold | None:
+        """What the owner's check rules make of a new call; None to allow it."""
+        assert request.client_request_id is not None
+        return await self._owner_wait.ask(
+            record,
+            step_id=request.client_request_id,
+            agent=agent,
+            text=text,
+            files=bool(request.inline_file_ids),
+            start=HoldStart(
+                skill_id=request.skill_id,
+                time_limit_seconds=request.time_limit_seconds,
+                client_question_kinds=request.client_question_kinds,
+            ),
+        )
+
+    async def _start_or_hold(
+        self,
+        record: SessionRecord,
+        request: ExecutionRequest,
+        ack: ExecutionAck,
+        agent_id: str,
+        step: SessionStepRecord,
+        hold: StepHold | None,
+    ) -> SessionStepRecord:
+        """Start the Run of an allowed step, or act on its hold instead; the
+        step as it then stands. Its agent joins the room either way."""
+        assert ack.message_id is not None
+        if hold is None and step.hold is None:
+            self._owner_wait.start_allowed(request, ack)
+            stopped = await self._stop_then_accept(
+                record, agent_id, step.step_id, ack.message_id
+            )
+            return stopped or step
+        try:
+            current, latest = await self._owner_wait.begin(
+                record,
+                step.model_copy(update={"user_message_id": ack.message_id}),
+                hold,
+            )
+        except Exception:
+            # The send fails while its hold may go on.
+            await self._accept_agent(record, agent_id)
+            raise
+        if current is None or current.deleting_at is not None or latest is None:
+            raise _error("session_not_found", "Session not found")
+        if current.status == "closed":
+            raise _error("session_closed", "The session is closed")
+        await self._accept_agent(record, agent_id)
+        return latest
 
     async def _refuse_if_deleted(self, session_id: str) -> None:
         current = await self._store.get(session_id)
@@ -2382,13 +2445,23 @@ class SessionFacade:
         ack: ExecutionAck,
         step: SessionStepRecord,
     ) -> RecordedStep:
-        """Record the step; if the write fails, still start the stored message."""
+        """Record the step; if the write fails, still start an allowed call.
+
+        A call that is not allowed starts nothing. When the step was stored
+        after all, the sweep goes on from its hold; when not, the engine's own
+        sweep fails the message.
+        """
         try:
             return await self._store.record_step(step)
         except Exception:
-            # The message is stored; without a run it would stay processing.
-            if ack.should_start_orchestration:
-                self._engine.schedule_orchestration(execution_request, ack)
+            if step.hold is not None:
+                assert record.conversation_id is not None
+                self._engine.release_unstarted(
+                    record.conversation_id, step.user_message_id, step.step_id
+                )
+            elif ack.should_start_orchestration:
+                # The message is stored; without a run it would stay processing.
+                self._owner_wait.start_allowed(execution_request, ack)
                 await self._stop_unrecorded_if_closed(record, ack)
             raise
 
@@ -2564,9 +2637,10 @@ class SessionFacade:
         A closed Session reads its latest step only. Otherwise the steps read
         are those whose message triggers an active Run or still has its
         orchestration task running, those within their start grace, those
-        whose hold is open, and the latest; their outcomes come from one pass of the log from the smallest
-        ``event_seq`` among them. With ``read``, the steps already read, they
-        are picked from it, so the state matches what else that read shows.
+        whose hold is open, and the latest; their outcomes come from one pass
+        of the log from the smallest ``event_seq`` among them. With ``read``,
+        the steps already read, they are picked from it, so the state matches
+        what else that read shows.
         ``pending``, the messages whose task runs, is read before ``runs``: a
         task that ends between the two reads has created its Run by then.
         """
@@ -3256,9 +3330,9 @@ def _validated_text(text: str | None) -> str:
 
 async def _resolve_agent(
     resolver: AgentNetworkTargetResolver, agent_id: str, subnet_id: str | None
-) -> None:
+) -> AgentInfo:
     try:
-        await resolver.resolve_target(agent_id, subnet_id)
+        return await resolver.resolve_target(agent_id, subnet_id)
     except AppError as exc:
         if exc.code == "NOT_FOUND":
             entity = exc.details.get("entity_type")

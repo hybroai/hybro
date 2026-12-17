@@ -338,18 +338,24 @@ class MongoSessionRepository:
         )
 
     async def add_hold(
-        self, session_id: str, step_id: str, hold: StepHold
+        self, step: SessionStepRecord, hold: StepHold
     ) -> SessionStepRecord | None:
         """Hold a stored step; None when it has a hold, its client canceled
-        it, or it is gone."""
+        it, or it is gone. The hold's question and Run go by the message of
+        ``step``, the one its send created."""
         return await self._update_step(
             {
-                "session_id": session_id,
-                "step_id": step_id,
+                "session_id": step.session_id,
+                "step_id": step.step_id,
                 "hold": None,
                 "client_canceled_at": None,
             },
-            {"$set": {"hold": _hold_document(hold)}},
+            {
+                "$set": {
+                    "hold": _hold_document(hold),
+                    "user_message_id": step.user_message_id,
+                }
+            },
         )
 
     async def move_hold(

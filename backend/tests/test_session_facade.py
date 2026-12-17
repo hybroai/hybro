@@ -164,13 +164,14 @@ class FakeSessionStore:
         return None
 
     async def add_hold(
-        self, session_id: str, step_id: str, hold: StepHold
+        self, step: SessionStepRecord, hold: StepHold
     ) -> SessionStepRecord | None:
         return self._set_hold(
-            session_id,
-            step_id,
+            step.session_id,
+            step.step_id,
             lambda s: s.hold is None and s.client_canceled_at is None,
             lambda _none: hold,
+            user_message_id=step.user_message_id,
         )
 
     async def move_hold(
