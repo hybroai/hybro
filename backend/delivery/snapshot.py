@@ -118,6 +118,17 @@ def _hitl_request_key(data: dict[str, Any]) -> str:
     return f"{interaction_id}:{request_id}"
 
 
+def _end_hitl_request(request: dict[str, Any], response: dict[str, Any]) -> None:
+    for key in (
+        "status",
+        "interaction_id",
+        "interaction_status",
+        "interaction_version",
+        "application_status",
+    ):
+        request[key] = response.get(key)
+
+
 class RoomEventFold:
     """Pure fold: room event records → snapshot state (mirrors client folds)."""
 
@@ -1011,6 +1022,10 @@ class RoomEventFold:
                     record.get("room_seq") or 0
                 )
                 self.hitl_requests[request_key]["ts"] = str(record.get("ts") or "")
+                # A cancel can log a question's ending before its request.
+                for ended in self.hitl_resolved:
+                    if _hitl_request_key(ended) == request_key:
+                        _end_hitl_request(self.hitl_requests[request_key], ended)
             return not run_id
         interaction_id = str(data.get("interaction_id") or "")
         if not interaction_id:
@@ -1106,11 +1121,7 @@ class RoomEventFold:
         self.hitl_resolved.append(entry)
         existing = self._stored_hitl_request(data)
         if request_id and existing is not None:
-            existing["status"] = data.get("status")
-            existing["interaction_id"] = data.get("interaction_id")
-            existing["interaction_status"] = data.get("interaction_status")
-            existing["interaction_version"] = data.get("interaction_version")
-            existing["application_status"] = data.get("application_status")
+            _end_hitl_request(existing, data)
         run_id = str(data.get("run_id") or "")
         turn = self.turns.get(run_id)
         if turn is None or (

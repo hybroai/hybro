@@ -857,3 +857,42 @@ async def test_a_room_broken_by_a_stop_now_loads():
     assert turns["run-1"]["state"] == "canceled"
     assert turns["run-1"]["active_interaction_id"] is None
     assert turns["run-2"]["state"] == "active"
+
+
+def _step_question(seq: int, kind: str, **values) -> dict:
+    """An event of a check rule's question: its Step has no Run."""
+    return {
+        "room_seq": seq,
+        "room_id": "room-1",
+        "kind": kind,
+        "ts": NOW.isoformat(),
+        "payload_public": {
+            "request_id": "request-1",
+            "interaction_id": "question-1",
+            "run_id": None,
+            **values,
+        },
+    }
+
+
+def test_a_question_logged_after_its_own_ending_reads_as_ended():
+    """A cancel can end a question while its request is being written."""
+    ended = {"status": "canceled", "interaction_status": "canceled"}
+    fold = RoomEventFold()
+    for record in (
+        _step_question(1, "hitl_response", **ended, interaction_version=3),
+        _step_question(
+            2,
+            "hitl_request",
+            interaction_status="open",
+            interaction_version=2,
+            application_status="open",
+        ),
+        _step_question(3, "hitl_request", request_id="request-2"),
+    ):
+        fold.apply(record)
+
+    question, other = fold.hitl_requests.values()
+    assert {key: question[key] for key in ended} == ended
+    assert question["interaction_version"] == 3
+    assert "status" not in other
