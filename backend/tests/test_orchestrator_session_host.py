@@ -308,6 +308,15 @@ async def _write(store, **updates):
     assert stored.outcome == "accepted"
 
 
+async def _ask_something_else(store):
+    (batch,) = (await store.load("run-1")).tool_batches
+    entry = batch.entries[0].model_copy(
+        update={"state": "input_required", "interaction_id": "interaction-2"}
+    )
+    asked = batch.model_copy(update={"entries": [entry]})
+    await _write(store, tool_batches=[asked], status="awaiting_user")
+
+
 async def _row(store, outcome, observation_id="row"):
     entry = _agent_entry(await store.load("run-1"))
     return ToolObservation(
@@ -375,12 +384,7 @@ async def test_a_row_that_waited_goes_back_when_its_call_asks_something_else(
     delivery = asyncio.create_task(sink.deliver("run-1", row))
     await asyncio.sleep(0.01)
     # Meanwhile the Agent asked a newer question, and the pass took it.
-    (batch,) = (await store.load("run-1")).tool_batches
-    entry = batch.entries[0].model_copy(
-        update={"state": "input_required", "interaction_id": "interaction-2"}
-    )
-    asked = batch.model_copy(update={"entries": [entry]})
-    await _write(store, tool_batches=[asked], status="awaiting_user")
+    await _ask_something_else(store)
     await _let_go(store)
 
     with pytest.raises(KernelConflict):
@@ -388,6 +392,140 @@ async def test_a_row_that_waited_goes_back_when_its_call_asks_something_else(
     assert kernel.entered == []
 
     # The inbox checked the order of a row that did not wait.
+    await sink.deliver("run-1", row)
+    assert [entered for entered, _run in kernel.entered] == ["row"]
+
+
+async def test_the_sink_enters_a_run_let_go_during_its_last_wait(monkeypatch, catalog):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    monkeypatch.setattr(observations, "_DRIVER_WAITS", 1)
+    await _lease(store)
+    row = await _result_row(store)
+    sleep = asyncio.sleep
+
+    async def let_go_meanwhile(seconds):
+        monkeypatch.setattr(observations.asyncio, "sleep", sleep)
+        await _let_go(store)
+
+    monkeypatch.setattr(observations.asyncio, "sleep", let_go_meanwhile)
+    await sink.deliver("run-1", row)
+
+    ((_row_id, run),) = kernel.entered
+    assert run.recovery_claim.next_attempt_at < datetime.now(UTC) + timedelta(hours=1)
+
+
+def _recovery_passes_unseen(store, *, passes, before=False, during=None):
+    """Recovery holds the Run only between two reads of the sink.
+
+    It claims the Run right after the sink's re-arm, or ``before`` it.
+    """
+    schedule = store.schedule_recovery
+    seen: list[int] = []
+
+    async def scheduled(*args, **kwargs):
+        if len(seen) == passes:
+            return await schedule(*args, **kwargs)
+        seen.append(1)
+        if before:
+            await _lease(store)
+        result = await schedule(*args, **kwargs)
+        if not before:
+            await _lease(store)
+        if during is not None:
+            await during()
+        await _let_go(store)
+        return result
+
+    store.schedule_recovery = scheduled
+    return seen
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["after", "before"])
+async def test_the_sink_arms_again_after_a_recovery_pass_it_did_not_see(
+    monkeypatch, catalog, before
+):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _result_row(store)
+    seen = _recovery_passes_unseen(store, passes=1, before=before)
+
+    await sink.deliver("run-1", row)
+
+    assert seen == [1]
+    ((_row_id, run),) = kernel.entered
+    assert run.recovery_claim.next_attempt_at < datetime.now(UTC) + timedelta(hours=1)
+
+
+async def test_the_sink_gives_up_when_its_watchdog_is_lost_every_time(
+    monkeypatch, catalog
+):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _result_row(store)
+    seen = _recovery_passes_unseen(store, passes=50)
+
+    with pytest.raises(KernelConflict):
+        await sink.deliver("run-1", row)
+
+    assert kernel.entered == []
+    assert len(seen) < 50
+
+
+async def test_a_question_goes_back_after_a_recovery_pass_the_sink_did_not_see(
+    monkeypatch, catalog
+):
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _row(store, question())
+
+    async def a_newer_question():
+        await _ask_something_else(store)
+
+    _recovery_passes_unseen(store, passes=1, during=a_newer_question)
+
+    with pytest.raises(KernelConflict):
+        await sink.deliver("run-1", row)
+    assert kernel.entered == []
+
+
+@pytest.mark.parametrize("outcome", [question, waiting], ids=["question", "progress"])
+async def test_a_row_goes_back_when_its_call_asks_before_the_first_re_arm(
+    monkeypatch, catalog, outcome
+):
+    """The re-arm lasts, so only the newer question shows the other pass."""
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _row(store, outcome())
+    load = store.load
+    reads: list[str] = []
+
+    async def a_pass_between_the_first_two_reads(run_id):
+        reads.append(run_id)
+        if len(reads) == 2:
+            store.load = load
+            await _lease(store)
+            await _ask_something_else(store)
+            await _let_go(store)
+        return await load(run_id)
+
+    store.load = a_pass_between_the_first_two_reads
+    with pytest.raises(KernelConflict):
+        await sink.deliver("run-1", row)
+    assert kernel.entered == []
+
+
+async def test_the_sink_enters_a_run_recovery_gave_up_on(monkeypatch, catalog):
+    """Its schedule can no longer change, and recovery never claims it."""
+    _host, store, sink, kernel = await _parked_step(monkeypatch, catalog, waiting())
+    row = await _result_row(store)
+    run = await store.load("run-1")
+    store.runs["run-1"] = run.model_copy(
+        update={
+            "recovery_claim": run.recovery_claim.model_copy(
+                update={
+                    "quarantined_at": datetime.now(UTC),
+                    "quarantine_reason": "terminal_invariant_conflict",
+                }
+            )
+        }
+    )
+
     await sink.deliver("run-1", row)
     assert [entered for entered, _run in kernel.entered] == ["row"]
 

@@ -1147,10 +1147,14 @@ async def test_a_slow_delivery_never_writes_to_a_run_another_resumed(
     _assert_not_displaced(won)
 
 
-async def test_a_delivery_waits_for_the_recovery_pass_that_claims_its_run(monkeypatch):
+@pytest.mark.parametrize("unseen", [False, True], ids=["still ends", "unseen"])
+async def test_a_delivery_waits_for_the_recovery_pass_that_claims_its_run(
+    monkeypatch, unseen
+):
     """A recovery pass over the parked Run starts between the delivery's
-    re-arm and its first write, and still ends when that write lands. The
-    process dies right after the write."""
+    re-arm and its first write. It still ends when the delivery reads the Run
+    again, or is over by then and the delivery never sees it. The process dies
+    right after the write."""
     world = await _composed_step(monkeypatch, _agent(waiting()))
     await _prompt(world)
     store = world.store
@@ -1169,7 +1173,7 @@ async def test_a_delivery_waits_for_the_recovery_pass_that_claims_its_run(monkey
         result = await schedule(*args, **kwargs)
         if not recovery:
             recovery.append(asyncio.create_task(_generic_recovery(world.runtime)))
-            await releasing.wait()
+            await (recovery[0] if unseen else releasing.wait())
         return result
 
     async def slow_release(*args, **kwargs):

@@ -28,6 +28,8 @@ logger = get_logger(__name__)
 # waits that long at most, then leaves its row for the next cycle.
 _DRIVER_WAIT_SECONDS = 0.05
 _DRIVER_WAITS = 40
+# How often it moves the watchdog when other passes keep writing theirs.
+_REARMS = 4
 
 
 class SessionShuttingDown(SessionConflict):
@@ -135,6 +137,20 @@ SignalFactory = Callable[[], CancellationSignal]
 LifecycleFactory = Callable[[OrchestratorRunState], KernelLifecycle | None]
 
 
+def _held_question(
+    run: OrchestratorRunState, observation: ToolObservation
+) -> str | None:
+    """The question the observed call holds."""
+    for batch in run.tool_batches:
+        for entry in batch.entries:
+            if (
+                entry.invocation is not None
+                and entry.invocation.invocation_id == observation.invocation_id
+            ):
+                return entry.interaction_id
+    return None
+
+
 def _meets_another_question(
     run: OrchestratorRunState, observation: ToolObservation
 ) -> bool:
@@ -144,14 +160,8 @@ def _meets_another_question(
     """
     if not isinstance(observation.outcome, ToolSuspension):
         return False
-    return any(
-        entry.invocation is not None
-        and entry.invocation.invocation_id == observation.invocation_id
-        and entry.interaction_id is not None
-        and entry.interaction_id != observation.outcome.interaction_id
-        for batch in run.tool_batches
-        for entry in batch.entries
-    )
+    held = _held_question(run, observation)
+    return held is not None and held != observation.outcome.interaction_id
 
 
 class RunAddressedToolObservationSink:
@@ -187,12 +197,18 @@ class RunAddressedToolObservationSink:
         generic recovery is due for it at once and clears it. A pass under it
         would be settled as interrupted.
 
-        The inbox checked the order of the call's rows before the wait. After
-        one, a question or progress row that meets another question goes back
-        to be checked again.
+        A pass writes a schedule of its own when it releases the lease, also
+        when it came and went between two reads here. So only the stored
+        schedule says that the watchdog is armed.
+
+        The inbox checked the order of the call's rows before this pass. After
+        a wait, or once the call's question changed between two reads here, a
+        question or progress row that meets another question goes back to be
+        checked again.
         """
-        armed = waited = False
-        for wait in range(_DRIVER_WAITS + 1):
+        first: OrchestratorRunState | None = None
+        waits = rearms = 0
+        while True:
             if self.closed():
                 raise SessionShuttingDown("the runtime is shutting down")
             run = await self.run_store.load(run_id)
@@ -202,26 +218,45 @@ class RunAddressedToolObservationSink:
                 return run
             claim = run.recovery_claim
             if claim.owner_id is None:
-                if waited and _meets_another_question(run, observation):
+                first = first or run
+                if _meets_another_question(run, observation) and (
+                    waits
+                    or _held_question(run, observation)
+                    != _held_question(first, observation)
+                ):
                     break
-                if armed or run.status not in SUSPENDED_RUN_STATUSES:
+                if run.status not in SUSPENDED_RUN_STATUSES or (
+                    rearms and self._armed(run)
+                ):
                     return run
-                # A driver may claim the Run first, so read once more after it.
+                if rearms == _REARMS:
+                    break
+                rearms += 1
                 await self._rearm(run)
-                armed = True
                 continue
-            # Its release writes a schedule of its own: arm again after it.
-            armed = False
-            waited = True
             if (
                 run.status not in SUSPENDED_RUN_STATUSES
                 or claim.lease_expires_at is None
                 or claim.lease_expires_at <= self.clock.now()
+                or waits == _DRIVER_WAITS
             ):
                 break
-            if wait < _DRIVER_WAITS:
-                await asyncio.sleep(_DRIVER_WAIT_SECONDS)
+            waits += 1
+            await asyncio.sleep(_DRIVER_WAIT_SECONDS)
         raise KernelRunBusy("another pass holds the Run")
+
+    def _armed(self, run: OrchestratorRunState) -> bool:
+        """Whether recovery wakes by the deadline the resume extends to.
+
+        Recovery never claims a quarantined Run, so nothing can arm it.
+        """
+        claim = run.recovery_claim
+        return (
+            claim.quarantined_at is not None
+            or claim.next_attempt_at is None
+            or claim.next_attempt_at
+            <= resumed_deadline_at(run.budget, now=self.clock.now())
+        )
 
     async def _rearm(self, run: OrchestratorRunState) -> None:
         """Move the dormant watchdog to the deadline the resume extends to.

@@ -4046,12 +4046,16 @@ Agent). Waiting is not active time:
   then raises `KernelRunBusy`. A `running` Run with a lease, and any Run under
   an expired lease (a pass there would be settled as interrupted), are refused
   at once. A `canceling` or ended Run is never held back; the kernel refuses
-  it. A question or progress row that had to wait and then finds another
-  question on its call goes back to the inbox, which checks the rows' order
-  again.
+  it. A question or progress row goes back to the inbox, which checks the rows'
+  order again, when its call holds another question after a wait, or took that
+  question while the sink was entering.
 - Before the sink enters, it re-arms the watchdog at the extended deadline,
-  then reads the Run once more, since a driver may have claimed it. The re-arm
-  raises the Run's version, so it writes only to a suspended Run
+  then reads the Run again. It enters only when the stored schedule is no later
+  than that deadline: a recovery pass may have claimed and released the Run in
+  between, and its release writes the dormant schedule. After four re-arms that
+  did not last it raises `KernelRunBusy`. A quarantined Run keeps its schedule
+  and is entered as it is. The re-arm raises the Run's version,
+  so it writes only to a suspended Run
   (`schedule_run_recovery(only_suspended=True)`) and never to one that another
   delivery has resumed. Passes through the sink hold no lease: two can still
   meet, and one of them ends with a conflict.
