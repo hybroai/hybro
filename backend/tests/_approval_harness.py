@@ -156,6 +156,7 @@ async def approval_world(
         lifecycle=lifecycle,
         requests=requests,
         rows=rows,
+        interactions=interactions,
         commands=commands,
         reconciler=reconciler,
         publisher=publisher,

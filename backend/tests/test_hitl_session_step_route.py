@@ -7,6 +7,7 @@ calls is repeated by the reconciler until it worked.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -637,3 +638,46 @@ async def test_the_resume_command_of_an_older_build_is_retired(status):
     due = [row async for row in world.lifecycle.iter_due_resume_commands(utcnow())]
     assert due == []
     assert (await world.interaction(QUESTION))["status"] == "failed"
+
+
+async def test_an_answer_an_older_build_applied_is_finished_once():
+    world = await make_world()
+    await ask(
+        world,
+        application_route=HITLApplicationRoute.SUPERVISOR_RUN,
+        route_snapshot=HITLRouteSnapshot(
+            route="supervisor_run", orchestration_run_id="run-1"
+        ),
+        orchestration_run_id="run-1",
+    )
+    request_id = (await world.row(QUESTION))["request_id"]
+    digest = hashlib.sha256(b"Approve").hexdigest()
+    await world.rows.update_one(
+        {"request_id": request_id},
+        {
+            "$set": {
+                "status": "responded",
+                "user_input": "Approve",
+                "answer_digest": digest,
+                "application_projected": True,
+            }
+        },
+    )
+    await world.interactions.update_one(
+        {"interaction_id": QUESTION},
+        {
+            "$set": {
+                "status": "applied",
+                "applied_at": utcnow(),
+                "terminal_reconciled": False,
+                "application_revision": 1,
+                "answer_request_ids": [request_id],
+                "answer_refs": [{"request_id": request_id, "digest": digest}],
+            }
+        },
+    )
+
+    await reconcile(world)
+
+    await assert_nothing_left(world)
+    assert (await world.interaction(QUESTION))["status"] == "applied"
