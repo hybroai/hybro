@@ -75,6 +75,10 @@ FINISH_PAGE = 50
 CROSSING_SECONDS = 30
 # A question that could not be created for this long fails its Step.
 CREATE_QUESTION_SECONDS = 600
+# The question's statuses, as ``approval`` stores them: one the owner can
+# still answer, and one whose creation has not finished.
+_OPEN_QUESTION = frozenset({"open", "partially_answered"})
+_CREATING_QUESTION = "materializing"
 # A hold has at most three states one after the other, so a caller that loses
 # a move reads the Step again at most this often.
 _MOVES = 3
@@ -375,13 +379,18 @@ class OwnerWait:
         if await self._question_shown(record, step):
             return await self._store.clear_hold_pending(step, open=True)
         question_id = step_question_id(step.user_message_id)
-        if await self._questions.is_interaction_open(question_id):
+        status = await self._questions.interaction_status(question_id)
+        if status in _OPEN_QUESTION:
             # Creating it again would raise its version, and an Inbox page
             # that shows it could not cancel it any more.
             await self._questions.log_open_interaction(question_id)
             if not await self._question_shown(record, step):
                 return False
             return await self._store.clear_hold_pending(step, open=True)
+        if status not in (None, _CREATING_QUESTION):
+            # Answered or ended before the Step heard: ``approval`` tells the
+            # Step, and creating it again would fail or hide that answer.
+            return False
         try:
             await self._create_question(record, step)
         except Exception as exc:

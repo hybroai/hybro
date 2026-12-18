@@ -797,8 +797,8 @@ class FakeOwnerQuestions:
         self.withdrawn.append(interaction_id)
         return any(q["interaction_id"] == interaction_id for q in self.created)
 
-    async def is_interaction_open(self, interaction_id: str) -> bool:
-        return False
+    async def interaction_status(self, interaction_id: str) -> str | None:
+        return None
 
     async def log_open_interaction(self, interaction_id: str) -> None:
         return None

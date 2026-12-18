@@ -240,7 +240,7 @@ EXPECTED_METHODS = {
         },
         "CallRules": {"check_agent_call"},
         "OwnerQuestions": {
-            "is_interaction_open",
+            "interaction_status",
             "log_open_interaction",
             "request_interaction",
             "withdraw_interaction",

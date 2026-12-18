@@ -461,8 +461,9 @@ class OwnerQuestions(Protocol):
     ``request_interaction`` may be repeated with the same id and text; an
     empty result is a failure. ``withdraw_interaction`` is False when there is
     no such question, and leaves an answer alone that is being applied.
-    ``log_open_interaction`` writes the room event of an open question whose
-    write was lost.
+    ``interaction_status`` is the question's status, None when there is no
+    such question. ``log_open_interaction`` writes the room event of an open
+    question whose write was lost.
     """
 
     async def request_interaction(
@@ -478,7 +479,7 @@ class OwnerQuestions(Protocol):
         questions: list[dict[str, Any]],
     ) -> list[Any] | None: ...
     async def withdraw_interaction(self, interaction_id: str) -> bool: ...
-    async def is_interaction_open(self, interaction_id: str) -> bool: ...
+    async def interaction_status(self, interaction_id: str) -> str | None: ...
     async def log_open_interaction(self, interaction_id: str) -> None: ...
 
 

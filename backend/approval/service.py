@@ -976,9 +976,15 @@ class HITLService:
             await self.reconcile_terminal_interaction(terminal)
         return True
 
-    async def is_interaction_open(self, interaction_id: str) -> bool:
-        interaction = await self._open_interaction(interaction_id)
-        return interaction is not None
+    async def interaction_status(self, interaction_id: str) -> str | None:
+        if self._lifecycle is None:
+            raise HITLRoutingFailedError("HITL lifecycle persistence is required")
+        interaction = await self._lifecycle.get_interaction_strict(interaction_id)
+        if interaction is None:
+            return None
+        status = interaction.get("status")
+        # A record still in memory may hold the enum member.
+        return str(getattr(status, "value", status))
 
     async def log_open_interaction(self, interaction_id: str) -> None:
         """Write the room event of an open question whose write was lost.

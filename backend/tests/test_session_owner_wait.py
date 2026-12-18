@@ -810,6 +810,37 @@ async def test_a_lost_question_event_is_logged_by_the_sweep():
     assert await world.nothing_due()
 
 
+@pytest.mark.parametrize(
+    "status", ["expired", "canceled", "applied", "answers_recorded", "applying"]
+)
+async def test_a_lost_question_that_moved_on_is_left_to_approval(status):
+    """Nobody saw the question, and it was answered or ended before the Step
+    heard: the sweep neither creates it again nor ends the Step itself."""
+    world = await wait_world()
+    world.approval.publisher.lose.append("hitl_request")
+    await world.send()
+    await world.approval.lifecycle._interactions.update_one(
+        {"status": "open"}, {"$set": {"status": status}}
+    )
+    version = (await world.question())["version"]
+    created = []
+    create = world.approval.service.request_interaction
+
+    async def counted(**kwargs):
+        created.append(kwargs)
+        return await create(**kwargs)
+
+    world.approval.service.request_interaction = counted
+
+    await world.later(601)
+
+    assert created == []
+    assert (await world.question())["version"] == version
+    step = await world.step()
+    assert hold_of(step) == ("waiting", None, True, True)
+    assert not await world.nothing_due()
+
+
 async def test_a_question_event_that_stays_lost_keeps_the_marker():
     world = await wait_world()
     world.approval.publisher.lose += ["hitl_request"] * 2
