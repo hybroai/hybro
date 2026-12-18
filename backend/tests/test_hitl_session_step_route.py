@@ -17,6 +17,7 @@ from approval.exceptions import (
     HITLContinuationLostError,
     HITLError,
     HITLRequestProjectionError,
+    HITLRoutingFailedError,
 )
 from common.dto.hitl import (
     HITLApplicationRoute,
@@ -704,3 +705,48 @@ async def test_only_the_exact_word_approves(text):
     await world.service.apply_step_answer(await world.interaction(QUESTION), text)
 
     assert world.step.answer == "reject"
+
+
+async def test_an_applied_answer_whose_event_is_lost_is_not_reported_applied():
+    """The Step ended after its answer was applied and before the answer's
+    room event was logged: the event is still owed."""
+    world = await asked()
+    request_id = (await world.row(QUESTION))["request_id"]
+    digest = hashlib.sha256(b"Approve").hexdigest()
+    await world.rows.update_one(
+        {"request_id": request_id},
+        {
+            "$set": {
+                "status": "responded",
+                "user_input": "Approve",
+                "answer_digest": digest,
+                "application_projected": False,
+            }
+        },
+    )
+    await world.interactions.update_one(
+        {"interaction_id": QUESTION},
+        {
+            "$set": {
+                "status": "applied",
+                "applied_at": utcnow(),
+                "terminal_reconciled": False,
+                "application_revision": 1,
+                "answer_request_ids": [request_id],
+                "answer_refs": [{"request_id": request_id, "digest": digest}],
+            }
+        },
+    )
+    world.step.waits = False
+    world.publisher.lose.append("hitl_resolved")
+
+    with pytest.raises(HITLRoutingFailedError):
+        await world.application.apply_interaction(
+            world.service, await world.interaction(QUESTION)
+        )
+
+    assert world.publisher.lose == []
+    assert (await world.row(QUESTION)).get("application_projected") is False
+    await reconcile(world)
+    assert len(await world.log("hitl_response")) == 1
+    await assert_nothing_left(world)

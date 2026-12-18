@@ -533,7 +533,10 @@ class HITLApplicationCoordinator:
             rows = await self._request_rows(service, interaction)
             if interaction.get("status") == HITLInteractionStatus.APPLIED.value:
                 # Applied before the Step ended, or by an older build.
-                await self.finalize_applied(service, interaction)
+                if not await self.finalize_applied(service, interaction):
+                    raise HITLRoutingFailedError(
+                        "HITL response projection remains incomplete"
+                    )
                 return self._result(rows[0], status="applied", interaction=interaction)
             await self._close_answer_of_ended_run(service, interaction)
             return self._result(rows[0], status="canceled", interaction=interaction)
