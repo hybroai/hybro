@@ -271,6 +271,9 @@ describe('SessionRecordView', () => {
     expect(toast.success).toHaveBeenCalledWith(
       'The session is being deleted. The delete will finish in the background.',
     )
+    // The page is leaving: neither button comes back.
+    expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: 'Close session' })).toBeDisabled()
   })
 
   it('stays on the session for a 503 that deleted nothing', async () => {
@@ -299,6 +302,7 @@ describe('SessionRecordView', () => {
 
     await waitFor(() => expect(api.replace).toHaveBeenCalledWith('/sessions'))
     expect(toast.success).toHaveBeenCalledWith('The session was already deleted.')
+    expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeDisabled()
   })
 
   it('stops reading the session while its delete runs', async () => {

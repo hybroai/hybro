@@ -1476,7 +1476,7 @@ owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess
   Conversation.
 - Exposes: `SessionAccess` (the client's send, check, close, answer, pass
   on and add a file),
-  `OwnerSessionAccess` (the owner's list, record, Steps and close) and
+  `OwnerSessionAccess` (the owner's list, record, Steps, close and delete) and
   `SessionService` to `api_gateway`; declares `RoomRegistry`,
   `RoomManagement`, `RoomMessageStore` (implemented by `ConversationFacade`),
   `ConversationEventsPort` (implemented by `MongoRoomEventStore`),
@@ -4964,10 +4964,10 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first ten
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first twelve
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
-owner and an owner-bound `AgentNetworkService` resolver. The last four are the
+owner and an owner-bound `AgentNetworkService` resolver. The last five are the
 owner's: `OwnerSessionAccess`, bound by `get_owner_session_access` to the
 signed-in owner (`get_signed_in_owner`, see [`client`](#client)), so the owner
 sees the sessions that clients opened; another signed-in user is 403.

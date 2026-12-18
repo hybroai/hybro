@@ -541,8 +541,10 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   const backHref = useSyncExternalStore(noSubscription, listHref, () => routes.sessions)
   const cardRef = useRef<HTMLDivElement>(null)
   const scrolledToCard = useRef(false)
-  // While a delete runs the reads stop: a deleting session reads as not
-  // found, which would show the error state before the page leaves.
+  // From the start of a delete until it fails, the reads stop and Close and
+  // Delete stay disabled: a deleting session reads as not found, which would
+  // show the error state before the page leaves, and a 503 or 404 that
+  // leaves must not offer the buttons again while the page navigates.
   const [removing, setRemoving] = useState(false)
 
   const record = useQuery({
@@ -834,7 +836,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
           requests={steps.data?.total_steps ?? 0}
           closing={close.isPending}
           onClose={() => close.mutate()}
-          deleting={remove.isPending || remove.isSuccess}
+          deleting={removing}
           onDelete={() => remove.mutate()}
         />
       </div>
