@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../setup/msw-server'
 import { getApiUrl } from '@/lib/utils'
-import { closeSession, getSessionRecord, getSessionSteps, listSessions } from '@/lib/api/session'
+import { closeSession, deleteSession, getSessionRecord, getSessionSteps, listSessions } from '@/lib/api/session'
 import { sessionClientLabel, sessionClientName } from '@/lib/session-format'
 
 const base = getApiUrl('sessions')
@@ -30,6 +30,25 @@ describe('session api', () => {
     const closed = await closeSession('a/b')
     expect(closed.status).toBe('closed')
     expect(seen[0]).toContain('/sessions/a%2Fb/record/close')
+  })
+
+  it('escapes the session id and sends the owner delete to the record', async () => {
+    const seen: string[] = []
+    server.use(http.delete(`${base}/:id/record`, ({ params, request }) => {
+      seen.push(`${request.method} ${new URL(request.url).pathname}`)
+      return HttpResponse.json({ session_id: params.id, status: 'deleted' })
+    }))
+    const deleted = await deleteSession('a/b')
+    expect(deleted).toEqual({ session_id: 'a/b', status: 'deleted' })
+    expect(seen[0]).toMatch(/^DELETE .*\/sessions\/a%2Fb\/record$/)
+  })
+
+  it('rejects an unfinished owner delete with its status', async () => {
+    server.use(http.delete(`${base}/:id/record`, ({ params }) => HttpResponse.json(
+      { detail: { code: 'session_delete_incomplete', message: 'later', session_id: params.id } },
+      { status: 503 },
+    )))
+    await expect(deleteSession('sess-1')).rejects.toMatchObject({ status: 503 })
   })
 
   it('names the session by its client and keeps the label apart', () => {

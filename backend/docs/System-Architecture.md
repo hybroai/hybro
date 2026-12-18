@@ -1519,7 +1519,7 @@ owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess
   Conversation.
 - Exposes: `SessionAccess` (the client's send, check, close, answer, pass
   on and add a file),
-  `OwnerSessionAccess` (the owner's list, record, Steps and close) and
+  `OwnerSessionAccess` (the owner's list, record, Steps, close and delete) and
   `SessionService` to `api_gateway`; declares `RoomRegistry`,
   `RoomManagement`, `RoomMessageStore` (implemented by `ConversationFacade`),
   `ConversationEventsPort` (implemented by `MongoRoomEventStore`),
@@ -4842,10 +4842,10 @@ in a conversation container; when an agent needs the owner's permission, the
 owner approves or rejects in the Hybro app, or a client with the owner's grant
 does it in its own session.
 
-Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first ten
+Routes (`api_gateway/routes/session_routes.py`, tag `session`). The first twelve
 are Client API routes: their contract is `session.protocols.SessionAccess`,
 bound per request by `get_session_access` to the request's client, the acting
-owner and an owner-bound `AgentNetworkService` resolver. The last four are the
+owner and an owner-bound `AgentNetworkService` resolver. The last five are the
 owner's: `OwnerSessionAccess`, bound by `get_owner_session_access` to the
 signed-in owner (`get_signed_in_owner`, see [`client`](#client)), so the owner
 sees the sessions that clients opened; another signed-in user is 403.
@@ -4868,6 +4868,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at` |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
+| DELETE | `/sessions/{session_id}/record` | the owner's delete of any of their sessions, as the client's delete (below): `session_id`, `status` (`deleted`) |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
 requests per worker; a full pool is 429 with `Retry-After: 1` and no message
@@ -5639,7 +5640,10 @@ body that names a person on any other Session is 422 `invalid_request` with
   returns `closed`.
 - Delete (`SessionFacade.delete`, `DELETE /sessions/{session_id}`) reaches only
   the calling client's session (`session_not_found` otherwise, and for a
-  session already deleted). It closes the session as above, then sets
+  session already deleted). The owner's delete (`SessionFacade.delete_for_owner`,
+  `DELETE /sessions/{session_id}/record`, the owner's credential) reaches any
+  session of the owner, whichever client opened it, and then runs the same
+  steps, errors and sweep. It closes the session as above, then sets
   `deleting_at` (kept from the first delete). From then the session reads as
   `session_not_found` on every route but the delete, a retried open or first
   send of its request id included, and the owner's list leaves it out. Then `_finish_delete` cancels the Steps again, and stops

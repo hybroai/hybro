@@ -27,6 +27,8 @@ const api = vi.hoisted(() => ({
   getSessionRecord: vi.fn(),
   getSessionSteps: vi.fn(),
   closeSession: vi.fn(async (id: string) => ({ session_id: id, status: 'closed' })),
+  deleteSession: vi.fn(async (id: string): Promise<unknown> => ({ session_id: id, status: 'deleted' })),
+  replace: vi.fn(),
   fetchPendingHitlRequests: vi.fn(),
   respondToHitlBatch: vi.fn(async () => ({ status: 'accepted', request_id: 'q1' })),
   cancelHitl: vi.fn(async () => ({ status: 'canceled', interaction_id: 'int-1', interaction_version: 4 })),
@@ -36,7 +38,9 @@ vi.mock('@/lib/api/session', () => ({
   getSessionRecord: api.getSessionRecord,
   getSessionSteps: api.getSessionSteps,
   closeSession: api.closeSession,
+  deleteSession: api.deleteSession,
 }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: api.replace }) }))
 vi.mock('@/lib/api/hitl', () => ({
   fetchPendingHitlRequests: api.fetchPendingHitlRequests,
   respondToHitlBatch: api.respondToHitlBatch,
@@ -221,6 +225,133 @@ describe('SessionRecordView', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Close session' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
     await waitFor(() => expect(api.closeSession).toHaveBeenCalledWith('sess-1', expect.any(Function)))
+  })
+
+  it('deletes the session after confirmation and goes back to the list', async () => {
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this session?' })
+    expect(dialog).toHaveTextContent("The data can't be recovered.")
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(api.replace).toHaveBeenCalledWith('/sessions'))
+    expect(api.deleteSession).toHaveBeenCalledWith('sess-1', expect.any(Function))
+    expect(toast.success).toHaveBeenCalledWith('Session deleted.')
+  })
+
+  it('keeps the session when the delete is not confirmed', async () => {
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep session' }))
+
+    expect(api.deleteSession).not.toHaveBeenCalled()
+    expect(api.replace).not.toHaveBeenCalled()
+  })
+
+  it('offers the delete on a closed session too', async () => {
+    api.record = { ...api.record, status: 'closed', state: 'closed', closed_at: '2026-10-14T09:06:00Z' }
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    expect(within(panel).queryByRole('button', { name: 'Close session' })).toBeNull()
+    expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeInTheDocument()
+  })
+
+  it('says a delete still stopping a request finishes in the background', async () => {
+    api.deleteSession.mockRejectedValueOnce(new ApiError(503, 'refused', {
+      detail: { code: 'session_delete_incomplete', message: 'later', session_id: 'sess-1' },
+    }))
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(api.replace).toHaveBeenCalledWith('/sessions'))
+    expect(toast.success).toHaveBeenCalledWith(
+      'The session is being deleted. The delete will finish in the background.',
+    )
+    // The page is leaving: neither button comes back.
+    expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: 'Close session' })).toBeDisabled()
+  })
+
+  it('stays on the session for a 503 that deleted nothing', async () => {
+    api.deleteSession.mockRejectedValueOnce(new ApiError(503, 'refused', {
+      detail: { code: 'account_unavailable', message: 'unavailable' },
+    }))
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The session couldn't be deleted. Try again."))
+    expect(api.replace).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeEnabled()
+  })
+
+  it('goes back to the list when another delete already removed the session', async () => {
+    api.deleteSession.mockRejectedValueOnce(new ApiError(404, 'refused', {
+      detail: { code: 'session_not_found', message: 'Session not found', session_id: 'sess-1' },
+    }))
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(api.replace).toHaveBeenCalledWith('/sessions'))
+    expect(toast.success).toHaveBeenCalledWith('The session was already deleted.')
+    expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeDisabled()
+  })
+
+  it('stops reading the session while its delete runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const pendingDelete = deferred<unknown>()
+      api.deleteSession.mockImplementationOnce(() => pendingDelete.promise)
+      render(<SessionRecordView sessionId="sess-1" />)
+      const panel = await screen.findByRole('complementary', { name: 'Details' })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(api.deleteSession).toHaveBeenCalled())
+      const reads = api.getSessionRecord.mock.calls.length
+      // The deleting session would read as not found from here on.
+      api.getSessionRecord.mockRejectedValue(new ApiError(404, 'Session not found'))
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+
+      expect(api.getSessionRecord).toHaveBeenCalledTimes(reads)
+      expect(screen.queryByText('This session was not found.')).toBeNull()
+      await act(async () => { pendingDelete.resolve({ session_id: 'sess-1', status: 'deleted' }) })
+      await waitFor(() => expect(api.replace).toHaveBeenCalledWith('/sessions'))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not run Close and Delete at once', async () => {
+    const pendingClose = deferred<unknown>()
+    api.closeSession.mockImplementationOnce(() => pendingClose.promise as never)
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
+
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeDisabled())
+    await act(async () => { pendingClose.resolve({ session_id: 'sess-1', status: 'closed' }) })
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Delete session' })).toBeEnabled())
+  })
+
+  it('stays on the session when the delete fails', async () => {
+    api.deleteSession.mockRejectedValueOnce(new ApiError(500, 'failed'))
+    render(<SessionRecordView sessionId="sess-1" />)
+    const panel = await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The session couldn't be deleted. Try again."))
+    expect(api.replace).not.toHaveBeenCalled()
   })
 
   it('tells the story of an answered request with the owner\'s answer, the reply and the skill', async () => {

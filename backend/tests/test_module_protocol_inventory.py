@@ -204,7 +204,13 @@ EXPECTED_METHODS = {
             "update_agent_message_status",
         },
         "CallerCheck": {"__call__"},
-        "OwnerSessionAccess": {"close", "get_record", "get_steps", "list_sessions"},
+        "OwnerSessionAccess": {
+            "close",
+            "delete",
+            "get_record",
+            "get_steps",
+            "list_sessions",
+        },
         "RoomRegistry": {"get_room", "get_room_agents", "get_room_owner"},
         "SessionAccess": {
             "add_file",
@@ -228,6 +234,7 @@ EXPECTED_METHODS = {
             "close",
             "close_for_owner",
             "delete",
+            "delete_for_owner",
             "follow",
             "list_for_owner",
             "open",

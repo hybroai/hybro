@@ -181,6 +181,7 @@ class OwnerSessionAccess(Protocol):
         self, session_id: str, *, limit: int | None = None, since: str | None = None
     ) -> SessionSteps: ...
     async def close(self, session_id: str) -> SessionClosed: ...
+    async def delete(self, session_id: str) -> SessionDeleted: ...
 
 
 @runtime_checkable
@@ -337,6 +338,9 @@ class SessionService(Protocol):
     async def close_for_owner(
         self, session_id: str, *, owner: SessionOwner
     ) -> SessionClosed: ...
+    async def delete_for_owner(
+        self, session_id: str, *, owner: SessionOwner
+    ) -> SessionDeleted: ...
 
 
 @runtime_checkable
