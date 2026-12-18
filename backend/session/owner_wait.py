@@ -440,6 +440,10 @@ class OwnerWait:
         if latest.hold.state == "waiting":
             if _stopping(record):
                 return await self._settle(latest, self._end(record, latest, "canceled"))
+            if not await self._question_shown(record, latest):
+                # Its event is another writer's to log, or was lost: the
+                # sweep looks again.
+                return False
             return await self._store.clear_hold_pending(latest, open=True)
         if latest.hold.state == "approved":
             # Answered already; that call goes on from here.

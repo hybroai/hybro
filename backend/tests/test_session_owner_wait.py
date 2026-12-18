@@ -17,6 +17,7 @@ from common.errors import AppError
 from execution.orchestrator_routing import UnsupportedEnvelopeError
 from session.owner_wait import QUESTION_EXPIRED
 from session.projection import CLIENT_CANCELED, RUN_NOT_STARTED, denied_reason
+from session.rule_question import step_question_id
 from tests._owner_wait_harness import (
     ROOM,
     SESSION,
@@ -839,6 +840,36 @@ async def test_a_lost_question_that_moved_on_is_left_to_approval(status):
     step = await world.step()
     assert hold_of(step) == ("waiting", None, True, True)
     assert not await world.nothing_due()
+
+
+async def test_a_question_whose_event_another_writer_holds_keeps_the_marker():
+    """The approval reconciler holds the question's projection while it is
+    created, so its creation logs nothing and raises nothing."""
+    world = await wait_world()
+    persistence = world.approval.service.persistence
+    claim = persistence.claim_hitl_open_projection
+
+    async def held(request_id, claim_id):
+        persistence.claim_hitl_open_projection = claim
+        await claim(request_id, "reconciler")
+        return None
+
+    persistence.claim_hitl_open_projection = held
+    await world.send()
+
+    assert await world.approval.log("hitl_request") == []
+    assert hold_of(await world.step()) == ("waiting", None, True, True)
+    await world.later()
+    assert hold_of(await world.step()) == ("waiting", None, True, True)
+
+    # The holder's claim ends; the sweep logs the question.
+    row = await world.approval.row(step_question_id(MESSAGE))
+    await persistence.release_hitl_open_projection(row["request_id"], "reconciler")
+    await world.later()
+
+    assert len(await world.approval.log("hitl_request")) == 1
+    assert await world.state() == ("waiting_on_owner", None)
+    assert await world.nothing_due()
 
 
 async def test_a_question_event_that_stays_lost_keeps_the_marker():
