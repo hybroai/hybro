@@ -968,6 +968,38 @@ async def test_a_client_cancel_withdraws_the_question():
     assert await world.wait.answered(SESSION, "cr-1", "approve") is False
 
 
+@pytest.mark.parametrize("ends", ["client", "Reject", "owner"])
+async def test_a_cancel_of_a_step_that_never_ran_asks_no_engine(ends):
+    """A Step whose wait ended without an approval never had a Run."""
+    world = await waiting()
+    if ends == "Reject":
+        await world.answer("Reject")
+    elif ends == "owner":
+        await world.owner_cancels()
+    engine_cancels = []
+    cancel = world.engine.cancel
+
+    async def counted(*args, **kwargs):
+        engine_cancels.append(args)
+        return await cancel(*args, **kwargs)
+
+    world.engine.cancel = counted
+    marks = []
+    mark = world.store.mark_step_canceled
+
+    async def counted_mark(*args, **kwargs):
+        marks.append(args)
+        return await mark(*args, **kwargs)
+
+    world.store.mark_step_canceled = counted_mark
+
+    first = await world.cancel()
+    again = await world.cancel()
+
+    assert engine_cancels == [] and marks == []
+    assert (again.state, again.reason) == (first.state, first.reason)
+
+
 async def test_a_close_ends_a_waiting_step():
     world = await waiting()
 

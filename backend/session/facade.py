@@ -744,8 +744,10 @@ class SessionFacade:
         idempotent), so a retry recovers a cancel that failed after the mark.
 
         A step that waits for the owner's answer to a check rule has no Run:
-        its wait ends instead. When the answer came first, the step keeps what
-        the answer made of it, and an approved one is canceled as any other.
+        its wait ends instead, and the engine is never asked: a wait that ended
+        without an approval made no Run. When the answer came first, the step
+        keeps what the answer made of it, and an approved one is canceled as
+        any other.
         An approved step whose start is not confirmed is first marked as asked
         to cancel (``OwnerWait.cancel_requested``), so the sweep never starts
         it when this cancel is lost; the step's state does not read that mark.
@@ -758,9 +760,12 @@ class SessionFacade:
         if step.hold is not None and step.hold.state == "waiting":
             step = await self._cancel_waiting(record, step)
             status, outcome = await self._step_status(record, step, client)
-        if step.client_canceled_at is None and (
-            status.state not in ("working", "waiting_on_owner", "waiting_on_client")
-            or outcome.question_canceled
+        if _never_ran(step) or (
+            step.client_canceled_at is None
+            and (
+                status.state not in ("working", "waiting_on_owner", "waiting_on_client")
+                or outcome.question_canceled
+            )
         ):
             return status
         hold = step.hold
@@ -3273,6 +3278,12 @@ def _client_cancel_holds(outcome: CorrelatedOutcome | None) -> bool:
     return settlement.get("status") == "canceled" and settlement.get(
         "cancellation_code"
     ) in ("user_requested", "room_closed")
+
+
+def _never_ran(step: SessionStepRecord) -> bool:
+    """Whether the Step's wait for the owner ended without an approval, so
+    that no Run was ever made for it."""
+    return step.hold is not None and step.hold.ended and step.hold.answer != "approve"
 
 
 def _cancel_applied(ack: bool | CancellationAck) -> bool:
