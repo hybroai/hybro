@@ -488,12 +488,20 @@ async def ended_for_the_client(world):
 async def test_a_failed_cancel_mark_asks_no_engine(caplog):
     world = await approved_unstarted()
     fail_once(world.store, "request_hold_cancel")
+    asked = []
+    cancel = world.engine.cancel
+
+    async def counted(*args, **kwargs):
+        asked.append(args)
+        return await cancel(*args, **kwargs)
+
+    world.engine.cancel = counted
 
     with pytest.raises(AppError) as failed:
         await world.cancel()
 
     assert failed.value.code == "execution_error"
-    assert world.router.cancels == []
+    assert asked == []
     assert "session_step_cancel_failed" in [r.getMessage() for r in caplog.records]
     step = await world.step()
     assert (step.hold.cancel_requested_at, step.client_canceled_at) == (None, None)

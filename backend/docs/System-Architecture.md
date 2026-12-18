@@ -4965,7 +4965,9 @@ cancel that failed after the mark. When the engine's
 Run exists and one whose agent-call cancel is still pending, the Step's
 `client_canceled_at` is set once (`SessionStore.mark_step_canceled`, a write
 conditional on the field being unset). An ack not applied leaves the Step
-unmarked. A `NotFoundError` for a Step the log has seen (nothing left to
+unmarked. The sweep also sets it, for an approved Step with no Run whose cancel
+was asked: it ends the hold with `client_canceled_at` set to the time in
+`cancel_requested_at` (see "Waiting for the owner"). A `NotFoundError` for a Step the log has seen (nothing left to
 cancel) returns the Step as it reads. For a Step the log has not seen (no Run
 and no start yet: its send may not have scheduled it) the Step is marked
 first and the engine asked once more; a send reads its Step after scheduling

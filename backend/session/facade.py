@@ -739,9 +739,9 @@ class SessionFacade:
         The step is marked canceled by its client only when the engine applied
         the cancel, or by the sweep when an approved step's cancel was lost
         before any Run existed (then a client that got an error here later
-        reads the step canceled by its client). A step already marked whose Run has not settled is asked
-        for again (the engine's cancel is idempotent), so a retry recovers a
-        cancel that failed after the mark.
+        reads the step canceled by its client). A step already marked whose
+        Run has not settled is asked for again (the engine's cancel is
+        idempotent), so a retry recovers a cancel that failed after the mark.
 
         A step that waits for the owner's answer to a check rule has no Run:
         its wait ends instead. When the answer came first, the step keeps what
@@ -810,7 +810,8 @@ class SessionFacade:
             return await self._owner_wait.cancel_requested(step)
         except Exception as exc:
             # The engine was not asked. A mark stored before a failed read
-            # back stays, and the sweep ends the step for its client.
+            # back stays, and the sweep ends the step for its client when no
+            # start or Run exists.
             logger.emit(
                 E.SESSION_STEP_CANCEL_FAILED,
                 exc=exc,

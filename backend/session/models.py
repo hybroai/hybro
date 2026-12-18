@@ -86,9 +86,11 @@ class SessionStepRecord(BaseModel):
     state is read from the log, never stored. ``agent_id`` is null on a step
     copied from before steps had one; ``client_id`` is null on a step from
     before clients. ``client_canceled_at`` is when the client's cancel of this
-    step was applied, null otherwise; it records that the client asked, which
-    the log cannot say when no Run exists. ``hold`` is set when the owner's
-    check rules did not simply allow the call.
+    step was applied, or, for an approved step with no Run whose cancel was
+    asked, the time it was asked, which the sweep sets when it ends the hold;
+    null otherwise. It records that the client asked, which the log cannot say
+    when no Run exists. ``hold`` is set when the owner's check rules did not
+    simply allow the call.
     """
 
     model_config = ConfigDict(frozen=True)
