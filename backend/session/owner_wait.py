@@ -15,6 +15,12 @@ change names the state it read, so one of them wins. The loser of a start or of
 a creation reads the Step again afterwards and undoes its own work. When it
 died before that, nothing would, so a canceled hold keeps its marker for
 ``CROSSING_SECONDS`` while a question or a Run may still appear.
+
+A client's cancel of an approved Step is stored on the hold
+(``cancel_requested_at``) before the engine is asked. Only the last read before
+a start looks at it: it schedules nothing, and ends the hold for the client
+instead, since no Run exists then and none can come. A cancel the engine lost
+or never got, a crash included, therefore never lets the sweep start the call.
 """
 
 from __future__ import annotations
@@ -278,6 +284,15 @@ class OwnerWait:
         await self._settle(moved, self._finish_end(record, moved))
         return moved
 
+    async def cancel_requested(self, step: SessionStepRecord) -> SessionStepRecord:
+        """Store that the client asked to cancel an approved Step, before the
+        engine is asked; the first time stays. Returns the Step as it now
+        stands. From then on no new start is scheduled for it."""
+        latest = await self._store.request_hold_cancel(
+            step.session_id, step.step_id, self._now()
+        )
+        return latest or step
+
     async def stop(self, record: SessionRecord) -> bool:
         """End every unfinished wait of a closing Session.
 
@@ -472,6 +487,15 @@ class OwnerWait:
             return False
         if _stopping(current) or latest.client_canceled_at is not None:
             return await self._end(current, latest, "canceled")
+        asked = latest.hold.cancel_requested_at
+        if asked is not None:
+            # The client asked to cancel, and its cancel may be lost. No Run
+            # exists and none can come, so the client is told "canceled". A
+            # mark the client's cancel wrote after the read above is set
+            # again to this earlier time; nothing compares the two.
+            return await self._end(
+                current, latest, "canceled", client_canceled_at=asked
+            )
         # No await from here to the call: one process starts it once, and an
         # ending has little room to cross it. ``_check_start`` covers the rest.
         if self._engine.is_orchestration_pending(step.user_message_id):
@@ -537,13 +561,17 @@ class OwnerWait:
         state: HoldState,
         *,
         reason: str | None = None,
+        client_canceled_at: datetime | None = None,
     ) -> bool:
         """Move a hold to its end and finish it; whether no work is left.
 
         False also when another caller moved it first: that caller, or the
-        sweep, goes on from there.
+        sweep, goes on from there. ``client_canceled_at`` labels the end as
+        the client's cancel, in the same write.
         """
-        moved = await self._move(step, state, reason=reason)
+        moved = await self._move(
+            step, state, reason=reason, client_canceled_at=client_canceled_at
+        )
         return moved is not None and await self._finish_end(record, moved)
 
     async def _finish_end(self, record: SessionRecord, step: SessionStepRecord) -> bool:

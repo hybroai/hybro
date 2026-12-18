@@ -130,6 +130,31 @@ async def test_a_move_to_an_end_closes_the_hold():
     assert moved.client_canceled_at == LATER
 
 
+async def test_a_cancel_request_is_stored_once_on_an_open_approved_hold():
+    store, _rows = await store_with(
+        step("approved", hold=hold("approved")),
+        step("waiting", hold=hold()),
+        step("ended", hold=hold("canceled")),
+        step("confirmed", hold=hold("approved", open=False, pending_at=None)),
+        step("free"),
+    )
+
+    asked = await store.request_hold_cancel("sess-1", "approved", NOW)
+    again = await store.request_hold_cancel("sess-1", "approved", LATER)
+
+    assert asked.hold.cancel_requested_at == NOW
+    # The first time stays; nothing else of the hold changes.
+    assert again == asked
+    assert asked.hold == hold("approved", cancel_requested_at=NOW)
+    assert asked.client_canceled_at is None
+    for other in ("waiting", "ended", "confirmed", "free"):
+        before = await store.step("sess-1", other)
+        # The Step is returned as it stands, unchanged.
+        assert await store.request_hold_cancel("sess-1", other, NOW) == before
+        assert await store.step("sess-1", other) == before
+    assert await store.request_hold_cancel("sess-1", "gone", NOW) is None
+
+
 async def test_a_marker_set_again_is_not_cleared():
     store, rows = await store_with(step(hold=hold()))
     read = await store.step("sess-1", "cr-1")

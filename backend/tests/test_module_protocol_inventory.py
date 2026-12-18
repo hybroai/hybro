@@ -271,6 +271,7 @@ EXPECTED_METHODS = {
             "move_hold",
             "newest_steps",
             "record_step",
+            "request_hold_cancel",
             "reserve",
             "sessions_waiting",
             "set_conversation_if_unset",

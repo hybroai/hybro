@@ -46,6 +46,10 @@ class StepHold(BaseModel):
     ``pending_at`` is set while some work is due and absent otherwise; the
     sweep finishes the work a crash or a failure left. ``changed_at`` is when
     ``state`` last changed: the end time once the hold has ended.
+    ``cancel_requested_at`` is when the client asked to cancel an approved
+    Step, written before the engine is asked: no new start is scheduled for
+    it. The Step's state never reads it; ``client_canceled_at`` says what the
+    client is told.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -60,8 +64,9 @@ class StepHold(BaseModel):
     open: bool
     pending_at: datetime | None = None
     changed_at: datetime
+    cancel_requested_at: datetime | None = None
 
-    @field_validator("pending_at", "changed_at")
+    @field_validator("pending_at", "changed_at", "cancel_requested_at")
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         return ensure_utc(value) if value is not None else None

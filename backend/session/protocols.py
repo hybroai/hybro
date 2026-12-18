@@ -385,6 +385,9 @@ class SessionStore(Protocol):
         reason: str | None = None,
         client_canceled_at: datetime | None = None,
     ) -> SessionStepRecord | None: ...
+    async def request_hold_cancel(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None: ...
     async def clear_hold_pending(
         self, step: SessionStepRecord, *, open: bool
     ) -> bool: ...

@@ -334,15 +334,18 @@ async def test_a_cancel_that_meets_a_run_that_just_completed_changes_nothing():
     status = await world.cancel()
 
     assert (status.state, status.reason) == ("working", None)
-    assert (await world.step()).client_canceled_at is None
+    step = await world.step()
+    assert step.client_canceled_at is None
+    assert step.hold.cancel_requested_at is not None
     await world.router.settle(MESSAGE, "completed")
     assert await world.state() == ("completed", None)
+    await world.later()
+    assert world.router.runs[MESSAGE].status == "completed"
+    assert world.router.cancels == [(MESSAGE, "user_requested")]
+    assert await world.state() == ("completed", None)
+    assert await world.nothing_due()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Open: the client's mark is written only after the engine's cancel",
-)
 async def test_a_start_canceled_before_its_run_is_not_made_again():
     """The sweep crosses the write of the cancel's status: the canceled task
     has ended, and the log does not show it yet."""
@@ -375,8 +378,212 @@ async def test_a_start_canceled_before_its_run_is_not_made_again():
 
     assert (status.state, status.reason) == ("failed", CLIENT_CANCELED)
     assert world.router.started == []
+    step = await world.step()
+    assert step.hold.state == "canceled"
+    assert step.client_canceled_at is not None
     await world.later()
     assert await world.state() == ("failed", CLIENT_CANCELED)
+    assert world.router.started == []
+    assert await world.statuses() == ["canceled"]
+    assert await world.nothing_due()
+
+
+async def approved_unstarted():
+    """A Step the owner approved whose start has not been scheduled yet."""
+    world = await wait_world(starts=False)
+    await world.send()
+    await world.answer("Approve")
+    world.wait.enable_starts()
+    step = await world.step()
+    assert (step.hold.state, step.hold.pending_at is not None) == ("approved", True)
+    assert world.router.started == []
+    return world
+
+
+async def slow_start(world):
+    """Approve; the start's task stays pending until ``go`` is set, then
+    starts as usual. Returns ``go``."""
+    world.clock += world.seconds(60)
+    start = world.router.process_room_user_message
+    began, go = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        began.set()
+        await go.wait()
+        world.router.process_room_user_message = start
+        await start(*args, **kwargs)
+
+    world.router.process_room_user_message = slow
+    await world.answer("Approve")
+    await began.wait()
+    return go
+
+
+async def test_a_cancel_is_marked_before_the_engine_is_asked():
+    world = await approved_run()
+    cancel = world.engine.cancel
+    seen = []
+
+    async def asked(*args, **kwargs):
+        seen.append(await world.step())
+        return await cancel(*args, **kwargs)
+
+    world.engine.cancel = asked
+    await world.cancel()
+
+    (step,) = seen
+    assert step.hold.cancel_requested_at == world.clock
+    assert step.client_canceled_at is None
+    assert (await world.step()).client_canceled_at is not None
+    assert await world.state() == ("failed", CLIENT_CANCELED)
+
+
+async def test_a_cancel_that_dies_after_its_mark_starts_nothing():
+    world = await approved_unstarted()
+    crash_before(world.engine, "cancel")
+    with pytest.raises(Crash):
+        await world.cancel()
+
+    world.restart()
+    await world.later()
+
+    assert world.router.started == []
+    assert await world.state() == ("failed", CLIENT_CANCELED)
+    step = await world.step()
+    assert step.client_canceled_at == step.hold.cancel_requested_at
+    assert step.client_canceled_at is not None
+    await world.later()
+    assert await world.nothing_due()
+    assert world.router.started == []
+
+
+async def test_a_cancel_the_engine_fails_starts_nothing_later():
+    world = await approved_unstarted()
+    fail_once(world.router, "route_cancellation_by_user_message")
+
+    with pytest.raises(AppError) as failed:
+        await world.cancel()
+    assert failed.value.code == "execution_error"
+    assert await world.state() == ("working", None)
+
+    await world.later()
+
+    assert world.router.started == []
+    assert await world.state() == ("failed", CLIENT_CANCELED)
+    await ended_for_the_client(world)
+
+
+async def ended_for_the_client(world):
+    """The sweep ended the Step with the client's own time and one status,
+    and its marker goes after the crossing window."""
+    step = await world.step()
+    assert step.client_canceled_at == step.hold.cancel_requested_at
+    assert step.client_canceled_at is not None
+    assert await world.statuses() == ["canceled"]
+    await world.later()
+    assert await world.nothing_due()
+    assert world.router.started == []
+
+
+async def test_a_failed_cancel_mark_asks_no_engine(caplog):
+    world = await approved_unstarted()
+    fail_once(world.store, "request_hold_cancel")
+
+    with pytest.raises(AppError) as failed:
+        await world.cancel()
+
+    assert failed.value.code == "execution_error"
+    assert world.router.cancels == []
+    assert "session_step_cancel_failed" in [r.getMessage() for r in caplog.records]
+    step = await world.step()
+    assert (step.hold.cancel_requested_at, step.client_canceled_at) == (None, None)
+    assert await world.state() == ("working", None)
+
+
+async def test_a_canceled_start_whose_status_and_mark_were_lost_is_not_made_again():
+    world = await waiting()
+    go = await slow_start(world)
+    world.approval.publisher.lose.append("processing_status")
+    fail_once(world.store, "mark_step_canceled")
+
+    with pytest.raises(AppError) as failed:
+        await world.cancel()
+    assert failed.value.code == "execution_error"
+    go.set()
+    await world.idle()
+    assert (await world.step()).client_canceled_at is None
+
+    await world.later()
+
+    assert world.router.started == []
+    assert await world.state() == ("failed", CLIENT_CANCELED)
+    await ended_for_the_client(world)
+
+
+async def test_a_failed_cancel_of_a_pending_start_lets_it_run_once():
+    world = await waiting()
+    go = await slow_start(world)
+    fail_once(world.router, "route_cancellation_by_user_message")
+
+    with pytest.raises(AppError):
+        await world.cancel()
+    step = await world.step()
+    assert step.hold.cancel_requested_at is not None
+    assert step.client_canceled_at is None
+
+    world.clock += world.seconds(31)
+    await world.wait.finish_due()
+    assert (await world.step()).hold.state == "approved"
+    assert world.router.started == []
+
+    go.set()
+    await world.idle()
+    await world.later()
+
+    assert len(world.router.started) == 1
+    assert world.router.runs[MESSAGE].status == "active"
+    assert await world.state() == ("working", None)
+
+
+async def test_a_failed_cancel_of_a_live_run_is_not_repeated_by_the_sweep():
+    world = await approved_run()
+    assert (await world.step()).hold.pending_at is not None
+    world.router.cancel_results.append(RuntimeError("engine down"))
+
+    with pytest.raises(AppError):
+        await world.cancel()
+    assert (await world.step()).hold.cancel_requested_at is not None
+
+    await world.later()
+    await world.later()
+
+    assert world.router.runs[MESSAGE].status == "active"
+    assert await world.state() == ("working", None)
+    assert await world.nothing_due()
+    status = await world.cancel()
+    assert (status.state, status.reason) == ("failed", CLIENT_CANCELED)
+    assert world.router.runs[MESSAGE].status == "canceled"
+
+
+async def test_a_close_after_the_mark_reads_closed():
+    world = await approved_unstarted()
+    fail_once(world.router, "route_cancellation_by_user_message")
+    with pytest.raises(AppError):
+        await world.cancel()
+    assert (await world.step()).hold.cancel_requested_at is not None
+    fail_once(world.store, "move_hold")
+    await world.close()
+    assert (await world.step()).hold.state == "approved"
+
+    await world.later()
+
+    step = await world.step()
+    assert (step.hold.state, step.client_canceled_at) == ("canceled", None)
+    assert await world.state() == ("closed", None)
+    assert world.router.started == []
+    world.clock += world.seconds(31)
+    await world.delete()
+    assert await world.store.get(SESSION) is None
 
 
 async def test_an_unknown_skill_fails_after_the_approval_and_sends_nothing():

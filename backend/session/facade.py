@@ -737,13 +737,18 @@ class SessionFacade:
         waiting on the owner and no question of its Run was canceled: a step
         that ended, or whose question the owner canceled, keeps what it reads.
         The step is marked canceled by its client only when the engine applied
-        the cancel. A step already marked whose Run has not settled is asked
+        the cancel, or by the sweep when an approved step's cancel was lost
+        before any Run existed (then a client that got an error here later
+        reads the step canceled by its client). A step already marked whose Run has not settled is asked
         for again (the engine's cancel is idempotent), so a retry recovers a
         cancel that failed after the mark.
 
         A step that waits for the owner's answer to a check rule has no Run:
         its wait ends instead. When the answer came first, the step keeps what
         the answer made of it, and an approved one is canceled as any other.
+        An approved step whose start is not confirmed is first marked as asked
+        to cancel (``OwnerWait.cancel_requested``), so the sweep never starts
+        it when this cancel is lost; the step's state does not read that mark.
         """
         record = await self._reachable(session_id, owner, client)
         step = await self._session_step(record, step_id)
@@ -758,6 +763,9 @@ class SessionFacade:
             or outcome.question_canceled
         ):
             return status
+        hold = step.hold
+        if hold is not None and hold.state == "approved" and hold.open:
+            step = await self._request_cancel(record, step)
         try:
             ack = await self._cancel_step_run(record, step, owner)
         except NotFoundError:
@@ -787,6 +795,22 @@ class SessionFacade:
         try:
             return await self._owner_wait.cancel_waiting(record, step)
         except Exception as exc:
+            logger.emit(
+                E.SESSION_STEP_CANCEL_FAILED,
+                exc=exc,
+                session_id=log_id(record.session_id),
+                step_id=log_id(step.step_id),
+            )
+            raise _error("execution_error", "The step could not be canceled") from exc
+
+    async def _request_cancel(
+        self, record: SessionRecord, step: SessionStepRecord
+    ) -> SessionStepRecord:
+        try:
+            return await self._owner_wait.cancel_requested(step)
+        except Exception as exc:
+            # The engine was not asked. A mark stored before a failed read
+            # back stays, and the sweep ends the step for its client.
             logger.emit(
                 E.SESSION_STEP_CANCEL_FAILED,
                 exc=exc,

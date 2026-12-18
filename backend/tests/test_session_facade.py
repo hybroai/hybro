@@ -204,6 +204,21 @@ class FakeSessionStore:
             **(canceled if client_canceled_at is not None else {}),
         )
 
+    async def request_hold_cancel(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None:
+        self._set_hold(
+            session_id,
+            step_id,
+            lambda s: (
+                s.hold is not None
+                and (s.hold.state, s.hold.open) == ("approved", True)
+                and s.hold.cancel_requested_at is None
+            ),
+            lambda hold: hold.model_copy(update={"cancel_requested_at": at}),
+        )
+        return await self.step(session_id, step_id)
+
     async def clear_hold_pending(self, step: SessionStepRecord, *, open: bool) -> bool:
         read = step.hold
         cleared = self._set_hold(

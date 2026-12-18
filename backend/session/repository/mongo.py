@@ -389,6 +389,24 @@ class MongoSessionRepository:
             {"$set": fields},
         )
 
+    async def request_hold_cancel(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None:
+        """Record once that the client asked to cancel an approved Step whose
+        hold is open; a later ask keeps the first time, and any other hold is
+        not touched. Returns the Step as it stands, None when not stored."""
+        await self._steps.update_one(
+            {
+                "session_id": session_id,
+                "step_id": step_id,
+                "hold.state": "approved",
+                "hold.open": True,
+                "hold.cancel_requested_at": None,
+            },
+            {"$set": {"hold.cancel_requested_at": at}},
+        )
+        return await self.step(session_id, step_id)
+
     async def clear_hold_pending(self, step: SessionStepRecord, *, open: bool) -> bool:
         """Say that no work is due on the hold ``step`` was read with.
 

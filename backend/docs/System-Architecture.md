@@ -5021,9 +5021,11 @@ answer is a `StepHold`, stored with the Step as `hold`, and no Run starts:
 | `open` | true while waiting, and while approved with the Run not yet confirmed |
 | `pending_at` | set while work is due; absent, not null, when none is |
 | `changed_at` | the last change; the end time of a Step that ended here |
+| `cancel_requested_at` | when the client asked to cancel the approved Step, set once before the engine is asked; only the start reads it, never the Step's state |
 
 Every change names the state it read (`SessionStore.move_hold`), so of two
-callers one wins. Partial indexes on `session_steps`: `session_step_open_hold`,
+callers one wins. `SessionStore.request_hold_cancel` sets
+`cancel_requested_at` only on an open `approved` hold that has none. Partial indexes on `session_steps`: `session_step_open_hold`,
 `session_step_open_hold_message` and `session_step_hold_pending`.
 
 - Question. `approval` keeps it: one interaction on the `session_step` route
@@ -5048,7 +5050,10 @@ callers one wins. Partial indexes on `session_steps`: `session_step_open_hold`,
   (`ExecutionEngine.has_run`) or the log has a terminal status for the Step: a
   start that failed is not tried again. Right before it schedules, it reads the
   Session and the Step again; right after, it reads them once more and cancels
-  its own start when the Session closed or its client canceled the Step.
+  its own start when the Session closed or its client canceled the Step. When
+  that last read before the start finds `cancel_requested_at`, it schedules
+  nothing and ends the hold `canceled` with `client_canceled_at` set to that
+  time, in one write: no Run exists then and none can come.
 - End without a Run. `ExecutionEngine.end_unstarted` logs the terminal
   `processing_status` (`failed` for a failed hold, else `canceled`) and raises
   when it was not stored. An expired question ends the Step `failed`, "The
@@ -5057,7 +5062,14 @@ callers one wins. Partial indexes on `session_steps`: `session_step_open_hold`,
   `run_not_started`. The owner canceling the question reads `rejected`.
 - Client cancel, close and delete. A waiting Step ends `canceled` and its
   question is withdrawn; whoever moves the hold first wins, and a final state
-  never changes. An approved Step is canceled through its Run. A close
+  never changes. An approved Step is canceled through its Run; while its hold
+  is open, the cancel first stores `cancel_requested_at`
+  (`OwnerWait.cancel_requested`), so a cancel the engine lost, failed or never
+  got because of a crash never lets the sweep start the call. A failed write of
+  it is 500 `execution_error` before the engine is asked. So a client that got
+  500 `execution_error` for an approved Step with no Run and no start can later
+  read it `failed`, `canceled:client_canceled`: the sweep ended it, and no call
+  was made. A close
   (`OwnerWait.stop`) keeps `close_pending_at` while a hold has work left, so a
   delete answers `session_delete_incomplete` until it is done.
 - Crossings. A canceled hold keeps `pending_at` for 30 s when a question or a
