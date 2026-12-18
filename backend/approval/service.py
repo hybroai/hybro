@@ -20,7 +20,7 @@ from functools import wraps
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from approval.application import RULE_QUESTION_CHOICES
+from approval.application import RULE_QUESTION_CHOICES, is_step_question
 from approval.exceptions import (
     ContinuationLostError,
     HITLConflictError,
@@ -36,6 +36,7 @@ from approval.validation import (
     validate_route_classifications,
 )
 from common.dto import (
+    DeliveryEmitStatus,
     HITLApplicationRoute,
     HITLEvidenceOrigin,
     HITLPublicSource,
@@ -49,7 +50,6 @@ from common.public_prompt import (
     GENERIC_AGENT_INPUT_PROMPT,
     concrete_agent_input_prompt,
 )
-from common.run_status import TERMINAL_RUN_STATUSES
 from common.utils.a2a_helpers import (
     is_authoritative_a2a_id as _is_authoritative_a2a_id,
 )
@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         HITLLifecyclePersistencePort,
         HITLPersistencePort,
         HITLTerminalLifecyclePort,
+        StepQuestions,
     )
 
 logger = get_logger(__name__)
@@ -143,6 +144,19 @@ def _public_hitl_request_from_doc(document: dict[str, Any]) -> HITLRequest:
     return HITLRequest(**data)
 
 
+# The log has the event: written now, or by an earlier try.
+_LOGGED = frozenset(
+    {DeliveryEmitStatus.DELIVERED, DeliveryEmitStatus.ALREADY_DELIVERED}
+)
+
+
+def _step_of(interaction: dict[str, Any]) -> tuple[str, str]:
+    """The Session id and Step id a ``session_step`` question belongs to."""
+    snapshot = HITLRouteSnapshot.model_validate(interaction["route_snapshot"])
+    assert snapshot.session_id is not None and snapshot.step_id is not None
+    return snapshot.session_id, snapshot.step_id
+
+
 def _terminal_member_settled(row: dict[str, Any]) -> bool:
     """Whether a member of a terminal interaction needs nothing more.
 
@@ -170,7 +184,6 @@ class HITLService:
         room_files=None,
         canonical_control_publisher=None,
         canonical_run_state_reader=None,
-        supervisor_resume=None,
         canonical_cancellation_requester=None,
         public_secret_values=(),
         approval_deadline_hours: float | None = None,
@@ -181,10 +194,10 @@ class HITLService:
         self._terminal_lifecycle: HITLTerminalLifecyclePort | None = terminal_lifecycle
         self._lifecycle: HITLLifecyclePersistencePort | None = lifecycle
         self._application = application
+        self._step_questions: StepQuestions | None = None
         self._room_files = room_files
         self._canonical_control_publisher = canonical_control_publisher
         self._canonical_run_state_reader = canonical_run_state_reader
-        self._supervisor_resume = supervisor_resume
         self._canonical_cancellation_requester = canonical_cancellation_requester
         if callable(public_secret_values):
             source = public_secret_values
@@ -219,6 +232,17 @@ class HITLService:
             return self._delivery
         raise RuntimeError("HITL delivery port has not been bound")
 
+    def bind_step_questions(self, port: StepQuestions) -> None:
+        """The Session side of the ``session_step`` route; built after this
+        service, because it creates its questions here."""
+        self._step_questions = port
+
+    @property
+    def step_questions(self) -> StepQuestions:
+        if self._step_questions is None:
+            raise RuntimeError("HITL step questions port has not been bound")
+        return self._step_questions
+
     # ------------------------------------------------------------------
     # Create HITL request
     # ------------------------------------------------------------------
@@ -245,13 +269,8 @@ class HITLService:
         route_snapshot = HITLRouteSnapshot.model_validate(route_snapshot)
         if application_route != route_snapshot.route:
             raise ValueError("application_route must match route_snapshot.route")
-        if (
-            application_route == HITLApplicationRoute.SUPERVISOR_RUN
-            and orchestration_run_id != route_snapshot.orchestration_run_id
-        ):
-            raise ValueError(
-                "supervisor orchestration_run_id must match route_snapshot"
-            )
+        if orchestration_run_id != route_snapshot.orchestration_run_id:
+            raise ValueError("orchestration_run_id must match route_snapshot")
         if not interaction_id.strip():
             raise ValueError("interaction_id must not be blank")
         if not questions or len(questions) > MAX_HITL_GROUP_SIZE:
@@ -456,9 +475,13 @@ class HITLService:
             )
             return None
 
-        resolved_client_request_id = await self._resolve_hitl_client_request_id(
-            user_message_id=user_message_id,
-            message_id=resolved_display_message_id or continuation_message_id,
+        # A Step's id is the client request id of its message.
+        resolved_client_request_id = (
+            route_snapshot.step_id
+            or await self._resolve_hitl_client_request_id(
+                user_message_id=user_message_id,
+                message_id=resolved_display_message_id or continuation_message_id,
+            )
         )
 
         existing_request_doc = None
@@ -834,20 +857,6 @@ class HITLService:
                 await result
         return projected_count
 
-    async def emit_canonical_resumed_control(self, interaction: dict[str, Any]) -> None:
-        if (
-            not await self._is_canonical_run(interaction.get("orchestration_run_id"))
-            or not self._canonical_control_publisher
-        ):
-            return
-        result = self._canonical_control_publisher(
-            "run_resumed",
-            interaction,
-            list(interaction.get("request_ids") or []),
-        )
-        if inspect.isawaitable(result):
-            await result
-
     # ------------------------------------------------------------------
     # Handle user response
     # ------------------------------------------------------------------
@@ -922,44 +931,122 @@ class HITLService:
         return True
 
     # ------------------------------------------------------------------
-    # Supervisor response routing
+    # A Session's waiting Step
     # ------------------------------------------------------------------
 
-    async def _handle_supervisor_response(
-        self,
-        request: HITLRequest,
-        user_input: str,
-        *,
-        effect_id: str | None = None,
-    ) -> None:
-        """Resume the suspended orchestrator Run with the recorded answer.
+    async def step_accepts_answer(self, interaction: dict[str, Any]) -> bool:
+        return await self.step_questions.accepts_answer(*_step_of(interaction))
 
-        The ask_user declaration persisted ``source_step_id`` as its tool call
-        identity; the answer is delivered as the deterministic ToolObservation
-        for that call, after which the kernel continues the model loop.
-        """
-        del effect_id
-        if not request.orchestration_run_id:
-            raise ContinuationLostError(
-                "Supervisor HITL request is missing orchestration_run_id"
-            )
-        call_id = request.source_step_id
-        if not call_id:
-            raise ContinuationLostError(
-                "Supervisor HITL request is missing its tool call identity"
-            )
-        if self._supervisor_resume is None:
-            raise ContinuationLostError(
-                "Supervisor HITL resume port has not been bound"
-            )
-        resumed = await self._supervisor_resume(
-            run_id=request.orchestration_run_id,
-            call_id=call_id,
-            answers=user_input,
+    async def apply_step_answer(
+        self, interaction: dict[str, Any], user_input: str
+    ) -> None:
+        """Hand the recorded answer to the Step; only "Approve" approves."""
+        session_id, step_id = _step_of(interaction)
+        stored = await self.step_questions.answered(
+            session_id, step_id, "approve" if user_input == "Approve" else "reject"
         )
-        if resumed is False:
-            raise ContinuationLostError(
-                "Supervisor Run became non-resumable during HITL continuation"
+        if not stored:
+            raise ContinuationLostError("The Step ended before the answer was applied")
+
+    async def withdraw_interaction(self, interaction_id: str) -> bool:
+        """End a question whose Step ended; False when there is no question.
+
+        An answer that is being applied is left alone: its application
+        finishes the question. One that ended stays as it is, and the
+        reconciler finishes what its ending left.
+        """
+        if self._lifecycle is None:
+            raise HITLRoutingFailedError("HITL lifecycle persistence is required")
+        if await self._lifecycle.get_interaction_strict(interaction_id) is None:
+            return False
+        terminal = await self._lifecycle.terminalize_interaction(
+            interaction_id,
+            expected_statuses=[
+                HITLInteractionStatus.MATERIALIZING.value,
+                HITLInteractionStatus.OPEN.value,
+                HITLInteractionStatus.PARTIALLY_ANSWERED.value,
+                HITLInteractionStatus.ANSWERS_RECORDED.value,
+            ],
+            status=HITLInteractionStatus.CANCELED.value,
+            reason="Human input request was canceled",
+            member_status=HITLStatus.CANCELED.value,
+            owning_run_terminal_status="canceled",
+        )
+        if terminal is not None:
+            await self.reconcile_terminal_interaction(terminal)
+        return True
+
+    async def interaction_status(self, interaction_id: str) -> str | None:
+        if self._lifecycle is None:
+            raise HITLRoutingFailedError("HITL lifecycle persistence is required")
+        interaction = await self._lifecycle.get_interaction_strict(interaction_id)
+        if interaction is None:
+            return None
+        status = interaction.get("status")
+        # A record still in memory may hold the enum member.
+        return str(getattr(status, "value", status))
+
+    async def log_open_interaction(self, interaction_id: str) -> None:
+        """Write the room event of an open question whose write was lost.
+
+        A claim left by a writer that died holds it back for two minutes, and
+        this call then writes nothing and raises nothing: the caller checks
+        the log.
+        """
+        interaction = await self._open_interaction(interaction_id)
+        if interaction is not None:
+            await self.recover_open_interaction_projection(interaction)
+
+    async def _open_interaction(self, interaction_id: str) -> dict[str, Any] | None:
+        if self._lifecycle is None:
+            raise HITLRoutingFailedError("HITL lifecycle persistence is required")
+        interaction = await self._lifecycle.get_interaction_strict(interaction_id)
+        if interaction is None or interaction.get("status") not in {
+            HITLInteractionStatus.OPEN.value,
+            HITLInteractionStatus.PARTIALLY_ANSWERED.value,
+        }:
+            return None
+        return interaction
+
+    async def _log_lost_responses(self, request_ids: list[str]) -> None:
+        """Log the answers of a Step's question that ended before they were.
+
+        The row of an answer reads ``responded`` before its event is written.
+        When that write failed and the Step then ended, nothing applies the
+        answer any more, so its event goes out here.
+        """
+        for request_id in request_ids:
+            row = await self.persistence.get_hitl_request(request_id)
+            if (
+                row is None
+                or row.get("status") != HITLStatus.RESPONDED.value
+                or row.get("application_projected") is True
+            ):
+                continue
+            request = HITLRequest(**{k: v for k, v in row.items() if k != "_id"})
+            await self._emit_hitl_event(
+                conversation_id=request.conversation_id,
+                event_type=HITLEventType.INPUT_RECEIVED,
+                request=request,
+            )
+            await self.persistence.update_hitl_request(
+                request_id, application_projected=True
+            )
+
+    async def _tell_step_ended(self, interaction: dict[str, Any]) -> None:
+        try:
+            await self.step_questions.question_ended(
+                *_step_of(interaction), interaction["status"]
+            )
+        except Exception as exc:
+            # The interaction stays unreconciled, so the next pass repeats it.
+            raise RuntimeError("HITL terminal side effects remain pending") from exc
+
+    async def _mark_terminal_reconciled(self, interaction_id: str) -> None:
+        latest = await self._lifecycle.get_interaction_strict(interaction_id)
+        if latest is not None:
+            await self._lifecycle.mark_interaction_terminal_reconciled(
+                interaction_id, version=int(latest["version"])
             )
 
     # ------------------------------------------------------------------
@@ -1178,6 +1265,12 @@ class HITLService:
             else HITLEventType.INPUT_CANCELED
         )
         request_ids = list(interaction.get("request_ids") or [])
+        for_step = is_step_question(interaction)
+        if for_step and not request_ids:
+            # It ended before its row was attached, so nobody was shown it.
+            await self._tell_step_ended(interaction)
+            await self._mark_terminal_reconciled(interaction["interaction_id"])
+            return []
         preflight_rows: list[dict[str, Any]] = []
         for request_id in request_ids:
             row = await self.persistence.get_hitl_request(request_id)
@@ -1245,6 +1338,8 @@ class HITLService:
                     )
                 )
         await self._reconcile_terminal_members(proven, event_type=event_type)
+        if for_step:
+            await self._log_lost_responses(request_ids)
         reconciled_rows = [
             await self.persistence.get_hitl_request(request_id)
             for request_id in request_ids
@@ -1252,14 +1347,11 @@ class HITLService:
         if reconciled_rows and all(
             row is not None and _terminal_member_settled(row) for row in reconciled_rows
         ):
-            latest_interaction = await self._lifecycle.get_interaction_strict(
-                interaction["interaction_id"]
-            )
-            if latest_interaction is not None:
-                await self._lifecycle.mark_interaction_terminal_reconciled(
-                    interaction["interaction_id"],
-                    version=int(latest_interaction["version"]),
-                )
+            if for_step:
+                # Before the mark: a call that fails leaves the interaction on
+                # the reconciler's list.
+                await self._tell_step_ended(interaction)
+            await self._mark_terminal_reconciled(interaction["interaction_id"])
             # Every member's public terminal is now durable and aggregate
             # ownership is cleared. Only now may the owning Tool/Turn/Run expose
             # its terminal sequence.
@@ -1496,10 +1588,6 @@ class HITLService:
                     )
         return None
 
-    async def canonical_run_allows_resume(self, interaction: dict[str, Any]) -> bool:
-        state = await self._canonical_run_state(interaction.get("orchestration_run_id"))
-        return state is None or state not in {"canceling", *TERMINAL_RUN_STATUSES}
-
     async def _is_canonical_run(self, run_id: object) -> bool:
         return await self._canonical_run_state(run_id) is not None
 
@@ -1556,8 +1644,12 @@ class HITLService:
             if await self._is_canonical_run(request.orchestration_run_id)
             else None
         )
+        # A Step's question is public in the same form as a Run's. It has no
+        # run id, so the room page cancels it by the interaction's version.
+        for_step = request.application_route == HITLApplicationRoute.SESSION_STEP
+        public_form = for_step or canonical_run_id is not None
         if event_type == HITLEventType.INPUT_REQUESTED:
-            if canonical_run_id:
+            if public_form:
                 sanitize_public_text = self._require_public_text_sanitizer()
                 secret_values = self._public_secret_values_getter()
                 public_prompt = sanitize_public_text(
@@ -1588,12 +1680,10 @@ class HITLService:
                     prompt=public_prompt,
                     prompt_type=prompt_type,
                     choices=public_choices,
-                    agent_id=None if canonical_run_id else request.agent_id,
-                    agent_name=None if canonical_run_id else request.agent_name,
-                    agent_label=public_agent_label if canonical_run_id else None,
-                    source_step_id=(
-                        None if canonical_run_id else request.source_step_id
-                    ),
+                    agent_id=None if public_form else request.agent_id,
+                    agent_name=None if public_form else request.agent_name,
+                    agent_label=public_agent_label if public_form else None,
+                    source_step_id=(None if public_form else request.source_step_id),
                     interaction_id=request.interaction_id,
                     interaction_status=(
                         None
@@ -1608,18 +1698,19 @@ class HITLService:
                         None if canonical_run_id else request.interaction_version
                     ),
                     application_status=(
-                        None if canonical_run_id else request.application_status
+                        None if public_form else request.application_status
                     ),
                     question_count=request.question_count,
                     question_index=request.question_index,
                     related_message_id=(
-                        None if canonical_run_id else data["related_message_id"]
+                        None if public_form else data["related_message_id"]
                     ),
                     related_user_message_id=(
-                        request.user_message_id if canonical_run_id else None
+                        request.user_message_id if public_form else None
                     ),
                     client_request_id=data.get("client_request_id"),
-                )
+                ),
+                must_log=for_step,
             )
             return
 
@@ -1674,24 +1765,35 @@ class HITLService:
                     None if canonical_run_id else request.interaction_version
                 ),
                 application_status=(
-                    None if canonical_run_id else request.application_status
+                    None if public_form else request.application_status
                 ),
                 question_count=request.question_count,
                 question_index=request.question_index,
                 related_message_id=(
-                    None if canonical_run_id else data["related_message_id"]
+                    None if public_form else data["related_message_id"]
                 ),
                 related_user_message_id=(
-                    request.user_message_id if canonical_run_id else None
+                    request.user_message_id if public_form else None
                 ),
-                error_message=None if canonical_run_id else error,
+                error_message=None if public_form else error,
                 client_request_id=data.get("client_request_id"),
-            )
+            ),
+            must_log=for_step,
         )
 
     async def _emit_delivery_event(
-        self, event: HITLRequestEvent | HITLResolvedEvent
+        self, event: HITLRequestEvent | HITLResolvedEvent, *, must_log: bool
     ) -> None:
+        """Emit the event; with ``must_log``, raise when the log did not take it.
+
+        The publisher reports a failed write and raises nothing. Every caller
+        for a Step's question repeats the write after an error.
+        """
         result = self.delivery.emit(event)
         if inspect.isawaitable(result):
-            await result
+            result = await result
+        if must_log and result not in _LOGGED:
+            raise HITLRequestProjectionError(
+                "HITL event was not stored in the room log",
+                request_id=event.request_id,
+            )

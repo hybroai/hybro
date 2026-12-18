@@ -108,6 +108,7 @@ from execution.orchestrator.a2a_runtime.call_counting import AgentCallCounter
 from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
 from execution.orchestrator.public_text import sanitize_public_text
 from execution.repository.active_runs import has_settling_run
+from execution.repository.user_message_runs import UserMessageRunReader
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -133,7 +134,12 @@ from orchestrator_composition import (
 )
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
-from session import MongoSessionRepository, SessionFacade, SessionWaiter
+from session import (
+    MongoSessionRepository,
+    OwnerWait,
+    SessionFacade,
+    SessionWaiter,
+)
 from session.protocols import RoomManagement, RoomMessageStore, RoomRegistry
 
 if TYPE_CHECKING:
@@ -1215,28 +1221,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 hitl_result,
                 response,
             ) -> None:
-                """Aggregate-owned run-answer projection for ask_user.
+                """Nothing to project for an answer; it must stay bound.
 
-                Validates the supervisor-run route so ``run_projection_status``
-                converges to applied and the durable APPLIED transition can
-                complete. The canonical ``run_resumed`` control itself is
-                published after ``finalize_applied`` (hitl_response events
-                first) via ``emit_canonical_resumed_control``, whose
-                deterministic identity collapses reconciler replays.
+                It only lets ``run_projection_status`` converge to applied,
+                without which an interaction is never ``applied``.
                 """
-                from common.dto.hitl import HITLApplicationRoute
-
-                del response
-                interaction_id = hitl_result.get("interaction_id")
-                if not isinstance(interaction_id, str) or not interaction_id:
-                    return
-                interaction = await hitl_lifecycle_store.get_interaction_strict(
-                    interaction_id
-                )
-                if interaction is None or interaction.get("application_route") != (
-                    HITLApplicationRoute.SUPERVISOR_RUN.value
-                ):
-                    return
+                del hitl_result, response
 
             hitl_application.bind_run_answer_projector(project_supervisor_run_answer)
 
@@ -1270,10 +1260,15 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     session_listener=_orchestrator_session_listener,
                 )
 
-            resume_supervisor_hitl_port = supervisor_resume_port(
-                lambda: getattr(app.state, "orchestrator_runtime", None)
+            # The masks of every text a question shows the owner.
+            question_secrets = public_secret_values_getter(
+                runtime.settings,
+                provider_secret_values=(
+                    _provider_runtime.secret_values
+                    if _provider_runtime is not None
+                    else ()
+                ),
             )
-
             hitl_manager = create_hitl_service(
                 persistence=hitl_runtime_store,
                 delivery=HITLDeliveryAdapter(_delivery_deps.event_publisher),
@@ -1285,16 +1280,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 room_files=file_storage,
                 canonical_control_publisher=publish_canonical_hitl_control,
                 canonical_run_state_reader=read_canonical_run_state,
-                supervisor_resume=resume_supervisor_hitl_port,
                 canonical_cancellation_requester=request_canonical_hitl_cancellation_port,
-                public_secret_values=public_secret_values_getter(
-                    runtime.settings,
-                    provider_secret_values=(
-                        _provider_runtime.secret_values
-                        if _provider_runtime is not None
-                        else ()
-                    ),
-                ),
+                public_secret_values=question_secrets,
                 public_text_sanitizer=sanitize_public_text,
                 approval_deadline_hours=runtime.settings.approval_deadline_hours,
             )
@@ -1473,14 +1460,39 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             _leader, lock_name=AGENT_HEALTH_CHECKER
         )
         stale_task_checker.set_leader_election(_leader)
+        # Before the first stale-task check: the unstarted sweep reads the
+        # Steps that wait for the owner.
+        session_repository = MongoSessionRepository(mongo_dal)
+        await session_repository.ensure_indexes()
+        # Before any route serves: existing sessions' steps move to their own
+        # collection, once; a failure stops startup.
+        await session_repository.copy_requests_to_steps()
+        user_message_runs = UserMessageRunReader(mongo_dal)
+        execution_facade.bind_user_message_runs(user_message_runs)
+        session_waiter = SessionWaiter(
+            _room_event_store,
+            start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
+        )
+        owner_wait = OwnerWait(
+            store=session_repository,
+            engine=_execution_deps.execution_engine,
+            rules=app.state.policy_rules,
+            questions=hitl_manager,
+            waiter=session_waiter,
+            sanitize=sanitize_public_text,
+            secrets=question_secrets,
+        )
+        # Before approval's first pass, which applies the answers stored
+        # before this start.
+        hitl_manager.bind_step_questions(owner_wait)
         if _execution_deps is not None:
-            from execution.repository.user_message_runs import UserMessageRunReader
             from execution.unstarted_sends import UnstartedSendSweep
             from jobs.stale_task_checker import StaleHITLDeps
 
             unstarted_sends = UnstartedSendSweep(
                 sends=_room_event_store,
-                runs=UserMessageRunReader(mongo_dal),
+                runs=user_message_runs,
+                holds=session_repository,
                 event_publisher=_delivery_deps.event_publisher,
                 client_request_id_resolver=execution_client_request_id_resolver,
                 is_orchestration_pending=execution_facade.is_orchestration_pending,
@@ -1517,11 +1529,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         # Sessions bind to the conversation container, Execution (engine and
         # approvals), and the durable room event log for the bounded wait.
-        session_repository = MongoSessionRepository(mongo_dal)
-        await session_repository.ensure_indexes()
-        # Before any route serves: existing sessions' steps move to their own
-        # collection, once; a failure stops startup.
-        await session_repository.copy_requests_to_steps()
         session_facade = SessionFacade(
             store=session_repository,
             rooms=_room_deps.room_management,
@@ -1530,10 +1537,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             messages=_room_deps.room_message_store,
             engine=_execution_deps.execution_engine,
             approvals=_execution_deps.hitl_manager,
-            waiter=SessionWaiter(
-                _room_event_store,
-                start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
-            ),
+            waiter=session_waiter,
             clients=app.state.client_registry,
             grants=app.state.client_registry,
             containers=room_deletion,
@@ -1541,10 +1545,13 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             wakeups=_delivery_facade.sse_transport,
             # A Session's files are its container's room files.
             files=file_storage,
+            owner_wait=owner_wait,
         )
-        # Finishes the closes and deletes a crash or a refusal left pending.
+        # Finishes the closes, deletes and owner waits left pending.
         _session_close_sweep = SessionCloseSweep(
-            session_facade.finish_closes, finish_deletes=session_facade.finish_deletes
+            session_facade.finish_closes,
+            finish_deletes=session_facade.finish_deletes,
+            finish_owner_waits=owner_wait.finish_due,
         )
         _session_close_sweep.set_leader_election(_leader)
 
@@ -1923,19 +1930,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 final_message_delivery=_deliver_orchestrator_final_message,
                 canonical_event_reader=_read_canonical_run_events,
                 canonical_hitl_control=publish_orchestrator_hitl_control,
-                rule_question=rule_question_port(hitl_manager),
                 supervisor_hitl_cancellation=(hitl_manager.cancel_requests_for_message),
-                # The owner's check rules, asked when a new Agent call is
-                # accepted.
-                agent_call_check=app.state.policy_rules,
-                # Answers that found the Run busy are applied when its pass
-                # ends, not at the next stale-task sweep.
-                run_pass_ended=hitl_reconciler.apply_parked_run_answers,
-            )
-            hitl_application.bind_parked_run_check(
-                parked_run_check(
-                    lambda: getattr(app.state, "orchestrator_runtime", None)
-                )
             )
             missing = validate_orchestrator_runtime(app.state.orchestrator_runtime)
             if missing:
@@ -2117,9 +2112,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             # Room chat runs on the bundled orchestrator. A chat Run that the
             # old path left open is asked to cancel, as Stop asks, before the
             # recovery and projection jobs start; recovery then ends it.
-            from execution.model_loop_upgrade import end_model_loop_runs
+            # So is a Run whose call an older build held for the owner: the
+            # Session's Step waits now, and nothing resumes such a Run.
+            from execution.model_loop_upgrade import end_held_runs, end_model_loop_runs
 
             await end_model_loop_runs(_orchestrator_runtime.run_store)
+            await end_held_runs(_orchestrator_runtime.run_store)
             # Nothing reads or writes the room memory any more.
             await drop_room_memory_collections(mongo_dal)
 
@@ -2220,6 +2218,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             await orchestrator_projection_job.start()
             await orchestrator_canary_job.start()
 
+        # Execution can run a Run now; the sweep starts what the owner approved
+        # before.
+        owner_wait.enable_starts()
         # Started once Execution's router and active-Run reader are bound,
         # which the sweep's cancels use.
         await _session_close_sweep.start()
@@ -2823,226 +2824,6 @@ async def deliver_client_question_action(runtime: Any, run: Any, observation: An
     if client_question_action_busy(run):
         raise ClientQuestionActionBusy("the Run is executing")
     return await _deliver_client_question_action(runtime, run, observation)
-
-
-async def _deliver_run_level_answer(runtime: Any, run: Any, observation: Any):
-    """Deliver through the run-addressed sink, never a live session.
-
-    A session still registered is ending the pass that asked. The sink waits
-    until that pass has let the Run go.
-    """
-    return await runtime.observation_sink.deliver(run.run_id, observation)
-
-
-def _run_level_answer_settled_without_delivery(run: Any, call_id: str) -> bool | None:
-    """The port's answer when the kernel must not be called, else None."""
-    from approval.exceptions import HITLRunBusyError
-    from execution.orchestrator.kernel import run_level_answer_disposition
-
-    if run.status in {"canceling", *TERMINAL_RUN_STATUSES}:
-        return False
-    disposition = run_level_answer_disposition(run, call_id)
-    if disposition == "busy":
-        # Another held call's approved pass is running; the answer waits
-        # for it to end.
-        raise HITLRunBusyError("the Run is executing")
-    if disposition == "applied":
-        # A replay: the decision is durable and the running pass, or
-        # recovery, carries it on.
-        return True
-    return None
-
-
-def supervisor_resume_port(
-    get_runtime: Callable[[], Any],
-) -> Callable[..., Awaitable[bool]]:
-    """HITL-facing port: a recorded run-level answer resumes its kernel Run.
-
-    ``get_runtime`` returns the orchestrator runtime, which is bound after the
-    HITL service that holds this port.
-    """
-
-    async def resume_supervisor_hitl_port(
-        run_id,
-        *,
-        call_id,
-        answers,
-    ):
-        """HITL-facing port: recorded answer → suspended kernel Run."""
-        from approval.service import ContinuationLostError
-        from execution.orchestrator.kernel import (
-            KernelConflict,
-            run_level_answer_observation,
-        )
-        from execution.orchestrator.session import SessionConflict
-
-        orchestrator_runtime = get_runtime()
-        if orchestrator_runtime is None:
-            raise ContinuationLostError("orchestrator runtime is unavailable")
-        run = await orchestrator_runtime.run_store.load(run_id)
-        if run is None:
-            raise ContinuationLostError("orchestration run is missing")
-        settled = _run_level_answer_settled_without_delivery(run, call_id)
-        if settled is not None:
-            return settled
-        try:
-            # A call a check rule held takes the owner's decision;
-            # an ask_user call takes the answer text.
-            observation = run_level_answer_observation(
-                run,
-                call_id,
-                answers,
-                datetime.now(UTC),
-            )
-            await _deliver_run_level_answer(orchestrator_runtime, run, observation)
-        except (SessionConflict, KernelConflict) as exc:
-            # Another pass may have held or moved the Run since the read
-            # above, or already applied this answer.
-            if await rule_answer_applied_after_conflict(
-                orchestrator_runtime.run_store,
-                run_id,
-                call_id,
-                exc,
-                conversation_id=run.conversation_id,
-            ):
-                return True
-            logger.emit(
-                E.SUPERVISOR_ASK_USER_RESUME_FAILED,
-                exc=exc,
-                run_id=run_id,
-                call_id=call_id,
-                conversation_id=run.conversation_id,
-            )
-            raise
-        except Exception as exc:
-            logger.emit(
-                E.SUPERVISOR_ASK_USER_RESUME_FAILED,
-                exc=exc,
-                run_id=run_id,
-                call_id=call_id,
-                conversation_id=run.conversation_id,
-            )
-            raise
-        return True
-
-    return resume_supervisor_hitl_port
-
-
-async def rule_answer_applied_after_conflict(
-    run_store: Any,
-    run_id: str,
-    call_id: str,
-    cause: Exception,
-    *,
-    conversation_id: str,
-) -> bool:
-    """Re-read the Run after a refused delivery of a run-level answer.
-
-    Returns True when the held call's decision is already durable, also on a
-    Run that has parked again or ended since. Raises ``HITLRunBusyError``
-    when the held call is still asked and another pass holds the Run; the
-    answer is applied later. Returns False otherwise, and the caller logs and
-    raises the original conflict.
-    """
-    from approval.exceptions import HITLRunBusyError
-    from execution.orchestrator.run_state import KernelRunBusy, held_call_state
-
-    try:
-        current = await run_store.load(run_id)
-    except Exception as exc:
-        # The reconciler applies the answer again later.
-        logger.emit(
-            E.SUPERVISOR_ASK_USER_RESUME_FAILED,
-            exc=exc,
-            run_id=run_id,
-            call_id=call_id,
-            conversation_id=conversation_id,
-        )
-        return False
-    if current is None:
-        return False
-    state = held_call_state(current, call_id)
-    if state is None:
-        return False
-    if state != "asked":
-        return True
-    if current.status == "running" or (
-        isinstance(cause, KernelRunBusy)
-        and current.status not in {"canceling", *TERMINAL_RUN_STATUSES}
-    ):
-        raise HITLRunBusyError("the Run is executing") from cause
-    return False
-
-
-def parked_run_check(
-    get_runtime: Callable[[], Any],
-) -> Callable[[str], Awaitable[None]]:
-    """After an answer is parked as ``run_busy``, apply it if no pass holds
-    the Run any more.
-
-    A Run that is ``running``, or that a driver has claimed, is held by a
-    pass whose end applies the parked answers; that pass writes its status
-    and releases its claim after the park, so it sees the answer.
-    """
-
-    async def check(run_id: str) -> None:
-        runtime = get_runtime()
-        if runtime is None:
-            return
-        run = await runtime.run_store.load(run_id)
-        if run is None:
-            return
-        if run.status == "running" or run.recovery_claim.owner_id is not None:
-            return
-        runtime.pass_end_hooks.notify(run_id, conversation_id=run.conversation_id)
-
-    return check
-
-
-def rule_question_port(hitl_manager: Any) -> Callable[..., Awaitable[None]]:
-    """Kernel-facing port: a check rule asks the owner about one Agent call.
-
-    The Question is run-level, asked by the system, with the two fixed
-    choices the answer route accepts. ``source_step_id`` names the held call.
-    """
-
-    async def ask(*, run: Any, interaction_id: str, call_id: str, question: str):
-        from common.dto.hitl import (
-            HITLApplicationRoute,
-            HITLEvidenceOrigin,
-            HITLPublicSource,
-            HITLRouteSnapshot,
-        )
-        from execution.orchestrator.run_state import (
-            RULE_ASK_APPROVE,
-            RULE_ASK_REJECT,
-        )
-
-        requests = await hitl_manager.request_interaction(
-            conversation_id=run.conversation_id,
-            user_message_id=run.request.user_message_id,
-            interaction_id=interaction_id,
-            application_route=HITLApplicationRoute.SUPERVISOR_RUN,
-            public_source=HITLPublicSource.SYSTEM,
-            evidence_origin=HITLEvidenceOrigin.SYSTEM,
-            route_snapshot=HITLRouteSnapshot(
-                route=HITLApplicationRoute.SUPERVISOR_RUN,
-                orchestration_run_id=run.run_id,
-            ),
-            questions=[
-                {
-                    "prompt": question,
-                    "prompt_type": "approval",
-                    "choices": [RULE_ASK_APPROVE, RULE_ASK_REJECT],
-                    "source_step_id": call_id,
-                }
-            ],
-            orchestration_run_id=run.run_id,
-        )
-        if not requests:
-            raise RuntimeError("rule ask interaction was not materialized")
-
-    return ask
 
 
 # The collections whose documents show the install was used before the switch.

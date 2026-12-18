@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 from datetime import datetime
 from typing import Any
@@ -18,11 +17,9 @@ from approval.exceptions import (
     HITLNotFoundError,
     HITLRoomMismatchError,
     HITLRoutingFailedError,
-    HITLRunBusyError,
 )
 from approval.validation import (
     HITLAggregateCorruptionError,
-    validate_command_route_consistency,
     validate_exact_member_inventory,
     validate_route_classifications,
 )
@@ -36,7 +33,6 @@ from models.hitl import (
     HITLRequest,
     HITLResumeCommandStatus,
     HITLStatus,
-    HITLSupervisorEffectCommand,
 )
 
 logger = get_logger(__name__)
@@ -61,22 +57,19 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _supervisor_command_identity(interaction_id: str, revision: int) -> str:
-    seed = f"{interaction_id}:{revision}:supervisor_resume"
-    return f"hitl-supervisor-{hashlib.sha256(seed.encode('utf-8')).hexdigest()}"
-
-
-# A check rule's question takes exactly these answers (see the container's
-# rule question port); the kernel approves only on "Approve".
+# A check rule's question takes exactly these answers; only "Approve" approves.
 RULE_QUESTION_CHOICES = frozenset({"Approve", "Reject"})
 
 
 def _is_rule_question(interaction: dict[str, Any]) -> bool:
-    """A run-level question the system asked for one of the owner's rules."""
+    """A question the system asked for one of the owner's rules."""
+    return interaction.get("public_source") == HITLPublicSource.SYSTEM.value
+
+
+def is_step_question(interaction: dict[str, Any]) -> bool:
+    """The answer goes to a Session's Step; no Run waits for it."""
     return (
-        interaction.get("public_source") == HITLPublicSource.SYSTEM.value
-        and interaction.get("application_route")
-        == HITLApplicationRoute.SUPERVISOR_RUN.value
+        interaction.get("application_route") == HITLApplicationRoute.SESSION_STEP.value
     )
 
 
@@ -84,125 +77,13 @@ class HITLApplicationCoordinator:
     """Recoverable answer application across request, aggregate, and effect journal."""
 
     LEASE_SECONDS = 300
-    HEARTBEAT_SECONDS = 15
 
     def __init__(self, *, lifecycle) -> None:
         self._lifecycle = lifecycle
         self._run_answer_projector = None
-        self._parked_run_check = None
 
     def bind_run_answer_projector(self, projector) -> None:
         self._run_answer_projector = projector
-
-    def bind_parked_run_check(self, check) -> None:
-        """``check(run_id)`` runs after an answer is parked as ``run_busy``.
-
-        A pass that ended between the busy read and the park did not see the
-        parked answer, so the check applies it when no pass holds the Run.
-        """
-        self._parked_run_check = check
-
-    async def _check_parked_run(self, interaction: dict[str, Any]) -> None:
-        run_id = interaction.get("orchestration_run_id")
-        if self._parked_run_check is None or not run_id:
-            return
-        try:
-            await self._parked_run_check(run_id)
-        except Exception as exc:
-            # The reconciler applies the answer later.
-            logger.emit(
-                E.HITL_APPLICATION_RESUME_DEFERRED,
-                exc=exc,
-                interaction_id=interaction.get("interaction_id"),
-                conversation_id=interaction.get("room_id"),
-                run_id=run_id,
-            )
-
-    async def _renew_leases_once(
-        self,
-        *,
-        interaction_id: str,
-        application_claim_id: str,
-        command_id: str | None = None,
-        command_claim_id: str | None = None,
-    ) -> None:
-        renewed = await self._lifecycle.renew_interaction_application(
-            interaction_id,
-            claim_id=application_claim_id,
-            lease_seconds=self.LEASE_SECONDS,
-        )
-        if not renewed:
-            raise RuntimeError("lost HITL application lease")
-        if command_id and command_claim_id:
-            command_renewed = await self._lifecycle.renew_resume_command(
-                command_id,
-                claim_id=command_claim_id,
-                lease_seconds=self.LEASE_SECONDS,
-            )
-            if not command_renewed:
-                raise RuntimeError("lost HITL resume-command lease")
-
-    async def _heartbeat_leases(
-        self,
-        *,
-        interaction_id: str,
-        application_claim_id: str,
-        command_id: str | None = None,
-        command_claim_id: str | None = None,
-    ) -> None:
-        while True:
-            await asyncio.sleep(self.HEARTBEAT_SECONDS)
-            await self._renew_leases_once(
-                interaction_id=interaction_id,
-                application_claim_id=application_claim_id,
-                command_id=command_id,
-                command_claim_id=command_claim_id,
-            )
-
-    async def _run_fenced_effect(
-        self,
-        effect,
-        *,
-        interaction_id: str,
-        application_claim_id: str,
-        command_id: str,
-        command_claim_id: str,
-    ):
-        # Prove ownership immediately before any externally visible effect.
-        await self._renew_leases_once(
-            interaction_id=interaction_id,
-            application_claim_id=application_claim_id,
-            command_id=command_id,
-            command_claim_id=command_claim_id,
-        )
-        heartbeat = asyncio.create_task(
-            self._heartbeat_leases(
-                interaction_id=interaction_id,
-                application_claim_id=application_claim_id,
-                command_id=command_id,
-                command_claim_id=command_claim_id,
-            )
-        )
-        effect_task = asyncio.create_task(effect())
-        done, _pending = await asyncio.wait(
-            {effect_task, heartbeat}, return_when=asyncio.FIRST_COMPLETED
-        )
-        if heartbeat in done:
-            effect_task.cancel()
-            await asyncio.gather(effect_task, return_exceptions=True)
-            await heartbeat
-        try:
-            return await effect_task
-        finally:
-            await self._stop_heartbeat(heartbeat)
-
-    @staticmethod
-    async def _stop_heartbeat(task: asyncio.Task) -> None:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
 
     async def expire_interaction(
         self,
@@ -281,7 +162,6 @@ class HITLApplicationCoordinator:
         interaction: dict[str, Any],
         rows: list[dict[str, Any]],
         combined_input: str,
-        application_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self._run_answer_projector is None:
             return interaction
@@ -318,8 +198,6 @@ class HITLApplicationCoordinator:
                 "agent_id": snapshot.agent_id,
             }
         )
-        if application_result:
-            projection_result.update(application_result)
         projection_result["answer_records"] = [
             {"request_id": row["request_id"], "response": row["user_input"]}
             for row in rows
@@ -611,10 +489,10 @@ class HITLApplicationCoordinator:
     async def _close_answer_of_ended_run(
         self, service, interaction: dict[str, Any]
     ) -> None:
-        """Fail an answered interaction whose Run ended before it was applied.
+        """Fail an answered interaction that nothing waits for any more.
 
-        For example an answer that waited for the Run's pass to end, then the
-        Run failed. The claim fences out an application still in progress.
+        Its Step ended first, or an older build asked it for a Run. The claim
+        fences out an application still in progress.
         """
         if interaction.get("status") not in _CLOSABLE_ANSWERED_STATUSES:
             return
@@ -629,16 +507,37 @@ class HITLApplicationCoordinator:
         await self.fail_interaction(
             service,
             claimed,
-            reason="The Run ended before the answer was applied",
+            reason=(
+                "The Step ended before the answer was applied"
+                if is_step_question(claimed)
+                else "The Run ended before the answer was applied"
+            ),
             application_claim_id=claim_id,
+        )
+
+    @staticmethod
+    async def _still_waits(service, interaction: dict[str, Any]) -> bool:
+        """Whether the Step behind the question can take an answer.
+
+        A question of a Run was asked by an older build, and nothing resumes
+        such a Run: an answer closes the question.
+        """
+        return is_step_question(interaction) and await service.step_accepts_answer(
+            interaction
         )
 
     async def apply_interaction(  # noqa: C901
         self, service, interaction: dict[str, Any]
     ) -> dict[str, Any]:
-        allows_resume = getattr(service, "canonical_run_allows_resume", None)
-        if callable(allows_resume) and not await allows_resume(interaction):
+        if not await self._still_waits(service, interaction):
             rows = await self._request_rows(service, interaction)
+            if interaction.get("status") == HITLInteractionStatus.APPLIED.value:
+                # Applied before the Step ended, or by an older build.
+                if not await self.finalize_applied(service, interaction):
+                    raise HITLRoutingFailedError(
+                        "HITL response projection remains incomplete"
+                    )
+                return self._result(rows[0], status="applied", interaction=interaction)
             await self._close_answer_of_ended_run(service, interaction)
             return self._result(rows[0], status="canceled", interaction=interaction)
         interaction = await self.repair_persisted_answer_refs(service, interaction)
@@ -650,7 +549,6 @@ class HITLApplicationCoordinator:
                 interaction,
                 rows,
                 self._combined_input(rows),
-                None,
             )
             await self._mark_command_aggregate_applied(interaction)
             responses_projected = await self.finalize_applied(service, interaction)
@@ -658,15 +556,6 @@ class HITLApplicationCoordinator:
                 raise HITLRoutingFailedError(
                     "HITL response projection remains incomplete"
                 )
-            # Crash-recovery replays re-publish the resumed control after the
-            # durable response events; the deterministic event identity
-            # collapses onto the original room event.
-            if interaction.get("application_route") == (
-                HITLApplicationRoute.SUPERVISOR_RUN.value
-            ):
-                emit_resumed = getattr(service, "emit_canonical_resumed_control", None)
-                if callable(emit_resumed):
-                    await emit_resumed(interaction)
             result = self._result(rows[0], status="applied", interaction=interaction)
             result["answer_records"] = [
                 {"request_id": row["request_id"], "response": row.get("user_input")}
@@ -710,11 +599,9 @@ class HITLApplicationCoordinator:
             raise HITLRoutingFailedError("Recorded HITL answers are incomplete")
         request = HITLRequest(**{k: v for k, v in rows[0].items() if k != "_id"})
         combined_input = self._combined_input(rows)
-        route_result: dict[str, Any] = {}
         try:
             validate_route_classifications(claimed)
-            # Public continuation is ordered answer received → run resumed →
-            # supervisor route effect.
+            # The answer is in the room log before the Step acts on it.
             # Fail closed if the durable response projection is incomplete.
             responses_projected = await self.finalize_applied(
                 service,
@@ -725,19 +612,10 @@ class HITLApplicationCoordinator:
                 raise HITLRoutingFailedError(
                     "HITL response projection remains incomplete"
                 )
-            emit_resumed = getattr(service, "emit_canonical_resumed_control", None)
-            if callable(emit_resumed):
-                await emit_resumed(claimed)
-            route_result = await self._apply_supervisor(
-                service,
-                request=request,
-                interaction=claimed,
-                claim_id=claim_id,
-                user_input=combined_input,
-            )
-            claimed = await self._project_run_answers(
-                claimed, rows, combined_input, route_result
-            )
+            # Repeatable, so the interaction's own lease replays it and no
+            # resume command is stored.
+            await service.apply_step_answer(claimed, combined_input)
+            claimed = await self._project_run_answers(claimed, rows, combined_input)
         except HITLDeliveryError as exc:
             target_status = {
                 HITLDeliveryDisposition.RETRYABLE: HITLInteractionStatus.APPLYING.value,
@@ -763,17 +641,6 @@ class HITLApplicationCoordinator:
             if exc.disposition == HITLDeliveryDisposition.DELIVERY_UNCERTAIN:
                 raise HITLDeliveryUncertainError(str(exc)) from exc
             raise HITLRoutingFailedError(str(exc)) from exc
-        except HITLRunBusyError:
-            # Not a failure: the answer is durable and is applied when the
-            # Run's pass ends; the reconciler applies it if that fails.
-            await self._lifecycle.mark_interaction_application_state(
-                interaction_id,
-                claim_id=claim_id,
-                status=HITLInteractionStatus.APPLYING.value,
-                error="run_busy",
-            )
-            await self._check_parked_run(claimed)
-            return self._result(rows[0], status="accepted", interaction=claimed)
         except TimeoutError as exc:
             await self._lifecycle.mark_interaction_application_state(
                 interaction_id,
@@ -828,128 +695,7 @@ class HITLApplicationCoordinator:
             {"request_id": row["request_id"], "response": row.get("user_input")}
             for row in rows
         ]
-        result.update(route_result)
         return result
-
-    async def _apply_supervisor(  # noqa: C901
-        self,
-        service,
-        *,
-        request: HITLRequest,
-        interaction: dict[str, Any],
-        claim_id: str,
-        user_input: str,
-    ) -> dict[str, Any]:
-        revision = int(interaction["application_revision"])
-        command_id = _supervisor_command_identity(
-            interaction["interaction_id"], revision
-        )
-        rows = await self._request_rows(service, interaction)
-        answer_digest = _digest(
-            "\n".join(f"{row['request_id']}:{row['answer_digest']}" for row in rows)
-        )
-        snapshot = validate_route_classifications(interaction)
-        command = HITLSupervisorEffectCommand(
-            schema_version=3,
-            command_id=command_id,
-            interaction_id=interaction["interaction_id"],
-            application_revision=revision,
-            orchestration_run_id=snapshot.orchestration_run_id or "",
-            answer_request_ids=[row["request_id"] for row in rows],
-            answer_digest=answer_digest,
-        ).model_dump(mode="python")
-        validate_command_route_consistency(interaction, command)
-        durable_command = await self._lifecycle.create_resume_command(command)
-        validate_command_route_consistency(interaction, durable_command)
-        status = durable_command.get("status")
-        if status in {
-            HITLResumeCommandStatus.ACKNOWLEDGED.value,
-            HITLResumeCommandStatus.PROJECTED.value,
-        }:
-            if status == HITLResumeCommandStatus.ACKNOWLEDGED.value:
-                projected = await self._lifecycle.mark_resume_command_state(
-                    command_id,
-                    claim_id=None,
-                    expected_statuses=[status],
-                    status=HITLResumeCommandStatus.PROJECTED.value,
-                    response_snapshot=durable_command.get("response_snapshot"),
-                )
-                if projected is None:
-                    raise HITLRoutingFailedError(
-                        "Supervisor effect projection remains pending"
-                    )
-                durable_command = projected
-            return dict(durable_command.get("response_snapshot") or {})
-        if status == HITLResumeCommandStatus.DELIVERY_UNCERTAIN.value:
-            retryable = await self._lifecycle.mark_resume_command_state(
-                command_id,
-                claim_id=None,
-                expected_statuses=[status],
-                status=HITLResumeCommandStatus.RETRYABLE_ERROR.value,
-                error_code="supervisor_effect_replay",
-                error_message="Replaying idempotent supervisor effect",
-                retry_after_seconds=0,
-            )
-            if retryable is None:
-                raise HITLRoutingFailedError("Supervisor effect recovery is claimed")
-
-        command_claim_id = uuid4().hex
-        claimed_command = await self._lifecycle.claim_resume_command(
-            command_id,
-            claim_id=command_claim_id,
-            lease_seconds=self.LEASE_SECONDS,
-        )
-        if claimed_command is None:
-            raise HITLRoutingFailedError("Supervisor effect is already being applied")
-        try:
-            request.orchestration_run_id = snapshot.orchestration_run_id
-            await self._run_fenced_effect(
-                lambda: service._handle_supervisor_response(
-                    request,
-                    user_input,
-                    effect_id=command_id,
-                ),
-                interaction_id=interaction["interaction_id"],
-                application_claim_id=claim_id,
-                command_id=command_id,
-                command_claim_id=command_claim_id,
-            )
-        except Exception as exc:
-            await self._lifecycle.mark_resume_command_state(
-                command_id,
-                claim_id=command_claim_id,
-                expected_statuses=[HITLResumeCommandStatus.DELIVERING.value],
-                status=HITLResumeCommandStatus.RETRYABLE_ERROR.value,
-                error_code="supervisor_effect_failed",
-                error_message=str(exc),
-                retry_after_seconds=0,
-            )
-            raise
-        snapshot = {
-            "supervisor_effect_id": command_id,
-            "supervisor_effect_applied": True,
-        }
-        acknowledged = await self._lifecycle.mark_resume_command_state(
-            command_id,
-            claim_id=command_claim_id,
-            expected_statuses=[HITLResumeCommandStatus.DELIVERING.value],
-            status=HITLResumeCommandStatus.ACKNOWLEDGED.value,
-            response_snapshot=snapshot,
-        )
-        if acknowledged is None:
-            raise HITLRoutingFailedError(
-                "Supervisor effect completed but acknowledgement is pending"
-            )
-        projected = await self._lifecycle.mark_resume_command_state(
-            command_id,
-            claim_id=None,
-            expected_statuses=[HITLResumeCommandStatus.ACKNOWLEDGED.value],
-            status=HITLResumeCommandStatus.PROJECTED.value,
-            response_snapshot=snapshot,
-        )
-        if projected is None:
-            raise HITLRoutingFailedError("Supervisor effect projection remains pending")
-        return snapshot
 
     async def _mark_command_aggregate_applied(
         self, interaction: dict[str, Any]

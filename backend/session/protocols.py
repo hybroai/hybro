@@ -10,7 +10,9 @@ on the owner's payloads, ``AnswerGrants`` the owner's grant to answer
 permission questions, and ``ConversationEventsPort`` the durable room event log the
 bounded wait and the client event stream read. ``ConversationWakeups`` tells
 the client event stream that a container's log may have grown; ``delivery``
-implements it, so ``session`` imports nothing from ``delivery``.
+implements it, so ``session`` imports nothing from ``delivery``. ``CallRules``
+answers whether a Step may call its agent, and ``OwnerQuestions`` asks the
+owner when a rule says so; the container passes both in.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from client.protocols import ClientIdentity
 from common.dto import (
@@ -30,6 +32,12 @@ from common.dto import (
     RoomMessageInfo,
     SavedUserMessage,
     UserMessageInput,
+)
+from common.dto.hitl import (
+    HITLApplicationRoute,
+    HITLEvidenceOrigin,
+    HITLPublicSource,
+    HITLRouteSnapshot,
 )
 from common.errors import AppError
 from common.protocols import AgentNetworkTargetResolver
@@ -59,7 +67,13 @@ from session.events import (
     StreamSlot,
     StreamSlots,
 )
-from session.models import RecordedStep, SessionRecord, SessionStepRecord
+from session.models import (
+    HoldState,
+    RecordedStep,
+    SessionRecord,
+    SessionStepRecord,
+    StepHold,
+)
 
 
 class SessionAnswerInvalid(AppError):
@@ -356,6 +370,43 @@ class SessionStore(Protocol):
     async def mark_step_canceled(
         self, session_id: str, step_id: str, at: datetime
     ) -> SessionStepRecord | None: ...
+    async def add_hold(
+        self, step: SessionStepRecord, hold: StepHold
+    ) -> SessionStepRecord | None: ...
+    async def move_hold(
+        self,
+        session_id: str,
+        step_id: str,
+        expected: HoldState,
+        state: HoldState,
+        *,
+        at: datetime,
+        answer: Literal["approve", "reject"] | None = None,
+        reason: str | None = None,
+        client_canceled_at: datetime | None = None,
+    ) -> SessionStepRecord | None: ...
+    async def request_hold_cancel(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None: ...
+    async def clear_hold_pending(
+        self, step: SessionStepRecord, *, open: bool
+    ) -> bool: ...
+    async def mark_hold_pending(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        at: datetime,
+        expected: datetime | None = None,
+    ) -> None: ...
+    async def holds_due(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionStepRecord]: ...
+    async def held_steps(self, session_id: str) -> list[SessionStepRecord]: ...
+    async def sessions_waiting(
+        self, session_ids: list[str], *, limit: int
+    ) -> list[str]: ...
+    async def delete_step(self, session_id: str, step_id: str) -> None: ...
     async def mark_closed(
         self, session_id: str, at: datetime
     ) -> SessionRecord | None: ...
@@ -382,6 +433,54 @@ class SessionStore(Protocol):
     async def list_open_conversations(
         self, owner_user_id: str, *, client_ids: list[str] | None = None
     ) -> dict[str, str]: ...
+
+
+class RuleAnswer(Protocol):
+    """What the owner's check rules answer for one agent call."""
+
+    @property
+    def answer(self) -> str: ...
+
+    @property
+    def rule_id(self) -> str | None: ...
+
+
+@runtime_checkable
+class CallRules(Protocol):
+    """May this Step call the agent? ``policy`` implements it. It is asked
+    once, when the Step is sent; never for a reply or an owner's answer to a
+    question of a call that already runs."""
+
+    async def check_agent_call(self, agent_id: str) -> RuleAnswer: ...
+
+
+@runtime_checkable
+class OwnerQuestions(Protocol):
+    """The owner's question of a Step that waits; ``approval`` implements it.
+
+    ``request_interaction`` may be repeated with the same id and text; an
+    empty result is a failure. ``withdraw_interaction`` is False when there is
+    no such question, and leaves an answer alone that is being applied.
+    ``interaction_status`` is the question's status, None when there is no
+    such question. ``log_open_interaction`` writes the room event of an open
+    question whose write was lost.
+    """
+
+    async def request_interaction(
+        self,
+        *,
+        conversation_id: str,
+        user_message_id: str,
+        interaction_id: str,
+        application_route: HITLApplicationRoute,
+        public_source: HITLPublicSource,
+        evidence_origin: HITLEvidenceOrigin,
+        route_snapshot: HITLRouteSnapshot,
+        questions: list[dict[str, Any]],
+    ) -> list[Any] | None: ...
+    async def withdraw_interaction(self, interaction_id: str) -> bool: ...
+    async def interaction_status(self, interaction_id: str) -> str | None: ...
+    async def log_open_interaction(self, interaction_id: str) -> None: ...
 
 
 @runtime_checkable
@@ -426,14 +525,17 @@ __all__ = [
     "RETRY_MS",
     "SessionAnswerInvalid",
     "AnswerGrants",
+    "CallRules",
     "CallerCheck",
     "ClientFrame",
     "ConversationEventsPort",
     "ConversationWakeups",
+    "OwnerQuestions",
     "OwnerSessionAccess",
     "RoomManagement",
     "RoomMessageStore",
     "RoomRegistry",
+    "RuleAnswer",
     "SessionAccess",
     "SessionContainerDeletion",
     "SessionEventStream",

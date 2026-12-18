@@ -9,7 +9,9 @@ the same details as a start that failed in-process.
 The durable condition decides alone: the send is older than ``min_age``, has
 no Run, and the room logged neither a terminal status nor a ``run_started``
 frame for it. A ``run_started`` frame counts as a started Run: a chat turn of
-the bundled orchestrator as a client has no Run record. It works across
+the bundled orchestrator as a client has no Run record. A send whose Step
+waits for the owner's answer to a check rule, or whose ending is not finished,
+is ``session``'s and is left alone. It works across
 workers, since each check reads Mongo. A send whose orchestration task still
 runs in this process is skipped as an extra guard. Sends older than
 ``max_age`` are left alone, so the first sweep does not fail old messages
@@ -64,12 +66,19 @@ class UserMessageRuns(Protocol):
     async def has_run(self, conversation_id: str, user_message_id: str) -> bool: ...
 
 
+class StepHolds(Protocol):
+    """The Steps ``session`` has not started, or not finished ending."""
+
+    async def has_unfinished_hold(self, user_message_id: str) -> bool: ...
+
+
 class UnstartedSendSweep:
     def __init__(
         self,
         *,
         sends: AcceptedSendLog,
         runs: UserMessageRuns,
+        holds: StepHolds,
         event_publisher: EventPublisher,
         client_request_id_resolver: ClientRequestIdResolver,
         is_orchestration_pending: Callable[[str], bool],
@@ -81,6 +90,7 @@ class UnstartedSendSweep:
     ) -> None:
         self._sends = sends
         self._runs = runs
+        self._holds = holds
         self._event_publisher = event_publisher
         self._client_request_id_resolver = client_request_id_resolver
         self._is_orchestration_pending = is_orchestration_pending
@@ -125,6 +135,9 @@ class UnstartedSendSweep:
                 return False
             # Last, so only a send that would otherwise fail pays for it.
             if await self._sends.has_run_started(conversation_id, message_id):
+                return False
+            # The owner may still answer, and an ending logs its own status.
+            if await self._holds.has_unfinished_hold(message_id):
                 return False
             await emit_room_processing_status(
                 conversation_id=conversation_id,

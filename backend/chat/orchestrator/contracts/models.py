@@ -273,18 +273,6 @@ class ToolSuspension(ContractModel):
 ToolExecutionOutcome = ToolResult | ToolSuspension
 
 
-class HeldCallAnswer(ContractModel):
-    """The owner's answer to a check rule's question about one held call.
-
-    Only the container's answer port builds it, so an Agent cannot produce
-    one: it is an observation outcome, never an ``execute`` result.
-    """
-
-    kind: Literal["held_call_answer"] = "held_call_answer"
-    invocation_id: str
-    approved: bool
-
-
 class ClientQuestionAction(ContractModel):
     """A client's action on a question its Session holds for it.
 
@@ -302,17 +290,17 @@ class ClientQuestionAction(ContractModel):
 class ToolObservation(ContractModel):
     observation_id: str
     invocation_id: str
-    outcome: ToolExecutionOutcome | HeldCallAnswer | ClientQuestionAction
+    outcome: ToolExecutionOutcome | ClientQuestionAction
     observed_at: datetime
     # The user's answers to the interaction this call was last resumed with.
     interaction_answers: ToolInteractionAnswers | None = None
 
 
 class RuleHold(ContractModel):
-    """A check rule answered "ask": the call waits for the owner's answer.
+    """Stored by an older build: a check rule held the call for the owner.
 
-    ``asked`` until the owner answers; ``approved`` sends the call on to
-    acceptance without the rule check, ``refused`` ends it unsent.
+    The Session's Step waits for the owner now, so nothing writes a hold. A
+    Run still ``asked`` ends at startup (``end_held_runs``).
     """
 
     rule_id: str | None = None

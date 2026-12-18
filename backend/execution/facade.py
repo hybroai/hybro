@@ -47,6 +47,7 @@ from execution.ports import (
 )
 from execution.shutdown import GRACEFUL_SHUTDOWN_CANCEL_REASON
 from execution.translators import room_response_to_execution_ack
+from execution.unstarted_sends import UserMessageRuns
 from models.request import RoomCenterUserMessageRequest
 
 logger = get_logger(__name__)
@@ -168,6 +169,7 @@ class ExecutionFacade:
         self._hitl_manager = hitl_manager
         self._active_run_reader: Any | None = None
         self._run_store: Any | None = None
+        self._user_message_runs: UserMessageRuns | None = None
         self._hitl_message_cancellation = hitl_message_cancellation
         self._event_publisher = event_publisher
         self._client_request_id_resolver = client_request_id_resolver
@@ -186,6 +188,10 @@ class ExecutionFacade:
     def bind_active_run_reader(self, run_reader: Any) -> None:
         """Use the canonical aggregate for public active Runs."""
         self._active_run_reader = run_reader
+
+    def bind_user_message_runs(self, runs: UserMessageRuns) -> None:
+        """Answer ``has_run`` from the stored Runs."""
+        self._user_message_runs = runs
 
     def bind_run_store(self, run_store: Any) -> None:
         """Read step results from the orchestrator Run store."""
@@ -632,6 +638,38 @@ class ExecutionFacade:
             if conversation_id is None
             or pending.request.conversation_id == conversation_id
         )
+
+    async def has_run(self, conversation_id: str, message_id: str) -> bool:
+        if self._user_message_runs is None:
+            raise RuntimeError("Execution user-message Run reader is not bound")
+        return await self._user_message_runs.has_run(conversation_id, message_id)
+
+    async def end_unstarted(
+        self,
+        conversation_id: str,
+        message_id: str,
+        client_request_id: str,
+        status: Literal["canceled", "failed"],
+    ) -> None:
+        """Log the end of a message whose Run never starts."""
+        self.release_unstarted(conversation_id, message_id, client_request_id)
+        await emit_room_processing_status(
+            conversation_id=conversation_id,
+            status=status,
+            message_id=message_id,
+            lifecycle_message_id=message_id,
+            event_publisher=self._event_publisher,
+            client_request_id_resolver=self._client_request_id_resolver,
+            client_request_id=client_request_id,
+            details=START_FAILED_DETAILS if status == "failed" else None,
+            must_log=True,
+        )
+
+    def release_unstarted(
+        self, conversation_id: str, message_id: str, client_request_id: str
+    ) -> None:
+        request_id = normalize_client_request_id(client_request_id) or None
+        self._release_room_claim((conversation_id, request_id), message_id)
 
     def _spawn_orchestration(
         self,

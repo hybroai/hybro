@@ -20,6 +20,7 @@ from execution.orchestrator.models import (
     StoredStepResult,
 )
 from execution.orchestrator.persistence import (
+    CANCELABLE_RUN_STATUSES,
     MODEL_LOOP_PROFILE_IDS,
     NON_TERMINAL_RUN_STATUSES,
     RECOVERY_ELIGIBLE_RUN_STATUSES,
@@ -387,6 +388,18 @@ class InMemoryOrchestratorRunStore:
             if run.status in NON_TERMINAL_RUN_STATUSES
             and run.profile.profile_id in MODEL_LOOP_PROFILE_IDS
         ]
+
+    async def list_held_run_ids(self) -> list[str]:
+        return sorted(
+            run.run_id
+            for run in self.runs.values()
+            if run.status in CANCELABLE_RUN_STATUSES
+            and any(
+                entry.rule_hold is not None and entry.rule_hold.state == "asked"
+                for batch in run.tool_batches
+                for entry in batch.entries
+            )
+        )
 
     async def claim_projection_intent(
         self,

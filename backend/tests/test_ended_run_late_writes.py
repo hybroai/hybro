@@ -19,21 +19,17 @@ from types import SimpleNamespace
 import pytest
 
 import container
-from execution.orchestrator.a2a_runtime.observations import (
-    RunAddressedToolObservationSink,
-)
 from execution.orchestrator.control import ClientCancellationRequested
 from execution.orchestrator.kernel import (
     KernelConflict,
-    held_call_answer_observation,
-    supervisor_answer_observation,
 )
 from execution.orchestrator.models import RecoveryClaim, ToolBatchEntry, ToolCallBatch
 from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
 from tests._kernel_builder import build_kernel, stored
+from tests._model_loop_runs import owner_answer
 from tests._orchestrator_a2a_helpers import invocation
 from tests._orchestrator_helpers import NOW, NeverCancelled, make_run
-from tests._rule_ask_helpers import ProcessDied, RoomLog
+from tests._room_log import ProcessDied, RoomLog
 from tests.orchestrator_harness.in_memory import InMemoryOrchestratorRunStore
 from tests.test_orchestrator_a2a_mongo_parity import FakeCollection
 from tests.test_orchestrator_passthrough import (
@@ -43,7 +39,6 @@ from tests.test_orchestrator_passthrough import (
     make_passthrough_kernel,
     waiting,
 )
-from tests.test_orchestrator_rule_ask import passthrough
 
 SIGNAL = NeverCancelled()
 STOPPED = "orchestrator_ended_run_pass_stopped"
@@ -238,36 +233,9 @@ async def _passthrough(late: str):
     return kernel, store, room, run_id, blocking, start
 
 
-async def _approved_passthrough(late: str):
-    """The owner's approval of a held call starts the pass, as the sink does."""
-    kernel, store, runtime, _port, room, run_id = await passthrough()
-    runtime.answers[AGENT] = [answer("Done.") if late == "result" else waiting()]
-    held = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-    assert held.outcome == "awaiting_user"
-    call_id = held.run.tool_batches[0].entries[0].call_id
-    blocking = _Blocking(runtime)
-
-    def start():
-        return kernel.observe_tool(
-            run_id,
-            held_call_answer_observation(run_id, call_id, "Approve", NOW),
-            signal=SIGNAL,
-            lifecycle=room.lifecycle,
-        )
-
-    return kernel, store, room, run_id, blocking, start
-
-
 @pytest.mark.parametrize("late", ["result", "suspension"])
-@pytest.mark.parametrize(
-    "harness",
-    [_passthrough, _approved_passthrough],
-    ids=["passthrough", "approved_passthrough"],
-)
-async def test_a_late_outcome_leaves_the_ended_run_and_its_room_alone(
-    harness, late, caplog
-):
-    kernel, store, room, run_id, blocking, start = await harness(late)
+async def test_a_late_outcome_leaves_the_ended_run_and_its_room_alone(late, caplog):
+    kernel, store, room, run_id, blocking, start = await _passthrough(late)
     task = asyncio.create_task(start())
     await asyncio.wait_for(blocking.entered.wait(), 5)
     settled = await _cancel(kernel, store, room, run_id)
@@ -584,43 +552,12 @@ async def test_a_stored_chat_runs_answer_is_refused_when_the_run_ended_after_its
     with pytest.raises(KernelConflict, match="terminal Run"):
         await kernel.observe_tool(
             run.run_id,
-            supervisor_answer_observation(run.run_id, "ask-1", "Shanghai", NOW),
+            owner_answer(run.run_id, "ask-1", "Shanghai"),
             signal=SIGNAL,
         )
 
     (ended_run,) = ended
     assert store.runs[run.run_id] == ended_run
-
-
-async def test_an_approval_of_a_held_step_ended_after_it_was_read_is_not_applied():
-    kernel, store, runtime, _, room, run_id = await passthrough()
-    held = await kernel.run(run_id, signal=SIGNAL, lifecycle=room.lifecycle)
-    assert held.outcome == "awaiting_user"
-    (entry,) = held.run.tool_batches[0].entries
-    port = container.supervisor_resume_port(
-        lambda: SimpleNamespace(
-            run_store=store,
-            # No live session owns the Run: the answer goes through the sink.
-            session_host=SimpleNamespace(get_session=lambda _conversation_id: None),
-            observation_sink=RunAddressedToolObservationSink(
-                run_store=store,
-                kernel_factory=lambda _run: kernel,
-                signal_factory=NeverCancelled,
-                lifecycle_factory=lambda _run: room.lifecycle,
-            ),
-        )
-    )
-    ended: list = []
-    _end_before(store, run_id, "tool-observation:", ended)
-
-    # The port read the Run suspended. The answer must not count as applied:
-    # the HITL coordinator would mark the interaction applied on True.
-    with pytest.raises(KernelConflict, match="terminal Run"):
-        await port(run_id, call_id=entry.call_id, answers="Approve")
-
-    (ended_run,) = ended
-    assert store.runs[run_id] == ended_run
-    assert runtime.execute_log == []
 
 
 # -- A Stop while a call is being accepted ------------------------------------

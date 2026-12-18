@@ -472,11 +472,12 @@ attaches what the step points to. It never rewords the prompt.
 
 Check rules are an ordered list. A check rule matches one agent or any
 agent, the first rule that is on and matches decides, and no match means
-allow. A check rule gates a new agent call only.
+allow. A check rule gates the start of a call only: a client's reply, or the
+owner's answer, to a running call's question is not checked.
 
-Today the check sits where `execution` accepts a new agent call, so one check
-covers Room chat and the `/sessions` routes. Phase 4 moves its caller up into
-`session`, where the target puts it.
+`session` asks the rules when a Step is sent, before any call starts, and an
+"ask" makes the Step wait for the owner there. Every agent call starts as a
+Step, so one check covers Room chat and the `/sessions` routes.
 
 A check rule runs before the call. It knows the step and the chosen agent, not
 what the agent will do during the call. When an agent wants to do something

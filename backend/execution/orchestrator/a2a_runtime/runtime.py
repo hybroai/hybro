@@ -29,8 +29,6 @@ from ..models import (
 )
 from ..persistence import TERMINAL_RUN_STATUSES
 from ..ports import (
-    AgentCallDenied,
-    AgentCallNeedsAnswer,
     CancellationSignal,
     InvalidParkedInteractionTarget,
     InvocationCheckpointReader,
@@ -72,7 +70,6 @@ from .models import (
 )
 from .ports import (
     A2ADispatchPort,
-    AgentCallCheckPort,
     AgentCallLedgerStore,
     AuthorizationRefreshPort,
     HITLApplicationPort,
@@ -129,7 +126,6 @@ class A2AAgentToolRuntime:
         policy: A2ARuntimePolicy | None = None,
         worker_id: str = "a2a-runtime",
         push_registrar: A2APushRegistrar | None = None,
-        call_check: AgentCallCheckPort | None = None,
     ) -> None:
         self.ledger = ledger
         self.prepared_reader = prepared_reader
@@ -148,7 +144,6 @@ class A2AAgentToolRuntime:
         self.policy = policy or A2ARuntimePolicy()
         self.worker_id = worker_id
         self.push_registrar = push_registrar
-        self.call_check = call_check
 
     @property
     def public_secret_values(self) -> tuple[str, ...]:
@@ -158,9 +153,7 @@ class A2AAgentToolRuntime:
     def public_secret_values(self, value: SecretValuesSource) -> None:
         self._public_secret_values = bind_secret_values(value)
 
-    async def accept(
-        self, invocation: ToolInvocation, *, rule_approved: bool = False
-    ) -> ToolAcceptance:
+    async def accept(self, invocation: ToolInvocation) -> ToolAcceptance:
         existing = await self.ledger.load(invocation.run_id, invocation.invocation_id)
         if existing is not None:
             if not _invocation_matches_record(invocation, existing):
@@ -188,10 +181,6 @@ class A2AAgentToolRuntime:
         ):
             raise A2AAcceptanceDenied("Room epoch is not active")
         await self._require_run_accepts_new_call(invocation.run_id)
-        # A replay returned above, so an accepted call is never re-checked.
-        await self._require_rules_allow_new_call(
-            binding.agent_id, rule_approved=rule_approved
-        )
         parsed = AgentToolInput.model_validate(invocation.arguments)
         resource_refs = [ref.ref_id for ref in prepared.resource_manifest.refs]
         decision = await self.authorization.authorize(
@@ -278,23 +267,6 @@ class A2AAgentToolRuntime:
     async def _require_run_accepts_new_call(self, run_id: str) -> None:
         if await self._run_blocks_new_call(run_id):
             raise A2AAcceptanceDenied("owning Run is not accepting Agent calls")
-
-    async def _require_rules_allow_new_call(
-        self, agent_id: str, *, rule_approved: bool
-    ) -> None:
-        """The owner's check rules gate a new Agent call, and only that.
-
-        A call the owner approved at a rule's question skips only this check;
-        the Run fence, authorization and the ledger write still run.
-        """
-        if self.call_check is None or rule_approved:
-            return
-        checked = await self.call_check.check_agent_call(agent_id)
-        if checked.answer == "allow":
-            return
-        if checked.answer == "ask":
-            raise AgentCallNeedsAnswer(checked.rule_id)
-        raise AgentCallDenied(checked.rule_id)
 
     async def _fence_accepted_call(self, call: AgentCallLedgerRecord) -> None:
         if not await self._run_blocks_new_call(call.run_id):

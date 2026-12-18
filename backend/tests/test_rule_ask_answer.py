@@ -155,40 +155,6 @@ async def test_the_answer_route_refuses_a_bad_answer_with_a_conflict(
     lifecycle.record_interaction_answer.assert_not_awaited()
 
 
-async def test_an_answer_that_finds_the_run_busy_reads_as_accepted(monkeypatch):
-    from approval.exceptions import HITLRunBusyError
-    from tests.test_approval_logging import _aggregate, _rows
-
-    aggregate = {**_aggregate(), "status": "answers_recorded"}
-    rows = [
-        {**row, "status": "answer_recorded", "user_input": "Approve"} for row in _rows()
-    ]
-    lifecycle = MagicMock()
-    lifecycle.claim_interaction_application = AsyncMock(return_value=aggregate)
-    lifecycle.mark_interaction_application_state = AsyncMock(return_value=aggregate)
-    application = HITLApplicationCoordinator(lifecycle=lifecycle)
-    application.repair_persisted_answer_refs = AsyncMock(return_value=aggregate)
-    application._request_rows = AsyncMock(return_value=rows)
-    application.finalize_applied = AsyncMock(return_value=True)
-    application._apply_supervisor = AsyncMock(
-        side_effect=HITLRunBusyError("the Run is executing")
-    )
-    monkeypatch.setattr(
-        "approval.application.validate_route_classifications", lambda *_a: None
-    )
-    service = MagicMock()
-    service.canonical_run_allows_resume = AsyncMock(return_value=True)
-    service.emit_canonical_resumed_control = AsyncMock()
-
-    result = await application.apply_interaction(service, aggregate)
-
-    assert result["status"] == "accepted"
-    # Left applying, so the reconciler applies it once the pass ends.
-    marked = lifecycle.mark_interaction_application_state.await_args
-    assert marked.kwargs["status"] == "applying"
-    assert marked.kwargs["error"] == "run_busy"
-
-
 def test_a_pending_rule_question_reaches_the_common_request():
     """The pending list carries a check rule's question as asked by the system.
 

@@ -1,4 +1,4 @@
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from common.dto import (
     CancellationAck,
@@ -30,6 +30,23 @@ class ExecutionEngine(Protocol):
     def pending_orchestration_message_ids(
         self, conversation_id: str | None = None
     ) -> frozenset[str]: ...
+
+    # A message whose Run never starts: ``session`` waits for the owner first.
+    # ``has_run`` reads the stored Runs, whatever their state. ``end_unstarted``
+    # logs the terminal status, raises when the log did not take it, and may be
+    # repeated. Both ``_unstarted`` calls give back the claim ``execute`` keeps
+    # for the start.
+    async def has_run(self, conversation_id: str, message_id: str) -> bool: ...
+    async def end_unstarted(
+        self,
+        conversation_id: str,
+        message_id: str,
+        client_request_id: str,
+        status: Literal["canceled", "failed"],
+    ) -> None: ...
+    def release_unstarted(
+        self, conversation_id: str, message_id: str, client_request_id: str
+    ) -> None: ...
     async def cancel(
         self,
         conversation_id: str,

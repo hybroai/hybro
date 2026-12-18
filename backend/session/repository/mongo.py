@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -14,7 +14,13 @@ from common.observability import events as E
 from common.protocols import MongoDAL
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
-from session.models import RecordedStep, SessionRecord, SessionStepRecord
+from session.models import (
+    HoldState,
+    RecordedStep,
+    SessionRecord,
+    SessionStepRecord,
+    StepHold,
+)
 
 logger = get_logger(__name__)
 
@@ -75,6 +81,29 @@ SESSION_STEP_INDEXES: tuple[dict[str, Any], ...] = (
         "keys": [("session_id", 1), ("sent_at", 1), ("_id", 1)],
         "name": "session_step_order",
     },
+    # The few Steps that wait for the owner or whose Run is not confirmed:
+    # read by Session, and by message for the unstarted sweep.
+    {
+        "keys": [("session_id", 1)],
+        "name": "session_step_open_hold",
+        "partialFilterExpression": {"hold.open": True},
+    },
+    {
+        "keys": [("user_message_id", 1)],
+        "name": "session_step_open_hold_message",
+        "partialFilterExpression": {"hold.open": True},
+    },
+    {
+        # The sweep reads the holds with work due, oldest first.
+        "keys": [("hold.pending_at", 1)],
+        "name": "session_step_hold_pending",
+        "partialFilterExpression": {"hold.pending_at": {"$type": "date"}},
+    },
+)
+# A hold that is not finished: open, or with work due.
+_UNFINISHED_HOLD = (
+    {"hold.open": True},
+    {"hold.pending_at": {"$type": "date"}},
 )
 
 # The record of the one-time copy of ``requests[]`` into ``session_steps``.
@@ -101,6 +130,23 @@ _OBSOLETE_INDEXES = ("session_creation_request", "session_source_creation_reques
 
 def _create_options(index: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in index.items() if key != "keys"}
+
+
+def _hold_document(hold: StepHold) -> dict[str, Any]:
+    document = hold.model_dump()
+    if hold.pending_at is None:
+        # Absent, not null, so the marker's index holds only work that is due.
+        del document["pending_at"]
+    return document
+
+
+def _step_document(step: SessionStepRecord) -> dict[str, Any]:
+    document = step.model_dump()
+    if step.hold is None:
+        del document["hold"]
+    else:
+        document["hold"] = _hold_document(step.hold)
+    return document
 
 
 def _client_clause(client_ids: list[str] | None) -> dict[str, Any]:
@@ -197,7 +243,7 @@ class MongoSessionRepository:
         try:
             created = await self._steps.update_one(
                 {"session_id": step.session_id, "step_id": step.step_id},
-                {"$setOnInsert": step.model_dump()},
+                {"$setOnInsert": _step_document(step)},
                 upsert=True,
             )
         except DuplicateKeyError:
@@ -275,9 +321,10 @@ class MongoSessionRepository:
     ) -> list[SessionStepRecord]:
         """The steps that may be active, oldest first.
 
-        A step is read when its message triggers one of the given Runs, or
-        when it was sent at or after ``sent_since`` (the start grace), so the
-        read is bounded by the active Runs and the grace window.
+        A step is read when its message triggers one of the given Runs, when
+        it was sent at or after ``sent_since`` (the start grace), or while its
+        hold is open, so the read is bounded by the active Runs, the grace
+        window and the waiting steps.
         """
         return await self._read_steps(
             {
@@ -285,9 +332,177 @@ class MongoSessionRepository:
                 "$or": [
                     {"user_message_id": {"$in": user_message_ids}},
                     {"sent_at": {"$gte": sent_since}},
+                    {"hold.open": True},
                 ],
             }
         )
+
+    async def add_hold(
+        self, step: SessionStepRecord, hold: StepHold
+    ) -> SessionStepRecord | None:
+        """Hold a stored step; None when it has a hold, its client canceled
+        it, or it is gone. The hold's question and Run go by the message of
+        ``step``, the one its send created."""
+        return await self._update_step(
+            {
+                "session_id": step.session_id,
+                "step_id": step.step_id,
+                "hold": None,
+                "client_canceled_at": None,
+            },
+            {
+                "$set": {
+                    "hold": _hold_document(hold),
+                    "user_message_id": step.user_message_id,
+                }
+            },
+        )
+
+    async def move_hold(
+        self,
+        session_id: str,
+        step_id: str,
+        expected: HoldState,
+        state: HoldState,
+        *,
+        at: datetime,
+        answer: Literal["approve", "reject"] | None = None,
+        reason: str | None = None,
+        client_canceled_at: datetime | None = None,
+    ) -> SessionStepRecord | None:
+        """Move a hold from the state the caller read; None when another
+        caller moved it first. The move sets the marker."""
+        fields: dict[str, Any] = {
+            "hold.state": state,
+            "hold.open": state in ("waiting", "approved"),
+            "hold.pending_at": at,
+            "hold.changed_at": at,
+        }
+        if answer is not None:
+            fields["hold.answer"] = answer
+        if reason is not None:
+            fields["hold.reason"] = reason
+        if client_canceled_at is not None:
+            fields["client_canceled_at"] = client_canceled_at
+        return await self._update_step(
+            {"session_id": session_id, "step_id": step_id, "hold.state": expected},
+            {"$set": fields},
+        )
+
+    async def request_hold_cancel(
+        self, session_id: str, step_id: str, at: datetime
+    ) -> SessionStepRecord | None:
+        """Record once that the client asked to cancel an approved Step whose
+        hold is open; a later ask keeps the first time, and any other hold is
+        not touched. Returns the Step as it stands, None when not stored."""
+        await self._steps.update_one(
+            {
+                "session_id": session_id,
+                "step_id": step_id,
+                "hold.state": "approved",
+                "hold.open": True,
+                "hold.cancel_requested_at": None,
+            },
+            {"$set": {"hold.cancel_requested_at": at}},
+        )
+        return await self.step(session_id, step_id)
+
+    async def clear_hold_pending(self, step: SessionStepRecord, *, open: bool) -> bool:
+        """Say that no work is due on the hold ``step`` was read with.
+
+        Only that state and that marker are cleared: one another caller set
+        in between stays for the sweep. Returns whether none is due.
+        """
+        assert step.hold is not None
+        cleared = await self._update_step(
+            {
+                "session_id": step.session_id,
+                "step_id": step.step_id,
+                "hold.state": step.hold.state,
+                "hold.pending_at": step.hold.pending_at,
+            },
+            {"$set": {"hold.open": open}, "$unset": {"hold.pending_at": ""}},
+        )
+        return cleared is not None
+
+    async def mark_hold_pending(
+        self,
+        session_id: str,
+        step_id: str,
+        *,
+        at: datetime,
+        expected: datetime | None = None,
+    ) -> None:
+        """Mark work due on a hold from ``at``; with ``expected``, only while
+        its marker is the one the caller read."""
+        query: dict[str, Any] = {
+            "session_id": session_id,
+            "step_id": step_id,
+            "hold.state": {"$exists": True},
+        }
+        if expected is not None:
+            query["hold.pending_at"] = expected
+        await self._steps.update_one(query, {"$set": {"hold.pending_at": at}})
+
+    async def holds_due(
+        self, *, before: datetime, limit: int
+    ) -> list[SessionStepRecord]:
+        """Steps whose hold has had work due since ``before`` or earlier,
+        oldest first; one bounded page per sweep cycle."""
+        docs = await self._steps.find(
+            # The $type repeats the partial index's filter.
+            {"hold.pending_at": {"$type": "date", "$lte": before}},
+            projection=_PROJECTION,
+            sort=[("hold.pending_at", 1)],
+            limit=limit,
+        )
+        return [SessionStepRecord.model_validate(doc) for doc in docs]
+
+    async def held_steps(self, session_id: str) -> list[SessionStepRecord]:
+        """The session's steps whose hold is open or has work due."""
+        return await self._read_steps(
+            {"session_id": session_id, "$or": list(_UNFINISHED_HOLD)}
+        )
+
+    async def has_unfinished_hold(self, user_message_id: str) -> bool:
+        """Whether a Step of this message is the owner's wait's to end."""
+        for clause in _UNFINISHED_HOLD:
+            if await self._steps.find_one(
+                {"user_message_id": user_message_id, **clause},
+                projection={"_id": 1},
+            ):
+                return True
+        return False
+
+    async def sessions_waiting(
+        self, session_ids: list[str], *, limit: int
+    ) -> list[str]:
+        """At most ``limit`` of these sessions that have a step waiting for the
+        owner, however many such steps one of them has."""
+        found = await self._steps.distinct(
+            "session_id",
+            {
+                "session_id": {"$in": session_ids},
+                "hold.open": True,
+                "hold.state": "waiting",
+            },
+        )
+        return found[:limit]
+
+    async def delete_step(self, session_id: str, step_id: str) -> None:
+        """Delete one step: a send stored it after its session was deleted."""
+        await self._steps.delete_many({"session_id": session_id, "step_id": step_id})
+
+    async def _update_step(
+        self, query: dict[str, Any], update: dict[str, Any]
+    ) -> SessionStepRecord | None:
+        doc = await self._steps.find_one_and_update(
+            query,
+            update,
+            projection=_PROJECTION,
+            return_document=ReturnDocument.AFTER,
+        )
+        return SessionStepRecord.model_validate(doc) if doc is not None else None
 
     async def _read_steps(self, query: dict[str, Any]) -> list[SessionStepRecord]:
         steps: list[SessionStepRecord] = []
@@ -531,7 +746,7 @@ class MongoSessionRepository:
             try:
                 created = await self._steps.update_one(
                     {"session_id": session_id, "step_id": step.step_id},
-                    {"$setOnInsert": step.model_dump()},
+                    {"$setOnInsert": _step_document(step)},
                     upsert=True,
                 )
             except DuplicateKeyError:

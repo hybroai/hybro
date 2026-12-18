@@ -40,12 +40,13 @@ from models.session import (
 )
 from session.models import SessionRecord
 from session.protocols import AnswerGrants, SessionOwner
+from session.rule_question import APPROVE, REJECT
 from session.waiter import SessionWaiter
 
 logger = get_logger(__name__)
 
 # What the Panel's Approve and Reject send for an approval question.
-PANEL_ANSWER: dict[SessionAnswer, str] = {"approve": "Approve", "refuse": "Reject"}
+PANEL_ANSWER: dict[SessionAnswer, str] = {"approve": APPROVE, "refuse": REJECT}
 
 # The approval aggregate reads ``open`` until an answer is recorded; an
 # Agent's typed question reads ``pending`` until it is answered.

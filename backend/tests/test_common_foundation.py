@@ -616,6 +616,9 @@ def test_protocol_methods_match_design_doc():
             "get_runs_for_rooms",
             "cancel_inflight_tasks",
             "step_results",
+            "has_run",
+            "end_unstarted",
+            "release_unstarted",
         },
         protocols.HITLManager: {
             "resolve_hitl_batch",
@@ -630,7 +633,7 @@ def test_protocol_methods_match_design_doc():
         },
         protocols.RoomRouteReader: {"get_room_by_room_id"},
         protocols.SSEStateReader: {"get_room_user_message_by_message_id"},
-        protocols.EventPublisher: {"emit"},
+        protocols.EventPublisher: {"emit", "emit_checked"},
         protocols.SSEConnectionLike: {"get_message"},
         protocols.SSERouteTransport: {
             "add_connection",

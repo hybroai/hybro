@@ -13,7 +13,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from common.dto import CancellationAck, ExecutionAck, ExecutionRequest
+from common.dto import (
+    CancellationAck,
+    DeliveryEmitStatus,
+    ExecutionAck,
+    ExecutionRequest,
+)
 from common.errors import NotFoundError
 from execution import orchestrator_routing
 from execution.orchestrator import SessionConflict
@@ -490,6 +495,71 @@ async def test_dropping_an_abandoned_room_claim_logs_its_ids(caplog):
     [record] = _records(caplog, "room_claim_dropped")
     assert record.levelno == logging.WARNING
     assert (record.conversation_id, record.user_message_id) == ("room-1", "msg-1")
+
+
+async def test_a_released_claim_is_not_reported_as_dropped(caplog):
+    """A Step that waits for the owner starts no orchestration for hours."""
+    facade, deps = _make_facade()
+    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
+    await facade.execute(_request("cr-1"))
+
+    facade.release_unstarted("room-1", "msg-1", " cr-1 ")
+
+    assert facade._room_claims == {}
+    facade.UNSCHEDULED_CLAIM_SECONDS = 0.0
+    with caplog.at_level(logging.WARNING, logger="execution.facade"):
+        await facade.execute(_request("cr-2"))
+    assert _records(caplog, "room_claim_dropped") == []
+
+
+@pytest.mark.parametrize(
+    ("status", "details"),
+    [
+        ("canceled", None),
+        ("failed", {"message": "Message processing could not start."}),
+    ],
+)
+@pytest.mark.parametrize("stored", ["delivered", "already_delivered"])
+async def test_ending_a_message_with_no_run_logs_its_status(status, details, stored):
+    facade, deps = _make_facade()
+    deps["room_center"].persist_user_message.return_value = _accepted("msg-1")
+    await facade.execute(_request("cr-1"))
+    publisher = deps["event_publisher"]
+    publisher.emit_checked = AsyncMock(return_value=DeliveryEmitStatus(stored))
+
+    await facade.end_unstarted("room-1", "msg-1", "cr-1", status)
+
+    (event,) = [call.args[0] for call in publisher.emit_checked.call_args_list]
+    assert (event.status, event.message_id, event.client_request_id) == (
+        status,
+        "msg-1",
+        "cr-1",
+    )
+    assert (event.related_message_id, event.details) == ("msg-1", details)
+    assert facade._room_claims == {}
+
+
+@pytest.mark.parametrize("stored", ["failed", "in_flight"])
+async def test_an_end_the_log_did_not_take_is_an_error(stored):
+    """The publisher raises nothing, so the caller would never repeat it."""
+    facade, deps = _make_facade()
+    publisher = deps["event_publisher"]
+    publisher.emit_checked = AsyncMock(return_value=DeliveryEmitStatus(stored))
+
+    with pytest.raises(RuntimeError):
+        await facade.end_unstarted("room-1", "msg-1", "cr-1", "canceled")
+
+
+async def test_whether_a_run_exists_comes_from_the_durable_reader():
+    facade, _deps = _make_facade()
+    with pytest.raises(RuntimeError):
+        await facade.has_run("room-1", "msg-1")
+
+    reader = SimpleNamespace(has_run=AsyncMock(return_value=True))
+    facade.bind_user_message_runs(reader)
+
+    assert await facade.has_run("room-1", "msg-1") is True
+    reader.has_run.assert_awaited_once_with("room-1", "msg-1")
 
 
 async def test_a_repeated_send_takes_over_its_own_abandoned_claim(caplog):

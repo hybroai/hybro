@@ -25,7 +25,7 @@ class _Leader:
         self.released.append(name)
 
 
-async def _no_deletes() -> int:
+async def _nothing() -> int:
     return 0
 
 
@@ -49,7 +49,10 @@ async def test_the_leader_finishes_closes_and_releases_the_lock():
         return 2
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=_no_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=_nothing,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
     leader = _Leader(acquired=True)
     sweep.set_leader_election(leader)
@@ -70,7 +73,10 @@ async def test_a_follower_does_not_finish_closes():
         return 0
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=_no_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=_nothing,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
     sweep.set_leader_election(_Leader(acquired=False))
 
@@ -85,7 +91,10 @@ async def test_the_lock_is_released_when_finishing_fails():
         raise RuntimeError("down")
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=_no_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=_nothing,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
     leader = _Leader(acquired=True)
     sweep.set_leader_election(leader)
@@ -109,7 +118,10 @@ async def test_the_leader_finishes_closes_then_deletes():
         return 1
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=finish_deletes,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
     leader = _Leader(acquired=True)
     sweep.set_leader_election(leader)
@@ -132,7 +144,10 @@ async def test_a_failing_close_pass_still_runs_the_deletes():
         return 0
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=finish_deletes,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
 
     with pytest.raises(RuntimeError):
@@ -153,7 +168,10 @@ async def test_a_cancel_during_the_close_pass_skips_the_deletes():
         return 0
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=finish_deletes,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
 
     with pytest.raises(asyncio.CancelledError):
@@ -173,10 +191,56 @@ async def test_a_failing_delete_pass_keeps_the_close_failure_as_its_cause():
         raise ValueError("deletes down")
 
     sweep = SessionCloseSweep(
-        finish_closes, finish_deletes=finish_deletes, interval_seconds=60
+        finish_closes,
+        finish_deletes=finish_deletes,
+        finish_owner_waits=_nothing,
+        interval_seconds=60,
     )
 
     with pytest.raises(ValueError) as error:
         await sweep._run_one_iteration()
 
     assert error.value.__cause__ is closes
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_lets_the_owner_wait_pass_run():
+    calls: list[str] = []
+    closes, deletes = RuntimeError("closes down"), ValueError("deletes down")
+
+    async def finish_closes() -> int:
+        raise closes
+
+    async def finish_deletes() -> int:
+        raise deletes
+
+    async def finish_owner_waits() -> int:
+        calls.append("owner waits")
+        return 0
+
+    sweep = SessionCloseSweep(
+        finish_closes,
+        finish_deletes=finish_deletes,
+        finish_owner_waits=finish_owner_waits,
+        interval_seconds=60,
+    )
+
+    with pytest.raises(ValueError) as error:
+        await sweep._run_one_iteration()
+
+    assert calls == ["owner waits"]
+    assert error.value is deletes
+    assert error.value.__cause__ is closes
+
+
+@pytest.mark.asyncio
+async def test_a_failed_owner_wait_pass_fails_the_iteration():
+    async def finish_owner_waits() -> int:
+        raise RuntimeError("owner waits down")
+
+    sweep = SessionCloseSweep(
+        _nothing, finish_deletes=_nothing, finish_owner_waits=finish_owner_waits
+    )
+
+    with pytest.raises(RuntimeError, match="owner waits down"):
+        await sweep._run_one_iteration()

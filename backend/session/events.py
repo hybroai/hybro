@@ -35,7 +35,7 @@ from models.session import (
     SessionStreamEndReason,
 )
 from session.models import SessionRecord, SessionStepRecord
-from session.waiter import TERMINAL_STATUSES, CorrelatedOutcome
+from session.waiter import TERMINAL_STATUSES, CorrelatedOutcome, asks_before_run
 
 if TYPE_CHECKING:
     # Types only: ``session.protocols`` names this module's stream type.
@@ -73,6 +73,7 @@ CALLER_CHECK_FAILURES = 3
 
 _RUN_EVENT = "run_event"
 _PROCESSING_STATUS = "processing_status"
+_HITL_REQUEST = "hitl_request"
 
 # Run event type -> the Step's state; None: the Step ended, read it.
 _RUN_STATES: dict[str, SessionState | None] = {
@@ -97,8 +98,9 @@ HIDDEN_RUN_EVENTS = frozenset(
         "model_decision",
     }
 )
-MAPPED_KINDS = frozenset({_RUN_EVENT, _PROCESSING_STATUS})
-# Questions and answers, replies and their deltas, tasks, artifacts, errors:
+# A ``hitl_request`` maps only while a Step with no Run waits for the owner.
+MAPPED_KINDS = frozenset({_RUN_EVENT, _PROCESSING_STATUS, _HITL_REQUEST})
+# Answers, replies and their deltas, tasks, artifacts, errors:
 # the reply reaches the client on the ended Step's event, read from the
 # stored message; the rest only the owner sees (A3 adds question events).
 HIDDEN_KINDS = frozenset(
@@ -109,7 +111,6 @@ HIDDEN_KINDS = frozenset(
         "cancellation",
         "client_question",
         "error",
-        "hitl_request",
         "hitl_response",
         "task_submitted",
         "task_update",
@@ -133,6 +134,8 @@ class _Signal:
     state: SessionState | None
     # A processing status: it ends only a Step whose log has no run event.
     from_status: bool
+    # The owner's question of a Step that has no Run yet.
+    before_run: bool = False
 
 
 def _signal(record: dict[str, Any]) -> _Signal | None:
@@ -155,6 +158,13 @@ def _signal(record: dict[str, Any]) -> _Signal | None:
         if not isinstance(request_id, str) or not request_id:
             return None
         return _Signal(request_id, None, from_status=True)
+    if kind == _HITL_REQUEST and asks_before_run(payload):
+        request_id = payload.get("client_request_id")
+        if not isinstance(request_id, str) or not request_id:
+            return None
+        return _Signal(
+            request_id, "waiting_on_owner", from_status=False, before_run=True
+        )
     return None
 
 
@@ -167,8 +177,7 @@ class ClientEvents:
     An ended event always reads its Step again: for that cancel, and for a
     Step recorded only after its Run began (a replay of a request whose first
     step write failed), so its end is never hidden by an earlier miss.
-    ``read_ended`` is the Step read with its scan bounded at the record that
-    ended it.
+    ``read_ended`` is the Step read with its scan bounded at one record.
     """
 
     def __init__(
@@ -191,6 +200,8 @@ class ClientEvents:
         if signal.state is not None:
             step = await self._step(signal.request_id)
             if step is None:
+                return None
+            if signal.before_run and not await self.waits_at(step, record):
                 return None
             return SessionStepEvent(
                 session_id=self._session_id,
@@ -227,6 +238,19 @@ class ClientEvents:
             question_states=status.question_states,
             question_states_partial=status.question_states_partial,
         )
+
+    async def waits_at(self, step: SessionStepRecord, record: dict[str, Any]) -> bool:
+        """Whether a Step with no Run still waits for the owner at ``record``.
+
+        A cancel can cross the creation of the question, whose record then
+        comes after the Step's end. No later record would correct the stream,
+        so the log up to this one decides.
+        """
+        read = await self._read_ended(step, int(record.get("room_seq") or 0))
+        if read is None:
+            return False
+        _status, outcome = read
+        return not outcome.seen and not outcome.not_started
 
     async def step_for(self, request_id: str) -> SessionStepRecord | None:
         return await self._step(request_id)
@@ -614,8 +638,9 @@ class SessionEventStream:
         """The ``question`` frames one record adds, before its step_state.
 
         A held ``client_question`` gives the question and a waiting_on_client
-        step_state; a ``run_waiting_input`` gives a with_owner question for a
-        client with the grant. A failed read sends the step_state alone.
+        step_state; a ``run_waiting_input``, or the ``hitl_request`` of a Step
+        with no Run, gives a with_owner question for a client with the grant.
+        A failed read sends the step_state alone.
         """
         record_now = self._record
         if (
@@ -689,20 +714,31 @@ class SessionEventStream:
             self._held_pairs.pop(request_id, None)
         if kind == _RUN_EVENT and payload.get("type") == "run_waiting_input":
             nested = payload.get("payload")
-            interaction_id = payload.get("interaction_id") or (
-                nested.get("interaction_id") if isinstance(nested, dict) else None
+            return await self._owner_question_frames(
+                request_id,
+                payload.get("interaction_id")
+                or (nested.get("interaction_id") if isinstance(nested, dict) else None),
             )
-            if not isinstance(interaction_id, str) or not interaction_id:
+        if kind == _HITL_REQUEST and asks_before_run(payload):
+            step = await self._mapper.step_for(request_id)
+            if step is None or not await self._mapper.waits_at(step, record):
                 return []
-            questions = await self._questions(request_id)
-            if questions is None:
-                return []
-            return [
-                ClientFrame(QUESTION, item.model_dump(mode="json"))
-                for item in questions
-                if item.status == "with_owner" and item.question_id == interaction_id
-            ]
+            return await self._owner_question_frames(
+                request_id, payload.get("interaction_id")
+            )
         return []
+
+    async def _owner_question_frames(
+        self, request_id: str, interaction_id: object
+    ) -> list[ClientFrame]:
+        """The question now with the owner, if its client may see it."""
+        if not isinstance(interaction_id, str) or not interaction_id:
+            return []
+        return [
+            ClientFrame(QUESTION, item.model_dump(mode="json"))
+            for item in await self._questions(request_id) or []
+            if item.status == "with_owner" and item.question_id == interaction_id
+        ]
 
     async def _replied_frames(
         self, record: dict[str, Any], request_id: str, room_seq: int

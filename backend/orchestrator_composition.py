@@ -71,10 +71,8 @@ from execution.orchestrator.a2a_runtime.models import (
     NormalizedA2AObservation,
 )
 from execution.orchestrator.a2a_runtime.observations import (
-    RunPassEnded,
     RunPassEndHooks,
 )
-from execution.orchestrator.a2a_runtime.ports import AgentCallCheckPort
 from execution.orchestrator.a2a_runtime.preparation import (
     RunBackedDispatchRecovery,
     RunPreparedInvocationSnapshotReader,
@@ -518,10 +516,7 @@ def create_orchestrator_runtime(  # noqa: C901
     canonical_event_reader: Callable[[str, str], Any] | None = None,
     agent_call_counter: Any | None = None,
     canonical_hitl_control: Callable[[str, str, str, list[str]], Any] | None = None,
-    rule_question: Any | None = None,
     supervisor_hitl_cancellation: Callable[[str], Any] | None = None,
-    agent_call_check: AgentCallCheckPort | None = None,
-    run_pass_ended: RunPassEnded | None = None,
 ) -> OrchestratorRuntime:
     """Compose the full orchestrator runtime over the registered Mongo stores.
 
@@ -664,7 +659,6 @@ def create_orchestrator_runtime(  # noqa: C901
             if settings_obj.a2a_push_callback_base_url
             else None
         ),
-        call_check=agent_call_check,
     )
 
     def kernel_for_catalog(
@@ -684,7 +678,6 @@ def create_orchestrator_runtime(  # noqa: C901
             public_secret_values=public_secret_values,
             canonical_event_reader=canonical_event_reader,
             artifact_metadata_reader=resources.describe_artifact,
-            rule_question=rule_question,
             run_question_closeout=(
                 None
                 if supervisor_hitl_cancellation is None
@@ -719,12 +712,9 @@ def create_orchestrator_runtime(  # noqa: C901
     )
 
     run_factory = DefaultRunFactory()
-    # Each pass end first projects a Run the pass ended, then applies the
-    # owner answers parked while it ran.
+    # Each pass end projects a Run the pass ended.
     pass_end_hooks = RunPassEndHooks(
-        nudge_after_pass(
-            run_store=run_store, worker=projection_worker, then=run_pass_ended
-        )
+        nudge_after_pass(run_store=run_store, worker=projection_worker)
     )
     session_host = RoomSessionHost(
         kernel_factory=kernel_for_catalog,

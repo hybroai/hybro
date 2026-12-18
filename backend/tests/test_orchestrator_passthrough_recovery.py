@@ -18,21 +18,16 @@ from execution.orchestrator.control import ClientCancellationRequested
 from execution.orchestrator.kernel import (
     KernelConflict,
     OrchestratorKernel,
-    held_call_answer_observation,
 )
 from execution.orchestrator.models import PendingTermination, ToolObservation
 from execution.orchestrator.run_state import KernelRunBusy
 from tests._kernel_builder import build_kernel, stored
 from tests._orchestrator_helpers import NOW, NeverCancelled
-from tests._rule_ask_helpers import (
-    AskingAgentRuntime,
-    ProcessDied,
-    RecordingRuleQuestion,
-    RoomLog,
-)
+from tests._room_log import ProcessDied, RoomLog
 from tests.orchestrator_harness.fake_tools import StaticFakeToolCatalog
 from tests.test_orchestrator_passthrough import (
     AGENT,
+    AgentRuntime,
     _agent_entry,
     _complete,
     _final_text,
@@ -49,11 +44,11 @@ SIGNAL = NeverCancelled()
 MAX_RESTARTS = 4
 
 
-class LedgerRuntime(AskingAgentRuntime):
+class LedgerRuntime(AgentRuntime):
     """Sends an accepted call once, as the call ledger does after a restart."""
 
-    def __init__(self, ask: dict[str, str]) -> None:
-        super().__init__(ask)
+    def __init__(self) -> None:
+        super().__init__()
         self.stored_outcomes: dict[str, object] = {}
 
     async def execute(self, invocation, acceptance, *, signal):
@@ -70,7 +65,6 @@ class Step:
 
     store: Any
     runtime: LedgerRuntime
-    port: RecordingRuleQuestion
     room: RoomLog
     run_id: str
     observation: ToolObservation | None = None
@@ -81,7 +75,6 @@ class Step:
             self.store,
             tool_runtime=self.runtime,
             tool_catalog=StaticFakeToolCatalog([agent_tool(AGENT, "Travel")]),
-            rule_question=self.port,
             canonical_event_reader=self.room.read,
         )
 
@@ -100,14 +93,13 @@ class Step:
         )
 
 
-async def new_step(*script: object, run=None, ask: dict[str, str] | None = None):
+async def new_step(*script: object, run=None):
     run = run or make_passthrough_run()
-    runtime = LedgerRuntime(ask or {})
+    runtime = LedgerRuntime()
     runtime.answers[AGENT] = list(script)
     step = Step(
         store=await stored(run),
         runtime=runtime,
-        port=RecordingRuleQuestion(),
         room=RoomLog(),
         run_id=run.run_id,
     )
@@ -161,23 +153,6 @@ async def _follow_up_question():
     return step
 
 
-async def _rule_ask_held():
-    return await new_step(answer("approved answer"), ask={AGENT: "rule-1"})
-
-
-def _rule_ask_answered(text: str):
-    async def make():
-        step = await _rule_ask_held()
-        held = await step.drive()
-        assert held.outcome == "awaiting_user"
-        step.observation = held_call_answer_observation(
-            step.run_id, _agent_entry(held.run).call_id, text, NOW
-        )
-        return step
-
-    return make
-
-
 async def _question_held_for_the_client():
     return await new_step(question(), run=_opted_in_run())
 
@@ -189,9 +164,6 @@ STEPS: dict[str, Callable[[], Awaitable[Step]]] = {
     "answered_after_a_question": _answered_after_a_question,
     "late_result": _late_result,
     "follow_up_question": _follow_up_question,
-    "rule_ask_held": _rule_ask_held,
-    "rule_ask_approved": _rule_ask_answered("Approve"),
-    "rule_ask_refused": _rule_ask_answered("Reject"),
     "question_held_for_the_client": _question_held_for_the_client,
 }
 # How each Step ends with no crash, so the sweep cannot compare two wrong ends.
@@ -202,9 +174,6 @@ ENDS = {
     "answered_after_a_question": ("final_answer", "completed", "completed"),
     "late_result": ("final_answer", "completed", "completed"),
     "follow_up_question": ("awaiting_user", "awaiting_user", None),
-    "rule_ask_held": ("awaiting_user", "awaiting_user", None),
-    "rule_ask_approved": ("final_answer", "completed", "completed"),
-    "rule_ask_refused": ("aborted", "canceled", "agent_call_refused"),
     "question_held_for_the_client": ("waiting_external", "waiting_external", None),
 }
 
@@ -241,9 +210,6 @@ async def _end_of(step: Step, result) -> dict[str, object]:
             (record["interaction_id"], record["action"])
             for record in step.runtime.client_questions
         ],
-        "rule_questions": sorted(
-            {str(call["interaction_id"]) for call in step.port.calls}
-        ),
         "room_state": turn["state"],
         "room_code": turn["terminal_code"],
         "room_final": turn["final_answer"] and turn["final_answer"]["text"],

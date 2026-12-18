@@ -548,11 +548,6 @@ SHUTDOWN_STARTED = define(
 RESYNC_SNAPSHOT_BUILD_FAILED = define(
     "resync_snapshot_build_failed", WARNING, required={"conversation_id"}
 )
-SUPERVISOR_ASK_USER_RESUME_FAILED = define(
-    "supervisor_ask_user_resume_failed",
-    WARNING,
-    required={"run_id", "call_id", "conversation_id"},
-)
 REDIS_DISABLED = define("redis_disabled", INFO)
 REDIS_KV_CONNECTED = define("redis_kv_connected", INFO)
 REDIS_KV_CONNECTION_FAILED = define("redis_kv_connection_failed", WARNING)
@@ -896,6 +891,12 @@ MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
     INFO,
     required={"requested", "already_canceling", "left_finalizing", "skipped"},
 )
+HELD_RUN_UPGRADE_SKIPPED = define(
+    "held_run_upgrade_skipped", WARNING, required={"run_id", "error_class"}
+)
+HELD_RUNS_ENDED_AT_UPGRADE = define(
+    "held_runs_ended_at_upgrade", INFO, required={"requested", "skipped"}
+)
 ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
 ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
     "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}
@@ -928,11 +929,6 @@ HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
     "hitl_wake_observation_processing_failed",
     WARNING,
     required={"call_record_id", "observation_id"},
-)
-RULE_ASK_CREATION_FAILED = define(
-    "rule_ask_creation_failed",
-    ERROR,
-    required={"run_id", "conversation_id", "call_id", "interaction_id"},
 )
 INTERRUPTED_RUN_SETTLEMENT_FAILED = define(
     "interrupted_run_settlement_failed", WARNING, required={"run_id"}
@@ -1147,6 +1143,27 @@ SESSION_FILE_ADD_FAILED = define(
 # The engine failed to cancel a step its client canceled.
 SESSION_STEP_CANCEL_FAILED = define(
     "session_step_cancel_failed", WARNING, required={"session_id", "step_id"}
+)
+# The check rules could not be read for a step; the step ends failed and no
+# agent is called.
+SESSION_RULE_CHECK_FAILED = define(
+    "session_rule_check_failed",
+    ERROR,
+    required={"session_id", "client_request_id", "agent_id"},
+)
+# The owner's question of a waiting step was not created, or not withdrawn;
+# the sweep tries again.
+SESSION_RULE_ASK_FAILED = define(
+    "session_rule_ask_failed",
+    ERROR,
+    required={"session_id", "client_request_id"},
+)
+# The start or the end of a step the owner's rules held failed; the sweep
+# tries again.
+SESSION_OWNER_WAIT_FAILED = define(
+    "session_owner_wait_failed",
+    WARNING,
+    required={"session_id", "client_request_id"},
 )
 # A client with the owner's grant answered a permission question as the owner.
 SESSION_QUESTION_ANSWERED = define(

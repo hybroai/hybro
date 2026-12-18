@@ -17,7 +17,6 @@ from .models import (
     AssistantMessage,
     ClientQuestionAction,
     DataPart,
-    HeldCallAnswer,
     OrchestratorRunState,
     TextPart,
     ToolBatchEntry,
@@ -90,27 +89,9 @@ class KernelRunEnded(RuntimeError):
 
 REQUEST_USER_INPUT_TOOL_NAME = "request_user_input"
 SURFACE_AGENT_QUESTIONS_TOOL_NAME = "surface_agent_questions"
-# A check rule refused a new Agent call in ``accept``. The text is fixed: no
-# rule text and no exception detail reaches the model.
-AGENT_CALL_DENIED = "agent_call_denied"
-_AGENT_CALL_DENIED_TEXT = "A check rule set by the owner denies this agent call."
-# The owner refused a call a check rule held for an answer. Fixed text, as for
-# a deny: neither the rule nor the owner's answer reaches the model.
-AGENT_CALL_REFUSED = "agent_call_refused"
-_AGENT_CALL_REFUSED_TEXT = "The owner refused this agent call."
 # The Agent asked again, after a client reply, a question its surface already
 # showed the owner in an earlier round (#332). The Step ends failed.
 AGENT_QUESTION_REPEATED = "agent_question_repeated"
-# The only two answers to a check rule's question. Exactly the first approves.
-RULE_ASK_APPROVE = "Approve"
-RULE_ASK_REJECT = "Reject"
-# The longest call task text a check rule's question shows the owner.
-RULE_ASK_TASK_TEXT_LIMIT = 2_000
-# Bounds on the rest of the question, so that the whole of it stays inside the
-# 4,000 characters the Room shows of a question prompt.
-RULE_ASK_LABEL_LIMIT = 200
-RULE_ASK_ARGUMENT_NAME_LIMIT = 64
-RULE_ASK_ARGUMENT_NAMES_SHOWN = 10
 
 SURFACE_AGENT_QUESTIONS_TOOL_DEFINITION = ToolDefinition(
     name=SURFACE_AGENT_QUESTIONS_TOOL_NAME,
@@ -128,62 +109,6 @@ SURFACE_AGENT_QUESTIONS_TOOL_DEFINITION = ToolDefinition(
     execution_mode="sequential",
     side_effect_level="read",
 )
-
-
-SupervisorHITLPort = Callable[..., Awaitable[None]]
-
-
-def supervisor_answer_observation(
-    run_id: str,
-    call_id: str,
-    answers: str,
-    observed_at: datetime,
-) -> ToolObservation:
-    """Build the deterministic ToolObservation that resumes an ask_user call.
-
-    The observation identity is a pure function of the durable answer so HITL
-    application replays collapse into the already-processed observation path.
-    """
-    observation_id = sha256(
-        f"{run_id}:ask-answer:{call_id}:{answers}".encode()
-    ).hexdigest()
-    return ToolObservation(
-        observation_id=observation_id,
-        invocation_id=call_id,
-        outcome=ToolResult(
-            call_id=call_id,
-            tool_name=REQUEST_USER_INPUT_TOOL_NAME,
-            status="completed",
-            content=[TextPart(text=answers)],
-            artifact_refs=[],
-        ),
-        observed_at=observed_at,
-    )
-
-
-def held_call_answer_observation(
-    run_id: str,
-    call_id: str,
-    answer: str,
-    observed_at: datetime,
-) -> ToolObservation:
-    """Build the observation that answers a call a check rule held.
-
-    It fails closed: only exactly ``Approve`` approves. The identity is a pure
-    function of the Run, the call and the decision, so a replayed answer is
-    recognized as the one already applied.
-    """
-    approved = answer == RULE_ASK_APPROVE
-    decision = "approve" if approved else "refuse"
-    observation_id = sha256(
-        f"{run_id}:rule-answer:{call_id}:{decision}".encode()
-    ).hexdigest()
-    return ToolObservation(
-        observation_id=observation_id,
-        invocation_id=call_id,
-        outcome=HeldCallAnswer(invocation_id=call_id, approved=approved),
-        observed_at=observed_at,
-    )
 
 
 def pass_on_observation_id(interaction_id: str, revision: int, round: int) -> str:
@@ -308,60 +233,6 @@ def client_question_action_observation(
         ),
         observed_at=observed_at,
     )
-
-
-def held_call_state(
-    run: OrchestratorRunState, call_id: str
-) -> Literal["asked", "approved", "refused"] | None:
-    """The state of the check rule's hold on a call; None without a hold."""
-    return next(
-        (
-            entry.rule_hold.state
-            for batch in run.tool_batches
-            for entry in batch.entries
-            if entry.call_id == call_id and entry.rule_hold is not None
-        ),
-        None,
-    )
-
-
-def run_level_answer_disposition(
-    run: OrchestratorRunState, call_id: str
-) -> Literal["deliver", "busy", "applied"]:
-    """What the resume port does with the owner's answer to a run-level call.
-
-    Only a call a check rule held, on a Run that is running, differs: while
-    it is still asked another call's approved pass is running, so the answer
-    waits (``busy``); once answered, the answer is already durable
-    (``applied``) and the running pass, or recovery, carries it on.
-    """
-    if run.status != "running":
-        return "deliver"
-    state = held_call_state(run, call_id)
-    if state is None:
-        return "deliver"
-    return "busy" if state == "asked" else "applied"
-
-
-def run_level_answer_observation(
-    run: OrchestratorRunState,
-    call_id: str,
-    answers: str,
-    observed_at: datetime,
-) -> ToolObservation:
-    """The observation for the owner's answer to a run-level Question.
-
-    The entry decides: a call a check rule held takes a held-call answer,
-    anything else takes the answer text as ``request_user_input`` does.
-    """
-    held = any(
-        entry.call_id == call_id and entry.rule_hold is not None
-        for batch in run.tool_batches
-        for entry in batch.entries
-    )
-    if held:
-        return held_call_answer_observation(run.run_id, call_id, answers, observed_at)
-    return supervisor_answer_observation(run.run_id, call_id, answers, observed_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -982,15 +853,6 @@ def _find_presented_entry_by_presentation(
     return None
 
 
-def _passthrough_refused(run: OrchestratorRunState) -> bool:
-    """Whether the owner refused the passthrough Run's one held call."""
-    return any(
-        entry.rule_hold is not None and entry.rule_hold.state == "refused"
-        for batch in run.tool_batches
-        for entry in batch.entries
-    )
-
-
 def _shown_in_an_earlier_round(
     run: OrchestratorRunState,
     presented: list[tuple[str, int, int, ToolBatchEntry]],
@@ -1013,7 +875,7 @@ def _shown_in_an_earlier_round(
 def _answered_question_count(batch: ToolCallBatch) -> int:
     """Owner Questions of a batch already answered.
 
-    Held calls the owner approved or refused, and ask_user or forwarded
+    Held calls of an older build the owner answered, and ask_user or forwarded
     Agent questions that ended. Each answer can lead to another suspension
     of the same batch, which needs its own checkpoint command id.
     """
@@ -1066,30 +928,18 @@ def _waiting_call_runs_next(batches: list[ToolCallBatch]) -> bool:
     return next_batch is not None and _has_waiting_call([next_batch])
 
 
-def _passthrough_denied(run: OrchestratorRunState) -> bool:
-    """Whether a check rule refused the passthrough Run's one Agent call."""
-    return any(
-        entry.denied_by_rule for batch in run.tool_batches for entry in batch.entries
-    )
-
-
 def _passthrough_call_rejected(run: OrchestratorRunState) -> bool:
     """Whether the passthrough Run's one call was refused before acceptance.
 
-    A check rule denied it, or its declaration failed the Agent's schema. Both
-    end the Run with no Agent call; an Agent that failed was accepted first.
+    Its declaration failed the Agent's schema. The Run ends with no Agent
+    call; an Agent that failed was accepted first.
     """
     return any(
         entry.state == "terminal"
         and entry.acceptance is None
         and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
-        and (
-            entry.denied_by_rule
-            or (
-                entry.buffered_terminal_result is not None
-                and entry.buffered_terminal_result.error_code == "invalid_tool_call"
-            )
-        )
+        and entry.buffered_terminal_result is not None
+        and entry.buffered_terminal_result.error_code == "invalid_tool_call"
         for batch in run.tool_batches
         for entry in batch.entries
     )

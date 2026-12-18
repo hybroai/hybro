@@ -23,6 +23,7 @@ from execution.orchestrator.models import (
     StoredStepResult,
 )
 from execution.orchestrator.persistence import (
+    CANCELABLE_RUN_STATUSES,
     MODEL_LOOP_PROFILE_IDS,
     NON_TERMINAL_RUN_STATUSES,
     RECOVERY_ELIGIBLE_RUN_STATUSES,
@@ -42,6 +43,8 @@ logger = get_logger(__name__)
 
 # One page of the open model-loop Runs the upgrade step reads.
 OPEN_MODEL_LOOP_RUNS_PAGE = 500
+# One page of the Runs whose call an older build held for the owner.
+HELD_RUNS_PAGE = 500
 
 
 def open_model_loop_runs_pipeline(after: str | None) -> list[dict[str, object]]:
@@ -915,6 +918,31 @@ class MongoOrchestratorRunStore:
             if len(page) < OPEN_MODEL_LOOP_RUNS_PAGE:
                 return found
             after = str(page[-1]["room_id"])
+
+    async def list_held_run_ids(self) -> list[str]:
+        """Every open Run whose call an older build held for the owner."""
+        held = {"$elemMatch": {"rule_hold.state": "asked"}}
+        match: dict[str, object] = {
+            "status": {"$in": list(CANCELABLE_RUN_STATUSES)},
+            "tool_batches": {"$elemMatch": {"entries": held}},
+        }
+        found: list[str] = []
+        while True:
+            page = await _to_list(
+                self.collection.aggregate(
+                    [
+                        {"$match": match},
+                        {"$sort": {"run_id": 1}},
+                        {"$limit": HELD_RUNS_PAGE},
+                        {"$project": {"_id": 0, "run_id": 1}},
+                    ]
+                ),
+                length=HELD_RUNS_PAGE,
+            )
+            found.extend(str(value["run_id"]) for value in page)
+            if len(page) < HELD_RUNS_PAGE:
+                return found
+            match["run_id"] = {"$gt": found[-1]}
 
     async def claim_projection_intent(
         self,

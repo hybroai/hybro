@@ -66,7 +66,6 @@ def test_the_kernel_takes_no_model_and_no_loop():
         "public_secret_values",
         "canonical_event_reader",
         "artifact_metadata_reader",
-        "rule_question",
         "run_question_closeout",
         "run_call_closeout",
     ]

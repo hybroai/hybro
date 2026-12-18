@@ -183,24 +183,6 @@ class HITLLifecycleReconciler:
                 )
         return repaired
 
-    async def apply_parked_run_answers(self, run_id: str) -> None:
-        """Apply a Run's answers that came in while a pass over it ran.
-
-        Called when the pass ends. An answer that finds the Run busy again
-        is parked again and waits for the end of that pass.
-        """
-        async for interaction in self._lifecycle.iter_run_busy_applications(
-            run_id, limit=self._limit
-        ):
-            try:
-                await self._application.apply_interaction(self._service, interaction)
-            except Exception as exc:
-                logger.emit(
-                    E.HITL_APPLICATION_RESUME_DEFERRED,
-                    exc=exc,
-                    **_interaction_ids(interaction),
-                )
-
     async def _finish_confirmed_command(self, command: dict) -> None:
         interaction = await self._lifecycle.get_interaction_strict(
             command["interaction_id"]
@@ -219,6 +201,22 @@ class HITLLifecycleReconciler:
             return
         if interaction.get("status") == HITLInteractionStatus.APPLYING.value:
             await self._application.apply_interaction(self._service, interaction)
+
+    async def _retire_command(self, command: dict) -> None:
+        """Take a command off the due list: nothing resumes a Run from it."""
+        if command["status"] != HITLResumeCommandStatus.PROJECTED.value:
+            await self._lifecycle.mark_resume_command_state(
+                command["command_id"],
+                claim_id=None,
+                expected_statuses=[command["status"]],
+                status=HITLResumeCommandStatus.PROJECTED.value,
+                response_snapshot=command.get("response_snapshot"),
+                error_code=command.get("error_code"),
+                error_message=command.get("error_message"),
+            )
+        await self._lifecycle.mark_resume_command_aggregate_applied(
+            command["command_id"]
+        )
 
     async def _reconcile_commands(self) -> int:  # noqa: C901
         repaired = 0
@@ -267,6 +265,7 @@ class HITLLifecycleReconciler:
                             continue
                         command = projected
                     await self._finish_confirmed_command(command)
+                    await self._retire_command(command)
                     repaired += 1
                     continue
                 if status == HITLResumeCommandStatus.PERMANENT_FAILURE.value:
@@ -285,6 +284,7 @@ class HITLLifecycleReconciler:
                     await self._application.apply_interaction(
                         self._service, interaction
                     )
+                    await self._retire_command(command)
                     repaired += 1
                     continue
             except Exception as exc:

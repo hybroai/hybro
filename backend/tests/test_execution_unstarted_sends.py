@@ -77,6 +77,21 @@ class FakeRuns:
         return user_message_id in self.with_run
 
 
+class FakeHolds:
+    """The Steps whose wait for the owner is not finished, by message."""
+
+    def __init__(self, unfinished: set[str] | None = None) -> None:
+        self.unfinished = unfinished or set()
+        self.asked: list[str] = []
+        self.error: Exception | None = None
+
+    async def has_unfinished_hold(self, user_message_id: str) -> bool:
+        self.asked.append(user_message_id)
+        if self.error is not None:
+            raise self.error
+        return user_message_id in self.unfinished
+
+
 class FakePublisher:
     def __init__(self) -> None:
         self.events: list[ProcessingStatusEvent] = []
@@ -97,11 +112,13 @@ def _sweep(
     *,
     pending: set[str] | None = None,
     page_size: int = 200,
+    holds: FakeHolds | None = None,
 ) -> tuple[UnstartedSendSweep, FakePublisher]:
     publisher = FakePublisher()
     sweep = UnstartedSendSweep(
         sends=log,
         runs=runs or FakeRuns(),
+        holds=holds or FakeHolds(),
         event_publisher=publisher,
         client_request_id_resolver=PassThroughResolver(),
         is_orchestration_pending=lambda message_id: message_id in (pending or set()),
@@ -126,6 +143,41 @@ async def test_send_without_run_or_terminal_status_is_failed():
     assert event.related_message_id == "root-msg-1"
     assert event.client_request_id == "cr-msg-1"
     assert event.details == {"message": START_FAILED_DETAILS}
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_step_is_left_alone():
+    """The owner may answer after hours, and an ending logs its own status."""
+    log = FakeSendLog(
+        [
+            _accepted("msg-waiting", age=timedelta(minutes=30)),
+            _accepted("msg-done", age=timedelta(minutes=30)),
+            _accepted("msg-lost", age=timedelta(minutes=30)),
+        ]
+    )
+    log.statuses[("conv-1", "msg-done")] = {"completed"}
+    holds = FakeHolds({"msg-waiting"})
+    sweep, publisher = _sweep(log, holds=holds)
+
+    assert await sweep.sweep() == 1
+
+    assert [event.message_id for event in publisher.events] == ["msg-lost"]
+    # Last, so only a send that would otherwise fail pays for the read.
+    assert sorted(holds.asked) == ["msg-lost", "msg-waiting"]
+
+
+@pytest.mark.asyncio
+async def test_a_send_whose_wait_cannot_be_read_is_not_failed(caplog):
+    holds = FakeHolds()
+    holds.error = RuntimeError("store down")
+    sweep, publisher = _sweep(
+        FakeSendLog([_accepted("msg-1", age=timedelta(minutes=30))]), holds=holds
+    )
+
+    assert await sweep.sweep() == 0
+
+    assert publisher.events == []
+    assert "unstarted_send_check_failed" in [r.getMessage() for r in caplog.records]
 
 
 @pytest.mark.asyncio

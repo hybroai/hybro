@@ -51,6 +51,8 @@ _V1_ROUTE_STORED_KEYS = {
     "context_id": "context_id",
     "continuation_message_id": "continuation_message_id",
     "agent_id": "agent_id",
+    "session_id": "session_id",
+    "step_id": "step_id",
 }
 _V2_ROUTE_STORED_KEYS = {
     "schema_version": "schema_version",

@@ -9,9 +9,7 @@ closed or finalized here, and it makes no further turn.
 from __future__ import annotations
 
 import asyncio
-import re
-import unicodedata
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from hashlib import sha256
 from typing import Literal, Protocol
@@ -27,11 +25,9 @@ from .control import ClientCancellationRequested
 from .models import (
     AssistantMessage,
     ClientQuestionAction,
-    HeldCallAnswer,
     OrchestratorRunState,
     PendingTermination,
     PreparedResourceRef,
-    RuleHold,
     TextPart,
     ToolAcceptance,
     ToolBatchEntry,
@@ -44,8 +40,6 @@ from .models import (
 )
 from .persistence import SUSPENDED_RUN_STATUSES, TERMINAL_RUN_STATUSES
 from .ports import (
-    AgentCallDenied,
-    AgentCallNeedsAnswer,
     CancellationSignal,
     InvalidParkedInteractionTarget,
     OrchestratorRunStore,
@@ -58,19 +52,10 @@ from .public_text import (
     PublicTextSanitizer,
     SecretValuesSource,
     bind_secret_values,
-    sanitize_public_text,
 )
 from .run_state import (
-    _AGENT_CALL_DENIED_TEXT,
-    _AGENT_CALL_REFUSED_TEXT,
-    AGENT_CALL_DENIED,
-    AGENT_CALL_REFUSED,
     AGENT_QUESTION_REPEATED,
     REQUEST_USER_INPUT_TOOL_NAME,
-    RULE_ASK_ARGUMENT_NAME_LIMIT,
-    RULE_ASK_ARGUMENT_NAMES_SHOWN,
-    RULE_ASK_LABEL_LIMIT,
-    RULE_ASK_TASK_TEXT_LIMIT,
     SURFACE_AGENT_QUESTIONS_TOOL_NAME,
     KernelCancellationPending,
     KernelConflict,
@@ -78,7 +63,6 @@ from .run_state import (
     KernelRunBusy,
     KernelRunEnded,
     KernelRunResult,
-    SupervisorHITLPort,
     SystemClock,
     UUIDFactory,
     _answered_question_count,
@@ -106,8 +90,6 @@ from .run_state import (
     _passthrough_answer_text,
     _passthrough_attachment_refs,
     _passthrough_call_rejected,
-    _passthrough_denied,
-    _passthrough_refused,
     _presentation_id,
     _presented_targets,
     _repeats_held_question,
@@ -125,11 +107,7 @@ from .run_state import (
     _wait_status,
     _waiting_call_runs_next,
     _with_interaction_answers,
-    held_call_answer_observation,
     pass_on_in_round,
-    run_level_answer_disposition,
-    run_level_answer_observation,
-    supervisor_answer_observation,
 )
 from .settlement import (
     TerminalCommitRequest,
@@ -148,78 +126,6 @@ class IDFactory(Protocol):
     def new_id(self, prefix: str) -> str: ...
 
 
-# Characters a question shows as "?": controls (other than newline and tab),
-# format characters such as bidi controls and tag characters, line and
-# paragraph separators, private-use, surrogate and unassigned code points,
-# variation selectors, and characters that render as blank (Hangul fillers,
-# the braille blank, the combining grapheme joiner).
-_RULE_ASK_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"})
-_RULE_ASK_BLANK_CHARACTERS = frozenset("\u034f\u115f\u1160\u2800\u3164\uffa0")
-# Combining marks shown on one base character; the rest of a run is hidden.
-_RULE_ASK_MARKS_SHOWN = 2
-_RULE_ASK_BLANK_LINES = re.compile(r"\n(?:[^\S\n]*\n){2,}")
-
-
-def _rule_ask_hidden(char: str) -> bool:
-    if char in "\n\t":
-        return False
-    point = ord(char)
-    return (
-        unicodedata.category(char) in _RULE_ASK_HIDDEN_CATEGORIES
-        or char in _RULE_ASK_BLANK_CHARACTERS
-        or 0xFE00 <= point <= 0xFE0F
-        or 0xE0100 <= point <= 0xE01EF
-    )
-
-
-def _rule_ask_one_line(text: str) -> str:
-    """Text for one line of a rule question.
-
-    Hidden characters become spaces, and combining marks past the first two
-    on one character are dropped, so the line cannot draw over the others.
-    """
-    kept: list[str] = []
-    marks = 0
-    for char in text:
-        marks = marks + 1 if unicodedata.category(char).startswith("M") else 0
-        if marks > _RULE_ASK_MARKS_SHOWN:
-            continue
-        kept.append(" " if _rule_ask_hidden(char) else char)
-    return " ".join("".join(kept).split())
-
-
-def _rule_ask_visible_text(text: str) -> tuple[str, int]:
-    """Task text as the owner sees it, and how many characters it hid.
-
-    Each hidden character, and each combining mark past the first two on one
-    base character, is shown as "?"; other spaces become a plain space; and
-    runs of blank lines collapse to one. Nothing in the text renders as
-    nothing, draws over the lines above it, or pushes the rest out of view.
-    """
-    shown: list[str] = []
-    hidden = 0
-    marks = 0
-    for char in text.replace("\r\n", "\n"):
-        category = unicodedata.category(char)
-        marks = marks + 1 if category.startswith("M") else 0
-        if _rule_ask_hidden(char) or marks > _RULE_ASK_MARKS_SHOWN:
-            shown.append("?")
-            hidden += 1
-        else:
-            shown.append(" " if category == "Zs" else char)
-    return _RULE_ASK_BLANK_LINES.sub("\n\n", "".join(shown)), hidden
-
-
-def _rule_ask_argument_name(name: str, secrets: Iterable[str]) -> str:
-    """One argument name as a rule question names it: plain and bounded."""
-    safe = sanitize_public_text(name, secret_values=secrets)
-    plain = "".join(
-        char if char.isascii() and (char.isalnum() or char in "_-.") else "_"
-        for char in safe
-    )
-    return plain[:RULE_ASK_ARGUMENT_NAME_LIMIT] or "_"
-
-
 class OrchestratorKernel:
     def __init__(
         self,
@@ -236,7 +142,6 @@ class OrchestratorKernel:
         | None = None,
         artifact_metadata_reader: Callable[..., Awaitable[PreparedResourceRef | None]]
         | None = None,
-        rule_question: SupervisorHITLPort | None = None,
         run_question_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
         | None = None,
         run_call_closeout: Callable[[OrchestratorRunState], Awaitable[object]]
@@ -252,8 +157,6 @@ class OrchestratorKernel:
         self._public_secret_values = bind_secret_values(public_secret_values)
         self.canonical_event_reader = canonical_event_reader
         self.artifact_metadata_reader = artifact_metadata_reader
-        # Creates the permission Question when a check rule answers "ask".
-        self.rule_question = rule_question
         # Closes the owner Questions still open when the Run ends.
         self.run_question_closeout = run_question_closeout
         # Cancels the Agent calls still open when the Run ends.
@@ -584,26 +487,6 @@ class OrchestratorKernel:
             raise KernelConflict("tool observation target has no invocation")
         if observation.invocation_id != entry.invocation.invocation_id:
             raise ValueError("observation invocation does not correlate")
-        # A call a check rule held accepts only the owner's answer, and only
-        # a held call accepts one. The flag decides, never the outcome's text.
-        held_refusal = False
-        if isinstance(observation.outcome, HeldCallAnswer) or (
-            entry.rule_hold is not None and entry.rule_hold.state == "asked"
-        ):
-            decided = await self._observe_held_call(
-                run,
-                batch_index,
-                entry_index,
-                observation,
-                signal=signal,
-                lifecycle=lifecycle,
-            )
-            if isinstance(decided, KernelRunResult):
-                return decided
-            # The refusal is the call's terminal result; it ends the entry
-            # as any terminal result does.
-            observation = decided
-            held_refusal = True
         if isinstance(observation.outcome, ClientQuestionAction):
             return await self._observe_client_question_action(
                 run,
@@ -619,10 +502,7 @@ class OrchestratorKernel:
                 or observation.outcome.tool_name != entry.tool_name
             ):
                 raise ValueError("observation result does not correlate")
-        elif (
-            isinstance(observation.outcome, HeldCallAnswer)
-            or observation.outcome.invocation_id != entry.invocation.invocation_id
-        ):
+        elif observation.outcome.invocation_id != entry.invocation.invocation_id:
             raise ValueError("observation suspension does not correlate")
         if run.status in TERMINAL_RUN_STATUSES:
             if observation.observation_id in entry.processed_observation_ids:
@@ -685,11 +565,6 @@ class OrchestratorKernel:
             state = "terminal"
             result = observation.outcome
             interaction_update: dict[str, object] = {}
-            if held_refusal:
-                assert entry.rule_hold is not None
-                interaction_update["rule_hold"] = entry.rule_hold.model_copy(
-                    update={"state": "refused"}
-                )
         else:
             state = observation.outcome.status
             result = entry.buffered_terminal_result
@@ -895,7 +770,7 @@ class OrchestratorKernel:
                 run,
             )
         internal_turn_id = run.active_internal_turn_id or entry.assistant_message_id
-        if was_awaiting_user and not held_refusal:
+        if was_awaiting_user:
             resumed_entry = run.tool_batches[batch_index].entries[entry_index]
             update_index = resumed_entry.public_update_index + 1
             await self._emit(
@@ -1074,239 +949,6 @@ class OrchestratorKernel:
             updates={"tool_batches": batches, "status": "running"},
         )
         return await self.run(run.run_id, signal=signal, lifecycle=lifecycle)
-
-    async def _observe_held_call(
-        self,
-        run: OrchestratorRunState,
-        batch_index: int,
-        entry_index: int,
-        observation: ToolObservation,
-        *,
-        signal: CancellationSignal,
-        lifecycle: KernelLifecycle | None,
-    ) -> KernelRunResult | ToolObservation:
-        """Apply the owner's answer to a call a check rule held.
-
-        Returns the Run's result for an approval or a replayed answer, and for
-        a refusal the observation of the refused result, which the caller ends
-        the entry with as it ends any call.
-        """
-        entry = run.tool_batches[batch_index].entries[entry_index]
-        held = entry.rule_hold
-        answer = observation.outcome
-        if held is None:
-            raise KernelConflict("held-call answer targets a call that was not held")
-        if not isinstance(answer, HeldCallAnswer):
-            raise KernelConflict("a held call accepts only the owner's answer")
-        assert entry.invocation is not None
-        if answer.invocation_id != entry.invocation.invocation_id:
-            raise ValueError("held-call answer does not correlate")
-        if observation.observation_id in entry.processed_observation_ids:
-            # A replayed answer: the decision is already durable. A running
-            # Run is never driven from here, since its own pass may still be
-            # going; after a crash the recovery watchdog resumes it.
-            if run.status in TERMINAL_RUN_STATUSES:
-                return KernelRunResult(_outcome_for_status(run.status), run)
-            if run.status in SUSPENDED_RUN_STATUSES:
-                return KernelRunResult(
-                    "awaiting_user"
-                    if run.status == "awaiting_user"
-                    else "waiting_external",
-                    run,
-                )
-            raise KernelConflict("a replayed answer does not drive a running Run")
-        if held.state != "asked":
-            raise KernelConflict("held call was already answered")
-        if run.status in TERMINAL_RUN_STATUSES:
-            raise KernelConflict("terminal Run cannot accept a new tool observation")
-        if run.status != "awaiting_user" or entry.state != "input_required":
-            raise KernelConflict("held-call answers require a suspended Run")
-        if not answer.approved:
-            return observation.model_copy(
-                update={
-                    "outcome": ToolResult(
-                        call_id=entry.call_id,
-                        tool_name=entry.tool_name,
-                        status="rejected",
-                        content=[TextPart(text=_AGENT_CALL_REFUSED_TEXT)],
-                        artifact_refs=[],
-                        error_code=AGENT_CALL_REFUSED,
-                        error_message=_AGENT_CALL_REFUSED_TEXT,
-                    )
-                }
-            )
-        # Approved: the entry goes back to pending, marked approved, and the
-        # Run runs again. The update index is stored with the decision, so a
-        # crash before the running update never reuses its event id.
-        update_index = entry.public_update_index + 1
-        batches = list(run.tool_batches)
-        batch = batches[batch_index]
-        entries = list(batch.entries)
-        entries[entry_index] = entry.model_copy(
-            update={
-                "state": "pending",
-                "rule_hold": held.model_copy(update={"state": "approved"}),
-                "processed_observation_ids": [
-                    *entry.processed_observation_ids,
-                    observation.observation_id,
-                ],
-                "public_update_index": update_index,
-            }
-        )
-        batches[batch_index] = batch.model_copy(update={"entries": entries})
-        run = await self._checkpoint_observation(
-            run, observation, updates={"tool_batches": batches, "status": "running"}
-        )
-        public_call_id = entry.opaque_public_call_id or _opaque_public_call_id(
-            run.run_id, entry.call_id
-        )
-        await self._emit(
-            lifecycle,
-            "tool_execution_updated",
-            run,
-            {
-                "public_event_id": (
-                    f"public:{run.run_id}:{public_call_id}:update:{update_index}"
-                ),
-                "call_id": entry.call_id,
-                "public_call_id": public_call_id,
-                "internal_turn_id": _batch_internal_turn_id(batch),
-                "tool_name": entry.tool_name,
-                "agent_label": self._tool_label(run, entry.tool_name),
-                "update_index": update_index,
-                "status": "running",
-                "partial_result": "",
-            },
-        )
-        return await self.run(run.run_id, signal=signal, lifecycle=lifecycle)
-
-    async def _hold_for_rule_answer(
-        self,
-        run: OrchestratorRunState,
-        batch_index: int,
-        entry_index: int,
-        call: ToolCall,
-        invocation: ToolInvocation,
-        assistant: AssistantMessage,
-        *,
-        rule_id: str | None,
-        lifecycle: KernelLifecycle | None,
-    ) -> OrchestratorRunState:
-        """Hold a new call a check rule asks about until the owner answers.
-
-        The Question is created first, then the entry is written, and only
-        then is the tool row started, so a crash or a failed port never leaves
-        a started row that no checkpointed entry owns.
-        """
-        if self.rule_question is None:
-            raise KernelConflict("rule question port is not bound")
-        interaction_id = self._stable_id(run, "rule-ask", call.call_id)
-        try:
-            await self.rule_question(
-                run=run,
-                interaction_id=interaction_id,
-                call_id=call.call_id,
-                question=self._rule_ask_question(run, call),
-            )
-        except Exception as exc:
-            _kernel_logger.emit(
-                E.RULE_ASK_CREATION_FAILED,
-                exc=exc,
-                run_id=run.run_id,
-                conversation_id=run.conversation_id,
-                client_request_id=log_id(run.client_request_id),
-                call_id=log_id(call.call_id),
-                interaction_id=log_id(interaction_id),
-            )
-            raise
-        run = await self._update_entry(
-            run,
-            batch_index,
-            entry_index,
-            state="input_required",
-            invocation=invocation,
-            opaque_public_call_id=_opaque_public_call_id(run.run_id, call.call_id),
-            rule_hold=RuleHold(rule_id=rule_id, state="asked"),
-            command=f"rule-hold:{call.call_id}",
-        )
-        await self._emit_held_start(run, call, assistant, lifecycle=lifecycle)
-        return run
-
-    async def _emit_held_start(
-        self,
-        run: OrchestratorRunState,
-        call: ToolCall,
-        assistant: AssistantMessage,
-        *,
-        lifecycle: KernelLifecycle | None,
-    ) -> None:
-        """Start a held call's tool row under a restart-stable event id.
-
-        It is emitted at the hold, again on every pass that meets the held
-        entry, and again at dispatch; the store drops each repeat by its id.
-        """
-        public_call_id = _opaque_public_call_id(run.run_id, call.call_id)
-        await self._emit(
-            lifecycle,
-            "tool_execution_started",
-            run,
-            {
-                "public_event_id": f"public:{run.run_id}:{public_call_id}:start",
-                "call_id": call.call_id,
-                "public_call_id": public_call_id,
-                "internal_turn_id": run.active_internal_turn_id or assistant.message_id,
-                "tool_name": call.tool_name,
-                "agent_label": self._tool_label(run, call.tool_name),
-                "arguments": call.arguments,
-            },
-        )
-
-    def _rule_ask_question(self, run: OrchestratorRunState, call: ToolCall) -> str:
-        """Fixed question text, with the call's task text the owner approves.
-
-        The kernel's notes (a cut task text, the other arguments) come right
-        after the question line and before the task text, so nothing in the
-        task text can add to them or move them. The text is cut after it is
-        sanitized, so a cut never splits a secret before it is masked.
-        """
-        secrets = self.public_secret_values
-        label = self._tool_label(run, call.tool_name) or call.tool_name
-        label = _rule_ask_one_line(sanitize_public_text(label, secret_values=secrets))
-        lines = [f"Allow this call to {label[:RULE_ASK_LABEL_LIMIT]}?"]
-        task = call.arguments.get("task")
-        body = ""
-        if isinstance(task, str) and task.strip():
-            shown, hidden = _rule_ask_visible_text(
-                sanitize_public_text(task.strip(), secret_values=secrets)
-            )
-            # Again, for a secret a hidden character had split.
-            shown = sanitize_public_text(shown, secret_values=secrets)
-            body = shown[:RULE_ASK_TASK_TEXT_LIMIT]
-            if len(shown) > RULE_ASK_TASK_TEXT_LIMIT:
-                lines.append(
-                    f"The task text is {len(shown):,} characters long; only "
-                    f"the first {RULE_ASK_TASK_TEXT_LIMIT:,} are shown below."
-                )
-            if hidden:
-                lines.append(
-                    f"The task text has {hidden:,} hidden or control "
-                    'characters, shown as "?".'
-                )
-        else:
-            lines.append("The call has no task text.")
-        others = sorted(
-            _rule_ask_argument_name(name, secrets)
-            for name in call.arguments
-            if not (name == "task" and body)
-        )
-        if others:
-            named = ", ".join(others[:RULE_ASK_ARGUMENT_NAMES_SHOWN])
-            more = len(others) - RULE_ASK_ARGUMENT_NAMES_SHOWN
-            if more > 0:
-                named = f"{named}, and {more} more"
-            lines.append(f"The call also sends these arguments, not shown: {named}.")
-        text = "\n".join(lines)
-        return f"{text}\n\n{body}" if body else text
 
     async def _suspend_for_surface_forward(
         self,
@@ -1819,18 +1461,8 @@ class OrchestratorKernel:
                     and entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME
                 ):
                     recoverable_declaration_failed = True
-                elif entry.denied_by_rule:
-                    recoverable_declaration_failed = True
                 elif error_code == "acceptance_failed":
                     fatal_preacceptance_failed = True
-            if (
-                entry.state == "input_required"
-                and entry.rule_hold is not None
-                and entry.rule_hold.state == "asked"
-            ):
-                # Heal a crash between the hold's checkpoint and its start.
-                await self._emit_held_start(run, call, assistant, lifecycle=lifecycle)
-                continue
             if entry.state in {
                 "terminal",
                 "waiting_external",
@@ -1966,70 +1598,13 @@ class OrchestratorKernel:
                 arguments=call.arguments,
                 deadline_at=run.budget.deadline_at,
             )
-            held_approved = (
-                entry.rule_hold is not None and entry.rule_hold.state == "approved"
-            )
             try:
-                acceptance = (
-                    await self.tool_runtime.accept(invocation, rule_approved=True)
-                    if held_approved
-                    else await self.tool_runtime.accept(invocation)
-                )
+                acceptance = await self.tool_runtime.accept(invocation)
                 if (
                     acceptance.invocation_id != invocation.invocation_id
                     or acceptance.idempotency_key != invocation.idempotency_key
                 ):
                     raise ValueError("tool acceptance does not correlate")
-            except AgentCallDenied as denied:
-                # A check rule refused this new call. It is not a fault of the
-                # Run: the refusal ends it as denied. Its budget unit stays
-                # spent.
-                # The rule and the refused entry are written together, so a
-                # restart never finds one without the other.
-                run = await self._update_entry(
-                    run,
-                    batch_index,
-                    entry_index,
-                    state="terminal",
-                    invocation=invocation,
-                    result=_tool_error(
-                        call, AGENT_CALL_DENIED, _AGENT_CALL_DENIED_TEXT
-                    ),
-                    command=f"call-denied:{call.call_id}",
-                    denied_by_rule=True,
-                    run_updates={"denied_rule_id": denied.rule_id},
-                )
-                recoverable_declaration_failed = True
-                continue
-            except AgentCallNeedsAnswer as needs:
-                if held_approved:
-                    # The owner already answered; asking again would loop.
-                    run = await self._update_entry(
-                        run,
-                        batch_index,
-                        entry_index,
-                        state="terminal",
-                        invocation=invocation,
-                        result=_tool_error(
-                            call,
-                            "acceptance_failed",
-                            "an approved call was held again",
-                        ),
-                        command=f"acceptance-failed:{call.call_id}",
-                    )
-                    fatal_preacceptance_failed = True
-                    continue
-                run = await self._hold_for_rule_answer(
-                    run,
-                    batch_index,
-                    entry_index,
-                    call,
-                    invocation,
-                    assistant,
-                    rule_id=needs.rule_id,
-                    lifecycle=lifecycle,
-                )
-                continue
             except Exception as exc:
                 run = await self._update_entry(
                     run,
@@ -2057,8 +1632,8 @@ class OrchestratorKernel:
         if executable:
             # A Stop may have ended the Run after the last acceptance.
             run = _not_ended(await self._load(run.run_id))
-        # A held call's row was started at the hold, under its own event id;
-        # its dispatch start repeats that id so the store drops it.
+        # An older build started a held call's row at the hold, under its own
+        # event id; the start here repeats that id so the store drops it.
         held_call_ids = {
             item.call_id
             for item in run.tool_batches[batch_index].entries
@@ -2832,16 +2407,6 @@ class OrchestratorKernel:
             return KernelRunResult("waiting_external", run)
         if not run.tool_batches:
             return await self._passthrough_dispatch(run, signal, lifecycle=lifecycle)
-        if _passthrough_refused(run):
-            # The owner refused the held call: the step ends rejected, decided
-            # from the flag and never from the result's error code.
-            return await self._passthrough_fail(
-                run,
-                reason=AGENT_CALL_REFUSED,
-                lifecycle=lifecycle,
-                status="canceled",
-                cancellation_cause="owner_refused",
-            )
         result = run.tool_batches[0].entries[0].buffered_terminal_result
         if result is None:
             return await self._terminate(
@@ -2857,22 +2422,14 @@ class OrchestratorKernel:
         return await self._passthrough_final(run, result, lifecycle=lifecycle)
 
     async def _passthrough_rejected(self, run_id: str) -> KernelRunResult:
-        """End a passthrough Run whose call was refused before dispatch.
+        """Fail a passthrough Run whose call was refused before dispatch.
 
-        A check rule's refusal ends it as denied (canceled for ``policy``);
-        any other local rejection fails it, as there is no model to correct
-        the declaration.
+        There is no model to correct the declaration.
         """
-        current = await self._load(run_id)
-        if _passthrough_denied(current):
-            return await self._terminate(
-                current,
-                status="canceled",
-                reason=AGENT_CALL_DENIED,
-                cancellation_cause="policy",
-            )
         return await self._terminate(
-            current, status="failed", reason="passthrough_call_rejected"
+            await self._load(run_id),
+            status="failed",
+            reason="passthrough_call_rejected",
         )
 
     async def _passthrough_fail(
@@ -2881,14 +2438,12 @@ class OrchestratorKernel:
         *,
         reason: str,
         lifecycle: KernelLifecycle | None,
-        status: Literal["failed", "canceled"] = "failed",
-        cancellation_cause: Literal["owner_refused"] | None = None,
     ) -> KernelRunResult:
-        """End the Run inside a Turn of its own that closes unfinished.
+        """Fail the Run inside a Turn of its own that closes unfinished.
 
         The dispatch Turn already closed when its call finished, and a failed
-        or canceled settlement requires a last Turn that closed as an error or
-        was aborted, as a failing model turn would leave. The Turn identity includes the state version so that a
+        settlement requires a last Turn that closed as an error, as a failing
+        model turn would leave. The Turn identity includes the state version so that a
         restart inside it opens a fresh one after the recovery retry.
         """
         turn_id = self._stable_id(run, "passthrough-turn", "failure", run.state_version)
@@ -2921,9 +2476,8 @@ class OrchestratorKernel:
         )
         return await self._terminate(
             run,
-            status=status,
+            status="failed",
             reason=reason,
-            cancellation_cause=cancellation_cause,
         )
 
     async def _passthrough_dispatch(
@@ -3850,8 +3404,6 @@ class OrchestratorKernel:
         result: ToolResult | None = None,
         public_update_index: int | None = None,
         public_terminal_emitted: bool | None = None,
-        denied_by_rule: bool | None = None,
-        rule_hold: RuleHold | None = None,
         surfaced_round: int | None = None,
         run_updates: dict[str, object] | None = None,
     ) -> OrchestratorRunState:
@@ -3874,10 +3426,6 @@ class OrchestratorKernel:
             update["public_update_index"] = public_update_index
         if public_terminal_emitted is not None:
             update["public_terminal_emitted"] = public_terminal_emitted
-        if denied_by_rule is not None:
-            update["denied_by_rule"] = denied_by_rule
-        if rule_hold is not None:
-            update["rule_hold"] = rule_hold
         if surfaced_round is not None:
             update["surfaced_round"] = surfaced_round
         desired_entry = original_entry.model_copy(update=update)
@@ -4034,15 +3582,11 @@ def _same_cancel(run: OrchestratorRunState, status: str, cause: str | None) -> b
 
 __all__ = [
     "KernelConflict",
-    "held_call_answer_observation",
-    "run_level_answer_disposition",
-    "run_level_answer_observation",
     "KernelLifecycle",
     "KernelRunResult",
     "OrchestratorKernel",
     "SystemClock",
     "UUIDFactory",
-    "supervisor_answer_observation",
 ]
 
 

@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from common.utils.time import ensure_utc
+from session.rule_question import APPROVE, REJECT
 
 if TYPE_CHECKING:
     # A type only: ``session.protocols`` names this module's stream types.
@@ -125,7 +126,13 @@ _CLIENT_ACTION_STATUS = {
     "replied": "replied",
 }
 # A rule's ask is answered with one of these fixed choices.
-_DECISIONS = {"Approve": "approve", "Reject": "reject"}
+_DECISIONS = {APPROVE: "approve", REJECT: "reject"}
+
+
+def asks_before_run(payload: dict[str, Any]) -> bool:
+    """Whether a ``hitl_request`` is a check rule's question of a Step that
+    waits with no Run. A question of a Run names the Run."""
+    return payload.get("source") == "system" and not payload.get("run_id")
 
 
 def question_kind(prompt_type: str | None) -> str:
@@ -142,7 +149,8 @@ class QuestionTrack:
     """One question's latest round, as the Step's log recorded it.
 
     ``status`` is None until a record gives it one (a question published to
-    the owner reads ``with_owner`` from its ``run_waiting_input``). ``seq``
+    the owner reads ``with_owner`` from its ``run_waiting_input``, or from its
+    own record when the Step has no Run yet). ``seq``
     and ``at`` are the log record that last changed the status.
     """
 
@@ -255,6 +263,9 @@ class CorrelatedOutcome:
     # seen: every question of the request, held for the client or not.
     question_tracks: dict[str, QuestionTrack] = field(default_factory=dict)
     _canceled_hitl_runs: set[str] = field(default_factory=set)
+    # interaction id -> an ending logged before its question: a cancel can
+    # end a question while its request is being written.
+    _early_endings: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def held(self) -> bool:
@@ -401,10 +412,20 @@ class CorrelatedOutcome:
                 question_id, AskedQuestion(question_id=question_id)
             )
             question.note_request(payload, at)
-            self._track(question_id).note_request(payload)
+            track = self._track(question_id)
+            track.note_request(payload)
+            if asks_before_run(payload):
+                # No Run says that it waits: the question is the owner's now.
+                track.move("with_owner", record)
+                ending = self._early_endings.pop(question_id, None)
+                if ending is not None:
+                    question.note_response(ending, at)
+                    track.note_response(ending, record)
             return
         question = self.questions.get(question_id)
-        if question is not None:
+        if question is None:
+            self._early_endings[question_id] = payload
+        else:
             question.note_response(payload, at)
         track = self.question_tracks.get(question_id)
         if track is not None:

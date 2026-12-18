@@ -73,23 +73,21 @@ def test_policy_imports_only_common_and_libraries():
     assert found == set()
 
 
-def test_the_runtime_checks_new_agent_calls_against_the_rules():
-    import orchestrator_composition
-
+def test_session_asks_the_rules_and_the_runtime_does_not():
     lifespan = inspect.getsource(container._runtime_lifespan)
-    compose = inspect.getsource(orchestrator_composition.create_orchestrator_runtime)
 
-    assert lifespan.count("agent_call_check=app.state.policy_rules,") == 1
+    assert lifespan.count("rules=app.state.policy_rules,") == 1
     assert lifespan.index("app.state.policy_rules = create_policy_rules(") < (
-        lifespan.index("agent_call_check=app.state.policy_rules,")
+        lifespan.index("rules=app.state.policy_rules,")
     )
-    assert compose.count("call_check=agent_call_check,") == 1
+    # Asked twice, a call the owner approved would wait for them again.
+    assert "agent_call_check" not in lifespan
 
 
-def test_the_rules_implement_the_execution_call_check_port():
-    from execution.orchestrator.a2a_runtime.ports import AgentCallCheckPort
+def test_the_rules_implement_the_session_port():
+    from session.protocols import CallRules
 
     rules = container.create_policy_rules(
         mongo=SimpleNamespace(collection=lambda _name: MagicMock())
     )
-    assert isinstance(rules, AgentCallCheckPort)
+    assert isinstance(rules, CallRules)

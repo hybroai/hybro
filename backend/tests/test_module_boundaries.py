@@ -228,3 +228,65 @@ def test_scanner_ignores_build_copies_and_unscanned_roots(tmp_path):
     )
 
     assert domain_violations(root) == set()
+
+
+# -- No agent call starts past the owner's check rules -------------------------
+
+
+def _attribute_uses(root: Path, names: set[str]) -> set[tuple[str, str, str]]:
+    """Every ``receiver.name`` in production code: the file, the receiver's
+    last part and the name. A use that is not a call counts too, so a method
+    handed on as a value is found."""
+    uses: set[tuple[str, str, str]] = set()
+    tops = [
+        p.name
+        for p in root.iterdir()
+        if p.is_dir() and p.name not in _NOT_PRODUCTION and p.name[0] != "."
+    ]
+    paths = [path for top in tops for path in _source_files(root, top)]
+    for path in [*root.glob("*.py"), *paths]:
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if isinstance(node, ast.Attribute) and node.attr in names:
+                receiver = ast.unparse(node.value).rsplit(".", 1)[-1]
+                uses.add((path.relative_to(root).as_posix(), receiver, node.attr))
+    return uses
+
+
+_NOT_PRODUCTION = {"tests", "scripts", "docs", "build"}
+
+
+def test_only_the_owner_wait_starts_a_run():
+    """``OwnerWait`` asks the rules; another caller would skip them."""
+    assert _attribute_uses(ROOT, {"schedule_orchestration", "start_orchestration"}) == {
+        ("session/owner_wait.py", "_engine", "schedule_orchestration")
+    }
+
+
+def test_only_a_session_send_admits_a_message_to_the_engine():
+    uses = _attribute_uses(ROOT, {"execute"})
+
+    assert {use for use in uses if "engine" in use[1]} == {
+        ("session/facade.py", "_engine", "execute")
+    }
+    # The kernel's own calls of its tool runtime; a new receiver is looked at.
+    assert {use for use in uses if "engine" not in use[1]} == {
+        ("execution/orchestrator/a2a_runtime/runtime.py", "self", "execute"),
+        ("execution/orchestrator/kernel.py", "tool_runtime", "execute"),
+    }
+
+
+def test_the_attribute_scan_finds_calls_and_handed_on_methods(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            "session/a.py": "self._engine.execute(x)\n",
+            "jobs/b.py": "run(facade.execute)\n",
+            "container.py": "engine.execute(x)\n",
+        },
+    )
+
+    assert _attribute_uses(root, {"execute"}) == {
+        ("session/a.py", "_engine", "execute"),
+        ("jobs/b.py", "facade", "execute"),
+        ("container.py", "engine", "execute"),
+    }

@@ -81,7 +81,10 @@ def _stale(*, fast: bool) -> StaleTaskChecker:
 
 def _close_sweep(*, fast: bool) -> SessionCloseSweep:
     return SessionCloseSweep(
-        _raise, finish_deletes=_raise, interval_seconds=0 if fast else 60
+        _raise,
+        finish_deletes=_raise,
+        finish_owner_waits=_raise,
+        interval_seconds=0 if fast else 60,
     )
 
 
