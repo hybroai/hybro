@@ -140,6 +140,11 @@ ignore = ["E501"]
 "tests/test_delivery_protocols.py" = ["C901"]
 "tests/test_phase7a_processing_status_gate.py" = ["C901"]
 
+[tool.ruff.lint.isort]
+# The fixture generators import test modules that exist only at the commit they
+# run on; without this, Ruff sorts those imports as third-party.
+known-first-party = ["tests"]
+
 [tool.ruff.format]
 docstring-code-format = true
 
