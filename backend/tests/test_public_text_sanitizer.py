@@ -14,6 +14,7 @@ NOW = datetime(2030, 1, 1, tzinfo=UTC)
 @pytest.fixture(
     params=[
         "execution.orchestrator.public_text",
+        "common.public_text",
         "chat.orchestrator.contracts.public_text",
     ]
 )
