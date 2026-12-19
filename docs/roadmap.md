@@ -8,7 +8,7 @@ flowchart LR
     p1 --> p2["2 Client identity and remote access"]
     p2 --> p3["3 Owner check rules and the step view"]
     p3 --> p4["4 Move out"]
-    p4 --> p5["5 Migrate to the target modules"]
+    p4 --> p5["5 Replace the step path"]
     p5 --> p6["6 Build what does not exist yet"]
     p6 --> p7["7 The enterprise edition"]
 ```
@@ -20,7 +20,7 @@ flowchart LR
 | 2 | Client identity and remote access | Each client has a token and the owner has an account, so Hybro knows which client sent a step, and a client on another machine can reach the Client API. | Done |
 | 3 | Owner check rules and the step view | The owner gates agent calls with rules, and sees each step of a session. | Done |
 | 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Done |
-| 5 | Migrate to the target modules | The remaining modules and their stored collections take their target names, one at a time, with a data migration. | Next |
+| 5 | Replace the step path | The code that runs a step is replaced by a small one on the design's records, and stored Sessions move to them with a data migration. | In progress |
 | 6 | Build what does not exist yet | Routing without a named agent, and evaluation by hand. | Later |
 | 7 | The enterprise edition | The `enterprise/` folders, the license key, and the features a team or a company adds. | Later |
 
@@ -28,17 +28,20 @@ flowchart LR
 
 - Clean up first. Then come the foundations that an outside client and an
   owner need: client identity, remote access, and the owner's check rules.
-  Then the model loop moves out of the core, the remaining modules take their
-  target names, and the remaining features are built.
-- One small change at a time. There is no rewrite.
+  Then the model loop moves out of the core, the step path is replaced by a
+  small one, and the remaining features are built.
+- One small change at a time.
 - Each change ships on its own, and Room chat keeps working throughout.
 - A change adds the new path before it removes the old one. A route or MCP tool
   that exists today is marked as deprecated in one release and removed in a
   later one.
+- Phase 5 departs from the three rules above. It is a replacement: it deletes
+  the old step path first, on one branch, and that branch is released when
+  the new path is complete. Its section says why.
 - Phases 2 and 3 ship features a user can see, before the larger structural
   work. Phases 1, 4 and 5 are structural and add no user features. The only
   new behaviour in phase 4 is what the orchestrator needs in order to become a
-  client.
+  client. Phase 5 changes who answers an agent's question.
 
 How a phase is run:
 
@@ -124,6 +127,9 @@ does not change.
   start under gunicorn (stage B's first turn change), without
   a deprecated release: one process was always the supported setup, and the
   orchestrator's per-start token needs it. The rest of this item stays.
+  Phase 5 removes the Redis clients and the cross-instance event bus with the
+  old step path; the Redis settings stay accepted until the release that
+  removes them.
 - In the next major release. Open question: which version is the oldest
   supported upgrade.
   - `REMOVED_FIELDS`, `strip_removed_fields`, `RETIRED_SERVICE_KEYS` and the
@@ -133,7 +139,10 @@ does not change.
   - the droppers for obsolete indexes, and the fallbacks for old stored data,
     among them the startup step that ends chat Runs left open by 0.4.x, and
     the kernel's guard against a model-loop Run (Phase 4). Phase 4 removes
-    `scripts/migrate_conversation_history.py` (stage B's removal change)
+    `scripts/migrate_conversation_history.py` (stage B's removal change).
+    Phase 5 deletes the kernel with its guard, and the startup step with the
+    old `execution`; what a chat Run left open by 0.4.x then needs is open in
+    phase 5
 
 Items that belong to a later phase are listed in that phase.
 
@@ -391,7 +400,8 @@ what each step did.
    questionnaire, a sign-in request (`auth_challenge`) and every other
    question stay with the owner. The answer is applied as the owner's, and
    the client that gave it is recorded. Information questions follow in
-   phase 4.
+   phase 4. Phase 5 removes the grant: a client never answers a check rule's
+   ask.
 4. **The Rules page** in the Panel, with the check rules. Done.
 5. **The step view.** Done (issue #273). The Sessions page shows each step
    of a session: its prompt, agent and skill, its Questions with how each
@@ -434,7 +444,8 @@ its own:
 
 - When an agent call ends by itself while its Question is pending, nothing
   closes the Question in the room event log, so the step view shows it as
-  `unanswered` (issue #286).
+  `unanswered` (issue #286). Phase 5 ends this: a Question is one record, and
+  it closes with its Step.
 - The step view recovers a step's skill from the agent's tool label. A card
   renamed after the session opened, or a name longer than the label, gives
   no skill. Phase 4 lets a step name its skill (A5); recording it on the
@@ -610,6 +621,16 @@ change that builds each of these:
 - **Room chat keeps its rooms in the shared room store.** The design gives
   Room chat no storage of its own. Phase 5 can split it.
 
+Phase 5 ends every departure above about questions: the grant, the opt-in,
+where a sign-in request goes, pass on and reply, the extra states, the person
+mark, what the Inbox shows, and the model's reply without a person. The design
+now says who answers which question. With the person mark gone, the core does
+not ask whether a person or a model wrote a client's answer. The other new
+Client API actions are in the design's table. Phase 5 also gives the room
+store to the orchestrator, because the core stops using it. Two departures
+stay: a client the owner did not create, and the orchestrator's model calls in
+process.
+
 **Done when.**
 
 - After stage A, an outside client can do everything the orchestrator will
@@ -729,62 +750,180 @@ it no longer starts it.
 tests, the functional tests on the switch, and a smoke run on the dev
 instance before it are what keep it safe.
 
-## Phase 5: Migrate to the target modules
+## Phase 5: Replace the step path
 
-**Goal.** The code reads like the design.
+**Status.** In progress. The decisions below were settled on 2026-12-18.
 
-**Work.** One module per change, smallest first:
+**Goal.** The core runs a step on the design's records, in code small enough
+to read and to change.
 
-| Today | Target | Note |
-|---|---|---|
-| `instance_settings` | `settings` | Rename only. |
-| `jobs` | `scheduler` | Rename; it also takes the queue and limits for running calls. |
-| `llm_gateway` | `llm` | Rename; what remains is picking and judging. |
-| `delivery` | `events` | Rename; it takes the event log together with the live stream. |
-| `conversation` and `session` | `session` | Merge. This is the largest one. |
-| `approval`, `agent`, `dal`, `a2a_adapter` | unchanged | No rename. |
+**Why a replacement.** Phases 1 to 4 kept Room chat working at every change,
+so the step path was built on top of the chat model and still rests on it:
 
-Code also takes the concept names from `design.md`: Question for HITL, Agent
-call for run and agent call, Session for room.
+- A Session keeps its history in a room of its own.
+- A Step's prompt and reply are chat messages in that room.
+- A call runs as a Run with a transcript, and the core makes up assistant
+  messages as if a model had called a tool.
+- A Step's state is read by replaying the room's event log.
 
-**Stored data.** The stored collections take the concept names too. For
-example, `hitl_requests` is renamed after Question and
-`orchestrator_agent_calls` after Agent call. This needs a data migration:
+The step path spans 20 collections in five modules, and `session`,
+`execution` and `approval` are about 44,000 lines. A rename would keep all of
+it. So this phase departs from "How we move" in three ways:
 
-- The mapping from each old collection to its new name is written when the
-  phase starts.
-- The migration follows the pattern Hybro already uses: a script that audits
-  first, then migrates, and records a marker in `migration_markers`, so it is
-  safe to run again.
-- It is tested on data in the shape of a real install before it is released.
-- An existing install upgrades without losing data, and the release notes say
-  how to go back.
-- One module's collections move per change.
+- It deletes the old step path first and builds the new one after, so that the
+  new code cannot lean on the old.
+- Its pieces run on one branch. Piece 0 goes to `main` at once. Pieces 1 to 9
+  reach `main` together, and no release is cut from the branch before then.
+  On that branch Room chat does not run a step between pieces 1 and 2.
+- It removes routes and fields with no deprecated release, where no release
+  contains them (see "Removed with no deprecated release").
 
-**Carried from phase 3.** A step from the Client API that a check rule refused
-reads `denied` (a deny rule) or `rejected` (refused at the rule's Question).
-These two become the one state denied of the design when `session` migrates.
-`rejected` also covers a request whose Question the owner canceled; which
-state that case takes is decided in the same change.
+**Decisions.**
 
-**Carried from phase 1.**
+- **Records.** Session, Step, Agent call, Question, Event and File, as
+  `design.md` defines them. A Session holds its own history. The step path
+  has no room, chat message, Run or turn.
+- **One backend process.** It is the one supported setup (see phase 1's
+  carried items), and the new code relies on it.
+  [What the core guarantees](design.md#what-the-core-guarantees) lists what
+  the step path promises; a review judges the new code against that list.
+- **Questions.** Who asked decides who answers. The owner answers a check
+  rule's ask in the Panel. The client answers an agent's question through the
+  Client API. A client never answers a rule's ask, so the grant of phase 3 is
+  removed.
+- **The room store.** `conversation` and `delivery` stay as they are and
+  belong to the bundled orchestrator. The core stops using them.
+- **The Client API keeps its shapes,** except for questions.
 
-- The guard that skips run events of retired kinds in `room_events`
-  (`delivery/snapshot.py`) stays until those old rows are deleted. No change
-  deletes them yet; the data migration of this phase decides it.
-- `execution/orchestrator/__init__.py` and
-  `execution/orchestrator/a2a_runtime/__init__.py` re-export only the target
-  modules' public names.
+**Work.** Each piece starts with its tests, through the public routes,
+against a scripted A2A agent.
+
+| # | Piece | What it does | Done when |
+|---|---|---|---|
+| 0 | Documents | `design.md` and this roadmap state the target. The modules this phase replaces are marked Frozen. | The owner approves the text. |
+| 1 | Inventory, then removal | Three short lists are written: the scenarios today's tests cover that the new path must keep, what an agent call must handle in A2A, and the Panel pages that read a Session's room. Then the old `execution`, `session` and `approval` code is deleted, with the tests that import it. The step routes answer 503 until piece 2. | The lists exist. The app starts, chat opens, and the remaining tests pass. |
+| 2 | A Step end to end | Session, Step, Agent call and Event. Send, which opens the Session when none is named, read, list, the owner's reads, and the event stream with resume. | Route tests pass against the scripted agent. On the dev instance a chat message to an agent gets its answer, and the Sessions page shows the Step. |
+| 3 | Stopping | Cancel a Step, close and delete a Session, and the time limit. | A cancel that races the result ends in one state, shown by a route test. |
+| 4 | The owner's decision | The check before the call: allow, deny, ask. A rule's ask is a Question for the owner, answered in the Inbox. The grant goes: its flag on a client, and its switch on the Clients tab. | Deny and ask work from the Rules page to the Inbox on the dev instance. |
+| 5 | The agent's question | A Question for the client: its event, the Step read, the one answer route, expiry, and the limit on Questions of a Step. The orchestrator's question code and the MCP tool `answer_question` move to it. | An agent that asks is answered from chat, from MCP and over HTTP. |
+| 6 | Files | The File record of a Session: upload, a step that points at files, and files an agent returns. | A file sent in chat reaches an agent, and a returned file opens. |
+| 7 | Slow agents and restart | Push notifications, a task the agent only acknowledged, and the recovery pass at start. | A restart in the middle of a call ends the Step in a true state. |
+| 8 | Migration | The stored Sessions move to the new records (see "Stored data"). | A v0.4.10 volume upgraded on the dev instance shows its Sessions. |
+| 9 | Cleanup | What nothing uses is removed: the Redis clients, the cross-instance event bus, and the Session parts of the room store. The System-Architecture documents, the README, the OpenAPI snapshot and the boundary tests describe the new path. | Both Ruff gates, the backend suite and the frontend checks pass. |
+
+**Stored data.**
+
+- The migration runs by itself at the first start on the new image. There is
+  no migration command: `hybro upgrade` restarts a running install on the new
+  image, and a stopped install migrates at its next `hybro start`.
+- It follows the pattern Hybro already uses for a migration at start: it runs
+  before the routes serve and records a marker in `migration_markers`, so it
+  is safe to run again.
+- It copies the Sessions a v0.4.10 install stored into the new records.
+- The old collections stay for one release, so that a user can go back. The
+  release notes say how.
+- It is tested on a v0.4.10 volume on the dev instance before it is released.
+- Room chat's rooms and messages are not touched.
+
+**What a client or the owner can notice.**
+
+- An agent's question goes to the client that sent the Step. In v0.4.10 it
+  went to the owner's Inbox for every `/sessions` client. A client that does
+  not answer leaves the Question to expire, and its Step then fails. The
+  release notes say so.
+- The Inbox holds a check rule's asks only. Which route the Panel answers
+  them through is open (see "Open in this phase").
+- A sign-in request from an agent reaches the client too.
+- In Room chat an agent's question still shows as a card, and the
+  orchestrator answers it as the client. A check rule's ask is answered by
+  the owner (see [Open questions](design.md#open-questions)).
+- Sessions that v0.4.10 stored appear on the Sessions page after the upgrade.
+
+**Removed with no deprecated release.** An exception to the deprecation rule
+in "How we move", for the reason phase 3 gave for the rename of Source to
+Client: no release contains them. v0.4.10 has `POST /sessions/messages`,
+`GET /sessions`, `GET /sessions/{session_id}`,
+`POST /sessions/{session_id}/close` and `GET /sessions/{session_id}/record`,
+and what its client reads carries no question.
+
+- `POST .../questions/{question_id}/pass-on` and `POST .../reply`
+- the `agent_questions` field of a Session, and the question fields `round`,
+  `actions`, `question_states`, `question_states_partial` and the separate
+  `question`
+- the error `answer_unconfirmed`, and the limit of two replies to a question
+- the grant that lets a client answer permission questions, and the person
+  mark on an answer (`by_person`)
+- what the MCP tool `answer_question` does: it keeps its name and answers an
+  agent's question, and it no longer answers a check rule's ask
+
+**Carried from earlier phases.**
+
+- From phase 3: a step that a check rule refused reads `denied` (a deny
+  rule) or `rejected` (refused at the rule's Question). The design has one
+  state, denied. `rejected` also covers a request whose Question the owner
+  canceled; piece 4 decides which state that case takes. Which values the
+  released routes return is open (see "Open in this phase").
+- From phase 4: `orchestrator_run_events` goes with the Run. A Session's
+  Events replace it.
+- From phase 1: the guard that skips run events of retired kinds in
+  `room_events` (`delivery/snapshot.py`) stays until those old rows are
+  deleted. Piece 8 decides whether to delete them.
+- From phase 1: the re-exports in `execution/orchestrator/__init__.py` and
+  `execution/orchestrator/a2a_runtime/__init__.py` go with the old
+  `execution`.
+
+**Open in this phase.**
+
+- **The owner's answer routes.** The routes the Panel answers a Question
+  through are `/rooms/{conversation_id}/hitl/...`, in v0.4.10 and today, and a
+  Session will have no room. The Panel, which ships in the same image, is
+  their one caller. Piece 4 decides what the Panel calls for a rule's ask, and
+  what happens to these routes. A released route is not removed without a
+  deprecated release.
+- **The `state` values of the released routes.** v0.4.10 returns `completed`,
+  `working`, `waiting_on_owner`, `rejected`, `failed` and `closed`. The design
+  names the states differently, has one state denied, and no longer sends an
+  agent's question to the owner. Piece 2 writes the mapping. A value that
+  v0.4.10 returns is not renamed without a deprecated release.
+- **Chat Runs left open by 0.4.x.** A startup step in the old `execution`
+  ends them today. Piece 8 decides what an upgrade from v0.4.10 still needs
+  once there is no Run.
+- **Sessions that an unreleased build wrote.** The rename in phase 3 did not
+  move such data. Piece 8 decides whether the migration does.
+- The three open questions of `design.md`: piece 5 decides the `error`
+  status, piece 4 a check rule's ask in Room chat, and piece 6 Room chat's
+  attachments.
+
+**The main risk.** The agent call runtime that piece 1 deletes holds what
+Hybro learned about A2A agents: streaming, push notifications, tasks that are
+only acknowledged, questions and sign-in requests. Piece 1 reads it in full
+and writes down what a call must handle before it deletes anything, and the
+old code stays readable at the commit before piece 1.
 
 **Done when.**
 
-- Module names match `design.md`.
-- Collection names match the concept names, and an upgrade from the previous
-  release is tested.
-- The module boundary tests and the System-Architecture documents use the new
-  names.
+- Every piece's own line in the table holds.
+- The step path has no room, chat message, Run, turn or tool call. A boundary
+  test keeps `session`, `execution`, `approval`, `events` and `files` from
+  importing `conversation`, `delivery` or `chat`.
+- A running v0.4.10 install upgraded with `hybro upgrade` shows its Sessions,
+  with no other command.
+- A smoke run on the dev instance covers chat, MCP and HTTP.
 
-**What stays the same.** Public routes, and everything a user has stored.
+**What stays the same.** The `/sessions` routes and MCP tools that v0.4.10
+contains, with their shapes, the chat pages, the rooms API, and everything a
+user has stored. The two open points above about released routes are the
+exceptions still to settle.
+
+**Not in this phase.**
+
+- The orchestrator's planning code. Moving the room store's folders under
+  `chat` is a later, mechanical change.
+- The renames that touch no step-path code: `instance_settings` to
+  `settings`, `jobs` to `scheduler`, and `llm_gateway` to `llm`. Each stays a
+  change of its own, after this phase.
+- New names for stored collections that this phase does not replace.
+- Routing without a named agent, evaluation and labels. They are phase 6.
 
 ## Phase 6: Build what does not exist yet
 
@@ -853,9 +992,11 @@ message to one named agent, returns a receipt without waiting, and uses
 a client with the owner's grant answers a permission question through the
 Client API, and the state is read from the event log.
 
-It has four limits:
+It has five limits:
 
 - The client names itself, and the name is not verified. Phase 2 removes this.
 - A message is text only. Phase 4 removes this.
 - The client polls for the result. Phase 4 removes this.
+- A Session keeps its history in a room, and a Step's state is read from the
+  room's event log. Phase 5 removes this.
 - The agent must be named. Phase 6 removes this.

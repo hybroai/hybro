@@ -9,8 +9,9 @@ the target architecture. It is the target, not a description of today's code.
   [frontend/docs/System-Architecture.md](../frontend/docs/System-Architecture.md).
 - The order of work: [roadmap.md](roadmap.md).
 
-Hybro moves toward this design in small steps. Routes and MCP tools that exist
-today keep working while it does.
+Hybro moves toward this design one roadmap phase at a time. Routes and MCP
+tools that exist today keep working while it does; the roadmap records each
+exception.
 
 ## Contents
 
@@ -25,6 +26,7 @@ today keep working while it does.
 - [Evaluation](#evaluation)
 - [How modules talk to each other](#how-modules-talk-to-each-other)
 - [Design rules](#design-rules)
+- [What the core guarantees](#what-the-core-guarantees)
 - [The Panel](#the-panel)
 - [Community and enterprise](#community-and-enterprise)
 - [Today's modules](#todays-modules)
@@ -91,6 +93,7 @@ flowchart TB
             agent["agent"]
             llm["llm"]
             scheduler["scheduler"]
+            files["files"]
             settings["settings"]
             dal["dal"]
         end
@@ -110,12 +113,13 @@ flowchart TB
     session <-->|"start the call, result"| execution
     session -->|"event"| events
     events -->|"read by"| evaluation
-    approval <-->|"question and answer"| panel
+    approval <-->|"a rule's ask, the owner's answer"| panel
     execution --> adapter
     adapter <-->|"A2A"| agents
     routing -.-> agent
     routing -.-> llm
     execution -.-> scheduler
+    session -.-> files
 ```
 
 How to read it:
@@ -123,6 +127,8 @@ How to read it:
 - A step enters at the top through the Client API and reaches `session`.
 - `session` is the centre. It asks `routing` and `policy`, uses `approval` when
   something must be answered first, and starts the call in `execution`.
+- The Panel answers a check rule's ask. A client answers an agent's question
+  through the Client API, the door it sends its steps through.
 - Only the Protocol adapter talks to agents.
 - The result returns to `session`, becomes an Event, and leaves through the
   same Client API. `evaluation` reads the Events afterwards.
@@ -136,11 +142,12 @@ module.
 
 | Name | What it is | Written by | Name in today's code |
 |---|---|---|---|
-| Session | One piece of work: its steps and everything that follows from them. | `session` | room, session (`rooms`, `sessions`) |
-| Step | One prompt from a client for one agent, stored once, with its result. It can point at an earlier result or a file in the same Session. | `session` | a `/sessions` message with its `client_request_id` |
+| Session | One piece of work: its steps and everything that follows from them. It holds its own history, and no room stands behind it. | `session` | a session with a room behind it (`sessions`, `rooms`) |
+| Step | One prompt from a client for one agent, stored once, with its result. It can point at an earlier result or a file in the same Session. | `session` | a `/sessions` message with its `client_request_id` (`session_steps`); its prompt and its reply are room messages |
 | Agent call | One attempt to send a step to an agent. A retry adds another. | `execution` | run, agent call (`orchestrator_runs`, `orchestrator_agent_calls`) |
-| Question | Something that must be answered before the work continues. | `approval` | HITL (`hitl_requests`, `hitl_interactions`) |
-| Event | One line in a Session's log. Every part of the path adds one, and a client reads its reply from here. | `events` | room event (`room_events`) |
+| Question | Something that must be answered before the work continues. Who asked decides who answers: the owner for a check rule's ask, the client for an agent's question. | `approval` | HITL (`hitl_requests`, `hitl_interactions`) |
+| Event | One line in a Session's log. Every part of the path adds one, and a client reads its reply from here. | `events` | room event (`room_events`), in the room behind the Session |
+| File | One file of a Session: one that a client added, or one that an agent returned. | `files` | room file (`room_files`) |
 | Score | The outcome of one Standard on one Step: pass or fail. | `evaluation` | new |
 | Agent | An agent Hybro can reach: its card, address and protocol. | `agent` | agent (`agents`) |
 | Group | A named set of agents. | `agent` | agent group (`agent_groups`) |
@@ -156,14 +163,18 @@ Session
     Agent call        one attempt; a retry adds another
     Question          when the step must wait for an answer
     Score             one for each Standard that applies
+  File                added by the client, or returned by an agent
   Event               every change above adds one line
 ```
+
+A room, a chat message and a turn are not records of the core. They belong to
+the bundled orchestrator, which keeps Room chat in a store of its own.
 
 The states of each record:
 
 | Record | States |
 |---|---|
-| Session | open, waiting for an answer, ended |
+| Session | open, closed |
 | Step | accepted, waiting for an answer, running, done, failed, denied, canceled |
 | Agent call | queued, running, waiting for input, done, failed, canceled |
 | Question | pending, answered, canceled, expired, error |
@@ -172,14 +183,18 @@ The states of each record:
 | Agent | active, inactive |
 | Rule, Standard | on, off |
 
+Waiting is a state of a Step. A Session reads as waiting while one of its
+Steps waits; that is a view of its Steps, not a state of the Session.
+
 Today a step from the Client API that a check rule refused, or that was
 refused at a check rule's Question, has one of two states: `denied` when a
-check rule denied the call, and `rejected` when the owner or a client with the
-owner's grant refused it at the Question. These two become the one state
-denied when the `session` module migrates in phase 5. A step whose Question
-the owner canceled also reads `rejected` today. The step view also shows a
-Question as `unanswered` when its step ended while it was still pending; that
-is a view of the step, not a state of the Question.
+check rule denied the call, and `rejected` when it was refused at the
+Question. These two become the one state denied when phase 5 replaces the
+`session` module; which value a released route returns for it is open in the
+roadmap. A step whose Question the owner canceled also reads
+`rejected` today. The step view also shows a Question as `unanswered` when its
+step ended while it was still pending; that is a view of the step, not a state
+of the Question.
 
 Four more words:
 
@@ -195,9 +210,10 @@ Four more words:
 Naming rules:
 
 - New code, new routes and new documents use these names.
-- Existing code keeps its names until the roadmap phase that migrates its
-  module. Each module is renamed in its own change; there is no single large
-  rename.
+- The step path takes these names when phase 5 replaces it: `session`,
+  `execution`, `approval`, `events` and `files`, with their records.
+- Other existing code keeps its names until a change of its own renames it.
+  There is no single large rename.
 
 ## The Client API
 
@@ -209,8 +225,8 @@ bundled orchestrator has no private path.
 | Open a session | Starts one piece of work. | `POST /sessions` opens one before its first step; `POST /sessions/messages` without a `session_id` opens one with its first step. |
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
 | Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. |
-| Follow events | Reads what happened to the session's steps, live. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
-| Answer a question | Answers an information question that an agent asked, item by item with the person mark, approves or refuses a permission question when allowed, replies to it in the client's own words, or passes the question on to the owner. | `POST /sessions/{session_id}/questions/{question_id}/answer` `POST .../pass-on` and `POST .../reply`. A Session opts in with `agent_questions: "client"` when it opens; without it questions go to the owner as today. |
+| Follow events | Reads what happened to the session's steps, live. A question an agent asked arrives here. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
+| Answer a question | Answers a question an agent asked: in the client's own words, item by item when the agent sent a questionnaire, or with approve or refuse when the agent asked for approval. | `POST /sessions/{session_id}/questions/{question_id}/answer`. Today's code also has `POST .../pass-on`, `POST .../reply` and the `agent_questions` opt-in on a Session, and sends an agent's questions to the owner without the opt-in; phase 5 removes these. |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
 | Delete a session | Removes the session and all its data, permanently. | `DELETE /sessions/{session_id}` closes the session, then deletes it. |
 
@@ -259,8 +275,8 @@ container.
   the client from the hash and records that client on every Step. A token
   never opens the Panel or the settings.
   Hybro creates one client of its own, "Hybro Orchestrator Agent", for the
-  bundled orchestrator; the owner sees it and cannot rename, rotate, revoke or
-  ungrant it.
+  bundled orchestrator; the owner sees it and cannot rename, rotate or revoke
+  it.
 - **A token is required by default,** on every install, for a program on the
   same machine as well as one on another machine. The rule does not depend on
   how the instance was started or where a request comes from.
@@ -277,10 +293,9 @@ container.
   its own token. Work that no program sends, such as a timer inside Hybro,
   arrives as a built-in client, like "No token".
 - **Trust needs a token.** A feature that limits or trusts a client by
-  which client it is, such as an access rule that matches on a client or the
-  grant that lets a client answer permission questions, applies to clients
-  with a token. It can never be given to "No token" or another built-in
-  client.
+  which client it is, such as an access rule that matches on a client,
+  applies to clients with a token. It can never be given to "No token" or
+  another built-in client.
 - **A session belongs to the client that opened it.** Whoever holds that
   client's current token can send to the session, read it and close it;
   another client gets "not found". Rotating the token keeps the sessions,
@@ -358,11 +373,21 @@ sequenceDiagram
     SE->>P: 4 may this call go?
     P-->>SE: allow, deny or ask
     opt the answer is ask
-        SE->>A: 5 hold a Question
-        A-->>SE: the answer
+        SE->>A: 5 hold a Question for the owner
+        A-->>SE: the owner's answer
     end
     SE->>X: 6 start the Agent call
     X->>AG: 7 send the prompt, unchanged
+    opt the agent asks a question
+        AG-->>X: a question
+        X-->>SE: the call waits for input
+        SE->>A: hold a Question for the client
+        S->>API: read it from the events, then answer
+        API->>A: the answer
+        A-->>SE: the answer
+        SE->>X: continue the call
+        X->>AG: the answer, unchanged
+    end
     AG-->>X: 8 result
     X-->>SE: 8 result
     SE->>EV: 9 write the result as an Event
@@ -378,12 +403,14 @@ sequenceDiagram
 3. `session` asks `routing` which agent gets the step.
 4. `session` asks `policy` whether the call may go. The answer is allow, deny
    or ask.
-5. On "ask", `approval` holds a Question and the Session waits until it is
-   answered.
+5. On "ask", `approval` holds a Question for the owner, and the Step waits
+   until the owner answers in the Panel.
 6. `session` starts an Agent call in `execution`, which puts it in the queue.
 7. `execution` sends the prompt, unchanged, through the Protocol adapter.
 8. The agent's result returns to `execution`, then to `session`. If the agent
-   asks a question instead, 5 runs again.
+   asks a question instead, `approval` holds it for the client. The client
+   reads it from the events and answers through the Client API, and the call
+   continues with the answer, unchanged.
 9. `session` writes the result as an Event. The client, which follows the
    Session's events, receives it as the reply.
 10. `evaluation` reads the Events and writes a Score. This happens after the
@@ -398,7 +425,7 @@ orchestrator plans the work and sends its first step:
 | 2 | The step is stored as sent. | Session, Step |
 | 3 | No agent is named, so routing looks at the owner's route rules. One says steps with `step=fix` go to the agent "coder". No LLM pick is needed. | Step: the agent, and that a rule chose it |
 | 4 | A check rule says to ask before any step goes to "coder". The answer is "ask". | Event |
-| 5 | The Session waits. The owner approves in the Panel. | Question |
+| 5 | The Step waits. The owner approves in the Panel. | Question |
 | 6 | One call to "coder" joins the queue. | Agent call |
 | 7 | The prompt goes to "coder" as it was written. | Event |
 | 8 | "coder" returns a fix and a link to its pull request. | Agent call and Step, both finished |
@@ -418,12 +445,13 @@ repeats from 2, and no new Session opens.
 | Step path | `session` | Stores each Session and Step. A small function with no I/O decides what happens next: route, check, ask, start a call, or finish. | Session, Step |
 | Step path | `routing` | Finds the agent for a step and fits the prompt to that agent's input. It never rewords the prompt. | nothing |
 | Step path | `policy` | Stores the owner's rules and answers from them. | Rule |
-| Step path | `approval` | Holds each Question until it is answered, by the owner in the Panel or by the client through the Client API. | Question |
+| Step path | `approval` | Holds each Question until it is answered: a check rule's ask by the owner in the Panel, an agent's question by the Step's client through the Client API. | Question |
 | Step path | `execution` | Runs one Agent call to the end: queue, send, wait, retry, recover, cancel, and take in the result. | Agent call |
 | Foundation | `events` | Keeps the log of every step, streams it live to clients and the Panel, and gives other modules publish and subscribe for work that does not finish at once. | Event |
 | Foundation | `agent` | Registry, discovery, search and groups. | Agent, Group |
 | Foundation | `llm` | The optional helper. It picks an agent for `routing` and judges a result for `evaluation`. It also gives model access to the bundled agents and the bundled orchestrator. | nothing |
 | Foundation | `scheduler` | The queue and limits for running calls. Timers that start work come later. | nothing yet |
+| Foundation | `files` | Stores each file of a Session, and hands it to a step that points at it. | File |
 | Foundation | `settings` | Instance-level configuration, set by the owner. | the configuration file |
 | Foundation | `dal` | Database connections and generic clients. Each module keeps its own repository on top of it. | nothing |
 | Beside the path | `evaluation` | Reads Events, compares each step with the Standards a user set, and writes a Score. It shows which step of a workflow failed. | Standard, Score |
@@ -468,12 +496,12 @@ attaches what the step points to. It never rewords the prompt.
 |---|---|---|---|---|
 | Route | Where does this step go? | All CI events go to Agent X. | Inside routing, only when the client names no agent | Community |
 | Access | Who may use what? | This client may not use Agent Y. | Inside routing, as a filter on the agents it may choose | Enterprise |
-| Check | May this call go now? | Ask before any step goes to Agent Z. | After routing and before the call. It answers allow, deny or ask, and "ask" pauses the Session. | Community |
+| Check | May this call go now? | Ask before any step goes to Agent Z. | After routing and before the call. It answers allow, deny or ask, and "ask" holds the Step until the owner answers. | Community |
 
 Check rules are an ordered list. A check rule matches one agent or any
 agent, the first rule that is on and matches decides, and no match means
-allow. A check rule gates the start of a call only: a client's reply, or the
-owner's answer, to a running call's question is not checked.
+allow. A check rule gates the start of a call only: a client's answer to a
+running call's question is not checked.
 
 `session` asks the rules when a Step is sent, before any call starts, and an
 "ask" makes the Step wait for the owner there. Every agent call starts as a
@@ -481,8 +509,9 @@ Step, so one check covers Room chat and the `/sessions` routes.
 
 A check rule runs before the call. It knows the step and the chosen agent, not
 what the agent will do during the call. When an agent wants to do something
-that needs permission, such as pushing code, the agent asks, and that is a
-permission Question (see [Questions and answers](#questions-and-answers)).
+that needs permission, such as pushing code, the agent asks, and that
+question goes to the client that sent the step (see
+[Questions and answers](#questions-and-answers)).
 
 Route rules are an ordered list, and the first rule that matches wins. For
 example:
@@ -514,48 +543,53 @@ on, and a client sends the ones it wants a rule to match.
 
 ## Questions and answers
 
-A step stops on a Question for one of two reasons:
+A step stops on a Question for one of two reasons, and who asked decides who
+answers:
 
-- A check rule answered "ask".
-- The agent itself asked, for permission or for missing information.
+| Who asked | Example | Who answers | Where |
+|---|---|---|---|
+| A check rule that answered "ask" | "May this step go to the coder agent?" | The owner | The Panel's Inbox |
+| The agent, during its call | "Which branch should I fix?", "May I push to `main`?", "Sign in to the airline." | The client that sent the Step | The Client API |
 
-| Kind | Example | Who answers |
-|---|---|---|
-| Permission | "May the agent push to `main`?" | The owner, in the Panel. The owner can grant a client the right to answer these too, for setups where the user and the owner are the same person. |
-| Information | "Which branch should I fix?" | The client that wrote the prompt, on a Session it opted in to. |
-| Sign-in | "Sign in to the airline." | A client that opted in and holds the grant may pass it on or cancel its Step, but not answer it: the person answers through the owner's card in the Panel. For every other client it stays with the owner. |
+Why the two differ:
 
-What happens next:
+- **A check rule is the owner's control over what clients send.** A client
+  never answers a rule's ask: a gate that the gated client can open is not a
+  gate.
+- **An agent's question is part of the work the client asked for.** The
+  client wrote the prompt, so it has the context. The owner does not answer it
+  for the client.
+- **This is how A2A works.** An agent that needs input is answered by its
+  caller's next message. Hybro carries the question to the client and the
+  answer back.
 
-- While the Question is pending, the Step and its Session are waiting. Nothing
-  is running, and the wait does not count against the call's time limit.
-- An answer lets the step continue from where it stopped.
-- A refusal ends the step as denied, and the client is told why.
-- Every answer is recorded with who gave it: the owner or a client.
+How a client answers an agent's question:
 
-A client opts in when it opens its Session (`agent_questions: "client"`).
-Its Step then holds the agent's question for it: the owner does not see it
-until the client passes it on. A client that did not opt in keeps today's
-behaviour: permission questions go to the owner, a questionnaire and a
-sign-in request too. A passed-on question reaches the owner's Inbox as today.
-A client answers each item with the type the item asks for; a held question is
-passed on and then answered in the same request. A client's answer is applied
-as the owner's, the client that gave it is recorded, and on an opted-in Session
-an answer to a check rule's ask must carry the client's claim that a person
-gave it. The answer waits for the agent as the owner's does: past the
-transport timeout it reads 503 `answer_unconfirmed`; the answer may or may
-not have reached the agent. Check the Session or Step before retrying; a retry
-never applies it twice and returns the same receipt or 409.
+- It learns of the question from its Session's events. The Step reads as
+  waiting for an answer and lists the Question.
+- It answers with one action, in one of three forms: its own words; one
+  answer for each item, when the agent sent a questionnaire; or approve or
+  refuse, when the agent asked for approval.
+- The answer goes to the agent unchanged, as the next message of its task.
+- The answer returns at once. It is sent to the agent at most once, and the
+  Step fails if its delivery cannot be confirmed.
 
-A client may also reply to a held question in its own words. The text goes to
-the agent unchanged, as the next message of its task, and the agent answers
-with a result, a new question, or the same question again, which the Step
-holds as a new round. A question takes at most two replies in all, however
-often the agent asks it again. The reply returns at once: it is committed,
-sent at most once, and the Step fails if its delivery cannot be confirmed.
-The agent's next answer reaches the Step within seconds, or, for an agent that
-only acknowledges the reply, 30 to 90 seconds later. The owner's record shows
-each reply, a short summary of it, and never the text of a sign-in reply.
+What holds for every Question:
+
+- While it is pending, the Step waits. Nothing is running, and the wait does
+  not count against the call's time limit.
+- An answer lets the step continue from where it stopped. A refusal of a
+  check rule's ask ends the step as denied, and the client is told why.
+- A Question takes one answer. A second one is refused.
+- Each ask is one Question. An agent that asks again creates a new one, and
+  one fixed limit on the Questions of a Step stops a client and an agent from
+  asking and answering without end.
+- A Question that is never answered expires. The Step then fails, with that
+  reason.
+- Every answer is recorded with who gave it: the owner or the client. The text
+  of an answer to a sign-in request is not stored.
+- The owner sees every Question of a Session on the Sessions page, with its
+  answer where the text is stored.
 
 ## Evaluation
 
@@ -603,6 +637,33 @@ answer. Storing, routing and checking are direct calls in order.
    unchanged, what a step points to.
 9. Code outside an `enterprise/` folder never imports from one. The community
    edition builds and runs with every `enterprise/` folder deleted.
+10. The step path keeps a Session's history on its own records. `session`,
+    `execution`, `approval`, `events` and `files` have no rooms, chat
+    messages, turns or tool calls, and they import nothing from the bundled
+    orchestrator or its room store.
+
+## What the core guarantees
+
+The step path promises these six things and nothing else. A review judges the
+code against this list.
+
+1. There is one backend process.
+2. A state change is one conditional write on its record: it succeeds only if
+   the record is still in the state the writer read. Its Event is written in
+   the same transaction.
+3. A request id never runs twice.
+4. An answer is sent to the agent at most once. If its delivery cannot be
+   confirmed, the Step fails.
+5. When a cancel and a result race, the first write wins. The other is dropped
+   and logged.
+6. After a restart, one recovery pass settles every Agent call that has not
+   ended: it reads the task from the agent, or fails the call.
+
+A review finding is answered by naming the guarantee that covers the case, or
+by saying that none does, so the core does not promise it. It is not answered
+by adding a marker, a background sweep or a second read. When two
+things can race, the first answer is to remove a state, and the second is a
+conditional write.
 
 ## The Panel
 
@@ -611,7 +672,7 @@ work on it starts. This list fixes which pages exist and what belongs on each.
 
 | Page | What it shows | Today |
 |---|---|---|
-| Overview | What needs the owner now, what failed, and recent activity. Its Inbox is the one home for open Questions. | Exists |
+| Overview | What needs the owner now, what failed, and recent activity. Its Inbox is the one home for the Questions the owner answers: a check rule's asks. | Exists; today the Inbox also holds agents' questions |
 | Chat | Room chat, where a person places an order with the bundled orchestrator. | Exists |
 | Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists under the name Inbox, for API and MCP clients, with each Step; how the agent was chosen and the Scores are new |
 | Network | Agents and Groups. | Exists |
@@ -660,7 +721,7 @@ once, on the current run.
 | Clients and the Client API | All of it, including client tokens, remote access with a token, and the clients that send work on events, which come later. | Nothing |
 | Sessions, steps, agent calls, queue | All of it. | Nothing |
 | Routing | Named agent, owner route rules, match, LLM pick. | Nothing |
-| Questions and approvals | The agent's own permission questions, answered by the owner in the Panel. Owner check rules. The grant that lets a client answer. | Several approvers, and approval by role. |
+| Questions and approvals | Owner check rules, with the owner's answer in the Panel. An agent's questions, answered by the client through the Client API. | Several approvers, and approval by role. |
 | Evaluation | Each step's input, output and timing. A standard checked by hand on the current run. | Saved standards that run on every step, results over time, comparison, sharing, alerts. |
 | Event log | The full log of each session, and the live stream. | Audit across sessions, and export. |
 | Access and people | One owner with a built-in account, everything allowed. | Access rules, roles, more users, members with fewer rights, teams, single sign-on. |
@@ -676,29 +737,31 @@ Each module in today's code has one of three statuses:
 - **Stable:** it stays as it is. Contribute freely.
 - **Changing:** the target differs from today. Open an issue before a larger
   change.
-- **Frozen:** it will move out of the core. Bug fixes only.
+- **Frozen:** phase 5 replaces it, or it moves out of the core. Bug fixes
+  only.
 
 | Today's code | Status | In the target |
 |---|---|---|
 | `agent`, `local_agents` | Stable | `agent` |
-| `approval` | Stable | `approval`; a Question gains a kind |
 | `a2a_adapter` | Stable | The Protocol adapter |
 | `dal`, `common`, `models` | Stable | Foundation and shared contracts |
 | `instance_settings` | Stable | `settings` |
-| `diagnostics`, `room_files` | Stable | Support: logs and files |
+| `diagnostics` | Stable | Support: logs |
 | `account` | Stable | `account` |
-| `client` | Stable | `client` |
+| `client` | Stable | `client`; the grant that lets a client answer permission questions is removed in phase 5 |
 | `policy` | Stable | `policy`; it holds the check rules, and route and access rules are new |
-| `jobs` | Stable | `scheduler` |
-| `MCP/server.py` | Stable | A client that uses the Client API |
+| `MCP/server.py` | Stable | A client that uses the Client API; its `answer_question` tool then answers an agent's question |
 | `default_agents` | Stable | The bundled agents |
 | `api_gateway` | Changing | Hosts the routes of the Client API and the Panel, and the checks on who may call them |
-| `session` | Changing | Its `/sessions` routes grow into the Client API |
-| `conversation` | Changing | The store behind `session` |
 | `chat` | Changing | Room chat with the bundled orchestrator (`chat.orchestrator`, which holds the model loop), a bundled client |
-| `delivery` | Changing | `events` |
 | `llm_gateway` | Changing | `llm`, the helper |
-| `execution`: Run lifecycle, cancellation, recovery, the `passthrough` profile | Changing | `execution`, which runs one agent call |
+| `jobs` | Changing | `scheduler`; its workers and sweeps for today's step path go with it |
+| `room_files` | Changing | `files`; a file belongs to a Session, not to a room |
+| `session` | Frozen | Replaced in phase 5 by `session`, which keeps each Session and Step with its own history |
+| `execution`: Run lifecycle, cancellation, recovery, the `passthrough` profile | Frozen | Replaced in phase 5 by `execution`, which runs one Agent call and has no Run |
+| `approval` | Frozen | Replaced in phase 5 by `approval`, with one Question for each ask |
+| `conversation` | Frozen | The room store of Room chat. It leaves the core and belongs to the bundled orchestrator |
+| `delivery` | Frozen | The room store's event log and live stream. It leaves the core with `conversation`; the core's `events` is new |
 
 Where each of today's modules goes:
 
@@ -717,6 +780,7 @@ flowchart LR
         t_policy["policy"]
         t_agent["agent and local_agents"]
         t_a2a["a2a_adapter"]
+        t_files["room_files"]
         t_chat["chat"]
     end
 
@@ -724,7 +788,8 @@ flowchart LR
         n_api["Client API"]
         n_session["session"]
         n_exec["execution"]
-        n_events["events"]
+        n_events["events: new"]
+        n_files["files"]
         n_llm["llm"]
         n_sched["scheduler"]
         n_settings["settings"]
@@ -737,14 +802,17 @@ flowchart LR
 
     subgraph outside["Outside the core"]
         o_orch["Bundled orchestrator with Room chat"]
+        o_rooms["Its room store"]
     end
 
     t_api --> n_api
     t_session --> n_api
     t_session --> n_session
-    t_conv --> n_session
+    t_session --> n_events
+    t_conv --> o_rooms
     t_run --> n_exec
-    t_delivery --> n_events
+    t_delivery --> o_rooms
+    t_files --> n_files
     t_llm --> n_llm
     t_jobs --> n_sched
     t_settings --> n_settings
@@ -755,12 +823,22 @@ flowchart LR
     t_chat --> o_orch
 ```
 
-Nothing is deleted before its replacement has shipped.
+No release removes something before its replacement is in the same release.
+Phase 5 replaces the step path in one release: on that phase's branch the old
+code is deleted first, and the branch is released when the new path is
+complete.
 
 ## Open questions
 
-None at present. How a client is identified was the open question; the answer
-is in [Who may use it](#who-may-use-it).
+- **The `error` status of a Question.** The states above list it. Phase 5
+  decides whether a Question still needs it once an answer whose delivery
+  fails ends the Step.
+- **A check rule's ask in Room chat.** The owner answers it, never the
+  orchestrator. Whether the Chat page shows the owner's card or only links to
+  the Inbox is decided in phase 5. Either way the answer goes through the
+  owner's sign-in, not through a client.
+- **Room chat's attachments.** Today they and a Session's files share one
+  store. Phase 5 decides how the bundled orchestrator keeps its own.
 
 ## Changing this document
 
