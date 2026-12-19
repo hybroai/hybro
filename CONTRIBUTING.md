@@ -63,7 +63,7 @@ Enhancement suggestions are tracked as GitHub issues. When suggesting a feature:
 - **Python**: 3.12+
 - **`uv`**: Installed (`pip install uv` or via `curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - **Docker**: To build and run the image, or for a local MongoDB
-- **MongoDB 4.2+**: Only when running the backend outside Docker
+- **MongoDB 4.2+ as a replica set** (transactions): Only when running the backend outside Docker
 - **Redis 7**: Optional when running a single backend process outside Docker
 
 ### Full stack

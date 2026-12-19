@@ -1,0 +1,78 @@
+"""Per-request binding of ``SessionService`` to its caller."""
+
+from __future__ import annotations
+
+from client.models import ClientIdentity
+from common.protocols import AgentNetworkTargetResolver
+from models.session import (
+    SessionListResponse,
+    SessionMessageRequest,
+    SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
+    SessionOwnerRecord,
+    SessionStatus,
+    SessionSteps,
+    SessionStepStatus,
+)
+from session.protocols import CallerCheck, SessionEventStream
+from session.service import SessionService
+
+
+class BoundSessionAccess:
+    """``SessionAccess`` for one client acting on the owner's agents."""
+
+    def __init__(
+        self,
+        service: SessionService,
+        *,
+        client: ClientIdentity,
+        resolver: AgentNetworkTargetResolver,
+    ) -> None:
+        self._service = service
+        self._client = client
+        self._resolver = resolver
+
+    async def open(self, request: SessionOpenRequest) -> SessionOpened:
+        return await self._service.open(request, client=self._client)
+
+    async def send(self, request: SessionMessageRequest) -> SessionMessageResponse:
+        return await self._service.send(
+            request, client=self._client, resolver=self._resolver
+        )
+
+    async def check(self, session_id: str) -> SessionStatus:
+        return await self._service.check(session_id, client=self._client)
+
+    async def step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        return await self._service.step(session_id, step_id, client=self._client)
+
+    async def follow(
+        self, session_id: str, *, after: int, still_current: CallerCheck
+    ) -> SessionEventStream:
+        return await self._service.follow(
+            session_id, client=self._client, after=after, still_current=still_current
+        )
+
+
+class BoundOwnerSessionAccess:
+    """``OwnerSessionAccess`` for the signed-in owner."""
+
+    def __init__(self, service: SessionService) -> None:
+        self._service = service
+
+    async def list_sessions(
+        self, *, client_ids: list[str] | None
+    ) -> SessionListResponse:
+        return await self._service.list_for_owner(client_ids=client_ids)
+
+    async def get_record(self, session_id: str) -> SessionOwnerRecord:
+        return await self._service.record_for_owner(session_id)
+
+    async def get_steps(
+        self, session_id: str, *, limit: int | None, since: str | None
+    ) -> SessionSteps:
+        return await self._service.steps_for_owner(session_id, limit=limit, since=since)
+
+
+__all__ = ["BoundOwnerSessionAccess", "BoundSessionAccess"]

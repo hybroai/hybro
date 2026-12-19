@@ -21,8 +21,10 @@ install uses port 3000; `--port` changes either.
 
 ### Run the backend directly
 
-Python 3.12+ and MongoDB 4.2+ are required. Terminal projection scheduling uses
-MongoDB aggregation update pipelines; the image embeds MongoDB 7.0.
+Python 3.12+ and MongoDB 4.2+ as a replica set are required: each Step's state
+change is one transaction, and the backend refuses to start without
+transactions. Terminal projection scheduling uses MongoDB aggregation update
+pipelines; the image embeds MongoDB 7.0 as a one-member replica set.
 
 ```sh
 cd backend

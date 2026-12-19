@@ -29,7 +29,7 @@ from api_gateway.client_token import (
 )
 from api_gateway.dependencies import get_agent_network
 from api_gateway.owner_session import get_current_user
-from api_gateway.routes.session_routes import steps_unavailable
+from api_gateway.routes.session_unavailable import steps_unavailable
 from client import ClientService
 from client.models import ClientRecord
 from client.protocols import NO_TOKEN, token_digest
@@ -532,8 +532,10 @@ async def test_a_file_add_passes_the_token_check_with_a_token_and_without_one():
         )
         without = await client.post(f"{API}/sessions/sess-1/files", files=upload)
 
-    assert step_path_unavailable(with_token)
-    assert step_path_unavailable(without)
+    # Both reach the route, which refuses files until they are supported.
+    for response in (with_token, without):
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"]["code"] == "request_rejected"
 
 
 async def test_a_token_with_a_foreign_origin_is_accepted():

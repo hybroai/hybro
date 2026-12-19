@@ -20,6 +20,7 @@ on anything outside MongoDB.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,11 +29,14 @@ from typing import Any
 
 from pymongo import ReturnDocument
 
+from common.observability import events as E
+from common.observability import get_logger
 from common.protocols import MongoDAL
 from common.utils.mongo_indexes import create_index
 from common.utils.time import ensure_utc
 
 EVENTS_COLLECTION = "core_events"
+logger = get_logger(__name__)
 SEQ_COLLECTION = "core_event_seq"
 
 
@@ -225,6 +229,26 @@ class MongoEventLog:
             unique=True,
             critical=True,
         )
+        # The counter's collection would otherwise be created by the first
+        # commit's upsert, inside a transaction, which MongoDB before 4.4
+        # refuses. Asking for its ``_id`` index creates it now. The shared
+        # helper is not used: an ``_id`` index takes no ``unique`` option.
+        try:
+            await self._mongo.collection(SEQ_COLLECTION).create_index(
+                [("_id", 1)], name="_id_"
+            )
+        except Exception as exc:
+            logger.emit(
+                E.INDEX_CREATION_FAILED,
+                level=logging.ERROR,
+                exc=exc,
+                collection_name=SEQ_COLLECTION,
+                index_name="_id_",
+                critical=True,
+            )
+            raise RuntimeError(
+                f"Critical index creation failed for {SEQ_COLLECTION}._id_"
+            ) from exc
 
     async def commit[T](
         self, session_id: str, write: Callable[[Change], Awaitable[T]]

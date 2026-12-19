@@ -52,7 +52,7 @@ Do not inspect or treat paths outside this repository as product source unless t
 
 - Keep frontend API types and behavior aligned with backend request/response contracts.
 - For room, SSE, streaming, HITL, processing-status, message-sending, or agent-response changes, preserve `client_request_id` correlation across frontend and backend.
-- A2A response ingestion and finalization are owned by backend Execution. Do not introduce a second response owner in Room or transport adapters.
+- Backend `execution` turns an Agent call's A2A response into its outcome, over the transport in `a2a_adapter`; only `session` writes a Step's state or result. Room chat reads results through the Client API.
 - `default_agents/agents.yaml` is the source of truth for bundled agents. It drives boot registration and the image's agent processes. Keep it, the agent uv workspace, and the root `Dockerfile` in sync; `default_agents/tests/test_manifest_in_sync.py` checks this.
 - When changing a public backend `Protocol`, repository port, facade port, or compatibility interface, update exact method inventories and run the contract test documented in `backend/AGENTS.md`.
 - For API contract changes, update route/schema tests, frontend consumers, and the tracked `backend/openapi.json` snapshot together.
@@ -67,7 +67,7 @@ Do not inspect or treat paths outside this repository as product source unless t
 - Move toward the target only through the roadmap phase in progress. Do not restructure other modules toward it in passing.
 - Do not add planning or prompt rewriting to the core, and do not give the bundled orchestrator a private path into it.
 - Hybro is open core. Enterprise code lives in folders named `enterprise/`, one inside each part of the code it extends, under a commercial license; everything else is community code under Apache 2.0. Code outside an `enterprise/` folder never imports from one. Put a small hook in the community code and the logic in the `enterprise/` folder. `docs/design.md` lists which features are in which edition.
-- Keep existing public routes and MCP tools working. Add the new path first, mark the old one as deprecated in one release, and remove it in a later release. The one exception is the rename of the concept Source to Client (#276): its routes, the `hybro source` command, its response fields and its error codes were renamed with no deprecated release, because no release contained them. `docs/roadmap.md` records it.
+- Keep existing public routes and MCP tools working. Add the new path first, mark the old one as deprecated in one release, and remove it in a later release. Two exceptions had no deprecated release, because no release contained them: the rename of the concept Source to Client (#276) (its routes, the `hybro source` command, its response fields and its error codes), and what phase 5 lists under 'Removed with no deprecated release'. `docs/roadmap.md` records both.
 - Update `docs/roadmap.md` when a phase starts or finishes, and `docs/design.md` when the target itself changes.
 
 ## Commands
@@ -119,11 +119,11 @@ Contracts (see Architecture Contracts, Configuration and Secrets, and Design Dir
 
 - A route, request model, or response model changes. Check that the route/schema tests, the `backend/openapi.json` snapshot, and the frontend consumer and its types change with it. Must fix.
 - A room, SSE, streaming, HITL, processing-status, message-sending, or agent-response path changes. Check that `client_request_id` still travels from the request to every event and record it produced, on both sides. Must fix.
-- Code outside backend `execution/` ingests or finalizes an A2A response (writes the reply, the terminal status, or the Run result). Check that it hands off to Execution instead. Must fix.
+- Code outside backend `execution/` turns an Agent call's response into its outcome, or code outside `session/` writes a Step's state or result. Check that it goes through them; `a2a_adapter` is the transport `execution` calls. Must fix.
 - `default_agents/agents.yaml`, the agent uv workspace, or the root `Dockerfile` changes alone. Check that the other two match and `default_agents/tests/test_manifest_in_sync.py` still passes. Must fix.
 - A new `os.environ`/`process.env` read of a user setting, a dotenv load, a `.env.local` requirement, or a direct read of `config.json` or `auth.json` outside the configuration loader and the entrypoint. Must fix.
 - A file outside an `enterprise/` folder imports from one. Must fix.
-- A public route or MCP tool is removed or renamed without a deprecated release in between. Must fix. The rename of the concept Source to Client (#276) is the one exception, recorded in `docs/roadmap.md`.
+- A public route or MCP tool is removed or renamed without a deprecated release in between. Must fix. The rename of Source to Client (#276) and phase 5's 'Removed with no deprecated release' are the two exceptions, recorded in `docs/roadmap.md`.
 - A dependency manifest changes without its lockfile, or a lockfile changes without a manifest change. Check that `backend/uv.lock` was produced by the same uv version the image uses. Should fix.
 - Routes, schemas, data flow, streaming, persistence, or module boundaries change without an update to the matching `docs/System-Architecture.md`. Should fix.
 

@@ -1393,8 +1393,8 @@
       "PUT"
     ],
     "name": "steps_unavailable",
-    "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
+    "endpoint_module": "api_gateway.routes.session_unavailable",
+    "declared_owner": "api_gateway.routes.session_unavailable",
     "tags": [
       "session"
     ],
@@ -1402,6 +1402,60 @@
     "dependencies": [],
     "auth_dependencies": [],
     "include_in_schema": false
+  },
+  {
+    "path": "/api/v1/sessions",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_sessions",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions",
+    "methods": [
+      "POST"
+    ],
+    "name": "open_session",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/messages",
+    "methods": [
+      "POST"
+    ],
+    "name": "send_session_message",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
   },
   {
     "path": "/api/v1/sessions/{rest:path}",
@@ -1415,8 +1469,8 @@
       "PUT"
     ],
     "name": "steps_unavailable",
-    "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
+    "endpoint_module": "api_gateway.routes.session_unavailable",
+    "declared_owner": "api_gateway.routes.session_unavailable",
     "tags": [
       "session"
     ],
@@ -1424,6 +1478,117 @@
     "dependencies": [],
     "auth_dependencies": [],
     "include_in_schema": false
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "check_session",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/events",
+    "methods": [
+      "GET"
+    ],
+    "name": "follow_session_events",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_caller_check",
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/files",
+    "methods": [
+      "POST"
+    ],
+    "name": "add_session_file",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_request_client"
+    ],
+    "auth_dependencies": [
+      "get_request_client"
+    ],
+    "include_in_schema": false
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/record",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_session_record",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/steps",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_session_steps",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}",
+    "methods": [
+      "GET"
+    ],
+    "name": "check_session_step",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
   },
   {
     "path": "/api/v1/settings",

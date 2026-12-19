@@ -58,7 +58,9 @@ def _owners():
     )
     from diagnostics.repository import DiagnosticsMongoRepository
     from events import MongoEventLog
+    from execution import MongoAgentCallRepository
     from policy.repository import MongoRuleRepository
+    from session import MongoSessionRepository, MongoStepRepository
 
     return (
         AgentMongoRepository,
@@ -75,6 +77,9 @@ def _owners():
         MongoRoomSessionLinkStore,
         MongoQuestionDecisionStore,
         MongoEventLog,
+        MongoAgentCallRepository,
+        MongoSessionRepository,
+        MongoStepRepository,
     )
 
 
@@ -97,6 +102,22 @@ def test_container_only_calls_the_owners():
     source = inspect.getsource(container.ensure_runtime_indexes)
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 14
+    assert source.count("ensure_indexes()") == 13
     assert "ensure_room_epoch_indexes(" in source
     assert "ensure_room_file_indexes(" in source
+    assert "ensure_step_path_indexes(" in source
+
+
+def test_the_step_path_indexes_call_their_owners():
+    import container
+
+    source = inspect.getsource(container.ensure_step_path_indexes)
+
+    assert "create_index(" not in source
+    for owner in (
+        "MongoEventLog",
+        "MongoAgentCallRepository",
+        "MongoSessionRepository",
+        "MongoStepRepository",
+    ):
+        assert f"{owner}(mongo).ensure_indexes()" in source

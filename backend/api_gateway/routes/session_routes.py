@@ -1,36 +1,682 @@
-"""The Client API's ``/sessions`` routes, unavailable in this build.
+"""Client sessions with the owner's agents, and the owner's session views.
 
-The old step path is removed and the new one is not here yet, so every
-method on ``/sessions`` and each path under it answers 503 with the Client
-API's error body. The route reads nothing and checks no client token or
-sign-in. The middleware in ``main.py`` still answers first: 413 over a body
-limit and, on the send, pass-on, reply and files paths, 401 for a missing or
-bad client token and 429 at the concurrency limit.
+The Client API routes (open, send, check, read one step, and the event
+stream) take a client token; the owner's views (the list, the record and the
+steps) take the owner. The other paths under ``/sessions`` answer 503 from
+``session_unavailable``, included after this router; adding a file answers
+400 until files are supported.
 """
 
-from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+import json
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import aclosing
+from typing import Annotated, Any
 
+from fastapi import (
+    APIRouter,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
+from starlette.types import Receive, Scope, Send
+
+from api_gateway.client_token import CallerCheckDependency, RequestClientDependency
+from api_gateway.dependencies import (
+    OwnerSessionAccessDependency,
+    SessionAccessDependency,
+)
 from api_gateway.registry import mark_declared_owner
-
-UNAVAILABLE_CODE = "step_path_unavailable"
-UNAVAILABLE_MESSAGE = "Steps are unavailable in this build."
-_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+from common.errors import AppError
+from models.session import (
+    ClientIdFilter,
+    SessionErrorDetail,
+    SessionErrorResponse,
+    SessionIdentifier,
+    SessionInvalidRequest,
+    SessionListResponse,
+    SessionMessageRequest,
+    SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
+    SessionOwnerRecord,
+    SessionStatus,
+    SessionSteps,
+    SessionStepStatus,
+)
+from session.protocols import RETRY_MS, ClientFrame, SessionEventStream
 
 router = APIRouter()
 
+_ERROR_STATUS = {
+    "request_rejected": 400,
+    "forbidden": 403,
+    "answer_not_granted": 403,
+    "question_owner_only": 403,
+    "session_not_found": 404,
+    "step_not_found": 404,
+    "agent_not_found": 404,
+    "subnet_not_found": 404,
+    "not_found": 404,
+    "file_not_found": 404,
+    "session_closed": 409,
+    "cursor_ahead": 409,
+    "request_conflict": 409,
+    "agent_unavailable": 409,
+    "question_not_pending": 409,
+    "question_busy": 409,
+    "questions_not_held": 409,
+    "question_not_held": 409,
+    "question_not_found": 404,
+    "reply_limit_reached": 409,
+    "file_too_large": 413,
+    "invalid_request": 422,
+    "stream_limit": 429,
+    "answer_failed": 502,
+    "pass_on_failed": 502,
+    "clients_unavailable": 503,
+    "questions_unavailable": 503,
+    "answer_unconfirmed": 503,
+    "pass_on_pending": 503,
+    "pass_on_unavailable": 503,
+    "reply_unavailable": 503,
+    "session_delete_incomplete": 503,
+    "file_store_unavailable": 503,
+    "results_unavailable": 503,
+    "step_store_unavailable": 503,
+}
+_ERRORS = {
+    status: {"model": SessionErrorResponse} for status in (400, 403, 404, 409, 422)
+}
+_CLIENT_AUTH = {
+    401: {"description": "Unknown, revoked or missing client token"},
+    403: {
+        "model": SessionErrorResponse,
+        "description": "Refused, or sent without a token from another website",
+    },
+    503: {
+        "description": "Clients or the owner are unavailable, or the step "
+        "store is (step_store_unavailable); retry"
+    },
+}
+# The client reads that carry a Step's result: one 503 entry names each cause.
+_RESULT_READ_UNAVAILABLE = {
+    503: {
+        "model": SessionErrorResponse,
+        "description": "Clients or the owner are unavailable, or the step "
+        "store is (step_store_unavailable); retry",
+    },
+}
+_OWNER_AUTH = {
+    401: {"description": "Authentication required"},
+    503: {
+        "description": "The owner is not known yet, or the step store is "
+        "unavailable (step_store_unavailable); retry"
+    },
+}
 
-async def steps_unavailable() -> JSONResponse:
+
+def _http_error(
+    error: AppError,
+    *,
+    session_id: str | None = None,
+    client_request_id: str | None = None,
+    step_id: str | None = None,
+    question_id: str | None = None,
+) -> HTTPException:
+    detail = SessionErrorDetail(
+        code=error.code,
+        message=error.message,
+        session_id=session_id,
+        client_request_id=client_request_id,
+        step_id=step_id,
+        question_id=question_id,
+    )
+    return HTTPException(
+        status_code=_ERROR_STATUS.get(error.code, 500),
+        detail=detail.model_dump(exclude_none=True),
+    )
+
+
+def _body_fields(exc: RequestValidationError) -> list[str]:
+    """The body fields at fault; ``body`` for a rule across fields or a body
+    that is not JSON, whose location is a character position."""
+    fields = set()
+    for error in exc.errors():
+        loc = [str(part) for part in error.get("loc", ())]
+        if loc and loc[0] == "body":
+            # A body that is not JSON has a character position for its
+            # location; an unknown key's name is the caller's own text.
+            if error.get("type") in {"json_invalid", "extra_forbidden"}:
+                fields.add("body")
+            else:
+                fields.add(".".join(loc[1:]) or "body")
+    return sorted(fields) or ["body"]
+
+
+class _SendRoute(APIRoute):
+    """The send, whose 422 names the fields at fault, never the input: the
+    default body repeats the prompt."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(_body_fields(exc), _SEND_FIELD_HINTS)
+
+        return handle
+
+
+_SEND_FIELD_HINTS = {"body": "the request body"}
+
+
+async def send_session_message(
+    request: SessionMessageRequest,
+    sessions: SessionAccessDependency,
+) -> SessionMessageResponse:
+    """Send one text message to one agent, opening a session without `session_id`.
+
+    Returns a receipt as soon as Hybro has the message: `status` is `created`
+    when this message opened the session and `accepted` for a later message.
+    Each message is a Step, named by `step_id` (its `client_request_id`); the
+    steps of one session run at once, so a client that needs them in order
+    waits for each step's state. The receipt carries the session's
+    `created_at` and `updated_at`. The agents' responses come from
+    `GET /sessions/{session_id}`. Retrying with the same `client_request_id`
+    returns the same receipt. At most sixteen send requests are handled at
+    once on this Hybro (a step's run does not count); another is refused
+    with 429, nothing recorded, retry after `Retry-After` seconds.
+
+    Send the client token as `Authorization: Bearer <token>`. The session
+    belongs to the client that opened it. `client_label` is required to open
+    a session without a token, and deprecated with one.
+
+    `agent_questions` is accepted and ignored in this build: agents'
+    questions are not supported yet, and responses read `client`.
+
+    `files` is not supported in this build: a send with files is
+    `request_rejected`.
+
+    `skill_id` names the skill of the agent the step calls, as the catalog
+    identifies it: the skill's `id` from the agent's card, or its `name` when
+    the `id` is missing, blank or not a string; compared as written. Left
+    out, the step calls the agent's first skill, or the whole agent when its
+    card lists none. A skill the card does not list when the step starts
+    fails the step without calling the agent, with `error.code`
+    `skill_not_found`. A retry of the same `client_request_id` with another
+    `skill_id` is `request_conflict`.
+
+    `time_limit_seconds`, a whole number from 1 to 315360000 (422
+    otherwise), is stored with the step and not applied in this build. A
+    retry of the same `client_request_id` with another `time_limit_seconds`
+    is `request_conflict`.
+
+    On a 503 `step_store_unavailable`, retry with the same
+    `client_request_id`: if the send was recorded, the retry returns its
+    receipt.
+    """
+    try:
+        return await sessions.send(request)
+    except AppError as exc:
+        raise _http_error(
+            exc,
+            session_id=request.session_id,
+            client_request_id=request.client_request_id,
+        ) from exc
+
+
+router.add_api_route(
+    "/sessions/messages",
+    send_session_message,
+    methods=["POST"],
+    responses={
+        413: {"description": "Request body exceeds 64 KiB"},
+        429: {
+            "description": "Session send concurrency limit reached; nothing "
+            "was recorded; retry after `Retry-After` seconds"
+        },
+        **_ERRORS,
+        **_CLIENT_AUTH,
+    },
+    route_class_override=_SendRoute,
+)
+
+
+@router.post(
+    "/sessions",
+    responses={
+        413: {"description": "Request body exceeds 64 KiB"},
+        **_ERRORS,
+        **_CLIENT_AUTH,
+    },
+)
+async def open_session(
+    request: SessionOpenRequest, sessions: SessionAccessDependency
+) -> SessionOpened:
+    """Open a session before its first message.
+
+    The session reads `open` until its first message; send messages to it
+    with `POST /sessions/messages` and its `session_id`. `title` names the
+    session for the owner; without it the first message does. Retrying with
+    the same `client_request_id` returns the same session, with the title and
+    label of the first open and its current `state` and `updated_at`. An open's
+    `client_request_id` and a message's are separate: the same value may name
+    both.
+
+    Send the client token as `Authorization: Bearer <token>`. `client_label`
+    is required without a token, and deprecated with one.
+
+    `agent_questions` is accepted and ignored in this build; the response
+    reads `client`.
+    """
+    try:
+        return await sessions.open(request)
+    except AppError as exc:
+        raise _http_error(exc, client_request_id=request.client_request_id) from exc
+
+
+_OWNER_READ_FIELD_HINTS = {
+    "client_id": "client_id, 1 to 100 client ids of 1 to 128 letters, digits, "
+    "'.', '_', ':' or '-'",
+    "limit": "limit, an integer from 1 to 200, and not with since",
+    "since": "since, a step id of 1 to 256 characters, and not with limit",
+    "session_id": "session_id, 1 to 256 characters",
+}
+
+
+class _BothGiven(Exception):
+    """The steps read got both ``limit`` and ``since``."""
+
+
+def _owner_read_fields(exc: RequestValidationError) -> list[str]:
+    """The query or path parameters at fault."""
+    return sorted(
+        {
+            str(loc[1])
+            for error in exc.errors()
+            if len(loc := error.get("loc", ())) > 1 and loc[0] in {"query", "path"}
+        }
+    )
+
+
+class _OwnerReadRoute(APIRoute):
+    """An owner read whose 422 names the parameter at fault, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except _BothGiven:
+                return _invalid_request(["limit", "since"], _OWNER_READ_FIELD_HINTS)
+            except RequestValidationError as exc:
+                return _invalid_request(
+                    _owner_read_fields(exc), _OWNER_READ_FIELD_HINTS
+                )
+
+        return handle
+
+
+async def list_sessions(
+    sessions: OwnerSessionAccessDependency,
+    client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
+) -> SessionListResponse:
+    """List the owner's 100 most recently active sessions.
+
+    `client_id`, repeatable, 1 to 100 values: only the sessions of these
+    clients; `no_token` names the callers without a token. An
+    unknown id lists none. `has_more` is true when more sessions match than
+    the 100 listed. A bad `client_id` is 422 `invalid_request`.
+    """
+    try:
+        return await sessions.list_sessions(client_ids=client_id)
+    except AppError as exc:
+        raise _http_error(exc) from exc
+
+
+router.add_api_route(
+    "/sessions",
+    list_sessions,
+    methods=["GET"],
+    responses={
+        **_OWNER_AUTH,
+        403: {"description": "Only the owner"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`client_id` is empty, not a client id, or given "
+            "more than 100 times",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
+
+
+@router.get(
+    "/sessions/{session_id}",
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
+)
+async def check_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionStatus:
+    """Return the session state and its history: each client message, oldest
+    first, and the agents' final replies.
+
+    Each history entry carries `error`, why the call to the agent did not
+    succeed; `reason` of a failed entry is its error code."""
+    try:
+        return await sessions.check(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.get(
+    # A path parameter: a client_request_id may hold "/".
+    "/sessions/{session_id}/steps/{step_id:path}",
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
+)
+async def check_session_step(
+    session_id: SessionIdentifier,
+    step_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+) -> SessionStepStatus:
+    """Return one Step of the session: its message, agent, state and reply.
+
+    `step_id` is the message's `client_request_id`. `error` says why the
+    call to the agent did not succeed; `reason` of a failed Step is its error
+    code."""
+    try:
+        return await sessions.step(session_id, step_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
+
+
+@router.post("/sessions/{session_id}/files", include_in_schema=False)
+async def add_session_file(
+    session_id: SessionIdentifier, caller: RequestClientDependency
+) -> SessionErrorResponse:
+    """Files are unavailable in this build: 400 ``request_rejected``.
+
+    The client token is checked; the body is not read. A 4xx, not a 5xx: the
+    bundled orchestrator retries a 5xx.
+    """
+    del caller
+    raise _http_error(
+        AppError("Files are unavailable in this build.", code="request_rejected"),
+        session_id=session_id,
+    )
+
+
+def _invalid_request(fields: list[str], hints: dict[str, str]) -> JSONResponse:
+    hint = ", ".join(hints.get(field, field) for field in fields)
     return JSONResponse(
-        status_code=503,
-        content={"detail": {"code": UNAVAILABLE_CODE, "message": UNAVAILABLE_MESSAGE}},
+        {
+            "detail": {
+                "code": "invalid_request",
+                "message": f"Invalid request; check: {hint}.",
+                "fields": fields,
+            }
+        },
+        status_code=422,
     )
 
 
-for _path in ("/sessions", "/sessions/{rest:path}"):
-    router.add_api_route(
-        _path, steps_unavailable, methods=_METHODS, include_in_schema=False
-    )
+# -- The event stream ---------------------------------------------------------
+
+# The largest value a MongoDB 64-bit integer holds; ``room_seq`` is compared
+# there.
+_MAX_CURSOR = 2**63 - 1
+_LAST_EVENT_ID = "Last-Event-ID"
+_EVENTS_FIELD_HINTS = {
+    "after": "after, an integer from 0 to 2^63 - 1",
+    _LAST_EVENT_ID: "Last-Event-ID, an integer from 0 to 2^63 - 1",
+}
+
+
+def _events_fields(exc: RequestValidationError) -> list[str]:
+    """The path parameter at fault, else the query's one field, ``after``."""
+    names: set[str] = set()
+    for error in exc.errors():
+        loc = error.get("loc", ())
+        if len(loc) > 1 and loc[0] == "path":
+            names.add(str(loc[1]))
+        else:
+            names.add("after")
+    return sorted(names)
+
+
+class _EventsRoute(APIRoute):
+    """A 422 that names ``after`` or the path parameter, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(_events_fields(exc), _EVENTS_FIELD_HINTS)
+
+        return handle
+
+
+class _BadLastEventId(Exception):
+    pass
+
+
+def _cursor(after: int, last_event_id: str | None) -> int:
+    """``Last-Event-ID`` wins: an SSE client reconnects to its first URL,
+    whose ``after`` is stale, and adds the last id it received."""
+    if last_event_id is None or not last_event_id.strip():
+        # An empty header is no id: some SSE libraries send one at first.
+        return after
+    # 2^63 - 1 has 19 digits; a longer one is refused before ``int``, which
+    # raises past 4300 digits.
+    if not (
+        last_event_id.isascii()
+        and last_event_id.isdigit()
+        and len(last_event_id) <= len(str(_MAX_CURSOR))
+    ):
+        raise _BadLastEventId
+    value = int(last_event_id)
+    if value > _MAX_CURSOR:
+        raise _BadLastEventId
+    return value
+
+
+def _sse(frame: ClientFrame) -> str:
+    if frame.event is None:
+        return ": keep-alive\n\n"
+    lines = []
+    if frame.id is not None:
+        lines.append(f"id: {frame.id}")
+    lines.append(f"event: {frame.event}")
+    lines.append(f"data: {json.dumps(frame.data)}")
+    return "\n".join(lines) + "\n\n"
+
+
+async def _encode(stream: SessionEventStream) -> AsyncIterator[str]:
+    yield f"retry: {RETRY_MS}\n\n"
+    async with aclosing(stream.frames()) as frames:
+        async for frame in frames:
+            yield _sse(frame)
+
+
+class SessionEventsResponse(StreamingResponse):
+    """The stream's SSE response; it holds the stream's slot until it ends,
+    also when the client goes away."""
+
+    def __init__(self, stream: SessionEventStream) -> None:
+        self._body = _encode(stream)
+        self._stream = stream
+        super().__init__(
+            self._body,
+            media_type="text/event-stream",
+            headers={
+                # Compression proxies must not buffer the stream.
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                # Ends the stream's loop and its wait on the log.
+                await self._body.aclose()
+            finally:
+                self._stream.close()
+
+
+async def follow_session_events(
+    session_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+    still_current: CallerCheckDependency,
+    after: Annotated[int, Query(ge=0, le=_MAX_CURSOR)] = 0,
+    last_event_id: Annotated[
+        str | None,
+        Header(
+            alias=_LAST_EVENT_ID,
+            description="The last event id received; wins over `after`.",
+        ),
+    ] = None,
+) -> Response:
+    """Follow the session's events: each Step's state as it changes.
+
+    A stream of server-sent events. Each Step event carries an `id`, its
+    place in the session's log: reconnect with `Last-Event-ID` (or `after`)
+    set to the last one received to get only what came after it; `after=0`
+    replays the session from its start. Events:
+
+    - `step_state` (`SessionStepEvent`): a Step is `working`; an ended
+      state (`SessionStepEnded`) adds the text, the agent, the reply and the
+      times, as `GET` of the Step reads.
+    - `stream_end` (`SessionStreamEnd`), without an id, the last event:
+      `unauthorized` when the client's token is no longer current, or
+      `restart` when Hybro stops; reconnect with `Last-Event-ID`.
+
+    Only what the other Client API routes show is sent. A comment line keeps
+    the connection open every 15 s. At most 256 streams are open on this
+    Hybro; another is refused with 429 `stream_limit`.
+    """
+    try:
+        cursor = _cursor(after, last_event_id)
+    except _BadLastEventId:
+        return _invalid_request([_LAST_EVENT_ID], _EVENTS_FIELD_HINTS)
+    try:
+        stream = await sessions.follow(
+            session_id, after=cursor, still_current=still_current
+        )
+    except AppError as exc:
+        error = _http_error(exc, session_id=session_id)
+        if exc.code == "stream_limit":
+            error.headers = {"Retry-After": "5"}
+        raise error from exc
+    return SessionEventsResponse(stream)
+
+
+# Added directly: only this route streams and names `after` in its 422.
+router.add_api_route(
+    "/sessions/{session_id}/events",
+    follow_session_events,
+    methods=["GET"],
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {"text/event-stream": {}},
+            "description": "The session's events as server-sent events",
+        },
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        409: {
+            "model": SessionErrorResponse,
+            "description": "`after` or `Last-Event-ID` is past the session's "
+            "last event (cursor_ahead)",
+        },
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`after` or `Last-Event-ID` is not an integer from "
+            "0 to 2^63 - 1, or a path parameter is invalid",
+        },
+        429: {
+            "model": SessionErrorResponse,
+            "description": "Too many open event streams on this Hybro "
+            "(stream_limit); retry after `Retry-After` seconds",
+        },
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients or the owner are unavailable, or the step "
+            "store is (step_store_unavailable); retry",
+        },
+    },
+    route_class_override=_EventsRoute,
+)
+
+
+@router.get(
+    "/sessions/{session_id}/record",
+    responses={**_ERRORS, **_OWNER_AUTH},
+)
+async def get_session_record(
+    session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
+) -> SessionOwnerRecord:
+    """Return the owner's view of a session; `conversation_id` is null."""
+    try:
+        return await sessions.get_record(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+async def get_session_steps(
+    session_id: SessionIdentifier,
+    sessions: OwnerSessionAccessDependency,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    since: SessionIdentifier | None = None,
+) -> SessionSteps:
+    """Return the session's Steps, oldest first: each client message with its
+    agent, state, result and timing; `questions` is empty in this build.
+
+    Without a parameter, every Step. `limit`, 1 to 200: the newest `limit`
+    Steps. `since`, a step id: that Step and every later one; a `since` that
+    names no Step of the session is 404 `step_not_found`. `limit` and `since`
+    together, or a bad value, is 422 `invalid_request`. `total_steps` counts
+    every Step of the session; the Steps a response leaves out are older than
+    the ones it holds.
+    """
+    if limit is not None and since is not None:
+        raise _BothGiven
+    try:
+        return await sessions.get_steps(session_id, limit=limit, since=since)
+    except AppError as exc:
+        anchor = since if exc.code == "step_not_found" else None
+        raise _http_error(exc, session_id=session_id, step_id=anchor) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/steps",
+    get_session_steps,
+    methods=["GET"],
+    responses={
+        **_ERRORS,
+        **_OWNER_AUTH,
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`limit` is not an integer from 1 to 200, `since` "
+            "is empty or longer than 256 characters, both are given, or the "
+            "path parameter is invalid",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
 
 
 mark_declared_owner(router, __name__)

@@ -5,6 +5,8 @@ orchestrator builds its catalog from that listing (``build_catalog``). A Step
 that names an agent and a ``skill_id`` from discovery names a tool of the
 catalog. The discovered values are frozen from the core's candidate source and
 assembler, which read the same registry before the old step path was removed.
+The Agent call reads the card it fetches through the same rules
+(``agent_card_skills``), so it accepts each skill discovery lists.
 """
 
 from datetime import UTC, datetime
@@ -148,3 +150,28 @@ async def test_discovery_and_the_catalog_offer_the_same_tools():
             assert entry.agent_display_name == (agent.name.strip()[:120] or None)
         for skill_id in [s.skill_id for s in agent.skills] or [None]:
             assert deterministic_tool_name(agent.agent_id, skill_id) in entries
+
+
+@pytest.mark.asyncio
+async def test_a_step_reaches_the_skill_discovery_named():
+    """The call reads the card it fetches as discovery read the stored one.
+
+    Every skill id discovery lists is one the call accepts, a Step that names
+    none gets discovery's first, and one discovery does not list is refused.
+    """
+    from a2a_adapter.step_call import StepCard
+    from execution.call import CallFailed, _skill
+
+    cards = {doc["agent_id"]: doc["agent_card"] for doc in _docs()}
+    for agent in await discover():
+        card = StepCard(card=cards[agent.agent_id], policy=None)  # type: ignore[arg-type]
+        ids = [skill.skill_id for skill in agent.skills]
+
+        def chosen(skill_id, agent_id=agent.agent_id, card=card):
+            return _skill(card, SimpleNamespace(agent_id=agent_id, skill_id=skill_id))
+
+        assert [chosen(skill_id) for skill_id in ids] == ids
+        assert chosen(None) == (ids[0] if ids else None)
+        with pytest.raises(CallFailed) as refused:
+            chosen("not-on-the-card")
+        assert refused.value.error.code == "skill_not_found"

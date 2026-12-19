@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import OperationFailure
 
 from common.config import settings
 from common.protocols import MongoChangeStream
@@ -198,12 +199,16 @@ class MongoDALImpl:
         """Whether the deployment can run transactions; False when unknown.
 
         Replica-set members report ``setName``; a ``mongos`` router reports
-        ``msg == "isdbgrid"``. A standalone server reports neither.
+        ``msg == "isdbgrid"``. A standalone server reports neither. A server
+        before 4.2.10 has no ``hello``; it answers the older ``isMaster``.
         """
         if self._client is None:
             return False
         try:
-            hello = await self._client.admin.command("hello")
+            try:
+                hello = await self._client.admin.command("hello")
+            except OperationFailure:
+                hello = await self._client.admin.command("isMaster")
         except Exception:
             return False
         return bool(hello.get("setName")) or hello.get("msg") == "isdbgrid"

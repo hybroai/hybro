@@ -438,3 +438,16 @@ async def test_fake_serializes_commits():
 async def test_fake_reports_transactions():
     assert await FakeMongo().supports_transactions() is True
     assert await FakeMongo(transactions=False).supports_transactions() is False
+
+
+async def test_the_counter_collection_exists_before_the_first_commit(mongo, log):
+    """MongoDB before 4.4 cannot create a collection inside a transaction."""
+    from events.log import SEQ_COLLECTION
+
+    if _is_fake(mongo):
+        assert "_id_" in await mongo.collection(SEQ_COLLECTION).index_information()
+        return
+    database = mongo.collection(SEQ_COLLECTION).raw_collection.database
+    assert SEQ_COLLECTION in await database.list_collection_names()
+    # A second start asks again without error.
+    await log.ensure_indexes()

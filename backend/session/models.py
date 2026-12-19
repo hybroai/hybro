@@ -1,0 +1,156 @@
+"""The Session and Step records as ``session`` reads them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+from common.utils.time import ensure_utc
+
+StepState = Literal["running", "done", "failed"]
+
+
+def _time(value: Any) -> datetime | None:
+    return ensure_utc(value) if value is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRecord:
+    session_id: str
+    client_id: str
+    client_label: str | None
+    title: str | None
+    status: Literal["open", "closed"]
+    opened_at: datetime
+    last_activity_at: datetime
+    closed_at: datetime | None = None
+    open_request_id: str | None = None
+
+    @classmethod
+    def from_doc(cls, document: dict[str, Any]) -> SessionRecord:
+        return cls(
+            session_id=document["session_id"],
+            client_id=document["client_id"],
+            client_label=document.get("client_label"),
+            title=document.get("title"),
+            status=document["status"],
+            opened_at=ensure_utc(document["opened_at"]),
+            last_activity_at=ensure_utc(document["last_activity_at"]),
+            closed_at=_time(document.get("closed_at")),
+            open_request_id=document.get("open_request_id"),
+        )
+
+    def to_doc(self) -> dict[str, Any]:
+        document: dict[str, Any] = {
+            "session_id": self.session_id,
+            "client_id": self.client_id,
+            "client_label": self.client_label,
+            "title": self.title,
+            "status": self.status,
+            "opened_at": self.opened_at,
+            "last_activity_at": self.last_activity_at,
+            "closed_at": self.closed_at,
+        }
+        # Only an open sets it: the partial unique index keys on its existence.
+        if self.open_request_id is not None:
+            document["open_request_id"] = self.open_request_id
+        return document
+
+
+@dataclass(frozen=True, slots=True)
+class StepRecord:
+    session_id: str
+    step_id: str
+    client_id: str
+    opened_session: bool
+    prompt: str
+    agent_id: str
+    agent_name: str | None
+    subnet_id: str | None
+    skill_id: str | None
+    skill_name: str | None
+    time_limit_seconds: int | None
+    fingerprint: str
+    state: StepState
+    sent_at: datetime
+    call_id: str
+    seq: int
+    result: str | None = None
+    error: dict[str, Any] | None = None
+    finished_at: datetime | None = None
+
+    @classmethod
+    def from_doc(cls, document: dict[str, Any]) -> StepRecord:
+        return cls(
+            session_id=document["session_id"],
+            step_id=document["step_id"],
+            client_id=document["client_id"],
+            opened_session=bool(document.get("opened_session")),
+            prompt=document["prompt"],
+            agent_id=document["agent_id"],
+            agent_name=document.get("agent_name"),
+            subnet_id=document.get("subnet_id"),
+            skill_id=document.get("skill_id"),
+            skill_name=document.get("skill_name"),
+            time_limit_seconds=document.get("time_limit_seconds"),
+            fingerprint=document["fingerprint"],
+            state=document["state"],
+            sent_at=ensure_utc(document["sent_at"]),
+            call_id=document["call_id"],
+            seq=int(document["seq"]),
+            result=document.get("result"),
+            error=document.get("error"),
+            finished_at=_time(document.get("finished_at")),
+        )
+
+    def to_doc(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "step_id": self.step_id,
+            "client_id": self.client_id,
+            "opened_session": self.opened_session,
+            "prompt": self.prompt,
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
+            "subnet_id": self.subnet_id,
+            "skill_id": self.skill_id,
+            "skill_name": self.skill_name,
+            "time_limit_seconds": self.time_limit_seconds,
+            "fingerprint": self.fingerprint,
+            "state": self.state,
+            "result": self.result,
+            "error": self.error,
+            "sent_at": self.sent_at,
+            "finished_at": self.finished_at,
+            "call_id": self.call_id,
+            "seq": self.seq,
+        }
+
+    @property
+    def error_code(self) -> str | None:
+        return (self.error or {}).get("code")
+
+
+@dataclass(frozen=True, slots=True)
+class StepSummary:
+    """What a Session's state and agents need of a Step: no prompt or reply."""
+
+    agent_id: str
+    agent_name: str | None
+    state: StepState
+    error_code: str | None
+    seq: int
+
+    @classmethod
+    def from_doc(cls, document: dict[str, Any]) -> StepSummary:
+        return cls(
+            agent_id=document["agent_id"],
+            agent_name=document.get("agent_name"),
+            state=document["state"],
+            error_code=(document.get("error") or {}).get("code"),
+            seq=int(document["seq"]),
+        )
+
+
+__all__ = ["SessionRecord", "StepRecord", "StepState", "StepSummary"]

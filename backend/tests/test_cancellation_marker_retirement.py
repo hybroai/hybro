@@ -138,6 +138,25 @@ async def test_mongo_dal_reports_transaction_support(hello, expected):
 
 
 @pytest.mark.asyncio
+async def test_a_server_without_hello_is_asked_is_master():
+    """MongoDB before 4.2.10 has no ``hello``."""
+    from pymongo.errors import OperationFailure
+
+    from dal.mongo import MongoDALImpl
+
+    client = MagicMock()
+    client.admin.command = AsyncMock(
+        side_effect=[OperationFailure("no such command: 'hello'"), {"setName": "rs0"}]
+    )
+
+    assert await MongoDALImpl(client=client).supports_transactions() is True
+    assert [c.args for c in client.admin.command.await_args_list] == [
+        ("hello",),
+        ("isMaster",),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_mongo_dal_transaction_probe_fails_closed():
     from dal.mongo import MongoDALImpl
 

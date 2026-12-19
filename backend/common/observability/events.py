@@ -1259,4 +1259,28 @@ SESSION_EVENTS_STREAM_FAILED = define(
     "session_events_stream_failed", WARNING, required={"session_id"}
 )
 
+# The step path. A call's end names its code; ``error_class`` only for
+# ``agent_call_error``. A dropped write names its change (``open``, ``send``,
+# ``end``, ``start_pass``) and why (``lost`` or ``failed``); an end's and a
+# start pass's also name ``step_id`` and ``call_id``.
+STEP_CALL_ENDED = define(
+    "step_call_ended",
+    INFO,
+    required={"session_id", "step_id", "call_id", "state", "code", "duration_ms"},
+)
+STEP_WRITE_DROPPED = define(
+    "step_write_dropped", WARNING, required={"session_id", "change", "why"}
+)
+# A read of the step store failed; the request answered 503.
+STEP_READ_FAILED = define("step_read_failed", WARNING, required={"session_id", "read"})
+# A send committed during shutdown: its call waits for the next start pass.
+STEP_CALL_NOT_STARTED = define(
+    "step_call_not_started",
+    WARNING,
+    required={"session_id", "step_id", "call_id", "reason"},
+)
+STEP_START_PASS_FINISHED = define(
+    "step_start_pass_finished", INFO, required={"interrupted"}
+)
+
 del define

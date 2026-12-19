@@ -1,0 +1,226 @@
+"""The A2A transport of a Step's Agent call, over ``client_facade``.
+
+It fetches the live card, sends one message (a stream when the card says so,
+else one blocking send) and returns what the agent answered: the final task,
+its reply text and ids, or the agent's error answer. It decides nothing about
+the Step: ``execution`` maps each answer, and each exception this module lets
+through, to the call's outcome. Nothing here retries a send.
+"""
+
+from __future__ import annotations
+
+from contextlib import aclosing
+from dataclasses import dataclass
+from typing import Any, Literal
+from uuid import uuid4
+
+from common.a2a_constants import HYBRO_A2A_SELECTED_SKILL_METADATA_KEY
+from common.types import Message, Task
+
+from .address_policy import AddressRefusedError, DestinationPolicy
+from .card_data import agent_card_dict, build_agent_card
+from .client_facade import fetch_dispatch_card, send_message, stream_message
+from .task_text import (
+    QUESTION_STATES,
+    TERMINAL_STATES,
+    StreamText,
+    is_retryable_agent_card_fetch_error,
+    reply_text,
+    task_state,
+)
+from .translators import facade_result_to_model, message_to_completed_task
+from .webhook_payloads import parse_stream_frame
+
+ACCEPTED_OUTPUT_MODES = ["text/plain"]
+
+
+class CardUnavailable(Exception):
+    """The card fetch failed in a way a later attempt may not repeat."""
+
+
+class CardInvalid(Exception):
+    """The card could not be read, or is not a callable A2A card."""
+
+
+@dataclass(frozen=True, slots=True)
+class StepCard:
+    card: dict[str, Any]
+    policy: DestinationPolicy
+
+    @property
+    def streaming(self) -> bool:
+        capabilities = self.card.get("capabilities")
+        if not isinstance(capabilities, dict):
+            return False
+        return bool(capabilities.get("streaming") or capabilities.get("stream"))
+
+
+@dataclass(slots=True)
+class CallProgress:
+    """The task ids the call has seen, kept when the call then raises."""
+
+    task_id: str | None = None
+    context_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AgentReply:
+    """What the agent answered.
+
+    ``kind`` is ``task`` for a task (a Message reply is a completed task),
+    ``error`` for a JSON-RPC error answer, ``none`` for neither. ``state`` is
+    the task's last state: terminal, a question, or working when it never
+    ended.
+    """
+
+    kind: Literal["task", "error", "none"]
+    state: str | None = None
+    task: Task | None = None
+    text: str = ""
+
+
+async def fetch_card(agent_url: str) -> StepCard:
+    """The live card, checked against the agent's registered address.
+
+    Raises ``CardUnavailable``, ``CardInvalid`` or ``AddressRefusedError``;
+    nothing has been sent in any of them.
+    """
+    policy = DestinationPolicy(agent_url)
+    try:
+        raw_card = await fetch_dispatch_card(agent_url, policy=policy)
+    except AddressRefusedError:
+        raise
+    except Exception as exc:
+        if is_retryable_agent_card_fetch_error(exc):
+            raise CardUnavailable from None
+        raise CardInvalid from None
+    try:
+        card = agent_card_dict(raw_card)
+        build_agent_card(card)
+    except Exception:
+        raise CardInvalid from None
+    return StepCard(card=card, policy=policy)
+
+
+def build_message(
+    *, message_id: str, prompt: str, agent_id: str, skill_id: str | None
+) -> dict[str, Any]:
+    """One text part, the prompt as written, and the routing metadata."""
+    metadata: dict[str, Any] = {"agent_id": agent_id}
+    if skill_id is not None:
+        metadata[HYBRO_A2A_SELECTED_SKILL_METADATA_KEY] = {
+            "schema_version": 1,
+            "skill_id": skill_id,
+        }
+    return {
+        "role": "user",
+        "message_id": message_id,
+        "parts": [{"kind": "text", "text": prompt}],
+        "metadata": metadata,
+    }
+
+
+def _seen(
+    progress: CallProgress, task: Task, message_id: str, *, task_id: bool = True
+) -> None:
+    """Keep the ids the agent sent; the parser fills a missing one with the
+    message id, which the agent never issued."""
+    if task_id and task.id and task.id != message_id:
+        progress.task_id = task.id
+    if task.context_id and task.context_id != message_id:
+        progress.context_id = task.context_id
+
+
+async def send(
+    card: StepCard,
+    *,
+    agent_url: str,
+    message: dict[str, Any],
+    progress: CallProgress,
+) -> AgentReply:
+    """One blocking send."""
+    response = await send_message(
+        card.card,
+        message,
+        registered_url=agent_url,
+        policy=card.policy,
+        accepted_output_modes=ACCEPTED_OUTPUT_MODES,
+        blocking=True,
+    )
+    if not response or response.get("kind") == "error":
+        return AgentReply(kind="error")
+    try:
+        model = facade_result_to_model(response)
+    except ValueError:
+        return AgentReply(kind="none")
+    if isinstance(model, Message):
+        task = message_to_completed_task(
+            model,
+            context_id=model.context_id or message["message_id"],
+            task_id=str(uuid4()),
+            artifact_id=str(uuid4()),
+        )
+        if model.context_id:
+            progress.context_id = model.context_id
+    elif isinstance(model, Task):
+        task = model
+        _seen(progress, task, message["message_id"])
+    else:
+        return AgentReply(kind="none")
+    state = task_state(task)
+    return AgentReply(kind="task", state=state, task=task, text=reply_text(task))
+
+
+async def stream(
+    card: StepCard,
+    *,
+    agent_url: str,
+    message: dict[str, Any],
+    progress: CallProgress,
+) -> AgentReply:
+    """Stream until the first terminal, input-required or auth-required frame."""
+    text = StreamText()
+    last: Task | None = None
+    async with aclosing(
+        stream_message(
+            card.card,
+            message,
+            registered_url=agent_url,
+            policy=card.policy,
+            accepted_output_modes=ACCEPTED_OUTPUT_MODES,
+        )
+    ) as frames:
+        async for raw in frames:
+            if raw.get("kind") == "error":
+                return AgentReply(kind="error")
+            try:
+                frame, task = parse_stream_frame(raw, message["message_id"])
+            except ValueError:
+                # A malformed frame is skipped.
+                continue
+            # A message frame's task id is made up by the parser.
+            _seen(progress, task, message["message_id"], task_id=frame != "message")
+            last = task
+            final = text.add(frame, task)
+            state = task_state(task)
+            if state in TERMINAL_STATES:
+                return AgentReply(kind="task", state=state, task=task, text=final or "")
+            if state in QUESTION_STATES:
+                return AgentReply(kind="task", state=state, task=task)
+    # The stream ended without a terminal frame.
+    return AgentReply(kind="task", state="working", task=last)
+
+
+__all__ = [
+    "ACCEPTED_OUTPUT_MODES",
+    "AddressRefusedError",
+    "AgentReply",
+    "CallProgress",
+    "CardInvalid",
+    "CardUnavailable",
+    "StepCard",
+    "build_message",
+    "fetch_card",
+    "send",
+    "stream",
+]

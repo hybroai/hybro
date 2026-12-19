@@ -52,6 +52,10 @@ def test_container_builds_module_owned_stores_directly():
         "ConversationMessageStore(",
         "ConversationRoomStore(",
         "ClientRequestIdStore(",
+        "MongoEventLog(",
+        "MongoAgentCallRepository(",
+        "MongoSessionRepository(",
+        "MongoStepRepository(",
     ):
         assert constructor in source, constructor
     assert not re.search(r"\bruntime_store\.", source)

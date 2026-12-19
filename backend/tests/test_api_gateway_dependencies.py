@@ -26,6 +26,7 @@ def _deps(**overrides):
         "agent_selection_service": MagicMock(),
         "sse_store": MagicMock(),
         "sse_transport": MagicMock(),
+        "sessions": MagicMock(),
     }
     values.update(overrides)
     return APIGatewayDeps(**values)
@@ -71,8 +72,6 @@ def test_removed_route_dependencies_are_not_exposed():
         "get_gateway_rate_limiter",
         "get_hitl_manager",
         "get_execution_engine",
-        "get_session_access",
-        "get_owner_session_access",
     }
 
     assert removed_names.isdisjoint(vars(dependencies))
@@ -104,6 +103,32 @@ def test_api_gateway_deps_require_the_agent_exclusion_reader():
     assert missing_required_deps(_deps(agent_exclusion_reader=None)) == [
         "agent_exclusion_reader"
     ]
+
+
+def test_api_gateway_deps_require_the_sessions():
+    from api_gateway.dependencies import missing_required_deps
+
+    assert missing_required_deps(_deps(sessions=None)) == ["sessions"]
+
+
+def test_the_session_access_binds_the_sessions_to_the_caller():
+    from api_gateway.client_token import ClientCaller, SessionOwner
+    from api_gateway.dependencies import (
+        get_owner_session_access,
+        get_session_access,
+    )
+    from client.models import NO_TOKEN
+
+    sessions = MagicMock()
+    deps = _deps(sessions=sessions)
+    caller = ClientCaller(client=NO_TOKEN, owner=SessionOwner("owner", "Owner"))
+
+    access = get_session_access(caller, deps)
+    owner_access = get_owner_session_access(SessionOwner("owner", "Owner"), deps)
+
+    assert access._service is sessions
+    assert access._client == NO_TOKEN
+    assert owner_access._service is sessions
 
 
 def test_api_gateway_deps_report_missing_app_state_binding():

@@ -645,11 +645,29 @@ def make_api_gateway_deps(
             "agent_selection_service": agent_selection_service,
             "sse_store": mock_db_service,
             "sse_transport": mock_sse_transport,
+            "sessions": MagicMock(),
         }
         defaults.update(overrides)
         return APIGatewayDeps(**defaults)
 
     return _make
+
+
+@pytest.fixture
+async def make_rig(monkeypatch):
+    """Build and start ``tests._step_rig.StepRig`` apps; stop them after."""
+    from tests._step_rig import StepRig
+
+    rigs: list[StepRig] = []
+
+    async def make(**kwargs):
+        rig = await StepRig(monkeypatch, **kwargs).start()
+        rigs.append(rig)
+        return rig
+
+    yield make
+    for rig in rigs:
+        await rig.stop()
 
 
 @pytest.fixture

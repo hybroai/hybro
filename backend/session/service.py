@@ -1,0 +1,843 @@
+"""``SessionService``: open, send, the reads, the stream, a Step's end and the
+start pass, over ``core_sessions`` and ``core_steps``.
+
+Every state change is one ``EventLog.commit``: one conditional write per
+record and one Event per changed record. A request id never runs twice: the
+send commit inserts the Step under the unique ``(client_id, step_id)``, and
+only the commit that inserted it starts its call.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime
+from typing import Any
+
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
+from client.models import ClientIdentity
+from client.protocols import ClientRegistry
+from common.dto.agent import AgentInfo
+from common.errors import AppError
+from common.observability import events as E
+from common.observability import get_logger, log_id
+from common.protocols import AgentNetworkTargetResolver
+from common.utils.agent_card_skills import agent_card_skills
+from events import Change, EventLog, Lost
+from execution import AgentCall, CallOutcome, Execution, interrupted, message_id
+from models.session import (
+    RECEIPT_TIP,
+    SessionAgent,
+    SessionClient,
+    SessionHistoryEntry,
+    SessionListResponse,
+    SessionMessageRequest,
+    SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
+    SessionOwnerRecord,
+    SessionReceiptStatus,
+    SessionStatus,
+    SessionStep,
+    SessionStepEnded,
+    SessionStepError,
+    SessionStepEvent,
+    SessionSteps,
+    SessionStepStatus,
+    SessionSummary,
+)
+from session.models import SessionRecord, StepRecord, StepSummary
+from session.protocols import CallerCheck, SessionRepository, StepRepository
+from session.state import Released, released_state, session_state
+from session.stream import StepEventStream, StreamSlots
+
+logger = get_logger(__name__)
+
+READ_PAGE = 200
+LIST_LIMIT = 100
+TITLE_MAX = 120
+FINGERPRINT_CONFLICT_ERROR = (
+    "The client_request_id was already used for a different request"
+)
+_RECEIPT_MESSAGES: dict[SessionReceiptStatus, str] = {
+    "created": "Created.",
+    "accepted": "Received.",
+}
+# Piece 5 removes the field from the models; until then it is ignored.
+AGENT_QUESTIONS = "client"
+_STORE_UNAVAILABLE = "The step store is unavailable; retry."
+_FILES_UNAVAILABLE = "Files are unavailable in this build."
+
+
+def _error(code: str, message: str) -> AppError:
+    return AppError(message, code=code)
+
+
+def _ms(at: datetime) -> datetime:
+    """``at`` as MongoDB stores it, so an Event's frame equals a later read."""
+    return at.replace(microsecond=at.microsecond // 1000 * 1000)
+
+
+def _title(text: str | None) -> str | None:
+    """The owner-facing name: the text on one line, cut to 120 characters."""
+    line = " ".join((text or "").split())
+    if len(line) <= TITLE_MAX:
+        return line or None
+    return line[: TITLE_MAX - 1].rstrip() + "…"
+
+
+def _opening_label(label: str | None, client: ClientIdentity) -> str | None:
+    """The label a new Session keeps; required without a client token."""
+    label = (label or "").strip() or None
+    if label is None and not client.has_token:
+        raise _error(
+            "invalid_request",
+            "client_label is required to open a session without a client token",
+        )
+    return label
+
+
+def _fingerprint(request: SessionMessageRequest) -> str:
+    fields: dict[str, Any] = {
+        "text": request.text,
+        "agent_id": request.agent_id,
+        "subnet_id": request.subnet_id,
+        "skill_id": request.skill_id,
+        "time_limit_seconds": request.time_limit_seconds,
+        "files": list(request.files or []),
+    }
+    if request.session_id is not None:
+        fields["session_id"] = request.session_id
+    canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def _resolve_agent(
+    resolver: AgentNetworkTargetResolver, agent_id: str, subnet_id: str | None
+) -> AgentInfo:
+    try:
+        return await resolver.resolve_target(agent_id, subnet_id)
+    except AppError as exc:
+        if exc.code == "NOT_FOUND":
+            entity = exc.details.get("entity_type")
+            code = "subnet_not_found" if entity == "AgentGroup" else "agent_not_found"
+            raise _error(code, exc.message) from exc
+        if exc.code == "CONFLICT":
+            raise _error("agent_unavailable", exc.message) from exc
+        if exc.code == "VALIDATION":
+            raise _error("invalid_request", exc.message) from exc
+        if exc.code == "FORBIDDEN":
+            raise _error("forbidden", exc.message) from exc
+        raise
+
+
+def _skill_name(agent: AgentInfo, skill_id: str | None) -> str | None:
+    """The registry card's label of the skill the Step names, or of the first."""
+    skills = agent_card_skills(
+        agent.raw_card or {},
+        agent_id=agent.agent_id,
+        registry_name=agent.name,
+        registry_description=agent.description,
+    ).skills
+    if skill_id is None:
+        return skills[0].name if skills else None
+    return next((s.name for s in skills if s.skill_id == skill_id), None)
+
+
+def _released(step: StepRecord | StepSummary) -> Released:
+    return released_state(step.state, step.error_code)
+
+
+def _step_error(step: StepRecord) -> SessionStepError | None:
+    if step.error is None:
+        return None
+    return SessionStepError(
+        code=step.error["code"],
+        message=step.error.get("message"),
+        agent_code=step.error.get("agent_code"),
+        agent_message=step.error.get("agent_message"),
+    )
+
+
+def _replied_at(step: StepRecord) -> datetime | None:
+    return step.finished_at if step.state == "done" else None
+
+
+def _working_frame(step: StepRecord) -> dict[str, Any]:
+    state, reason = _released(step)
+    return SessionStepEvent(
+        session_id=step.session_id,
+        step_id=step.step_id,
+        client_request_id=step.step_id,
+        state=state,
+        reason=reason,
+        at=step.sent_at,
+    ).model_dump(mode="json")
+
+
+def _ended_frame(step: StepRecord) -> dict[str, Any]:
+    state, reason = _released(step)
+    return SessionStepEnded(
+        session_id=step.session_id,
+        step_id=step.step_id,
+        client_request_id=step.step_id,
+        state=state,
+        reason=reason,
+        at=step.finished_at,
+        text=step.prompt,
+        agent_id=step.agent_id,
+        agent_name=step.agent_name,
+        reply=step.result,
+        sent_at=step.sent_at,
+        replied_at=_replied_at(step),
+        error=_step_error(step),
+    ).model_dump(mode="json")
+
+
+def _agents(steps: Sequence[StepRecord | StepSummary]) -> list[SessionAgent]:
+    """The Steps' distinct agents in order of first use."""
+    seen: dict[str, SessionAgent] = {}
+    for step in steps:
+        if step.agent_id not in seen:
+            seen[step.agent_id] = SessionAgent(
+                agent_id=step.agent_id, name=step.agent_name
+            )
+    return list(seen.values())
+
+
+def _state(
+    record: SessionRecord, steps: Sequence[StepRecord | StepSummary]
+) -> Released:
+    return session_state(record.status, [_released(step) for step in steps])
+
+
+@asynccontextmanager
+async def _reading(session_id: str, read: str) -> AsyncIterator[None]:
+    """A failed store read answers 503 ``step_store_unavailable``, logged."""
+    try:
+        yield
+    except PyMongoError as exc:
+        logger.emit(
+            E.STEP_READ_FAILED, exc=exc, session_id=log_id(session_id), read=read
+        )
+        raise _error("step_store_unavailable", _STORE_UNAVAILABLE) from None
+
+
+class SessionService:
+    def __init__(
+        self,
+        *,
+        sessions: SessionRepository,
+        steps: StepRepository,
+        events: EventLog,
+        execution: Execution,
+        clients: ClientRegistry,
+        slots: StreamSlots | None = None,
+    ) -> None:
+        self._sessions = sessions
+        self._steps = steps
+        self._events = events
+        self._execution = execution
+        self._clients = clients
+        self._slots = slots or StreamSlots()
+
+    # -- the client ----------------------------------------------------------
+
+    async def open(
+        self, request: SessionOpenRequest, *, client: ClientIdentity
+    ) -> SessionOpened:
+        request_id = request.client_request_id
+        async with _reading("new", "open"):
+            existing = await self._sessions.get_opened(client.client_id, request_id)
+        if existing is not None:
+            async with _reading(existing.session_id, "open"):
+                return await self._opened(existing, request_id)
+        label = _opening_label(request.client_label, client)
+        session_id = secrets.token_hex(16)
+
+        async def write(change: Change) -> SessionRecord:
+            at = _ms(change.at)
+            record = SessionRecord(
+                session_id=session_id,
+                client_id=client.client_id,
+                client_label=label,
+                title=_title(request.title),
+                status="open",
+                opened_at=at,
+                last_activity_at=at,
+                open_request_id=request_id,
+            )
+            await self._sessions.create(change, record)
+            await change.event(
+                record="session",
+                record_id=session_id,
+                state="open",
+                data={},
+                client_request_id=request_id,
+            )
+            return record
+
+        try:
+            record = await self._events.commit(session_id, write)
+        except DuplicateKeyError:
+            async with _reading(session_id, "open"):
+                record = await self._sessions.get_opened(client.client_id, request_id)
+            if record is None:
+                raise self._dropped(session_id, "open", "failed") from None
+        except Exception as exc:
+            raise self._dropped(session_id, "open", "failed", exc) from None
+        async with _reading(record.session_id, "open"):
+            return await self._opened(record, request_id)
+
+    async def send(
+        self,
+        request: SessionMessageRequest,
+        *,
+        client: ClientIdentity,
+        resolver: AgentNetworkTargetResolver,
+    ) -> SessionMessageResponse:
+        if request.files:
+            raise _error("request_rejected", _FILES_UNAVAILABLE)
+        step_id = request.client_request_id
+        fingerprint = _fingerprint(request)
+        prior = await self._prior(request, client, fingerprint)
+        if prior is not None:
+            return prior
+        new = request.session_id is None
+        label: str | None = None
+        if request.session_id is None:
+            label = _opening_label(request.client_label, client)
+            session_id = secrets.token_hex(16)
+        else:
+            session_id = request.session_id
+        # The agent registry is in the same store.
+        async with _reading(session_id, "agent_resolve"):
+            agent = await _resolve_agent(resolver, request.agent_id, request.subnet_id)
+        skill_name = _skill_name(agent, request.skill_id)
+        call_id = secrets.token_hex(16)
+        title = _title(request.text)
+
+        async def write(change: Change) -> tuple[SessionRecord, StepRecord, AgentCall]:
+            at = _ms(change.at)
+            if new:
+                record = SessionRecord(
+                    session_id=session_id,
+                    client_id=client.client_id,
+                    client_label=label,
+                    title=title,
+                    status="open",
+                    opened_at=at,
+                    last_activity_at=at,
+                )
+                await self._sessions.create(change, record)
+                await change.event(
+                    record="session",
+                    record_id=session_id,
+                    state="open",
+                    data={},
+                    client_request_id=step_id,
+                )
+            else:
+                record = await self._sessions.touch(
+                    change, session_id, at=at, require_open=True, title=title
+                )
+            step = StepRecord(
+                session_id=session_id,
+                step_id=step_id,
+                client_id=client.client_id,
+                opened_session=new,
+                prompt=request.text,
+                agent_id=agent.agent_id,
+                agent_name=agent.name,
+                subnet_id=request.subnet_id,
+                skill_id=request.skill_id,
+                skill_name=skill_name,
+                time_limit_seconds=request.time_limit_seconds,
+                fingerprint=fingerprint,
+                state="running",
+                sent_at=at,
+                call_id=call_id,
+                seq=0,
+            )
+            seq = await change.event(
+                record="step",
+                record_id=step_id,
+                state=step.state,
+                data=_working_frame(step),
+                step_id=step_id,
+                client_request_id=step_id,
+            )
+            step = replace(step, seq=seq)
+            await self._steps.create(change, step)
+            call = AgentCall(
+                call_id=call_id,
+                session_id=session_id,
+                step_id=step_id,
+                agent_id=agent.agent_id,
+                agent_url=agent.url,
+                skill_id=request.skill_id,
+                message_id=message_id(call_id),
+                started_at=at,
+            )
+            await self._execution.create(change, call)
+            await change.event(
+                record="call",
+                record_id=call_id,
+                state="running",
+                data={},
+                step_id=step_id,
+                client_request_id=step_id,
+            )
+            return record, step, call
+
+        try:
+            record, step, call = await self._events.commit(session_id, write)
+        except DuplicateKeyError:
+            # A send with this request id committed first.
+            async with _reading(session_id, "send"):
+                stored = await self._steps.get_for_client(client.client_id, step_id)
+                if stored is not None:
+                    return await self._retried(stored, fingerprint)
+            raise self._dropped(session_id, "send", "failed") from None
+        except Lost:
+            raise _error("session_closed", "The session is closed") from None
+        except Exception as exc:
+            raise self._dropped(session_id, "send", "failed", exc) from None
+        self._execution.start(call, request.text)
+        return self._receipt(record, step)
+
+    async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:
+        async with _reading(session_id, "check"):
+            return await self._check(session_id, client)
+
+    async def step(
+        self, session_id: str, step_id: str, *, client: ClientIdentity
+    ) -> SessionStepStatus:
+        async with _reading(session_id, "step"):
+            return await self._step(session_id, step_id, client)
+
+    async def _check(self, session_id: str, client: ClientIdentity) -> SessionStatus:
+        record = await self._owned(session_id, client)
+        steps = await self._all_steps(session_id)
+        state, reason = _state(record, steps)
+        return SessionStatus(
+            session_id=session_id,
+            state=state,
+            reason=reason,
+            agent_questions=AGENT_QUESTIONS,
+            agents=_agents(steps),
+            created_at=record.opened_at,
+            updated_at=record.last_activity_at,
+            history=[self._history_entry(step) for step in steps],
+        )
+
+    async def _step(
+        self, session_id: str, step_id: str, client: ClientIdentity
+    ) -> SessionStepStatus:
+        await self._owned(session_id, client)
+        step = await self._steps.get(session_id, step_id)
+        if step is None:
+            raise _error("step_not_found", "Step not found")
+        state, reason = _released(step)
+        return SessionStepStatus(
+            step_id=step.step_id,
+            text=step.prompt,
+            agent_id=step.agent_id,
+            agent_name=step.agent_name,
+            state=state,
+            reason=reason,
+            reply=step.result,
+            sent_at=step.sent_at,
+            replied_at=_replied_at(step),
+            error=_step_error(step),
+        )
+
+    async def follow(
+        self,
+        session_id: str,
+        *,
+        client: ClientIdentity,
+        after: int,
+        still_current: CallerCheck,
+    ) -> StepEventStream:
+        async with _reading(session_id, "follow"):
+            await self._owned(session_id, client)
+            last_seq = await self._events.last_seq(session_id)
+        if after > last_seq:
+            raise _error(
+                "cursor_ahead", "The cursor is past the end of this session's events"
+            )
+        if not self._slots.acquire():
+            logger.emit(
+                E.SESSION_EVENTS_STREAM_REFUSED,
+                reason="stream_limit",
+                client_id=log_id(client.client_id),
+            )
+            raise _error("stream_limit", "Too many open event streams; retry shortly.")
+        return StepEventStream(
+            events=self._events,
+            slots=self._slots,
+            session_id=session_id,
+            client_id=client.client_id,
+            after=after,
+            still_current=still_current,
+        )
+
+    # -- the owner -----------------------------------------------------------
+
+    async def list_for_owner(
+        self, *, client_ids: list[str] | None = None
+    ) -> SessionListResponse:
+        """The 100 Sessions of latest activity; ``has_more`` when more match."""
+        async with _reading("all", "owner_list"):
+            return await self._list_for_owner(client_ids)
+
+    async def record_for_owner(self, session_id: str) -> SessionOwnerRecord:
+        async with _reading(session_id, "owner_record"):
+            return await self._record_for_owner(session_id)
+
+    async def steps_for_owner(
+        self, session_id: str, *, limit: int | None, since: str | None
+    ) -> SessionSteps:
+        async with _reading(session_id, "owner_steps"):
+            return await self._steps_for_owner(session_id, limit, since)
+
+    async def _list_for_owner(
+        self, client_ids: list[str] | None
+    ) -> SessionListResponse:
+        if client_ids is not None:
+            client_ids = list(dict.fromkeys(client_ids))
+        page = await self._sessions.newest(limit=LIST_LIMIT + 1, client_ids=client_ids)
+        records = page[:LIST_LIMIT]
+        clients = await self._client_names(records)
+        sessions = []
+        for record in records:
+            steps = await self._summaries(record.session_id)
+            state, _reason = _state(record, steps)
+            sessions.append(
+                SessionSummary(
+                    session_id=record.session_id,
+                    client=clients[record.client_id],
+                    client_label=record.client_label,
+                    title=record.title,
+                    agents=_agents(steps),
+                    state=state,
+                    conversation_id=None,
+                    opened_at=record.opened_at,
+                    last_activity_at=record.last_activity_at,
+                    closed_at=record.closed_at,
+                )
+            )
+        return SessionListResponse(sessions=sessions, has_more=len(page) > LIST_LIMIT)
+
+    async def _record_for_owner(self, session_id: str) -> SessionOwnerRecord:
+        record = await self._any(session_id)
+        steps = await self._summaries(session_id)
+        state, reason = _state(record, steps)
+        clients = await self._client_names([record])
+        return SessionOwnerRecord(
+            session_id=session_id,
+            client=clients[record.client_id],
+            client_label=record.client_label,
+            title=record.title,
+            state=state,
+            reason=reason,
+            agent_questions=AGENT_QUESTIONS,
+            agents=_agents(steps),
+            status=record.status,
+            conversation_id=None,
+            opened_at=record.opened_at,
+            last_activity_at=record.last_activity_at,
+            closed_at=record.closed_at,
+        )
+
+    async def _steps_for_owner(
+        self, session_id: str, limit: int | None, since: str | None
+    ) -> SessionSteps:
+        await self._any(session_id)
+        if since is not None:
+            anchor = await self._steps.get(session_id, since)
+            if anchor is None:
+                raise _error("step_not_found", "Step not found")
+            steps = await self._all_steps(session_id, after_seq=anchor.seq - 1)
+        elif limit is not None:
+            steps = await self._steps.newest(session_id, limit=limit)
+        else:
+            steps = await self._all_steps(session_id)
+        times = await self._execution.times([step.call_id for step in steps])
+        return SessionSteps(
+            session_id=session_id,
+            steps=[self._owner_step(step, times.get(step.call_id)) for step in steps],
+            total_steps=await self._steps.count(session_id),
+        )
+
+    # -- a Step's end and the start pass ---------------------------------------
+
+    async def call_ended(self, call: AgentCall, outcome: CallOutcome) -> None:
+        """The call's end and its Step's, in one commit. A lost condition or a
+        failed commit is dropped and logged: the records stay running until
+        the next start pass."""
+        try:
+            await self._events.commit(
+                call.session_id, lambda change: self._end(change, call, outcome)
+            )
+        except Lost:
+            self._dropped(call.session_id, "end", "lost", call=call)
+        except Exception as exc:
+            self._dropped(call.session_id, "end", "failed", exc, call=call)
+
+    async def start_pass(self) -> None:
+        """Fail every call left running by the last process ``interrupted``,
+        with its Step. A failed commit stops the start."""
+        count = 0
+        async for call in self._execution.unended():
+            outcome = interrupted()
+            try:
+                await self._events.commit(
+                    call.session_id,
+                    lambda change, call=call, outcome=outcome: self._end(
+                        change, call, outcome, step_may_have_ended=True
+                    ),
+                )
+            except Lost:
+                self._dropped(call.session_id, "start_pass", "lost", call=call)
+                continue
+            except Exception as exc:
+                # The start stops; the call stays running for the next one.
+                self._dropped(call.session_id, "start_pass", "failed", exc, call=call)
+                raise
+            count += 1
+        logger.emit(E.STEP_START_PASS_FINISHED, interrupted=count)
+
+    async def _end(
+        self,
+        change: Change,
+        call: AgentCall,
+        outcome: CallOutcome,
+        *,
+        step_may_have_ended: bool = False,
+    ) -> None:
+        at = _ms(change.at)
+        await self._execution.end(change, call.call_id, outcome)
+        await change.event(
+            record="call",
+            record_id=call.call_id,
+            state=outcome.state,
+            data={},
+            step_id=call.step_id,
+            client_request_id=call.step_id,
+        )
+        try:
+            step = await self._steps.end(
+                change,
+                call.session_id,
+                call.step_id,
+                state=outcome.state,
+                result=outcome.reply,
+                error=outcome.error.to_doc() if outcome.error else None,
+                at=at,
+            )
+        except Lost:
+            if not step_may_have_ended:
+                raise
+            # The start pass still ends a call whose Step another writer ended.
+            return
+        await change.event(
+            record="step",
+            record_id=step.step_id,
+            state=step.state,
+            data=_ended_frame(step),
+            step_id=step.step_id,
+            client_request_id=step.step_id,
+        )
+        await self._sessions.touch(change, call.session_id, at=at)
+
+    # -- helpers ---------------------------------------------------------------
+
+    def _dropped(
+        self,
+        session_id: str,
+        change: str,
+        why: str,
+        exc: BaseException | None = None,
+        *,
+        call: AgentCall | None = None,
+    ) -> AppError:
+        ids = {}
+        if call is not None:
+            ids = {"step_id": log_id(call.step_id), "call_id": log_id(call.call_id)}
+        logger.emit(
+            E.STEP_WRITE_DROPPED,
+            exc=exc,
+            session_id=log_id(session_id),
+            change=change,
+            why=why,
+            **ids,
+        )
+        return _error("step_store_unavailable", _STORE_UNAVAILABLE)
+
+    async def _owned(self, session_id: str, client: ClientIdentity) -> SessionRecord:
+        record = await self._sessions.get(session_id)
+        if record is None or record.client_id != client.client_id:
+            raise _error("session_not_found", "Session not found")
+        return record
+
+    async def _any(self, session_id: str) -> SessionRecord:
+        record = await self._sessions.get(session_id)
+        if record is None:
+            raise _error("session_not_found", "Session not found")
+        return record
+
+    async def _all_steps(
+        self, session_id: str, *, after_seq: int = 0
+    ) -> list[StepRecord]:
+        """Every Step after ``after_seq``, oldest first, read in pages."""
+        steps: list[StepRecord] = []
+        while True:
+            page = await self._steps.page(
+                session_id, after_seq=after_seq, limit=READ_PAGE
+            )
+            steps.extend(page)
+            if len(page) < READ_PAGE:
+                return steps
+            after_seq = page[-1].seq
+
+    async def _summaries(self, session_id: str) -> list[StepSummary]:
+        """Every Step's summary, oldest first, read in pages."""
+        summaries: list[StepSummary] = []
+        after_seq = 0
+        while True:
+            page = await self._steps.summaries(
+                session_id, after_seq=after_seq, limit=READ_PAGE
+            )
+            summaries.extend(page)
+            if len(page) < READ_PAGE:
+                return summaries
+            after_seq = page[-1].seq
+
+    async def _prior(
+        self,
+        request: SessionMessageRequest,
+        client: ClientIdentity,
+        fingerprint: str,
+    ) -> SessionMessageResponse | None:
+        """The stored Step's receipt for a retried request id; else ``None``
+        once the Session the send names is the caller's."""
+        async with _reading(request.session_id or "new", "send"):
+            stored = await self._steps.get_for_client(
+                client.client_id, request.client_request_id
+            )
+            if stored is not None:
+                return await self._retried(stored, fingerprint)
+            if request.session_id is not None:
+                await self._owned(request.session_id, client)
+        return None
+
+    async def _retried(
+        self, stored: StepRecord, fingerprint: str
+    ) -> SessionMessageResponse:
+        if stored.fingerprint != fingerprint:
+            raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
+        record = await self._sessions.get(stored.session_id)
+        if record is None:
+            raise _error("session_not_found", "Session not found")
+        return self._receipt(record, stored)
+
+    def _receipt(
+        self, record: SessionRecord, step: StepRecord
+    ) -> SessionMessageResponse:
+        status: SessionReceiptStatus = "created" if step.opened_session else "accepted"
+        state, _reason = _released(step)
+        return SessionMessageResponse(
+            session_id=record.session_id,
+            client_request_id=step.step_id,
+            step_id=step.step_id,
+            agent_id=step.agent_id,
+            status=status,
+            state=state,
+            message=f"{_RECEIPT_MESSAGES[status]} {RECEIPT_TIP}",
+            created_at=record.opened_at,
+            updated_at=record.last_activity_at,
+        )
+
+    async def _opened(self, record: SessionRecord, request_id: str) -> SessionOpened:
+        state, _reason = _state(record, await self._all_steps(record.session_id))
+        return SessionOpened(
+            session_id=record.session_id,
+            client_request_id=request_id,
+            agent_questions=AGENT_QUESTIONS,
+            state=state,
+            created_at=record.opened_at,
+            updated_at=record.last_activity_at,
+        )
+
+    @staticmethod
+    def _history_entry(step: StepRecord) -> SessionHistoryEntry:
+        state, reason = _released(step)
+        return SessionHistoryEntry(
+            client_request_id=step.step_id,
+            step_id=step.step_id,
+            text=step.prompt,
+            sent_at=step.sent_at,
+            agent_id=step.agent_id,
+            agent_name=step.agent_name,
+            state=state,
+            reason=reason,
+            reply=step.result,
+            replied_at=_replied_at(step),
+            error=_step_error(step),
+        )
+
+    @staticmethod
+    def _owner_step(
+        step: StepRecord, times: tuple[datetime | None, datetime | None] | None
+    ) -> SessionStep:
+        state, reason = _released(step)
+        started_at, ended_at = times or (None, None)
+        duration_ms = (
+            int((ended_at - started_at).total_seconds() * 1000)
+            if started_at is not None and ended_at is not None
+            else None
+        )
+        return SessionStep(
+            step_id=step.step_id,
+            client_id=step.client_id,
+            prompt=step.prompt,
+            agent_id=step.agent_id,
+            agent_name=step.agent_name,
+            skill=step.skill_name,
+            state=state,
+            reason=reason,
+            result=step.result,
+            sent_at=step.sent_at,
+            started_at=started_at,
+            finished_at=step.finished_at,
+            duration_ms=duration_ms,
+        )
+
+    async def _client_names(
+        self, records: Sequence[SessionRecord]
+    ) -> dict[str, SessionClient]:
+        ids = list(dict.fromkeys(record.client_id for record in records))
+        known = await self._clients.identities(ids)
+        return {
+            client_id: (
+                SessionClient(
+                    client_id=identity.client_id,
+                    name=identity.name,
+                    has_token=identity.has_token,
+                )
+                if (identity := known.get(client_id)) is not None
+                # Clients are never deleted; show an unknown id as it is.
+                else SessionClient(client_id=client_id, name=client_id, has_token=False)
+            )
+            for client_id in ids
+        }
+
+
+__all__ = ["FINGERPRINT_CONFLICT_ERROR", "READ_PAGE", "SessionService"]

@@ -861,8 +861,8 @@ and what its client reads carries no question.
 - From phase 3: a step that a check rule refused reads `denied` (a deny
   rule) or `rejected` (refused at the rule's Question). The design has one
   state, denied. `rejected` also covers a request whose Question the owner
-  canceled; piece 4 decides which state that case takes. Which values the
-  released routes return is open (see "Open in this phase").
+  canceled; piece 4 decides which state that case takes. The values the
+  released routes return are in "The `state` values of the released routes".
 - From phase 4: `orchestrator_run_events` goes with the Run. A Session's
   Events replace it.
 - From phase 1: the guard that skips run events of retired kinds in
@@ -872,6 +872,22 @@ and what its client reads carries no question.
   `execution/orchestrator/a2a_runtime/__init__.py` go with the old
   `execution`.
 
+**The `state` values of the released routes.** Settled by piece 2. v0.4.10
+returns `completed`, `working`, `waiting_on_owner`, `rejected`, `failed` and
+`closed`; no value is renamed. A Step's state maps as below (values in italics
+are on `main` but not in v0.4.10).
+
+| Step | `state` | Piece |
+|---|---|---|
+| accepted, running | `working` | 4, 2 |
+| done / failed | `completed` / `failed`, with `reason` the error code | 2 |
+| canceled by its client / by the Session's close | `failed` with reason `canceled:client_canceled` / `closed` | 3 |
+| waiting for the owner / for the client | `waiting_on_owner` / *`waiting_on_client`* | 4 / 5 |
+| denied by a deny rule / refused at the owner's Question | *`denied`* / `rejected` | 4 |
+
+A Session reads `closed`; else a waiting Step's state; else `working` while a
+Step runs; else its latest Step's state; *`open`* with none.
+
 **Open in this phase.**
 
 - **The owner's answer routes.** The routes the Panel answers a Question
@@ -880,11 +896,6 @@ and what its client reads carries no question.
   their one caller. Piece 4 decides what the Panel calls for a rule's ask, and
   what happens to these routes. A released route is not removed without a
   deprecated release.
-- **The `state` values of the released routes.** v0.4.10 returns `completed`,
-  `working`, `waiting_on_owner`, `rejected`, `failed` and `closed`. The design
-  names the states differently, has one state denied, and no longer sends an
-  agent's question to the owner. Piece 2 writes the mapping. A value that
-  v0.4.10 returns is not renamed without a deprecated release.
 - **Chat Runs left open by 0.4.x.** A startup step in the old `execution`
   ends them today. Piece 8 decides what an upgrade from v0.4.10 still needs
   once there is no Run.

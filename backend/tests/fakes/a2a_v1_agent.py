@@ -11,14 +11,16 @@ adapter's bounded clients are pointed at via monkeypatch.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from uuid import uuid4
 
+import httpx
 from google.protobuf.json_format import MessageToDict
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from tests.fakes.a2a_v1 import make_agent_card
@@ -36,6 +38,13 @@ class A2A10AgentStub:
     ``SendStreamingMessage``; ``send_result`` is the single frame returned by
     ``SendMessage``. Both are plain 1.0 JSON payloads, e.g.
     ``{"task": {...}}`` or ``{"statusUpdate": {...}}``.
+
+    ``send_error`` and ``stream_error`` answer the blocking and the streaming
+    send with a JSON-RPC error. ``card_bytes`` serves the card as these raw
+    bytes. ``card_failures`` fails that many card fetches first, each with an
+    HTTP status or, for ``"transport"``, a connection error (only through
+    ``transport()``). ``gate``, when set, holds every send's answer until the
+    test sets it. ``send_count`` counts the sends that reached the agent.
     """
 
     def __init__(
@@ -44,18 +53,27 @@ class A2A10AgentStub:
         frames: list[dict[str, Any]] | None = None,
         send_result: dict[str, Any] | None = None,
         send_error: dict[str, Any] | None = None,
+        stream_error: dict[str, Any] | None = None,
         card: Any | None = None,
+        card_bytes: bytes | None = None,
         card_path_status: dict[str, int] | None = None,
+        card_failures: list[int | str] | None = None,
         task_payload: dict[str, Any] | None = None,
         cancel_error: dict[str, Any] | None = None,
+        gate: asyncio.Event | None = None,
     ) -> None:
         self.frames = frames or []
         self.send_result = send_result
         self.send_error = send_error
+        self.stream_error = stream_error
         self.card = card or make_agent_card(capabilities={"streaming": True})
+        self.card_bytes = card_bytes
         self.card_path_status = card_path_status or {}
+        self.card_failures = list(card_failures or [])
         self.task_payload = task_payload
         self.cancel_error = cancel_error
+        self.gate = gate
+        self.send_count = 0
 
         self.requests: list[dict[str, Any]] = []
         self.request_headers: list[dict[str, str]] = []
@@ -76,12 +94,22 @@ class A2A10AgentStub:
 
     # -- endpoints ---------------------------------------------------------
 
-    async def _card(self, request: Request) -> JSONResponse:
+    async def _card(self, request: Request) -> Any:
         self.card_requests.append(request.url.path)
+        if self.card_failures and isinstance(self.card_failures[0], int):
+            return JSONResponse(
+                {"error": "unavailable"}, status_code=self.card_failures.pop(0)
+            )
         status = self.card_path_status.get(request.url.path, 200)
         if status != 200:
             return JSONResponse({"error": "not found"}, status_code=status)
+        if self.card_bytes is not None:
+            return Response(self.card_bytes, media_type="application/json")
         return JSONResponse(MessageToDict(self.card))
+
+    def transport(self) -> httpx.AsyncBaseTransport:
+        """The stub as a transport, raising its scripted connection errors."""
+        return _StubTransport(self)
 
     async def _rpc(self, request: Request) -> Any:
         body = await request.json()
@@ -94,18 +122,8 @@ class A2A10AgentStub:
             return self._error(
                 request_id, -32009, "VERSION_NOT_SUPPORTED", "missing A2A-Version"
             )
-        if method == _STREAM:
-            return StreamingResponse(
-                self._sse(request_id), media_type="text/event-stream"
-            )
-        if method == _SEND:
-            if self.send_error is not None:
-                return JSONResponse(
-                    {"jsonrpc": "2.0", "id": request_id, "error": self.send_error}
-                )
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": request_id, "result": self.send_result}
-            )
+        if method in (_STREAM, _SEND):
+            return await self._send(method, request_id)
         if method == _GET_TASK:
             if self.task_payload is None:
                 return self._error(request_id, -32001, "TASK_NOT_FOUND")
@@ -121,6 +139,21 @@ class A2A10AgentStub:
                 {"jsonrpc": "2.0", "id": request_id, "result": self.task_payload}
             )
         return self._error(request_id, -32601, "Method not found")
+
+    async def _send(self, method: str, request_id: Any) -> Any:
+        self.send_count += 1
+        if self.gate is not None:
+            await self.gate.wait()
+        error = self.stream_error if method == _STREAM else self.send_error
+        if error is not None:
+            return JSONResponse({"jsonrpc": "2.0", "id": request_id, "error": error})
+        if method == _STREAM:
+            return StreamingResponse(
+                self._sse(request_id), media_type="text/event-stream"
+            )
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": request_id, "result": self.send_result}
+        )
 
     async def _sse(self, request_id: Any):
         for frame in self.frames:
@@ -154,6 +187,24 @@ class A2A10AgentStub:
     def last_message(self) -> dict[str, Any]:
         assert self.requests, "no request reached the agent"
         return self.requests[-1]["params"]["message"]
+
+
+class _StubTransport(httpx.AsyncBaseTransport):
+    def __init__(self, stub: A2A10AgentStub) -> None:
+        self._stub = stub
+        self._asgi = httpx.ASGITransport(app=stub.app)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        failures = self._stub.card_failures
+        if (
+            request.url.path.startswith("/.well-known/")
+            and failures
+            and failures[0] == "transport"
+        ):
+            failures.pop(0)
+            self._stub.card_requests.append(request.url.path)
+            raise httpx.ConnectError("connection refused", request=request)
+        return await self._asgi.handle_async_request(request)
 
 
 def completed_task_payload(

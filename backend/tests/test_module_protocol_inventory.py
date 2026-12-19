@@ -132,6 +132,35 @@ EXPECTED_METHODS = {
         "EventLog": {"commit", "last_seq", "read", "waiter"},
         "EventWaiter": {"wait"},
     },
+    "execution.protocols": {
+        "AgentCallRepository": {"create", "end", "ensure_indexes", "times", "unended"},
+        "CallEnded": {"call_ended"},
+    },
+    "session.protocols": {
+        "CallerCheck": {"__call__"},
+        "OwnerSessionAccess": {"get_record", "get_steps", "list_sessions"},
+        "SessionAccess": {"check", "follow", "open", "send", "step"},
+        "SessionEventStream": {"close", "frames"},
+        "SessionRepository": {
+            "create",
+            "ensure_indexes",
+            "get",
+            "get_opened",
+            "newest",
+            "touch",
+        },
+        "StepRepository": {
+            "count",
+            "create",
+            "end",
+            "ensure_indexes",
+            "get",
+            "get_for_client",
+            "newest",
+            "page",
+            "summaries",
+        },
+    },
     "policy.protocols": {
         "RuleRegistry": {"create", "delete", "list_rules", "reorder", "update"},
         "RuleStore": {

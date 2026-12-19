@@ -111,6 +111,7 @@ def test_the_clerk_sign_in_and_query_token_are_gone():
         "/agent/getAllAgents",
         "/agent/getAgent/agent-1",
         "/rooms",
+        "/sessions",
         "/clients",
         "/setup/status",
         "/settings",

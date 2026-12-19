@@ -16,7 +16,7 @@ from agent.protocols import (
     AgentNetworkAccess,
     AgentSuggestionService,
 )
-from api_gateway.client_token import RequestClientDependency
+from api_gateway.client_token import RequestClientDependency, SignedInOwnerDependency
 from chat.protocols import ChatOrchestratorPort, ChatRooms
 from common.protocols import (
     AgentExclusionReader,
@@ -29,6 +29,8 @@ from common.protocols import (
     SSEStateReader,
 )
 from local_agents.protocols import LocalAgentDiscovery
+from session import BoundOwnerSessionAccess, BoundSessionAccess, SessionService
+from session.protocols import OwnerSessionAccess, SessionAccess
 
 A2APushOutcome = Literal[
     "accepted", "unauthorized", "invalid", "too_large", "unavailable"
@@ -84,6 +86,7 @@ class APIGatewayDeps:
     sse_store: SSEStateReader
     sse_transport: SSERouteTransport
     agent_exclusion_reader: AgentExclusionReader
+    sessions: SessionService
     local_agent_discovery: LocalAgentDiscovery | None = None
 
 
@@ -237,3 +240,38 @@ def get_agent_network(
 
 
 AgentNetworkDependency = Annotated[AgentNetworkAccess, Depends(get_agent_network)]
+
+
+def get_session_access(
+    caller: RequestClientDependency,
+    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
+) -> SessionAccess:
+    """Bind the Sessions to one client and the owner's agents for one request."""
+    return BoundSessionAccess(
+        deps.sessions,
+        client=caller.client,
+        resolver=AgentNetworkService(
+            deps.agent_service,
+            deps.agent_group_store,
+            deps.agent_matcher,
+            exclusion_reader=deps.agent_exclusion_reader,
+            requesting_user_id=caller.owner.user_id,
+        ),
+    )
+
+
+SessionAccessDependency = Annotated[SessionAccess, Depends(get_session_access)]
+
+
+def get_owner_session_access(
+    owner: SignedInOwnerDependency,
+    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
+) -> OwnerSessionAccess:
+    """The Sessions for the signed-in owner, who sees every client's."""
+    del owner
+    return BoundOwnerSessionAccess(deps.sessions)
+
+
+OwnerSessionAccessDependency = Annotated[
+    OwnerSessionAccess, Depends(get_owner_session_access)
+]

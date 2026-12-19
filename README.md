@@ -68,7 +68,7 @@ Hybro AI allows developers and teams to deploy, coordinate, and inspect clusters
 | An API key for OpenAI, DeepSeek, or Anthropic, or a ChatGPT account for OAuth | For the LLM-backed agents and Room Chat; Echo Agent and MCP work without one |
 | Node.js | Only to install the CLI with npm |
 | Node.js 24+ | Only to run the frontend outside of Docker |
-| Python 3.12+ and MongoDB 4.2+ | Only to run the backend outside of Docker (the image embeds MongoDB 7.0) |
+| Python 3.12+ and MongoDB 4.2+ as a replica set | Only to run the backend outside of Docker (the image embeds MongoDB 7.0 as a one-member replica set) |
 
 ### 2. Install and start
 

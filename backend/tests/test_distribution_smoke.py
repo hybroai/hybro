@@ -9,7 +9,12 @@ import zipfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-REQUIRED_RUNTIME_MODULES = ("conversation.repository",)
+REQUIRED_RUNTIME_MODULES = (
+    "conversation.repository",
+    "events",
+    "execution",
+    "session",
+)
 REQUIRED_WHEEL_PATHS = tuple(
     f"{module.replace('.', '/')}/__init__.py" for module in REQUIRED_RUNTIME_MODULES
 )

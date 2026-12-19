@@ -1,0 +1,156 @@
+"""What the API Gateway calls on ``session``, and the ports it owns."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
+
+from events import Change
+from models.session import (
+    SessionListResponse,
+    SessionMessageRequest,
+    SessionMessageResponse,
+    SessionOpened,
+    SessionOpenRequest,
+    SessionOwnerRecord,
+    SessionStatus,
+    SessionSteps,
+    SessionStepStatus,
+)
+from session.models import SessionRecord, StepRecord, StepSummary
+
+# The SSE ``retry`` the stream sends first, in milliseconds.
+RETRY_MS = 3000
+
+
+class CallerCheck(Protocol):
+    """Whether the stream's caller is still current; asked at each keep-alive."""
+
+    async def __call__(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ClientFrame:
+    """One frame of the stream; ``event`` None is a keep-alive comment."""
+
+    event: str | None
+    data: dict[str, Any] | None = None
+    id: int | None = None
+
+
+class SessionEventStream(Protocol):
+    client_id: str
+
+    def frames(self) -> AsyncIterator[ClientFrame]: ...
+
+    def close(self) -> None: ...
+
+
+class SessionAccess(Protocol):
+    """The Client API, bound to one client for one request."""
+
+    async def open(self, request: SessionOpenRequest) -> SessionOpened: ...
+
+    async def send(self, request: SessionMessageRequest) -> SessionMessageResponse: ...
+
+    async def check(self, session_id: str) -> SessionStatus: ...
+
+    async def step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
+
+    async def follow(
+        self, session_id: str, *, after: int, still_current: CallerCheck
+    ) -> SessionEventStream: ...
+
+
+class OwnerSessionAccess(Protocol):
+    """The owner's views in the Panel."""
+
+    async def list_sessions(
+        self, *, client_ids: list[str] | None
+    ) -> SessionListResponse: ...
+
+    async def get_record(self, session_id: str) -> SessionOwnerRecord: ...
+
+    async def get_steps(
+        self, session_id: str, *, limit: int | None, since: str | None
+    ) -> SessionSteps: ...
+
+
+class SessionRepository(Protocol):
+    """``core_sessions``; every write is part of a commit."""
+
+    async def ensure_indexes(self) -> None: ...
+
+    async def create(self, change: Change, record: SessionRecord) -> None: ...
+
+    async def touch(
+        self,
+        change: Change,
+        session_id: str,
+        *,
+        at: datetime,
+        require_open: bool = False,
+        title: str | None = None,
+    ) -> SessionRecord: ...
+
+    async def get(self, session_id: str) -> SessionRecord | None: ...
+
+    async def get_opened(
+        self, client_id: str, open_request_id: str
+    ) -> SessionRecord | None: ...
+
+    async def newest(
+        self, *, limit: int, client_ids: list[str] | None
+    ) -> list[SessionRecord]: ...
+
+
+class StepRepository(Protocol):
+    """``core_steps``; every write is part of a commit."""
+
+    async def ensure_indexes(self) -> None: ...
+
+    async def create(self, change: Change, step: StepRecord) -> None: ...
+
+    async def end(
+        self,
+        change: Change,
+        session_id: str,
+        step_id: str,
+        *,
+        state: str,
+        result: str | None,
+        error: dict[str, Any] | None,
+        at: datetime,
+    ) -> StepRecord: ...
+
+    async def get(self, session_id: str, step_id: str) -> StepRecord | None: ...
+
+    async def get_for_client(
+        self, client_id: str, step_id: str
+    ) -> StepRecord | None: ...
+
+    async def page(
+        self, session_id: str, *, after_seq: int, limit: int
+    ) -> list[StepRecord]: ...
+
+    async def summaries(
+        self, session_id: str, *, after_seq: int, limit: int
+    ) -> list[StepSummary]: ...
+
+    async def newest(self, session_id: str, *, limit: int) -> list[StepRecord]: ...
+
+    async def count(self, session_id: str) -> int: ...
+
+
+__all__ = [
+    "RETRY_MS",
+    "CallerCheck",
+    "ClientFrame",
+    "OwnerSessionAccess",
+    "SessionAccess",
+    "SessionEventStream",
+    "SessionRepository",
+    "StepRepository",
+]

@@ -27,12 +27,14 @@ DOMAIN_MODULES = frozenset(
         "delivery",
         "diagnostics",
         "events",
+        "execution",
         "instance_settings",
         "jobs",
         "llm_gateway",
         "local_agents",
         "policy",
         "room_files",
+        "session",
         "source",
     }
 )
@@ -132,7 +134,7 @@ OUTSIDE_THE_CORE = frozenset(
 
 def test_core_step_modules_import_no_room_chat_or_route_module():
     tops = tuple(top for top in CORE_STEP_MODULES if (ROOT / top).is_dir())
-    assert "events" in tops
+    assert tops == CORE_STEP_MODULES
     found = set()
     for top in tops:
         for path in _source_files(ROOT, top):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -37,6 +37,7 @@ from chat.orchestrator.repository import (
 )
 from client import ClientService, MongoClientRepository
 from client.models import TokenRequirement
+from client.protocols import ClientRegistry
 from client.service import MANAGED_CLIENT_ID
 from common.config.loader import settings
 from common.health_check import RuntimeHealthCheck
@@ -100,6 +101,7 @@ from diagnostics.models import (
 from diagnostics.repository import DiagnosticsMongoRepository
 from diagnostics.store_sink import StoreSink
 from events import MongoEventLog
+from execution import Execution, MongoAgentCallRepository
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -108,6 +110,7 @@ from jobs.constants import AGENT_HEALTH_CHECKER, ALL_JOB_NAMES
 from models.room import UserAttachment
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
+from session import MongoSessionRepository, MongoStepRepository, SessionService
 
 if TYPE_CHECKING:
     from dal.redis.streams import RedisStreamsImpl
@@ -518,6 +521,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     _browser_setup = None
     _diagnostics_sink = None
     _bg_started = False
+    _step_path: StepPath | None = None
     agent_health_service = None
     redis_kv_ready = False
     redis_streams_ready = False
@@ -1012,6 +1016,20 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         await orphaned_upload_cleaner.start()
 
+        # The step path: indexes are made above; the start pass runs before
+        # the routes serve and before the chat orchestrator starts.
+        _step_path = create_step_path(
+            mongo=mongo_dal,
+            clients=app.state.client_registry,
+            secret_values=public_secret_values_getter(
+                runtime.settings,
+                provider_secret_values=getattr(
+                    llm_provider, "provider_secret_values", ()
+                ),
+            ),
+        )
+        await start_step_path(_step_path, mongo=mongo_dal)
+
         bind_api_gateway_deps(
             app,
             APIGatewayDeps(
@@ -1031,6 +1049,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 agent_exclusion_reader=CapabilityIssueExclusionReader(
                     agent_capability_issue_service
                 ),
+                sessions=_step_path.sessions,
                 local_agent_discovery=_local_agent_service,
             ),
         )
@@ -1167,6 +1186,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
         # Roll back in dependency-reverse order.
         startup_steps.append(("chat-orchestrator", close_chat_orchestrator))
+        if _step_path is not None:
+            startup_steps.append(("step-path", lambda: stop_step_path(_step_path)))
         if _bg_started:
             startup_steps.append(
                 ("orphan-upload-cleaner", orphaned_upload_cleaner.stop)
@@ -1265,6 +1286,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ("delivery-drain", drain_delivery),
             ]
         )
+        if _step_path is not None:
+            # Before the mongo close: call tasks are canceled (their records
+            # stay running for the start pass) and stream waiters are freed.
+            shutdown_steps.append(("step-path", lambda: stop_step_path(_step_path)))
         if _delivery_facade is not None:
             shutdown_steps.append(("delivery", _delivery_facade.stop))
         shutdown_steps.append(
@@ -1377,6 +1402,60 @@ def create_mongo_dal() -> MongoDAL:
     return MongoDALImpl()
 
 
+@dataclass(frozen=True, slots=True)
+class StepPath:
+    """The core step path: the event log, the Agent calls and the Sessions."""
+
+    events: MongoEventLog
+    execution: Execution
+    sessions: SessionService
+
+
+def create_step_path(
+    *,
+    mongo: MongoDAL,
+    clients: ClientRegistry,
+    secret_values: Callable[[], Iterable[str]],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> StepPath:
+    events = MongoEventLog(mongo)
+    execution = Execution(
+        MongoAgentCallRepository(mongo), secret_values=secret_values, sleep=sleep
+    )
+    sessions = SessionService(
+        sessions=MongoSessionRepository(mongo),
+        steps=MongoStepRepository(mongo),
+        events=events,
+        execution=execution,
+        clients=clients,
+    )
+    execution.bind(sessions)
+    return StepPath(events=events, execution=execution, sessions=sessions)
+
+
+async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
+    await MongoEventLog(mongo).ensure_indexes()
+    await MongoAgentCallRepository(mongo).ensure_indexes()
+    await MongoSessionRepository(mongo).ensure_indexes()
+    await MongoStepRepository(mongo).ensure_indexes()
+
+
+async def start_step_path(step_path: StepPath, *, mongo: MongoDAL) -> None:
+    """Refuse a MongoDB without transactions, then run the start pass."""
+    if not await mongo.supports_transactions():
+        raise RuntimeError(
+            "Hybro needs MongoDB as a replica set (or mongos) for transactions. "
+            "Start mongod with --replSet and run rs.initiate(); the Hybro image "
+            "does this for its embedded MongoDB."
+        )
+    await step_path.sessions.start_pass()
+
+
+async def stop_step_path(step_path: StepPath) -> None:
+    await step_path.execution.stop()
+    await step_path.events.close()
+
+
 async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     """Ask each collection owner to create its indexes, in dependency order."""
     from agent.repository import AgentRuntimeStore
@@ -1401,7 +1480,7 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     await MongoRoomSessionLinkStore(mongo).ensure_indexes()
     await MongoQuestionDecisionStore(mongo).ensure_indexes()
     await MongoRuleRepository(mongo).ensure_indexes()
-    await MongoEventLog(mongo).ensure_indexes()
+    await ensure_step_path_indexes(mongo)
     return {
         "agent_search_index_ready": agent_search_index_ready,
         "diagnostics_store_ready": diagnostics_store_ready,

@@ -57,12 +57,12 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | A client's conversation with the owner's agents, opened through `POST /sessions`, `POST /sessions/messages` or MCP. |
+| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, and the start pass that fails calls a stopped process left running. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
-| Core | `execution` | The engine: the orchestrator kernel, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
+| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, mapped to its outcome and handed to `session`. |
 | Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
-| Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; waking readers. No other module uses it yet. |
+| Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; waking readers. `session` commits every state change through it. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
 | Support | `client` | The clients that send work through the Client API: their names, token hashes, rotation and revocation, the token check, and the owner's grant to answer permission questions. |
 | Support | `policy` | The owner's check rules: an ordered list that answers allow, deny or ask for an agent. Asked when a Step is sent, before its Run exists. |
@@ -1875,7 +1875,10 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `hitl_interactions`, `hitl_resume_commands` | `approval.repository.HITLLifecycleStore` |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
 | `core_events`, `core_event_seq` | `events.log.MongoEventLog` (inside the transaction of the change it records) |
-| `sessions`, `session_steps` | `session.repository.mongo.MongoSessionRepository` |
+| `core_sessions` | `session.repository.MongoSessionRepository` (inside a commit) |
+| `core_steps` | `session.repository.MongoStepRepository` (inside a commit) |
+| `core_agent_calls` | `execution.repository.MongoAgentCallRepository` (inside a commit) |
+| `sessions`, `session_steps` | none in this build; v0.4.10's records, which piece 8 of phase 5 copies |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
@@ -2042,8 +2045,10 @@ port, or facade port, update the exact method inventory in
 | `TaskRunner` | `delivery.types` | callable shape (functions or callables) | crosses to composition root |
 | `DiagnosticsAccess` | `diagnostics.protocols` | `diagnostics.service.DiagnosticsService` | crosses to `api_gateway` |
 | `A2APushNotificationReceiver` | `api_gateway.dependencies` | none bound in this build (the push route answers `503`) | `api_gateway.routes.a2a_push_routes` reads `app.state.a2a_push_receiver` |
-| `EventLog` | `events.protocols` | `events.log.MongoEventLog` | internal to `events` until `session` consumes it |
-| `EventWaiter` | `events.protocols` | `events.log._Waiter` | internal to `events` until `session` consumes it |
+| `EventLog` | `events.protocols` | `events.log.MongoEventLog` | crosses to `session` |
+| `EventWaiter` | `events.protocols` | `events.log._Waiter` | crosses to `session` |
+| `AgentCallRepository` | `execution.protocols` | `execution.repository.MongoAgentCallRepository` | internal to `execution` |
+| `CallEnded` | `execution.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `LeaderGate` | `jobs.cleanup_orphaned_uploads` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
 | `_AgentLLMProxyPort` | `llm_gateway.agent_proxy` | `llm_gateway.agent_proxy.AgentLLMProxy` | crosses to `api_gateway` |
@@ -2056,7 +2061,13 @@ port, or facade port, update the exact method inventory in
 | `RoomLifecycleStore` | `room_files.ports` | `conversation.repository.mongo.RoomMongoRepository` | crosses to composition root; `conversation` |
 | `RoomStateOwner` | `room_files.service` | `approval.repository.hitl_lifecycle_store.HITLLifecycleStore`, `approval.repository.hitl_store.HITLRequestStore`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `approval`; `conversation` |
 | `StaleRoomDeletionFinisher` | `room_files.service` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
-| `CallerCheck` | `api_gateway.client_token` | callable shape (functions or callables) | returned by `get_caller_check`; no route uses it in this build |
+| `CallerCheck` | `session.protocols` | the callable `api_gateway.client_token.get_caller_check` returns | crosses to `api_gateway` |
+| `OwnerSessionAccess` | `session.protocols` | `session.access.BoundOwnerSessionAccess` | crosses to `api_gateway` |
+| `SessionAccess` | `session.protocols` | `session.access.BoundSessionAccess` | crosses to `api_gateway` |
+| `SessionEventStream` | `session.protocols` | `session.stream.StepEventStream` | crosses to `api_gateway` |
+| `SessionRepository` | `session.protocols` | `session.repository.MongoSessionRepository` | internal to `session` |
+| `StepRepository` | `session.protocols` | `session.repository.MongoStepRepository` | internal to `session` |
+| `CallerCheck` | `api_gateway.client_token` | callable shape (functions or callables) | returned by `get_caller_check`; the event stream route passes it to `session` |
 | `ClientRegistry` | `client.protocols` | `client.service.ClientService` | crosses to `api_gateway`; `session` |
 | `ClientStore` | `client.protocols` | `client.repository.mongo.MongoClientRepository` | internal to `client` |
 | `RuleRegistry` | `policy.protocols` | `policy.service.PolicyService` | crosses to `api_gateway` |
