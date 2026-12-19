@@ -44,28 +44,17 @@ class _Mongo:
 
 
 def _owners(mongo: _Mongo):
-    from approval.repository import HITLLifecycleStore, HITLRequestStore
     from conversation.repository import MessageMongoRepository, RoomQuoteMongoRepository
 
     return {
         "conversation.messages": MessageMongoRepository(mongo),
         "conversation.quotes": RoomQuoteMongoRepository(mongo),
-        "approval.requests": HITLRequestStore(
-            hitl_requests=mongo.collection("hitl_requests"), message_writer=object()
-        ),
-        "approval.lifecycle": HITLLifecycleStore(
-            interactions=mongo.collection("hitl_interactions"),
-            resume_commands=mongo.collection("hitl_resume_commands"),
-            hitl_requests=mongo.collection("hitl_requests"),
-        ),
     }
 
 
 OWNED = {
     "conversation.messages": ("room_user_messages", "room_agent_messages"),
     "conversation.quotes": ("room_quotes",),
-    "approval.requests": ("hitl_requests",),
-    "approval.lifecycle": ("hitl_interactions", "hitl_resume_commands"),
 }
 
 

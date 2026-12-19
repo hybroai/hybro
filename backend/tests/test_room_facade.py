@@ -31,7 +31,7 @@ from models.room import (
     RoomUserMessage,
     UserAttachment,
 )
-from tests.orchestrator_harness.a2a_in_memory import InMemoryRoomEpochStore
+from tests._kept_helpers import InMemoryRoomEpochStore
 
 NOW = datetime(2026, 5, 11, tzinfo=UTC)
 

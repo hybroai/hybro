@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from chat.orchestrator.turns import OPEN_TURN_STATUSES
-from tests.chat_scenarios.checks import finished, marker, tool_results
+from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker, tool_results
 from tests.chat_scenarios.rig import WORKER_INTERVAL_SECONDS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
@@ -48,6 +48,7 @@ async def test_no_turn_means_no_request_to_its_own_port(rig):
     assert rig.proxy.own_requests() == []
 
 
+@NEEDS_STEP
 async def test_a_turn_killed_mid_model_ends_interrupted(rig):
     room_id, _ = await _room(rig, "MidModelAgent")
     tag = marker("held_text")
@@ -63,6 +64,7 @@ async def test_a_turn_killed_mid_model_ends_interrupted(rig):
     assert done.answer() is None
 
 
+@NEEDS_STEP
 async def test_a_kill_after_the_final_message_end_completes_the_turn(rig):
     room_id, _ = await _room(rig, "FinalEndAgent")
     tag = marker("text")
@@ -79,6 +81,7 @@ async def test_a_kill_after_the_final_message_end_completes_the_turn(rig):
     assert done.answer() is not None
 
 
+@NEEDS_STEP
 async def test_a_kill_before_the_settling_write_completes_the_turn(rig):
     room_id, _ = await _room(rig, "SettlingAgent")
     tag = marker("text")
@@ -93,6 +96,7 @@ async def test_a_kill_before_the_settling_write_completes_the_turn(rig):
     assert done.answer() is not None
 
 
+@NEEDS_STEP
 async def test_a_settling_turn_with_its_answer_finishes_its_settlement(rig):
     room_id, _ = await _room(rig, "AnswerAgent")
     tag = marker("text")
@@ -110,6 +114,7 @@ async def test_a_settling_turn_with_its_answer_finishes_its_settlement(rig):
     assert done.statuses()[-1] == "completed"
 
 
+@NEEDS_STEP
 async def test_a_settling_turn_without_an_answer_writes_its_settlement(rig):
     room_id, _ = await _room(rig, "NoAnswerAgent")
     tag = marker("retry_always")
@@ -127,6 +132,7 @@ async def test_a_settling_turn_without_an_answer_writes_its_settlement(rig):
     assert done.types()[-1] == "run_settled"
 
 
+@NEEDS_STEP
 async def test_seeded_canceling_and_pending_termination_turns_end_as_stored(rig):
     canceled_room, _ = await _room(rig, "CancelingAgent")
     decided_room, _ = await _room(rig, "DecidedAgent")
@@ -178,6 +184,7 @@ async def test_seeded_canceling_and_pending_termination_turns_end_as_stored(rig)
     assert (done.turn["status"], done.turn["reason"]) == ("failed", "internal_error")
 
 
+@NEEDS_STEP
 async def test_seeded_accepted_turns_end_as_the_table_says(rig):
     room_id, _ = await _room(rig, "TemplateAgent")
     tag = marker("text")
@@ -257,6 +264,7 @@ async def test_seeded_accepted_turns_end_as_the_table_says(rig):
     assert done.statuses() == ["failed"]
 
 
+@NEEDS_STEP
 async def test_a_lost_write_is_closed_by_the_done_callback(rig):
     room_id, _ = await _room(rig, "LostWriteAgent")
     tag = marker("held_text")
@@ -271,6 +279,7 @@ async def test_a_lost_write_is_closed_by_the_done_callback(rig):
     assert done.turn["left_open_at"] is not None
 
 
+@NEEDS_STEP
 async def test_a_task_that_raises_is_recovered_at_once(rig):
     gate = asyncio.Event()
     room_id, _ = await _room(rig, "RaisingAgent", gate=gate)
@@ -287,6 +296,7 @@ async def test_a_task_that_raises_is_recovered_at_once(rig):
     assert done.turn["left_open_at"] is not None
 
 
+@NEEDS_STEP
 async def test_a_waiting_turn_its_task_left_open_is_closed_after_a_restart(rig):
     gate = asyncio.Event()
     room_id, _ = await _room(rig, "LeftOpenAgent", gate=gate)
@@ -319,6 +329,7 @@ async def test_a_waiting_turn_its_task_left_open_is_closed_after_a_restart(rig):
 # -- the resume (commit 4) -------------------------------------------------------------
 
 
+@NEEDS_STEP
 async def test_a_waiting_turn_killed_before_its_batch_end_resumes(rig):
     room_id, _ = await _room(rig, "BatchEndAgent")
     tag = marker("one_call")
@@ -340,6 +351,7 @@ async def test_a_waiting_turn_killed_before_its_batch_end_resumes(rig):
     assert done.answer()["message_content"]["message_text"] == "All done."
 
 
+@NEEDS_STEP
 async def test_a_step_mid_call_at_the_kill_reaches_the_model_failed(rig):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "MidCallAgent", gate=gate)
@@ -367,6 +379,7 @@ async def test_a_step_mid_call_at_the_kill_reaches_the_model_failed(rig):
     assert len(agent.started) == 1
 
 
+@NEEDS_STEP
 async def test_a_step_ended_but_not_applied_is_read_once_and_applied_once(rig):
     room_id, _ = await _room(rig, "UnappliedAgent", reply="the reply")
     tag = marker("one_call")
@@ -388,6 +401,7 @@ async def test_a_step_ended_but_not_applied_is_read_once_and_applied_once(rig):
     assert result["content"].endswith("\nthe reply")
 
 
+@NEEDS_STEP
 async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "QueueAgent", gate=gate)
@@ -433,6 +447,7 @@ async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
 ORPHAN_TRANSACTION_SECONDS = 30
 
 
+@NEEDS_STEP
 async def test_a_kill_inside_a_frame_append_does_not_hold_the_turn(rig):
     room_id, _ = await _room(rig, "CommitKillAgent")
     tag = marker("held_call")

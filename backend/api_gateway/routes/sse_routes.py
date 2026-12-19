@@ -7,7 +7,6 @@ from fastapi.responses import StreamingResponse
 
 from api_gateway.dependencies import (
     get_chat_orchestrator,
-    get_execution_engine,
     get_sse_store,
     get_sse_transport,
 )
@@ -19,7 +18,7 @@ from common.auth import ClerkUser
 from common.dto import CancellationAck
 from common.errors import NotFoundError
 from common.observability import events as E
-from common.protocols import ExecutionEngine, SSERouteTransport, SSEStateReader
+from common.protocols import SSERouteTransport, SSEStateReader
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
 
@@ -239,11 +238,9 @@ async def get_room_events(
 
 
 def _unapplied_cancellation_response(
-    message_id: str, ack: bool | CancellationAck
+    message_id: str, ack: CancellationAck
 ) -> dict[str, Any] | None:
     """Public response for a cancel that is pending or found nothing to stop."""
-    if not isinstance(ack, CancellationAck):
-        return None
     if not ack.reconciled:
         return {
             "success": True,
@@ -266,25 +263,20 @@ def _unapplied_cancellation_response(
     return None
 
 
-async def _cancel_through_owner(
+async def _cancel_chat_turn(
     orchestrator: ChatOrchestratorPort,
-    engine: ExecutionEngine,
     *,
     conversation_id: str,
     message_id: str,
     requested_by_user_id: str,
-) -> bool | CancellationAck:
-    """Cancel a message's chat turn, or, with none, its pre-switch Run."""
+) -> CancellationAck:
+    """Cancel a message's chat turn; ``NotFoundError`` when it has none."""
     ack = await orchestrator.cancel(
         conversation_id, message_id, requested_by_user_id=requested_by_user_id
     )
-    if ack is not None:
-        return ack
-    return await engine.cancel(
-        conversation_id=conversation_id,
-        message_id=message_id,
-        requested_by_user_id=requested_by_user_id,
-    )
+    if ack is None:
+        raise NotFoundError("Processing", message_id)
+    return ack
 
 
 @router.post("/sse/message/{message_id}/cancel")
@@ -292,14 +284,13 @@ async def cancel_message(
     message_id: str = Path(..., description="Message ID to cancel"),
     user: ClerkUser = Depends(get_current_user),
     db: SSEStateReader = Depends(get_sse_store),
-    engine: ExecutionEngine = Depends(get_execution_engine),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
 ):
     """
     Cancel an ongoing message processing workflow.
 
     A message with a chat turn is canceled by the bundled orchestrator; a
-    message with none (one sent before it) by today's execution engine.
+    message with none answers 404.
 
     This marks the message as cancelled, which will be detected at the next
     checkpoint in the workflow, causing it to stop gracefully.
@@ -344,18 +335,13 @@ async def cancel_message(
                 "outcome": "already_terminal",
             }
 
-        success = await _cancel_through_owner(
+        ack = await _cancel_chat_turn(
             orchestrator,
-            engine,
             conversation_id=message.conversation_id,
             message_id=message_id,
             requested_by_user_id=user.user_id,
         )
-        if not success:
-            raise HTTPException(
-                status_code=500, detail="Failed to persist cancellation to database"
-            )
-        unapplied = _unapplied_cancellation_response(message_id, success)
+        unapplied = _unapplied_cancellation_response(message_id, ack)
         if unapplied is not None:
             return unapplied
 

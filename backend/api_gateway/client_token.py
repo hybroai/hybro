@@ -25,7 +25,7 @@ slot in its concurrency pool, so a request it refuses never holds one.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, NoReturn
+from typing import Annotated, NoReturn, Protocol
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -43,7 +43,6 @@ from client.protocols import (
     token_digest,
 )
 from common.auth import ClerkUser
-from session.protocols import CallerCheck, SessionOwner
 
 # The MCP server sends this header with every backend call. Caddy removes it
 # from requests that come in through the public port, so only a call from
@@ -56,6 +55,21 @@ UNKNOWN_TOKEN_MESSAGE = (
     "Hybro: the token is unknown, revoked, or replaced by a rotation. Send a "
     "current client token, or no Authorization header."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionOwner:
+    """The instance owner a request acts for."""
+
+    user_id: str
+    name: str
+
+
+class CallerCheck(Protocol):
+    """Whether the caller's credential is still current; a long-lived
+    response asks it again without keeping the credential."""
+
+    async def __call__(self) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,10 +241,12 @@ CallerCheckDependency = Annotated[CallerCheck, Depends(get_caller_check)]
 
 
 __all__ = [
+    "CallerCheck",
     "CallerCheckDependency",
     "RequestClientDependency",
     "SignedInOwnerDependency",
     "ClientCaller",
+    "SessionOwner",
     "ClientRegistryDependency",
     "UNKNOWN_TOKEN_MESSAGE",
     "VIA_HEADER",

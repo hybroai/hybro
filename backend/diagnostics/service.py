@@ -70,6 +70,8 @@ class SnapshotSources:
 
     ``canary`` is None when the orchestrator runtime has no canary collector;
     the canary and the metric-backed recovery fields are then null.
+    ``recovery_run`` is None when no recovery job runs; the recovery section
+    is then null.
     """
 
     health: Callable[[], Awaitable[HealthSection]]
@@ -77,7 +79,7 @@ class SnapshotSources:
     agents: Callable[[], Awaitable[list[dict[str, object]]]]
     leader: Callable[[], LeaderSection]
     sse: Callable[[], SseSection]
-    recovery_run: Callable[[], RecoveryRun]
+    recovery_run: Callable[[], RecoveryRun] | None
     canary: Callable[[], Awaitable[CanaryReading]] | None
     store: Callable[[], StoreSection]
 
@@ -298,7 +300,10 @@ class DiagnosticsService:
             leader=self._read("leader", sources.leader, errors),
             sse=self._read("sse", sources.sse, errors),
             recovery=_recovery_section(
-                self._read("recovery", sources.recovery_run, errors), canary
+                None
+                if sources.recovery_run is None
+                else self._read("recovery", sources.recovery_run, errors),
+                canary,
             ),
             canary=_canary_section(canary),
             store=self._read("store", sources.store, errors),

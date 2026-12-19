@@ -2,10 +2,10 @@
 
 The adapter reads the agent's error from the documented status metadata key
 and stores it in ``agent_error_code`` and ``agent_error_message``, sanitized
-whole and then cut to 500 characters by the callable the composition root
-injects; a message over 32,000 characters is dropped. ``error_code`` and ``error_message`` keep Hybro's codes only. Chat
-still shows the agent's code and message, in the model's transcript and in
-the public ``tool_execution_completed`` frame.
+whole and then cut to 500 characters by the callable the caller injects; a
+message over 32,000 characters is dropped. ``error_code`` and
+``error_message`` keep Hybro's codes only. Chat still shows the agent's code
+and message in the model's transcript.
 """
 
 from __future__ import annotations
@@ -20,36 +20,25 @@ from a2a_adapter.orchestrator_direct_client import (
     _task_to_observation_kwargs,
 )
 from chat.orchestrator.contracts.models import (
-    ToolResultMessage as ChatToolResultMessage,
-)
-from chat.orchestrator.contracts.transcript import agent_messages_to_model
-from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
-from common.types import Message, MessageRole, Task, TaskState, TextPart
-from execution.orchestrator.a2a_runtime.ledger import (
-    apply_observation,
-    transition_call,
-)
-from execution.orchestrator.a2a_runtime.models import (
-    AgentCallLedgerRecord,
-    NormalizedA2AObservation,
-)
-from execution.orchestrator.kernel import _result_error_payload
-from execution.orchestrator.models import (
     TextPart as ResultTextPart,
 )
-from execution.orchestrator.models import (
+from chat.orchestrator.contracts.models import (
+    ToolBatchEntry,
+    ToolCallBatch,
     ToolResult,
     ToolResultMessage,
 )
-from execution.orchestrator.public_text import (
+from chat.orchestrator.contracts.run_state import _flush_batch
+from chat.orchestrator.contracts.transcript import agent_messages_to_model
+from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
+from common.public_text import (
     MAX_AGENT_ERROR_INPUT_CHARS,
     MAX_AGENT_ERROR_MESSAGE_CHARS,
     public_agent_error_text,
 )
-from orchestrator_composition import agent_error_text_policy
+from common.types import Message, MessageRole, Task, TaskState, TextPart
 from tests._a2a_task_builders import build_task_status
-from tests._orchestrator_a2a_helpers import ledger_record
-from tests._orchestrator_helpers import NOW, NeverCancelled
+from tests._kept_helpers import NOW
 from tests.test_orchestrator_direct_client_adapter import (
     FakeSdk,
     _client,
@@ -106,9 +95,6 @@ def test_an_agents_error_goes_to_the_agent_fields_and_never_to_error_code():
     assert kwargs["agent_error_message"] == "The quota ran out."
     assert kwargs["error_code"] is None
     assert kwargs["error_message"] is None
-    observation = NormalizedA2AObservation(**kwargs)
-    assert observation.agent_error_code == "quota_exceeded"
-    assert observation.error_code is None
 
 
 def test_an_agent_sending_one_of_hybros_codes_cannot_reach_error_code():
@@ -214,20 +200,6 @@ def test_a_message_over_the_input_bound_is_dropped_and_the_code_kept():
     assert MAX_AGENT_ERROR_INPUT_CHARS == 32_000
 
 
-def test_the_composition_callable_holds_the_secret_values():
-    text = agent_error_text_policy((SECRET,))
-
-    assert text(f"failed with {SECRET}") == "failed with [REDACTED]"
-
-
-def test_the_adapter_never_imports_the_orchestrator_package():
-    from tests.test_orchestrator_architecture import (
-        test_a2a_adapter_does_not_import_orchestrator_policy,
-    )
-
-    test_a2a_adapter_does_not_import_orchestrator_policy()
-
-
 # -- The stream, poll and push paths ----------------------------------------------
 
 
@@ -292,7 +264,10 @@ async def test_the_send_path_passes_the_callable_the_message():
         return {"kind": "task", "result": _task_dict(task)}
 
     client = _client(
-        FakeSdk(send=send), agent_error_text=agent_error_text_policy((SECRET,))
+        FakeSdk(send=send),
+        agent_error_text=lambda text: public_agent_error_text(
+            text, secret_values=(SECRET,)
+        ),
     )
     receipt = await client.send(_dispatch_command())
 
@@ -351,71 +326,11 @@ def test_a_stored_document_without_the_fields_reads_them_as_none():
     assert (read.agent_error_code, read.agent_error_message) == (None, None)
 
 
-def _observation(**updates) -> NormalizedA2AObservation:
-    values = {
-        "observation_id": "observation-1",
-        "source_kind": "direct",
-        "source_identity": "source-1",
-        "binding_scope": "endpoint",
-        "event_kind": "terminal",
-        "status": "failed",
-        "observed_at": NOW,
-        "task_id": "task-1",
-        "context_id": "context-1",
-    }
-    values.update(updates)
-    return NormalizedA2AObservation(**values)
-
-
-def test_an_observation_and_a_ledger_record_without_an_agent_error_dump_as_before():
-    observation = _observation()
-    record = ledger_record()
-
-    for model in (observation, record):
-        dumped = json.loads(model.model_dump_json())
-        assert "agent_error_code" not in dumped
-        assert "agent_error_message" not in dumped
-    assert NormalizedA2AObservation.model_validate_json(
-        observation.model_dump_json()
-    ) == (observation)
-    assert AgentCallLedgerRecord.model_validate_json(record.model_dump_json()) == record
-
-
-def test_the_ledger_copies_the_agent_error_into_the_record_and_its_result():
-    record = transition_call(
-        ledger_record(), to_state="ready_to_dispatch", updated_at=NOW
-    )
-    record = transition_call(record, to_state="dispatching", updated_at=NOW)
-
-    failed = apply_observation(
-        record,
-        _observation(agent_error_code="quota", agent_error_message="No quota."),
-        recent_limit=4,
-    )
-
-    assert failed.state == "failed"
-    assert (failed.agent_error_code, failed.agent_error_message) == (
-        "quota",
-        "No quota.",
-    )
-    assert (failed.error_code, failed.error_message) == (None, None)
-    assert failed.terminal_result.agent_error_code == "quota"
-    assert failed.terminal_result.agent_error_message == "No quota."
-    assert failed.terminal_result.error_code is None
-    assert (
-        failed.terminal_result_digest
-        == sha256(failed.terminal_result.model_dump_json().encode()).hexdigest()
-    )
-    # The record round-trips with the fields set.
-    assert AgentCallLedgerRecord.model_validate_json(failed.model_dump_json()) == failed
-
-
 # -- Chat shows what it shows today -----------------------------------------------
 
 
 def _transcript_text(message: ToolResultMessage) -> str:
-    result = ChatToolResultMessage.model_validate(message.model_dump())
-    return agent_messages_to_model([assistant(), result])[1].content[0].content[0].text
+    return agent_messages_to_model([assistant(), message])[1].content[0].content[0].text
 
 
 def test_the_transcript_shows_the_agents_code_and_message():
@@ -451,9 +366,6 @@ def test_the_transcript_shows_hybros_code_and_message_for_a_hybro_failure():
 
 
 def test_the_flushed_tool_result_message_keeps_the_agent_fields():
-    from execution.orchestrator.models import ToolBatchEntry, ToolCallBatch
-    from execution.orchestrator.run_state import _flush_batch
-
     result = _result(agent_error_code="quota", agent_error_message="No quota.")
     batch = ToolCallBatch(
         assistant_message_id="assistant-1",
@@ -478,57 +390,3 @@ def test_the_flushed_tool_result_message_keeps_the_agent_fields():
         "No quota.",
     )
     assert message.error_code is None
-
-
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        (
-            _result(agent_error_code="quota", agent_error_message="No quota."),
-            ("quota", "No quota."),
-        ),
-        (
-            _result(error_code="tool_execution_failed", error_message="boom"),
-            ("tool_execution_failed", "boom"),
-        ),
-        (_result(status="completed"), (None, None)),
-    ],
-)
-def test_the_tool_execution_completed_payload_shows_the_code_as_today(result, expected):
-    assert _result_error_payload(result) == {
-        "result_error_code": expected[0],
-        "result_error_message": expected[1],
-    }
-
-
-async def test_a_passthrough_agent_failure_shows_its_code_in_the_public_frame():
-    from tests.test_orchestrator_passthrough import (
-        AGENT,
-        answer,
-        make_passthrough_kernel,
-    )
-
-    kernel, _store, runtime, history, run_id = await make_passthrough_kernel()
-    runtime.answers[AGENT] = [
-        answer("", status="failed").model_copy(
-            update={
-                "error_code": None,
-                "error_message": None,
-                "agent_error_code": "quota",
-                "agent_error_message": "No quota.",
-            }
-        )
-    ]
-    payloads: list[dict] = []
-
-    async def lifecycle(event_type, run, payload):
-        if event_type == "tool_execution_completed":
-            payloads.append(payload)
-        await history.lifecycle(event_type, run, payload)
-
-    result = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=lifecycle)
-
-    assert result.run.terminal_reason == "agent_failed"
-    [payload] = payloads
-    assert payload["result_error_code"] == "quota"
-    assert payload["result_error_message"] == "No quota."

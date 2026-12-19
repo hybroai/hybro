@@ -23,27 +23,16 @@ Points:
   ``kill`` point only. MongoDB keeps a transaction its client left open, and
   its lock on the room's sequence counter, until the transaction outlives
   ``transactionLifetimeLimitSeconds``.
-- ``park``: an Agent's question is stored and its call has not moved to it
-  yet. Its file, ``park.calls`` or ``park.observations``, names a phase of the
-  recovery cycle; that phase runs there once, to its end.
-- ``suspended``: the Run write its file ``suspended.write`` names (a command
-  id prefix) has landed while a hosted pass still holds the Run. The inbox
-  phase starts there. Its first Run write lands at once; its next one waits
-  until the pass has released the Run.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import contextvars
 import functools
 import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-
-PARK_PHASES = ("calls", "observations")
 
 
 def _directory() -> Path:
@@ -116,8 +105,6 @@ def install() -> None:
         "file_copied", MongoRoomSessionLinkStore.set_file
     )
     _install_event_commit()
-    _install_park()
-    _install_suspended()
 
 
 def _install_event_commit() -> None:
@@ -154,97 +141,10 @@ def _install_event_commit() -> None:
     AsyncIOMotorClientSession.commit_transaction = commit_transaction  # type: ignore[method-assign]
 
 
-def _install_park() -> None:
-    from execution.adapters.hitl import DurableHITLApplicationPort
-    from execution.orchestrator.a2a_runtime.recovery import A2ARecoveryCycle
-
-    phases: dict[str, Callable[[], Any]] = {}
-    init = A2ARecoveryCycle.__init__
-    create = DurableHITLApplicationPort.create_or_replay
-
-    @functools.wraps(init)
-    def keep_phases(cycle: Any, **kwargs: Any) -> None:
-        init(cycle, **kwargs)
-        phases.update(cycle.phases)
-
-    @functools.wraps(create)
-    async def create_or_replay(port: Any, **kwargs: Any) -> str:
-        interaction_id = await create(port, **kwargs)
-        for phase in PARK_PHASES:
-            armed = _directory() / f"park.{phase}"
-            if armed.exists():
-                armed.unlink()
-                await phases[phase]()
-        return interaction_id
-
-    A2ARecoveryCycle.__init__ = keep_phases  # type: ignore[method-assign]
-    DurableHITLApplicationPort.create_or_replay = create_or_replay  # type: ignore[method-assign]
-
-
-def _install_suspended() -> None:
-    from execution.orchestrator.a2a_runtime.recovery import A2ARecoveryCycle
-    from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
-
-    phases: dict[str, Callable[[], Any]] = {}
-    init = A2ARecoveryCycle.__init__
-    mutate = MongoOrchestratorRunStore.cas_mutate
-    release = MongoOrchestratorRunStore.release_recovery
-    delivery: contextvars.ContextVar[Any] = contextvars.ContextVar(
-        "rig_suspended_delivery", default=None
-    )
-    races: list[dict[str, Any]] = []
-
-    @functools.wraps(init)
-    def keep_phases(cycle: Any, **kwargs: Any) -> None:
-        init(cycle, **kwargs)
-        phases.update(cycle.phases)
-
-    @functools.wraps(mutate)
-    async def cas_mutate(store: Any, run: Any, **kwargs: Any) -> Any:
-        race = delivery.get()
-        if race is not None and race["writes"]:
-            race["wrote"].set()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(race["released"].wait(), 10)
-        result = await mutate(store, run, **kwargs)
-        if race is not None:
-            race["writes"] += 1
-            return result
-        armed = _directory() / "suspended.write"
-        if armed.exists() and kwargs["command_id"].startswith(armed.read_text()):
-            armed.unlink()
-            race = {
-                "run_id": run.run_id,
-                "writes": 0,
-                "wrote": asyncio.Event(),
-                "released": asyncio.Event(),
-            }
-            races.append(race)
-            token = delivery.set(race)
-            race["task"] = asyncio.ensure_future(phases["observations"]())
-            delivery.reset(token)
-            # A delivery that waits for the pass writes nothing here.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(race["wrote"].wait(), 1)
-        return result
-
-    @functools.wraps(release)
-    async def release_recovery(store: Any, run_id: str, **kwargs: Any) -> Any:
-        result = await release(store, run_id, **kwargs)
-        for race in races:
-            if race["run_id"] == run_id:
-                race["released"].set()
-        return result
-
-    A2ARecoveryCycle.__init__ = keep_phases  # type: ignore[method-assign]
-    MongoOrchestratorRunStore.cas_mutate = cas_mutate  # type: ignore[method-assign]
-    MongoOrchestratorRunStore.release_recovery = release_recovery  # type: ignore[method-assign]
-
-
 def _last_command(change: dict[str, Any]) -> str:
     state = change.get("loop_state")
     commands = getattr(state, "processed_command_ids", None) or []
     return commands[-1] if commands else ""
 
 
-__all__ = ["PARK_PHASES", "fault", "install"]
+__all__ = ["fault", "install"]

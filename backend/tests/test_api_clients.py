@@ -1,9 +1,10 @@
 """Client tokens on the Client API, the owner's /clients routes, and the
-owner's own session routes.
+middleware in front of the Client API's step paths.
 
-The app is the real one with its middleware; the session facade is a fake that
-records who each call acted for, so the tests show which caller a route
-resolves and what it refuses before any session work.
+The app is the real one with its middleware; the agent network of the /agents
+routes is a fake that records the caller each request resolved, so the tests
+show which caller a Client API route resolves and what it refuses first. The
+/sessions routes answer 503 in this build, after the middleware.
 """
 
 from __future__ import annotations
@@ -16,14 +17,22 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import Request
+from fastapi.routing import APIRoute
 
 from account.protocols import OWNER_USER_ID, OwnerCreate
-from api_gateway.client_token import ClientCaller
+from api_gateway.client_token import (
+    ClientCaller,
+    RequestClientDependency,
+    SessionOwner,
+    get_caller_check,
+)
 from api_gateway.dependencies import get_agent_network
 from api_gateway.owner_session import get_current_user
+from api_gateway.routes.session_routes import steps_unavailable
 from client import ClientService
 from client.models import ClientRecord
-from client.protocols import NO_TOKEN, ClientIdentity, token_digest
+from client.protocols import NO_TOKEN, token_digest
 from common.auth import ClerkUser
 from main import (
     SESSION_FILE_MAX_BODY_BYTES,
@@ -31,154 +40,69 @@ from main import (
     SESSION_MESSAGE_MAX_CONCURRENT,
     create_app,
 )
-from models.session import (
-    SessionClosed,
-    SessionDeleted,
-    SessionFile,
-    SessionListResponse,
-    SessionMessageResponse,
-    SessionOpened,
-    SessionQuestionAnswered,
-    SessionStatus,
-    SessionStepStatus,
+from models.agent_network import (
+    AgentDiscoveryResponse,
+    AgentGroupListResponse,
+    AgentProfile,
+    AgentSearchResponse,
 )
-from session.events import ClientFrame
-from session.protocols import SessionOwner
 from tests.fakes.account import build_service, sign_out, store_with_owner
 from tests.fakes.client import MemoryClientStore, store_with_requirement
 
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
 API = "/api/v1"
 SEND = f"{API}/sessions/messages"
+DISCOVERY = f"{API}/agents/discovery"
 BODY = {
     "agent_id": "agent-1",
     "text": "Plan a trip",
     "client_request_id": "cr-1",
     "client_label": "Buyer agent",
 }
-SOURCE_ROUTES = (
-    ("POST", SEND, BODY),
-    ("POST", f"{API}/sessions", {"client_request_id": "open-1", "client_label": "B"}),
-    ("GET", f"{API}/sessions/sess-1", None),
-    ("POST", f"{API}/sessions/sess-1/close", None),
-    ("DELETE", f"{API}/sessions/sess-1", None),
-    ("POST", f"{API}/sessions/sess-1/questions/int-1/answer", {"answer": "approve"}),
-    ("GET", f"{API}/sessions/sess-1/steps/cr-1", None),
-    ("POST", f"{API}/sessions/sess-1/steps/cr-1/cancel", None),
-    ("POST", f"{API}/sessions/sess-1/files", None),
-    ("GET", f"{API}/sessions/sess-1/events", None),
-    ("GET", f"{API}/agents/discovery", None),
+STEP_PATH_UNAVAILABLE = "step_path_unavailable"
+CLIENT_ROUTES = (
+    ("GET", DISCOVERY, None),
     ("GET", f"{API}/agents/search?query=trip", None),
     ("GET", f"{API}/agents/groups", None),
     ("GET", f"{API}/agents/agent-1/profile", None),
 )
 
 
-class EndedStream:
-    """A followed stream that ends at once."""
+class RecordingNetwork:
+    """The agent network of the /agents routes; records each request's caller.
 
-    client_id = "no_token"
-
-    def attach(self, slot) -> None:
-        self.slot = slot
-
-    async def frames(self):
-        yield ClientFrame("stream_end", {"reason": "closed"})
-
-
-class RecordingFacade:
-    """Records the owner and client of each call; answers with fixed payloads."""
+    It stands in for ``get_agent_network``, so a request reaches it only once
+    ``get_request_client`` accepted its caller.
+    """
 
     def __init__(self) -> None:
-        self.calls: list[tuple[str, SessionOwner, ClientIdentity | None]] = []
-        self.checks: list = []
+        self.calls: list[ClientCaller] = []
 
-    async def send(self, request, *, owner, client, resolver):
-        self.calls.append(("send", owner, client))
-        return SessionMessageResponse(
-            session_id="sess-1",
-            client_request_id=request.client_request_id,
-            step_id=request.client_request_id,
-            agent_id=request.agent_id,
-            status="created",
-            state="working",
-            message="Created.",
-            created_at=NOW,
-            updated_at=NOW,
+    def dependency(self):
+        async def recording_network(caller: RequestClientDependency):
+            self.calls.append(caller)
+            return self
+
+        return recording_network
+
+    async def discover(self, group_id):
+        return AgentDiscoveryResponse(agents=[])
+
+    async def list_groups(self):
+        return AgentGroupListResponse(groups=[])
+
+    async def search(self, query, group_id, limit):
+        return AgentSearchResponse(agents=[])
+
+    async def get_profile(self, agent_id):
+        return AgentProfile(
+            agent_id=agent_id,
+            status="active",
+            input_modes=[],
+            output_modes=[],
+            skills=[],
+            groups=[],
         )
-
-    async def open(self, request, *, owner, client):
-        self.calls.append(("open", owner, client))
-        return SessionOpened(
-            session_id="sess-1",
-            client_request_id=request.client_request_id,
-            status="created",
-            state="open",
-            created_at=NOW,
-            updated_at=NOW,
-        )
-
-    async def check(self, session_id, *, owner, client):
-        self.calls.append(("check", owner, client))
-        return SessionStatus(
-            session_id=session_id, state="working", created_at=NOW, updated_at=NOW
-        )
-
-    async def close(self, session_id, *, owner, client):
-        self.calls.append(("close", owner, client))
-        return SessionClosed(session_id=session_id, status="closed")
-
-    async def delete(self, session_id, *, owner, client):
-        self.calls.append(("delete", owner, client))
-        return SessionDeleted(session_id=session_id, status="deleted")
-
-    async def answer(self, session_id, question_id, request, *, owner, client):
-        self.calls.append(("answer", owner, client))
-        return SessionQuestionAnswered(
-            session_id=session_id, question_id=question_id, answer=request.answer
-        )
-
-    async def step_status(self, session_id, step_id, *, owner, client):
-        self.calls.append(("step_status", owner, client))
-        return SessionStepStatus(
-            step_id=step_id, text="Plan a trip", state="working", sent_at=NOW
-        )
-
-    async def cancel_step(self, session_id, step_id, *, owner, client):
-        self.calls.append(("cancel_step", owner, client))
-        return SessionStepStatus(
-            step_id=step_id, text="Plan a trip", state="working", sent_at=NOW
-        )
-
-    async def add_file(
-        self, session_id, *, content, file_name, content_type, owner, client
-    ):
-        self.calls.append(("add_file", owner, client))
-        return SessionFile(
-            file_id="f" * 32,
-            name=file_name,
-            mime_type=content_type or "application/octet-stream",
-            size_bytes=len(content),
-        )
-
-    async def follow(self, session_id, *, after, still_current, owner, client):
-        self.calls.append(("follow", owner, client))
-        self.checks.append(still_current)
-        return EndedStream()
-
-    async def close_for_owner(self, session_id, *, owner):
-        self.calls.append(("close_for_owner", owner, None))
-        return SessionClosed(session_id=session_id, status="closed")
-
-    async def list_for_owner(self, *, owner, client_ids=None):
-        self.calls.append(("list", owner, None))
-        return SessionListResponse()
-
-    async def record_for_owner(self, session_id, *, owner):
-        raise AssertionError("not used")
-
-    async def steps_for_owner(self, session_id, *, owner, limit=None, since=None):
-        raise AssertionError("not used")
 
 
 def make_app(
@@ -195,7 +119,7 @@ def make_app(
     given, is the client store instead, with its own switch.
     """
     app = create_app()
-    facade = RecordingFacade()
+    network = RecordingNetwork()
     if required is None:
         required = auth_mode == "clerk"
     clients = ClientService(
@@ -205,17 +129,19 @@ def make_app(
     app.state.client_registry = clients
     store = store_with_owner(owner_id) if owner_id else None
     app.state.owner_account = build_service(store=store, auth_mode=auth_mode)
-    app.state.api_gateway_deps = SimpleNamespace(
-        session_facade=facade,
-        agent_service=object(),
-        agent_group_store=object(),
-        agent_matcher=object(),
-        agent_exclusion_reader=object(),
-    )
+    app.dependency_overrides[get_agent_network] = network.dependency()
     app.dependency_overrides[get_current_user] = lambda: ClerkUser(
         user_id=owner_id or OWNER_USER_ID, session_id="s", claims={"name": "Ada"}
     )
-    return app, facade, clients
+    return app, network, clients
+
+
+def step_path_unavailable(response) -> bool:
+    """Whether the request passed the middleware and reached a /sessions route."""
+    return (
+        response.status_code == 503
+        and response.json()["detail"]["code"] == STEP_PATH_UNAVAILABLE
+    )
 
 
 def client_for(app, host: str = "hybro.test"):
@@ -233,30 +159,30 @@ def bearer(token: str) -> dict[str, str]:
 
 
 async def test_no_token_is_no_token_and_acts_for_the_owner():
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     async with client_for(app) as client:
-        response = await client.post(SEND, json=BODY)
+        response = await client.get(DISCOVERY)
 
     assert response.status_code == 200
-    _, owner, identity = facade.calls[0]
-    assert identity == NO_TOKEN
-    assert owner.user_id == OWNER_USER_ID
+    [caller] = network.calls
+    assert caller.client == NO_TOKEN
+    assert caller.owner.user_id == OWNER_USER_ID
 
 
 async def test_a_token_names_its_client():
-    app, facade, clients = make_app()
+    app, network, clients = make_app()
     created = await clients.create("CI bot")
     async with client_for(app) as client:
-        response = await client.post(SEND, json=BODY, headers=bearer(created.token))
+        response = await client.get(DISCOVERY, headers=bearer(created.token))
 
     assert response.status_code == 200
-    _, owner, identity = facade.calls[0]
-    assert (identity.client_id, identity.name, identity.has_token) == (
+    [caller] = network.calls
+    assert (caller.client.client_id, caller.client.name, caller.client.has_token) == (
         created.client_id,
         "CI bot",
         True,
     )
-    assert owner.user_id == OWNER_USER_ID
+    assert caller.owner.user_id == OWNER_USER_ID
 
 
 async def test_the_mcp_mark_is_recorded_on_the_clients_last_request():
@@ -264,10 +190,8 @@ async def test_the_mcp_mark_is_recorded_on_the_clients_last_request():
     api = await clients.create("CI bot")
     mcp = await clients.create("Claude Code")
     async with client_for(app) as client:
-        await client.post(SEND, json=BODY, headers=bearer(api.token))
-        await client.post(
-            SEND, json=BODY, headers={**bearer(mcp.token), "X-Hybro-Via": "mcp"}
-        )
+        await client.get(DISCOVERY, headers=bearer(api.token))
+        await client.get(DISCOVERY, headers={**bearer(mcp.token), "X-Hybro-Via": "mcp"})
         listed = await client.get(f"{API}/clients")
 
     assert listed.status_code == 200
@@ -280,25 +204,14 @@ async def test_any_other_mark_counts_as_the_api(value):
     app, _, clients = make_app()
     created = await clients.create("CI bot")
     async with client_for(app) as client:
-        await client.post(
-            SEND, json=BODY, headers={**bearer(created.token), "X-Hybro-Via": value}
+        await client.get(
+            DISCOVERY, headers={**bearer(created.token), "X-Hybro-Via": value}
         )
     listed = await clients.list_clients()
     assert listed.clients[0].last_used_via == "api"
 
 
-async def test_client_label_is_optional_with_a_token():
-    app, facade, clients = make_app()
-    created = await clients.create("CI bot")
-    body = {key: value for key, value in BODY.items() if key != "client_label"}
-    async with client_for(app) as client:
-        response = await client.post(SEND, json=body, headers=bearer(created.token))
-
-    assert response.status_code == 200
-    assert facade.calls[0][0] == "send"
-
-
-@pytest.mark.parametrize(("method", "path", "body"), SOURCE_ROUTES)
+@pytest.mark.parametrize(("method", "path", "body"), CLIENT_ROUTES)
 @pytest.mark.parametrize(
     "header",
     [
@@ -313,7 +226,7 @@ async def test_client_label_is_optional_with_a_token():
 async def test_an_unknown_or_malformed_token_is_refused_everywhere(
     method, path, body, header
 ):
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     async with client_for(app) as client:
         response = await client.request(
             method, path, json=body, headers={"Authorization": header}
@@ -325,92 +238,92 @@ async def test_an_unknown_or_malformed_token_is_refused_everywhere(
     assert "Authorization" in detail["message"]
     assert "client token" in detail["message"]
     assert response.headers["www-authenticate"] == "Bearer"
-    assert facade.calls == []
+    assert network.calls == []
 
 
 @pytest.mark.parametrize("auth_mode", ["mock", "clerk"])
 async def test_a_revoked_or_replaced_token_is_refused(auth_mode):
-    app, facade, clients = make_app(auth_mode=auth_mode)
+    app, network, clients = make_app(auth_mode=auth_mode)
     revoked = await clients.create("old")
     await clients.revoke(revoked.client_id)
     rotated = await clients.create("rotated")
     await clients.rotate(rotated.client_id)
     async with client_for(app) as client:
         responses = [
-            await client.post(SEND, json=BODY, headers=bearer(token))
+            await client.get(DISCOVERY, headers=bearer(token))
             for token in (revoked.token, rotated.token)
         ]
 
     assert [r.status_code for r in responses] == [401, 401]
-    assert facade.calls == []
+    assert network.calls == []
 
 
 async def test_clerk_mode_requires_a_token():
-    app, facade, clients = make_app(auth_mode="clerk")
+    app, network, clients = make_app(auth_mode="clerk")
     created = await clients.create("CI bot")
     async with client_for(app) as client:
-        refused = await client.post(SEND, json=BODY)
-        accepted = await client.post(SEND, json=BODY, headers=bearer(created.token))
+        refused = await client.get(DISCOVERY)
+        accepted = await client.get(DISCOVERY, headers=bearer(created.token))
 
     assert refused.status_code == 401
     assert refused.json()["detail"]["code"] == "client_token_required"
     assert accepted.status_code == 200
-    assert len(facade.calls) == 1
+    assert len(network.calls) == 1
 
 
 @pytest.mark.parametrize("required", [True, False])
 async def test_a_revoked_token_is_refused_with_the_switch_on_and_off(required):
-    app, facade, clients = make_app(required=required)
+    app, network, clients = make_app(required=required)
     revoked = await clients.create("old")
     await clients.revoke(revoked.client_id)
     async with client_for(app) as client:
-        response = await client.post(SEND, json=BODY, headers=bearer(revoked.token))
+        response = await client.get(DISCOVERY, headers=bearer(revoked.token))
 
     assert response.status_code == 401
     assert response.json()["detail"]["code"] == "unknown_client_token"
-    assert facade.calls == []
+    assert network.calls == []
 
 
 async def test_with_the_switch_on_no_token_is_refused_and_a_token_passes():
-    app, facade, clients = make_app(required=True)
+    app, network, clients = make_app(required=True)
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         refused = [
             await client.request(method, path, json=body)
-            for method, path, body in SOURCE_ROUTES
+            for method, path, body in CLIENT_ROUTES
         ]
-        accepted = await client.post(SEND, json=BODY, headers=bearer(created.token))
+        accepted = await client.get(DISCOVERY, headers=bearer(created.token))
 
     assert {r.status_code for r in refused} == {401}
     assert {r.json()["detail"]["code"] for r in refused} == {"client_token_required"}
     assert refused[0].headers["www-authenticate"] == "Bearer"
     assert accepted.status_code == 200
-    assert facade.calls[0][2].client_id == created.client_id
+    assert network.calls[0].client.client_id == created.client_id
 
 
 async def test_the_switch_applies_at_once_without_a_restart():
-    app, facade, _ = make_app(required=False)
+    app, network, _ = make_app(required=False)
     async with client_for(app) as client:
-        before = await client.post(SEND, json=BODY)
+        before = await client.get(DISCOVERY)
         turned_on = await client.put(
             f"{API}/clients/token-requirement", json={"required": True}
         )
-        after = await client.post(SEND, json=BODY)
+        after = await client.get(DISCOVERY)
 
     assert before.status_code == 200
     assert turned_on.status_code == 200
     assert after.status_code == 401
-    assert len(facade.calls) == 1
+    assert len(network.calls) == 1
 
 
 async def test_the_client_api_acts_for_the_owner_record():
     # An account created in Clerk mode took a listed administrator's id.
-    app, facade, clients = make_app(auth_mode="clerk", owner_id="user_abc")
+    app, network, clients = make_app(auth_mode="clerk", owner_id="user_abc")
     created = await clients.create("CI bot")
     async with client_for(app) as client:
-        await client.post(SEND, json=BODY, headers=bearer(created.token))
+        await client.get(DISCOVERY, headers=bearer(created.token))
 
-    assert (facade.calls[0][1].user_id, facade.calls[0][1].name) == (
+    assert (network.calls[0].owner.user_id, network.calls[0].owner.name) == (
         "user_abc",
         "Ada",
     )
@@ -418,75 +331,32 @@ async def test_the_client_api_acts_for_the_owner_record():
 
 @pytest.mark.parametrize("token", [False, True])
 async def test_the_client_api_refuses_until_the_account_exists(token):
-    app, facade, clients = make_app(owner_id=None)
+    app, network, clients = make_app(owner_id=None)
     created = await clients.create("CI bot")
     headers = bearer(created.token) if token else {}
     async with client_for(app) as client:
-        refused = await client.post(SEND, json=BODY, headers=headers)
+        refused = await client.get(DISCOVERY, headers=headers)
         await app.state.owner_account.create_owner(
             OwnerCreate(
                 name="Ada", email="ada@example.com", password="correct horse battery"
             )
         )
-        accepted = await client.post(SEND, json=BODY, headers=headers)
+        accepted = await client.get(DISCOVERY, headers=headers)
 
     assert refused.status_code == 503
     assert refused.json()["detail"]["code"] == "no_account"
     assert "hybro" in refused.json()["detail"]["message"]
     assert accepted.status_code == 200
-    assert len(facade.calls) == 1
+    assert len(network.calls) == 1
 
 
-# -- The event stream's re-check of its caller ---------------------------------
-
-EVENTS = f"{API}/sessions/sess-1/events"
-
-
-async def test_the_event_stream_re_checks_a_token_by_its_hash():
-    app, facade, clients = make_app()
-    created = await clients.create("CI bot")
-    async with client_for(app) as client:
-        response = await client.get(EVENTS, headers=bearer(created.token))
-
-    assert response.status_code == 200
-    [check] = facade.checks
-    assert await check() is True
-    await clients.rotate(created.client_id)
-    assert await check() is False
-
-
-async def test_a_token_caller_without_its_digest_is_never_current():
-    from api_gateway.client_token import get_caller_check
-
-    app, facade, clients = make_app(required=False)
-    created = await clients.create("CI bot")
-    identity = await clients.resolve(created.token)
-    caller = ClientCaller(
-        client=identity, owner=SessionOwner(user_id="owner", name="Ada")
-    )
-
-    assert await get_caller_check(caller, clients)() is False
-
-
-async def test_the_event_stream_re_checks_no_token_by_the_switch():
-    app, facade, clients = make_app(required=False)
-    async with client_for(app) as client:
-        response = await client.get(EVENTS)
-
-    assert response.status_code == 200
-    [check] = facade.checks
-    assert await check() is True
-    await clients.set_token_required(True)
-    assert await check() is False
-
-
-async def test_the_event_stream_logs_no_token(caplog):
-    app, facade, clients = make_app()
+async def test_a_client_api_request_logs_no_token_and_no_query(caplog):
+    app, _, clients = make_app()
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         with caplog.at_level("DEBUG"):
             response = await client.get(
-                EVENTS + "?after=777001",
+                f"{API}/agents/search?query=777001",
                 headers={**bearer(created.token), "Last-Event-ID": "777002"},
             )
 
@@ -501,12 +371,55 @@ async def test_the_event_stream_logs_no_token(caplog):
         assert "777002" not in text
 
 
+# -- The re-check of a caller by a long-lived response ---------------------------
+
+
+async def test_the_caller_check_re_checks_a_token_by_its_hash():
+    app, network, clients = make_app()
+    created = await clients.create("CI bot")
+    async with client_for(app) as client:
+        response = await client.get(DISCOVERY, headers=bearer(created.token))
+
+    assert response.status_code == 200
+    [caller] = network.calls
+    assert caller.token_hash == token_digest(created.token)
+    check = get_caller_check(caller, clients)
+    assert await check() is True
+    await clients.rotate(created.client_id)
+    assert await check() is False
+
+
+async def test_a_token_caller_without_its_digest_is_never_current():
+    app, network, clients = make_app(required=False)
+    created = await clients.create("CI bot")
+    identity = await clients.resolve(created.token)
+    caller = ClientCaller(
+        client=identity, owner=SessionOwner(user_id="owner", name="Ada")
+    )
+
+    assert await get_caller_check(caller, clients)() is False
+
+
+async def test_the_caller_check_re_checks_no_token_by_the_switch():
+    app, network, clients = make_app(required=False)
+    async with client_for(app) as client:
+        response = await client.get(DISCOVERY)
+
+    assert response.status_code == 200
+    [caller] = network.calls
+    assert caller.token_hash is None
+    check = get_caller_check(caller, clients)
+    assert await check() is True
+    await clients.set_token_required(True)
+    assert await check() is False
+
+
 # -- Requests that another website makes a browser send ------------------------
 
 
-@pytest.mark.parametrize(("method", "path", "body"), SOURCE_ROUTES)
+@pytest.mark.parametrize(("method", "path", "body"), CLIENT_ROUTES)
 async def test_no_token_with_a_foreign_origin_is_refused(method, path, body):
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     async with client_for(app) as client:
         response = await client.request(
             method, path, json=body, headers={"Origin": "https://evil.example"}
@@ -514,7 +427,7 @@ async def test_no_token_with_a_foreign_origin_is_refused(method, path, body):
 
     assert response.status_code == 403
     assert response.json()["detail"]["code"] == "cross_site_request"
-    assert facade.calls == []
+    assert network.calls == []
 
 
 # As the MCP server passes a public listener's caller on: it calls the backend
@@ -523,11 +436,11 @@ async def test_no_token_with_a_foreign_origin_is_refused(method, path, body):
 MCP_CALL = {"X-Hybro-Via": "mcp"}
 
 
-@pytest.mark.parametrize(("method", "path", "body"), SOURCE_ROUTES)
+@pytest.mark.parametrize(("method", "path", "body"), CLIENT_ROUTES)
 async def test_a_rebound_name_through_mcp_is_refused_without_a_token(
     method, path, body
 ):
-    app, facade, _ = make_app(required=False)
+    app, network, _ = make_app(required=False)
     async with client_for(app, host="127.0.0.1:8000") as client:
         response = await client.request(
             method,
@@ -543,7 +456,7 @@ async def test_a_rebound_name_through_mcp_is_refused_without_a_token(
     assert response.status_code == 421
     assert response.json()["detail"]["code"] == "unknown_host"
     assert "evil.test" not in response.text
-    assert facade.calls == []
+    assert network.calls == []
 
 
 @pytest.mark.parametrize(
@@ -558,23 +471,21 @@ async def test_a_rebound_name_through_mcp_is_refused_without_a_token(
 )
 @pytest.mark.parametrize("token", [False, True])
 async def test_a_remote_mcp_client_by_a_trusted_address_passes(headers, token):
-    app, facade, clients = make_app(required=False)
+    app, network, clients = make_app(required=False)
     created = await clients.create("Laptop")
     auth = bearer(created.token) if token else {}
     async with client_for(app, host="127.0.0.1:8000") as client:
-        response = await client.post(
-            SEND, json=BODY, headers={**MCP_CALL, **headers, **auth}
-        )
+        response = await client.get(DISCOVERY, headers={**MCP_CALL, **headers, **auth})
 
     assert response.status_code == 200, response.text
-    assert facade.calls[0][2].client_id == (
+    assert network.calls[0].client.client_id == (
         created.client_id if token else NO_TOKEN.client_id
     )
 
 
 async def test_a_web_page_by_ip_through_mcp_needs_a_token():
     # An IP cannot be rebound, but a page there is still another website.
-    app, facade, clients = make_app(required=False)
+    app, _, clients = make_app(required=False)
     created = await clients.create("Laptop")
     page = {
         **MCP_CALL,
@@ -582,9 +493,9 @@ async def test_a_web_page_by_ip_through_mcp_needs_a_token():
         "Origin": "http://192.168.1.99:8080",
     }
     async with client_for(app, host="127.0.0.1:8000") as client:
-        refused = await client.post(SEND, json=BODY, headers=page)
-        accepted = await client.post(
-            SEND, json=BODY, headers={**page, **bearer(created.token)}
+        refused = await client.get(DISCOVERY, headers=page)
+        accepted = await client.get(
+            DISCOVERY, headers={**page, **bearer(created.token)}
         )
 
     assert refused.status_code == 403
@@ -602,16 +513,17 @@ async def test_a_web_page_by_ip_through_mcp_needs_a_token():
     ],
 )
 async def test_no_token_from_no_origin_or_our_own_address_passes(headers):
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     async with client_for(app) as client:
-        response = await client.post(SEND, json=BODY, headers=headers)
+        response = await client.get(DISCOVERY, headers=headers)
 
     assert response.status_code == 200
-    assert facade.calls[0][2] == NO_TOKEN
+    assert network.calls[0].client == NO_TOKEN
 
 
-async def test_a_file_is_added_with_a_token_and_without_one_from_no_origin():
-    app, facade, clients = make_app()
+async def test_a_file_add_passes_the_token_check_with_a_token_and_without_one():
+    # The add-file pool checks the token; both pass it, from no Origin.
+    app, _, clients = make_app()
     created = await clients.create("CI bot")
     upload = {"file": ("report.txt", b"hello", "text/plain")}
     async with client_for(app) as client:
@@ -620,75 +532,21 @@ async def test_a_file_is_added_with_a_token_and_without_one_from_no_origin():
         )
         without = await client.post(f"{API}/sessions/sess-1/files", files=upload)
 
-    assert (with_token.status_code, without.status_code) == (200, 200)
-    assert [call[0] for call in facade.calls] == ["add_file", "add_file"]
-    assert facade.calls[0][2].client_id == created.client_id
-    assert facade.calls[1][2] == NO_TOKEN
+    assert step_path_unavailable(with_token)
+    assert step_path_unavailable(without)
 
 
 async def test_a_token_with_a_foreign_origin_is_accepted():
-    app, facade, clients = make_app()
+    app, network, clients = make_app()
     created = await clients.create("Web tool")
     async with client_for(app) as client:
-        response = await client.post(
-            SEND,
-            json=BODY,
+        response = await client.get(
+            DISCOVERY,
             headers={**bearer(created.token), "Origin": "https://tool.example"},
         )
 
     assert response.status_code == 200
-    assert facade.calls[0][2].client_id == created.client_id
-
-
-# -- The owner's session routes ---------------------------------------------
-
-
-async def test_the_owner_routes_act_for_the_owner_without_a_client():
-    app, facade, _ = make_app()
-    async with client_for(app) as client:
-        listing = await client.get(f"{API}/sessions")
-        closed = await client.post(f"{API}/sessions/sess-1/record/close")
-        # A leftover bearer is not read by the owner's routes in this release.
-        with_bearer = await client.get(
-            f"{API}/sessions", headers=bearer("mock-jwt-token")
-        )
-
-    assert listing.status_code == closed.status_code == with_bearer.status_code == 200
-    assert closed.json() == {"session_id": "sess-1", "status": "closed"}
-    assert [call[0] for call in facade.calls] == ["list", "close_for_owner", "list"]
-    assert all(call[1].user_id == OWNER_USER_ID for call in facade.calls)
-
-
-OWNER_SESSION_ROUTES = (
-    ("GET", f"{API}/sessions"),
-    ("GET", f"{API}/sessions/sess-1/record"),
-    ("POST", f"{API}/sessions/sess-1/record/close"),
-)
-
-
-async def test_the_owner_sees_the_sessions_clients_opened_in_clerk_mode():
-    app, facade, clients = make_app(auth_mode="clerk", owner_id="user_abc")
-    created = await clients.create("CI bot")
-    async with client_for(app) as client:
-        await client.post(SEND, json=BODY, headers=bearer(created.token))
-        listing = await client.get(f"{API}/sessions")
-
-    assert listing.status_code == 200
-    sent_for, listed_for = facade.calls[0][1], facade.calls[1][1]
-    assert sent_for.user_id == listed_for.user_id == "user_abc"
-
-
-async def test_the_client_close_route_needs_the_client():
-    app, facade, clients = make_app()
-    created = await clients.create("CI bot")
-    async with client_for(app) as client:
-        response = await client.post(
-            f"{API}/sessions/sess-1/close", headers=bearer(created.token)
-        )
-
-    assert response.status_code == 200
-    name, _, identity = facade.calls[0]
-    assert name == "close" and identity.client_id == created.client_id
+    assert network.calls[0].client.client_id == created.client_id
 
 
 def test_get_agent_network_acts_for_the_caller_owner():
@@ -721,14 +579,10 @@ async def test_the_owner_creates_lists_renames_rotates_and_revokes_a_client():
             f"{API}/clients/{client_id}", json={"name": "Nightly"}
         )
         rotated = await client.post(f"{API}/clients/{client_id}/rotate")
-        old = await client.post(SEND, json=BODY, headers=bearer(token))
-        new = await client.post(
-            SEND, json=BODY, headers=bearer(rotated.json()["token"])
-        )
+        old = await client.get(DISCOVERY, headers=bearer(token))
+        new = await client.get(DISCOVERY, headers=bearer(rotated.json()["token"]))
         revoked = await client.post(f"{API}/clients/{client_id}/revoke")
-        after = await client.post(
-            SEND, json=BODY, headers=bearer(rotated.json()["token"])
-        )
+        after = await client.get(DISCOVERY, headers=bearer(rotated.json()["token"]))
         rotate_revoked = await client.post(f"{API}/clients/{client_id}/rotate")
         missing = await client.patch(f"{API}/clients/nope", json={"name": "x"})
 
@@ -832,7 +686,7 @@ async def test_the_switch_is_the_owners_only(monkeypatch):
 
 
 async def test_an_unseeded_switch_is_unavailable_and_requires_a_token():
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     app.state.client_registry = ClientService(MemoryClientStore(), auth_mode="mock")
     async with client_for(app) as client:
         read = await client.get(f"{API}/clients/token-requirement")
@@ -840,21 +694,24 @@ async def test_an_unseeded_switch_is_unavailable_and_requires_a_token():
             f"{API}/clients/token-requirement", json={"required": False}
         )
         send = await client.post(SEND, json=BODY)
+        discovery = await client.get(DISCOVERY)
 
     assert (read.status_code, change.status_code) == (503, 503)
     assert read.json()["detail"]["code"] == "token_requirement_unavailable"
-    assert send.status_code == 401
-    assert facade.calls == []
+    assert (send.status_code, discovery.status_code) == (401, 401)
+    assert network.calls == []
 
 
 async def test_clients_are_unavailable_without_the_registry():
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     del app.state.client_registry
     async with client_for(app) as client:
-        response = await client.post(SEND, json=BODY)
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "clients_unavailable"
-    assert facade.calls == []
+        send = await client.post(SEND, json=BODY)
+        discovery = await client.get(DISCOVERY)
+    for response in (send, discovery):
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "clients_unavailable"
+    assert network.calls == []
 
 
 # -- The grant to answer permission questions ------------------------------------
@@ -978,15 +835,15 @@ async def test_the_grant_is_the_owners_only(monkeypatch):
 
 async def test_the_client_api_does_not_show_the_grant():
     # The grant is the owner's view only; a client's own calls are unchanged.
-    app, facade, clients = make_app()
+    app, network, clients = make_app()
     created = await clients.create("CI bot")
     await clients.set_answer_grant(created.client_id, True)
     async with client_for(app) as client:
-        response = await client.post(SEND, json=BODY, headers=bearer(created.token))
+        response = await client.get(DISCOVERY, headers=bearer(created.token))
 
     assert response.status_code == 200
     assert "answer_grant" not in response.text
-    identity = facade.calls[0][2]
+    identity = network.calls[0].client
     assert not hasattr(identity, "answer_grant")
 
 
@@ -1039,6 +896,25 @@ async def slow_requests(client, path, count, *, headers, body):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def read_the_body_first(app) -> None:
+    """Put a route that reads the whole body in front of the pooled paths.
+
+    The /sessions routes answer 503 without reading the body, so a request
+    with a slow body would leave its pool slot at once. A step route reads
+    its body; this stand-in does too, then gives the same 503, so a request
+    admitted to a pool holds its slot until its body ends.
+    """
+
+    async def read_then_unavailable(request: Request):
+        await request.body()
+        return await steps_unavailable()
+
+    for path in (SEND, f"{API}/sessions/{{session_id}}/files"):
+        app.router.routes.insert(
+            0, APIRoute(path, read_then_unavailable, methods=["POST"])
+        )
+
+
 def refusal(response) -> tuple:
     return (
         response.status_code,
@@ -1048,7 +924,8 @@ def refusal(response) -> tuple:
 
 
 async def test_tokenless_adds_do_not_hold_the_add_file_pool():
-    app, facade, clients = make_app(required=True)
+    app, _, clients = make_app(required=True)
+    read_the_body_first(app)
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         async with slow_requests(
@@ -1061,8 +938,8 @@ async def test_tokenless_adds_do_not_hold_the_add_file_pool():
             valid = await client.post(
                 FILES, files=UPLOAD, headers=bearer(created.token)
             )
-            assert valid.status_code == 200
-            assert [call[0] for call in facade.calls] == ["add_file"]
+            # Past the pool, the files route answers that steps are off.
+            assert step_path_unavailable(valid)
 
     for task in slow:
         response = task.result()
@@ -1080,7 +957,8 @@ async def test_tokenless_adds_do_not_hold_the_add_file_pool():
     ],
 )
 async def test_refused_sends_do_not_hold_the_send_pool(required, headers, status, code):
-    app, facade, clients = make_app(required=required)
+    app, network, clients = make_app(required=required)
+    read_the_body_first(app)
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         async with slow_requests(
@@ -1091,26 +969,22 @@ async def test_refused_sends_do_not_hold_the_send_pool(required, headers, status
             body=json.dumps(BODY).encode(),
         ) as slow:
             valid = await client.post(SEND, json=BODY, headers=bearer(created.token))
-            assert valid.status_code == 200
-            assert [call[0] for call in facade.calls] == ["send"]
-            # Checked twice, recorded once.
+            assert step_path_unavailable(valid)
+            # Checked once by the pool, recorded once.
             assert len(clients._store.touched) == 1
-        # The open has no pool: the route's own dependency refuses it.
-        by_route = await client.post(
-            f"{API}/sessions",
-            json={"client_request_id": "open-1", "client_label": "B"},
-            headers=headers,
-        )
+        # Discovery has no pool: the route's own dependency refuses it.
+        by_route = await client.get(DISCOVERY, headers=headers)
 
     assert by_route.status_code == status
     assert by_route.json()["detail"]["code"] == code
     for task in slow:
         assert refusal(task.result()) == refusal(by_route)
-    assert [call[0] for call in facade.calls] == ["send"]
+    assert network.calls == []
 
 
 async def test_with_no_token_allowed_tokenless_sends_still_share_the_pool():
-    app, facade, _ = make_app(required=False)
+    app, _, _ = make_app(required=False)
+    read_the_body_first(app)
     async with client_for(app) as client:
         async with slow_requests(
             client,
@@ -1122,9 +996,8 @@ async def test_with_no_token_allowed_tokenless_sends_still_share_the_pool():
             overflow = await client.post(SEND, json=BODY)
             assert overflow.status_code == 429
 
-    assert [task.result().status_code for task in slow] == [
-        200
-    ] * SESSION_MESSAGE_MAX_CONCURRENT
+    assert all(step_path_unavailable(task.result()) for task in slow)
+    assert len(slow) == SESSION_MESSAGE_MAX_CONCURRENT
 
 
 def test_the_client_api_pools_check_the_token_and_the_push_pool_does_not():
@@ -1159,7 +1032,7 @@ def test_the_client_api_pools_check_the_token_and_the_push_pool_does_not():
 
 
 async def test_with_the_switch_on_the_token_refusal_comes_before_later_layers():
-    app, facade, _ = make_app(required=True)
+    app, _, _ = make_app(required=True)
     async with client_for(app) as client:
         declared_oversize = await client.post(
             SEND, content=b"", headers={"Content-Length": "70000"}
@@ -1174,11 +1047,10 @@ async def test_with_the_switch_on_the_token_refusal_comes_before_later_layers():
     for response in (declared_oversize, unparsable, with_cookie):
         assert response.status_code == 401
         assert response.json()["detail"]["code"] == "client_token_required"
-    assert facade.calls == []
 
 
 async def test_with_the_switch_off_a_cookie_request_reads_the_token_refusal():
-    app, facade, _ = make_app(required=False)
+    app, _, _ = make_app(required=False)
     async with client_for(app) as client:
         response = await client.post(
             SEND,
@@ -1192,11 +1064,10 @@ async def test_with_the_switch_off_a_cookie_request_reads_the_token_refusal():
         "message": "A request without a client token must not come from another "
         "website.",
     }
-    assert facade.calls == []
 
 
 async def test_a_refusal_before_admission_logs_no_path_text_and_no_token(caplog):
-    app, facade, _ = make_app(required=True)
+    app, _, _ = make_app(required=True)
     secret = "hybro_client_bogus-value-777003"
     free_text = "caller-free-text-401-token"
     async with client_for(app) as client:
@@ -1227,6 +1098,7 @@ async def test_404_413_and_429_with_free_text_in_the_path_log_no_caller_text(cap
     from common.observability.logging import StructuredFormatter
 
     app, _, _ = make_app(required=False)
+    read_the_body_first(app)
     text_404 = "caller-free-text-404-unknown-segment"
     text_413 = "caller-free-text-413-oversized-file"
     text_429 = "caller-free-text-429-pool-full"

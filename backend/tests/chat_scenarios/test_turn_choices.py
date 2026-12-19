@@ -13,7 +13,7 @@ import pytest
 from chat.orchestrator.repository.mongo import CHAT_QUESTION_DECISIONS_COLLECTION
 from common.a2a_constants import HYBRO_A2A_INTERACTION_METADATA_KEY
 from common.utils.time import utcnow
-from tests.chat_scenarios.checks import finished, marker, with_message
+from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker, with_message
 from tests.chat_scenarios.test_turn_questions import (
     _answer,
     _card,
@@ -25,7 +25,11 @@ from tests.chat_scenarios.test_turn_questions import (
     _until,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 
 async def _decisions(done, decision):
@@ -122,66 +126,6 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
     assert len(await _decisions(done, "interaction_received")) == 2
     assert done.turn["status"] == "completed"
     assert done.turn["calls"][0]["result"]["error_code"] == "interaction_abandoned"
-
-
-@pytest.mark.parametrize(
-    ("question", "phase"),
-    [("first", "calls"), ("second", "calls"), ("second", "observations")],
-)
-async def test_a_question_survives_a_recovery_pass_inside_its_park(
-    rig, question, phase
-):
-    """#350: another pass meets the call while it moves to the question. A first
-    question's observations pass is left out: it is returned to the Run by the
-    pass that asked, so that pass has nothing to lose."""
-
-    agent_id, _agent = await rig.add_agent(
-        asks=[{"question": "Which city?"}, {"question": "Which district?"}]
-    )
-    room_id = await rig.create_room([agent_id])
-    tag = marker("surface")
-    try:
-        if question == "first":
-            rig.arm("park", phase)
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        if question == "second":
-            rig.arm("park", phase)
-        response = await _answer(rig, room_id, card, "Paris")
-        assert response.status_code == 200, response.text
-        done = await finished(rig, room_id, request_id, tag)
-        assert not rig.armed("park", phase)
-    finally:
-        rig.disarm("park")
-
-    assert len(await _decisions(done, "interaction_received")) == 2
-    assert done.turn["status"] == "completed"
-
-
-@pytest.mark.parametrize("write", ["suspend-tool-batch:", "public-tool-suspended:"])
-async def test_a_first_question_is_shown_when_the_inbox_delivers_it_too(rig, write):
-    """The inbox delivers the question while the pass that got it still holds
-    the Run. The card must not wait for the Run's deadline."""
-
-    agent_id, agent = await rig.add_agent(
-        reply="Paris it is", asks=[{"question": "Which city?"}]
-    )
-    room_id = await rig.create_room([agent_id])
-    tag = marker("surface")
-    try:
-        rig.arm("suspended", "write", content=write)
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        assert not rig.armed("suspended", "write")
-    finally:
-        rig.disarm("suspended")
-    response = await _answer(rig, room_id, card, "Paris")
-    assert response.status_code == 200, response.text
-    done = await finished(rig, room_id, request_id, tag)
-
-    assert agent.follow_ups == ["Paris"]
-    assert done.turn["status"] == "completed"
-    assert len(await _decisions(done, "interaction_received")) == 1
 
 
 # -- 5: reply -----------------------------------------------------------------------

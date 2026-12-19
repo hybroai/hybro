@@ -19,14 +19,13 @@ from models.room import MessageContent, RoomAgentMessage, RoomUserMessage
 
 
 class _ConversationStores:
-    """Serve message and room calls from the conversation stores, agent calls
-    from the agent store, and HITL calls from the approval stores."""
+    """Serve message and room calls from the conversation stores and agent
+    calls from the agent store."""
 
     def __init__(
         self, *, mongo, room_repository, message_repository, agent_repository
     ) -> None:
         from agent.repository import AgentRuntimeStore
-        from approval.repository import HITLLifecycleStore, HITLRequestStore
         from conversation.repository import (
             ConversationMessageStore,
             ConversationRoomStore,
@@ -43,15 +42,6 @@ class _ConversationStores:
             AgentRuntimeStore(
                 agent_groups=mongo.collection("agent_groups"),
                 agent_repository=agent_repository,
-            ),
-            HITLRequestStore(
-                hitl_requests=mongo.collection("hitl_requests"),
-                message_writer=message_store,
-            ),
-            HITLLifecycleStore(
-                interactions=mongo.collection("hitl_interactions"),
-                resume_commands=mongo.collection("hitl_resume_commands"),
-                hitl_requests=mongo.collection("hitl_requests"),
             ),
         )
 

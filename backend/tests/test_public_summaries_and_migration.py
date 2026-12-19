@@ -2,20 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
-from execution.orchestrator.models import (
-    OrchestratorRunState,
-)
-from execution.orchestrator.session import DefaultRunFactory
+from tests._kept_helpers import FixedClock
 from tests._public_row_copies import on_both_copies
-
-from ._orchestrator_helpers import (
-    FixedClock,
-    FixedIDs,
-    session_config,
-    user_message,
-)
 
 
 @on_both_copies
@@ -185,46 +173,3 @@ def test_production_translator_selects_summary_builder_from_run_catalog(rows):
     }
     assert narrow_event is not None
     assert narrow_event.payload["input"] == {"task": "Forecast"}
-
-
-def test_new_runs_are_unconditionally_persisted_as_canonical_schema_v6():
-    factory = DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs())
-    run = factory.create_run(
-        config=session_config(),
-        message=user_message(),
-        client_request_id="request-1",
-    )
-    assert run.schema_version == 6
-    assert run.lifecycle_family == "canonical"
-
-
-def test_canonical_admission_requires_nonempty_correlation():
-    factory = DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs())
-    with pytest.raises(ValueError, match="client_request_id"):
-        factory.create_run(
-            config=session_config(),
-            message=user_message(),
-            client_request_id="",
-        )
-
-
-def test_persisted_canonical_run_remains_canonical_after_restart():
-    factory = DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs())
-    persisted = factory.create_run(
-        config=session_config(),
-        message=user_message(),
-        client_request_id="request-1",
-    )
-
-    restarted = OrchestratorRunState.model_validate(persisted.model_dump(mode="python"))
-    assert restarted.lifecycle_family == "canonical"
-    assert restarted.schema_version == 6
-
-
-def test_new_live_run_schedules_generic_recovery_at_watchdog_boundary():
-    run = DefaultRunFactory(clock=FixedClock(), id_factory=FixedIDs()).create_run(
-        config=session_config(),
-        message=user_message(),
-        client_request_id="request-1",
-    )
-    assert run.recovery_claim.next_attempt_at == run.budget.deadline_at

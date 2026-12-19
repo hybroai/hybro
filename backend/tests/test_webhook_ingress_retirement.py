@@ -60,46 +60,15 @@ def test_only_push_ingress_is_the_per_call_ledger_authenticated_route():
     dependencies = {
         dependency.call.__name__ for dependency in push_routes[0].dependant.dependencies
     }
-    # Authentication belongs to Execution against the ledger digest; the route
-    # only resolves the receiver and never trusts a Clerk session.
+    # Authentication belongs to the receiver; the route only resolves it and
+    # never trusts a Clerk session.
     assert dependencies == {"get_a2a_push_receiver"}
-
-
-def test_routing_has_no_webhook_ingress():
-    import execution.orchestrator_routing as routing
-    from execution.facade import ExecutionFacade
-
-    assert not hasattr(routing, "WebhookAuthenticationError")
-    assert not hasattr(routing, "WebhookTokenVerifier")
-    for name in (
-        "route_webhook",
-        "record_observation",
-        "_authenticate_webhook",
-        "_resolve_webhook_call",
-    ):
-        assert not hasattr(routing.DualRuntimeRouter, name), name
-    assert (
-        "webhook_token_verifier"
-        not in inspect.signature(routing.DualRuntimeRouter).parameters
-    )
-    assert not hasattr(ExecutionFacade, "route_webhook")
 
 
 def test_webhook_receiver_protocol_is_gone():
     import common.protocols as protocols
 
     assert not hasattr(protocols, "WebhookReceiver")
-
-
-def test_push_authentication_is_bound_to_the_call_ledger_not_a_global_key():
-    import execution.orchestrator.a2a_runtime.push as push
-    from execution.orchestrator.a2a_runtime.models import AgentCallLedgerRecord
-
-    assert "push_token_digest" in AgentCallLedgerRecord.model_fields
-    assert not hasattr(push, "WebhookObservationIngressAuthenticator")
-    source = inspect.getsource(push)
-    assert "hmac.compare_digest" in source
-    assert "webhook_signing_key" not in source
 
 
 def test_task_lifecycle_store_keeps_only_correlation():

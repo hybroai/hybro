@@ -1,7 +1,8 @@
-"""The two copies of the code that writes public tool and decision rows.
+"""The code that writes public tool and decision rows of a chat Room.
 
-The core's writes the rows of a Step's Room, the bundled orchestrator's the
-rows of a chat Room. A test of what a row may show runs on both.
+The core's copy went with the old step path; only the bundled orchestrator's
+copy is left. ``on_both_copies`` keeps its name for the tests that use it and
+runs them on the chat copy.
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ def _copy(package: str) -> SimpleNamespace:
 on_both_copies = pytest.mark.parametrize(
     "rows",
     [
-        pytest.param(_copy("execution.orchestrator"), id="core"),
         pytest.param(_copy("chat.orchestrator.contracts"), id="chat"),
     ],
 )

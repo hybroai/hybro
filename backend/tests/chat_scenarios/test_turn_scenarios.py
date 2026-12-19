@@ -15,6 +15,7 @@ import pytest
 
 from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
+    NEEDS_STEP,
     finished,
     marker,
     tool_results,
@@ -23,7 +24,11 @@ from tests.chat_scenarios.checks import (
 )
 from tests.chat_scenarios.rig import Concurrency
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 # The profiles' limits (execution/orchestrator/profiles.py): ``fast`` runs at
 # most 3 calls at once and 10 calls a turn, ``ultimate`` 4 at once.

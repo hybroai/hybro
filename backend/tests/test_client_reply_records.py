@@ -1,8 +1,7 @@
 """The ``client_question`` record with a round and a ``replied`` action (4.8).
 
 Keys keep today's form at round 0 (test 22); the record carries the round
-and the reply's summary; a ``replied`` record is written for a question the
-Agent's outcome already abandoned (test 18).
+and the reply's summary.
 """
 
 from __future__ import annotations
@@ -13,8 +12,7 @@ from pydantic import ValidationError
 from common.dto.delivery import ClientQuestionEvent
 from delivery.producer_policy import ROOM_EVENT_PRODUCER_POLICY
 from delivery.translator import to_sse_frame
-from tests._orchestrator_helpers import NOW
-from tests._reply_harness import Flow
+from tests._kept_helpers import NOW
 from tests.test_delivery_event_publisher import make_publisher
 
 
@@ -84,68 +82,3 @@ def test_the_producer_policy_classifies_the_new_fields():
 
     assert fields["round"] == "allowlisted_control"
     assert fields["reply_summary"] == "sanitized_text"
-
-
-@pytest.mark.asyncio
-async def test_a_replied_record_is_written_for_an_abandoned_question():
-    flow = await Flow.start()
-    call = await flow.call()
-    assert (
-        await flow.hitl.abandon(
-            "interaction-1", call_record_id=call.call_record_id, reason="superseded"
-        )
-        == "accepted"
-    )
-    before = len(flow.of_kind("client_question"))
-
-    await flow.a2a.record_client_question(
-        conversation_id="room-1",
-        run_id=flow.run_id,
-        client_request_id=flow.client_request_id,
-        interaction_id="interaction-1",
-        action="replied",
-        request_ids=["q1"],
-        round=0,
-        reply_summary="Rome, then.",
-    )
-
-    records = flow.of_kind("client_question")
-    assert len(records) == before + 1
-    payload = records[-1]["payload_public"]
-    assert payload["action"] == "replied"
-    assert payload["round"] == 0
-    assert payload["reply_summary"] == "Rome, then."
-    assert payload["client_request_id"] == flow.client_request_id
-
-
-@pytest.mark.asyncio
-async def test_a_held_record_is_still_not_written_for_an_abandoned_question():
-    flow = await Flow.start()
-    call = await flow.call()
-    await flow.hitl.abandon(
-        "interaction-1", call_record_id=call.call_record_id, reason="superseded"
-    )
-    before = len(flow.of_kind("client_question"))
-
-    await flow.a2a.record_client_question(
-        conversation_id="room-1",
-        run_id=flow.run_id,
-        client_request_id=flow.client_request_id,
-        interaction_id="interaction-1",
-        action="held",
-        request_ids=["q1"],
-        round=1,
-    )
-
-    assert len(flow.of_kind("client_question")) == before
-
-
-@pytest.mark.asyncio
-async def test_the_first_hold_s_record_carries_round_zero():
-    flow = await Flow.start()
-
-    [held] = flow.of_kind("client_question")
-
-    assert held["payload_public"]["action"] == "held"
-    assert held["payload_public"]["round"] == 0
-    assert held["payload_public"]["reply_summary"] is None

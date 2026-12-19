@@ -253,22 +253,23 @@ class TestInquiryRoomSetting:
             room=sample_room,
         )
         patch_chat_rooms_deps["chat_rooms"].get_room.return_value = expected_response
-        patch_chat_rooms_deps["execution_engine"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="run-1",
-                conversation_id=sample_room.conversation_id,
-                state="processing",
-                trigger_message_id="m1",
-                agent_id="a1",
-                seq=1,
-            )
-        ]
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            return_value=[
+                RunInfo(
+                    run_id="run-1",
+                    conversation_id=sample_room.conversation_id,
+                    state="processing",
+                    trigger_message_id="m1",
+                    agent_id="a1",
+                    seq=1,
+                )
+            ]
+        )
 
         response = await inquiry_room_setting(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
@@ -283,8 +284,8 @@ class TestInquiryRoomSetting:
             )
         ]
         patch_chat_rooms_deps[
-            "execution_engine"
-        ].get_runs_for_room.assert_awaited_once_with(sample_room.conversation_id)
+            "chat_orchestrator"
+        ].active_turns.assert_awaited_once_with([sample_room.conversation_id])
 
     @pytest.mark.asyncio
     async def test_inquiry_room_setting_degrades_when_active_run_lookup_fails(
@@ -301,15 +302,14 @@ class TestInquiryRoomSetting:
             conversation_id=sample_room.conversation_id,
             room=sample_room,
         )
-        patch_chat_rooms_deps[
-            "execution_engine"
-        ].get_runs_for_room.side_effect = RuntimeError("runs unavailable")
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            side_effect=RuntimeError("turns unavailable")
+        )
 
         response = await inquiry_room_setting(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
@@ -333,22 +333,23 @@ class TestInquiryRoomSetting:
             success=True,
             room=sample_room,
         )
-        patch_chat_rooms_deps["execution_engine"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="run-1",
-                conversation_id=sample_room.conversation_id,
-                state="processing",
-                trigger_message_id="m1",
-                agent_id="a1",
-                seq=1,
-            )
-        ]
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            return_value=[
+                RunInfo(
+                    run_id="run-1",
+                    conversation_id=sample_room.conversation_id,
+                    state="processing",
+                    trigger_message_id="m1",
+                    agent_id="a1",
+                    seq=1,
+                )
+            ]
+        )
 
         response = await inquiry_room_setting(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
@@ -357,8 +358,8 @@ class TestInquiryRoomSetting:
         assert response.active_runs is not None
         assert response.active_runs[0].trigger_message_id == "m1"
         patch_chat_rooms_deps[
-            "execution_engine"
-        ].get_runs_for_room.assert_awaited_once_with(sample_room.conversation_id)
+            "chat_orchestrator"
+        ].active_turns.assert_awaited_once_with([sample_room.conversation_id])
 
     @pytest.mark.asyncio
     async def test_inquiry_room_setting_ignores_mismatched_response_room_id_for_active_run_lookup(
@@ -376,22 +377,23 @@ class TestInquiryRoomSetting:
             conversation_id="other-room",
             room=sample_room,
         )
-        patch_chat_rooms_deps["execution_engine"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="run-1",
-                conversation_id=sample_room.conversation_id,
-                state="processing",
-                trigger_message_id="m1",
-                agent_id="a1",
-                seq=1,
-            )
-        ]
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            return_value=[
+                RunInfo(
+                    run_id="run-1",
+                    conversation_id=sample_room.conversation_id,
+                    state="processing",
+                    trigger_message_id="m1",
+                    agent_id="a1",
+                    seq=1,
+                )
+            ]
+        )
 
         response = await inquiry_room_setting(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
             rooms=patch_chat_rooms_deps["chat_rooms"],
         )
@@ -400,8 +402,8 @@ class TestInquiryRoomSetting:
         assert response.active_runs is not None
         assert response.active_runs[0].trigger_message_id == "m1"
         patch_chat_rooms_deps[
-            "execution_engine"
-        ].get_runs_for_room.assert_awaited_once_with(sample_room.conversation_id)
+            "chat_orchestrator"
+        ].active_turns.assert_awaited_once_with([sample_room.conversation_id])
 
     @pytest.mark.asyncio
     async def test_raises_403_for_non_owner(
@@ -416,7 +418,6 @@ class TestInquiryRoomSetting:
                 sample_room.conversation_id,
                 mock_user_2,
                 store=mock_db_service,
-                engine=MagicMock(),
                 orchestrator=FakeChatOrchestrator(),
                 rooms=MagicMock(),
             )
@@ -441,23 +442,24 @@ class TestInquiryActiveRuns:
         patch_chat_rooms_deps[
             "db_service"
         ].get_room_by_room_id.return_value = sample_room
-        patch_chat_rooms_deps["execution_engine"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="private-run-1",
-                conversation_id=sample_room.conversation_id,
-                state="processing",
-                trigger_message_id="msg-active",
-                agent_id="a1",
-                seq=41,
-                updated_at=datetime(2026, 7, 13, 12, 0, tzinfo=UTC),
-            )
-        ]
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            return_value=[
+                RunInfo(
+                    run_id="private-run-1",
+                    conversation_id=sample_room.conversation_id,
+                    state="processing",
+                    trigger_message_id="msg-active",
+                    agent_id="a1",
+                    seq=41,
+                    updated_at=datetime(2026, 7, 13, 12, 0, tzinfo=UTC),
+                )
+            ]
+        )
 
         response = await inquiry_active_runs(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
         )
 
@@ -481,21 +483,22 @@ class TestInquiryActiveRuns:
         patch_chat_rooms_deps[
             "db_service"
         ].get_room_by_room_id.return_value = sample_room
-        patch_chat_rooms_deps["execution_engine"].get_runs_for_room.return_value = [
-            RunInfo(
-                run_id="run-1",
-                conversation_id=sample_room.conversation_id,
-                state="processing",
-                trigger_message_id="msg-active",
-                agent_id="a1",
-                seq=1,
-            )
-        ]
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            return_value=[
+                RunInfo(
+                    run_id="run-1",
+                    conversation_id=sample_room.conversation_id,
+                    state="processing",
+                    trigger_message_id="msg-active",
+                    agent_id="a1",
+                    seq=1,
+                )
+            ]
+        )
         response = await inquiry_active_runs(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
         )
 
@@ -505,25 +508,24 @@ class TestInquiryActiveRuns:
         assert len(response.active_runs) == 1
         assert response.active_runs[0].trigger_message_id == "msg-active"
         patch_chat_rooms_deps[
-            "execution_engine"
-        ].get_runs_for_room.assert_awaited_once_with(sample_room.conversation_id)
+            "chat_orchestrator"
+        ].active_turns.assert_awaited_once_with([sample_room.conversation_id])
 
     @pytest.mark.asyncio
-    async def test_inquiry_active_runs_degrades_when_execution_lookup_fails(
+    async def test_inquiry_active_runs_degrades_when_turn_lookup_fails(
         self, mock_user, sample_room, patch_chat_rooms_deps
     ):
 
         patch_chat_rooms_deps[
             "db_service"
         ].get_room_by_room_id.return_value = sample_room
-        patch_chat_rooms_deps[
-            "execution_engine"
-        ].get_runs_for_room.side_effect = RuntimeError("runs unavailable")
+        patch_chat_rooms_deps["chat_orchestrator"].active_turns = AsyncMock(
+            side_effect=RuntimeError("turns unavailable")
+        )
         response = await inquiry_active_runs(
             sample_room.conversation_id,
             mock_user,
             store=patch_chat_rooms_deps["db_service"],
-            engine=patch_chat_rooms_deps["execution_engine"],
             orchestrator=patch_chat_rooms_deps["chat_orchestrator"],
         )
 
@@ -542,7 +544,6 @@ class TestInquiryActiveRuns:
                 sample_room.conversation_id,
                 mock_user_2,
                 store=mock_db_service,
-                engine=MagicMock(),
                 orchestrator=FakeChatOrchestrator(),
             )
 

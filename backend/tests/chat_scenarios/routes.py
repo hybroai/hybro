@@ -134,12 +134,9 @@ async def reconcile_hitl(
 
 
 async def _reconcile() -> dict[str, int]:
-    from jobs.stale_task_checker import stale_task_checker
-
-    deps = stale_task_checker._hitl_deps
-    if deps is None:
-        raise HTTPException(status_code=503, detail="no reconciler")
-    return await deps.reconcile_lifecycle()
+    # The HITL reconciler went with the old step path; the scenarios that
+    # call it are skipped until piece 2.
+    raise HTTPException(status_code=503, detail="no reconciler")
 
 
 def _deadline(seconds: float) -> float:

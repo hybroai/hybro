@@ -14,9 +14,7 @@ from conversation.deletion import (
     RoomDeletionService,
     RoomFileDeletionLifecycle,
 )
-from tests.orchestrator_harness.a2a_in_memory import InMemoryRoomEpochStore
-
-from ._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW, InMemoryRoomEpochStore
 
 
 def _room_lifecycle(*, owner: str | None = "owner", delete: bool = True):
@@ -608,45 +606,10 @@ def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "hitl_requests",
-        "hitl_interactions",
-        "hitl_resume_commands",
     ):
         mongo.collection(name).docs.extend(
             [{"room_id": "room-1"}, {"room_id": "room-other"}]
         )
-    for name in (
-        "orchestrator_agent_tool_bindings",
-        "orchestrator_agent_calls",
-        "orchestrator_a2a_observations",
-        "orchestrator_a2a_observation_conflicts",
-        "orchestrator_run_events",
-    ):
-        mongo.collection(name).docs.extend(
-            [
-                {"room_id": "room-1", "room_epoch": 1},
-                {"room_id": "room-other", "room_epoch": 1},
-            ]
-        )
-    mongo.collection("orchestrator_hitl_interactions").docs.extend(
-        [
-            {"route": {"room_id": "room-1", "room_epoch": 1}},
-            {"route": {"room_id": "room-other", "room_epoch": 1}},
-        ]
-    )
-    mongo.collection("orchestrator_runs").docs.extend(
-        [
-            {"run_id": "run-1", "room_id": "room-1", "request": {"room_epoch": 1}},
-            {
-                "run_id": "run-other",
-                "room_id": "room-other",
-                "request": {"room_epoch": 1},
-            },
-        ]
-    )
-    mongo.collection("orchestrator_recovery_leases").docs.extend(
-        [{"run_id": "run-1"}, {"run_id": "run-other"}]
-    )
     mongo.collection("room_events").docs.extend(
         [{"room_id": "room-1", "room_seq": 1}, {"room_id": "room-other", "room_seq": 1}]
     )
@@ -682,40 +645,18 @@ def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
 
 
 def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
-    from approval.repository import HITLLifecycleStore, HITLRequestStore
     from conversation.repository import (
         MessageMongoRepository,
         RoomMongoRepository,
         RoomQuoteMongoRepository,
     )
     from delivery.room_events import MongoRoomEventStore
-    from execution.repository.orchestrator.epoch_bindings import (
-        EpochScopedOrchestratorCleanup,
-    )
-    from execution.repository.orchestrator.event_store import (
-        MongoOrchestratorEventStore,
-    )
-    from execution.repository.orchestrator.hitl import MongoHITLApplicationStore
-    from execution.repository.orchestrator.stores import (
-        MongoAgentCallLedgerStore,
-        MongoAgentToolBindingStore,
-        MongoObservationConflictStore,
-        MongoObservationInboxStore,
-    )
     from room_files import RoomFiles
     from tests.fakes.room_files import MemoryFileContentStore
 
     room_repo = RoomMongoRepository(mongo)
     msg_repo = MessageMongoRepository(mongo)
     quote_repo = RoomQuoteMongoRepository(mongo)
-    hitl_store = HITLRequestStore(
-        hitl_requests=mongo.collection("hitl_requests"), message_writer=object()
-    )
-    hitl_lifecycle = HITLLifecycleStore(
-        interactions=mongo.collection("hitl_interactions"),
-        resume_commands=mongo.collection("hitl_resume_commands"),
-        hitl_requests=mongo.collection("hitl_requests"),
-    )
     content_bytes = MemoryFileContentStore()
     files = RoomFiles(
         metadata=mongo.collection("room_files"),
@@ -726,30 +667,8 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
     )
     real_wait = files._leases.wait_until_drained
     files._leases.wait_until_drained = lambda cid: real_wait(cid, timeout_seconds=0.05)
-    files.bind_room_state_owners((msg_repo, quote_repo, hitl_store, hitl_lifecycle))
+    files.bind_room_state_owners((msg_repo, quote_repo))
     epoch_store = InMemoryRoomEpochStore()
-    orchestrator_cleanup = EpochScopedOrchestratorCleanup(
-        bindings=MongoAgentToolBindingStore(
-            mongo.collection("orchestrator_agent_tool_bindings").raw_collection
-        ),
-        calls=MongoAgentCallLedgerStore(
-            mongo.collection("orchestrator_agent_calls").raw_collection
-        ),
-        observations=MongoObservationInboxStore(
-            mongo.collection("orchestrator_a2a_observations").raw_collection
-        ),
-        conflicts=MongoObservationConflictStore(
-            mongo.collection("orchestrator_a2a_observation_conflicts").raw_collection
-        ),
-        runs=mongo.collection("orchestrator_runs").raw_collection,
-        run_events=MongoOrchestratorEventStore(
-            mongo.collection("orchestrator_run_events").raw_collection
-        ),
-        hitl_interactions=MongoHITLApplicationStore(
-            mongo.collection("orchestrator_hitl_interactions").raw_collection
-        ),
-        recovery_leases=mongo.collection("orchestrator_recovery_leases").raw_collection,
-    )
     event_log = MongoRoomEventStore(mongo=mongo)
 
     async def get_room_owner(cid: str) -> str | None:
@@ -787,7 +706,6 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
         ),
         event_log=event_log,
         epoch_store=epoch_store,
-        orchestrator_epoch_cleanup=orchestrator_cleanup,
     )
     files.bind_stale_room_deletion(service)
     return files, service, epoch_store
@@ -867,15 +785,6 @@ async def test_stale_chat_room_deletion_recovery_cleans_all_data_and_keeps_epoch
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "hitl_requests",
-        "hitl_interactions",
-        "hitl_resume_commands",
-        "orchestrator_agent_tool_bindings",
-        "orchestrator_agent_calls",
-        "orchestrator_a2a_observations",
-        "orchestrator_a2a_observation_conflicts",
-        "orchestrator_run_events",
-        "orchestrator_runs",
         "room_events",
     ):
         remaining = [
@@ -883,22 +792,6 @@ async def test_stale_chat_room_deletion_recovery_cleans_all_data_and_keeps_epoch
         ]
         assert remaining == [], f"leftover rows in {name}: {remaining}"
         assert len(mongo.collection(name).docs) == 1, f"touched other room in {name}"
-
-    assert [
-        d
-        for d in mongo.collection("orchestrator_hitl_interactions").docs
-        if d.get("route", {}).get("room_id") == "room-1"
-    ] == []
-    assert len(mongo.collection("orchestrator_hitl_interactions").docs) == 1
-
-    assert [
-        d
-        for d in mongo.collection("orchestrator_recovery_leases").docs
-        if d.get("run_id") == "run-1"
-    ] == []
-    assert mongo.collection("orchestrator_recovery_leases").docs == [
-        {"run_id": "run-other"}
-    ]
 
     assert [
         d for d in mongo.collection("room_event_seq").docs if d.get("_id") == "room-1"

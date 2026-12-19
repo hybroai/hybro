@@ -23,9 +23,8 @@ from chat.orchestrator.contracts.transcript import (
     resolved_user_answers,
     unresolved_call_ids,
 )
-from execution.orchestrator.models import AgentToolInput
 from tests._chat_model_helpers import user_message
-from tests._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW
 
 
 def assistant(call_id="call-1"):
@@ -481,21 +480,3 @@ def test_resolved_user_answers_cover_agent_questions_and_ask_user():
         ("Who signs the emails?", "Morgan Reyes"),
         ("Which call length?", "20 minutes"),
     ]
-
-
-def test_agent_task_drops_a_copied_historical_plan_label():
-    assert (
-        AgentToolInput(task="[historical plan, not evidence]\nDraft emails").task
-        == "Draft emails"
-    )
-    assert (
-        AgentToolInput(
-            task="[historical plan, not evidence; middle omitted]\nDraft\n…\nend"
-        ).task
-        == "Draft\n…\nend"
-    )
-    # Only a leading label is platform-authored; quoted text stays intact.
-    task = "Quote [historical plan, not evidence] as written"
-    assert AgentToolInput(task=task).task == task
-    with pytest.raises(ValueError):
-        AgentToolInput(task="[historical plan, not evidence]\n")

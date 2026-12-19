@@ -18,7 +18,17 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
+import pytest
+
 FINAL_AGENT_ID = "system:hybro"
+
+# Every chat turn opens its room's Session and runs its Steps through the
+# Client API, whose /sessions routes answer 503 until piece 2 of the step path
+# replacement brings the new step path.
+NEEDS_STEP = pytest.mark.skip(
+    reason="needs the Client API's /sessions routes, which answer 503 until "
+    "piece 2 of the step path replacement"
+)
 
 
 def with_message(task: str, message: str) -> str:

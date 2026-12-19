@@ -9,10 +9,14 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import finished, marker, tool_results
+from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker, tool_results
 from tests.chat_scenarios.proxy import Fault, coded
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 MESSAGES = "/api/v1/sessions/messages"
 EVENTS = r"/api/v1/sessions/[^/]+/events"

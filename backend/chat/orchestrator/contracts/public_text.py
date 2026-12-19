@@ -1,6 +1,6 @@
 """Redaction of public text.
 
-Copied from ``execution/orchestrator/public_text.py``; the package may not import it.
+Copied from ``common/public_text.py``; the package may not import it.
 A change to the redaction belongs in both: ``tests/test_public_text_sanitizer.py``
 runs on both.
 """

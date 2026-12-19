@@ -18,7 +18,7 @@ from chat.orchestrator.contracts.profiles import (
 )
 from chat.orchestrator.loop.context import ContextCompiler, UnresolvedToolBatchError
 from tests._chat_model_helpers import make_run, user_message
-from tests._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW
 
 
 def make_chat_run(*, context_window=4096, max_output_tokens=256):

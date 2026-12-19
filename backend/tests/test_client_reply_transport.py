@@ -1,8 +1,7 @@
-"""A client's reply on the wire: its stored command and its observations."""
+"""A client's reply on the wire: the message the Agent gets and its observations."""
 
 from __future__ import annotations
 
-from datetime import timedelta
 from hashlib import sha256
 
 import pytest
@@ -13,26 +12,15 @@ from a2a_adapter.orchestrator_direct_client import (
 )
 from common.a2a_constants import HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY
 from common.types import Message, MessageRole, Task, TaskState, TextPart
-from execution.orchestrator.a2a_runtime.errors import (
-    AgentCardContractError,
-    RecoverableTransportError,
-)
-from execution.orchestrator.a2a_runtime.ledger import transition_call
-from execution.orchestrator.a2a_runtime.models import (
-    A2AClientReplyBinding,
+from tests._a2a_task_builders import build_completed_text_task, build_task_status
+from tests.test_orchestrator_direct_client_adapter import (
     A2AContinuationCommand,
     A2ADispatchCommand,
     A2ADispatchReceipt,
-    AgentCallLedgerRecord,
-    NormalizedA2AObservation,
-)
-from execution.orchestrator.models import TextPart as ResultText
-from execution.orchestrator.models import ToolResult
-from tests._a2a_task_builders import build_completed_text_task, build_task_status
-from tests._orchestrator_a2a_helpers import ledger_record
-from tests._orchestrator_helpers import NOW
-from tests.test_orchestrator_direct_client_adapter import (
+    AgentCardContractError,
     FakeSdk,
+    NormalizedA2AObservation,
+    RecoverableTransportError,
     _agent_error_text,
     _continuation_command,
     _dispatch_command,
@@ -76,72 +64,6 @@ def _asking_task(text: str = "Which city?") -> Task:
         role=MessageRole.AGENT, parts=[TextPart(text=text)], message_id=None
     )
     return Task(id="task-1", context_id="ctx-1", status=status, artifacts=None)
-
-
-# -- Stored formats ------------------------------------------------------------
-
-
-def test_an_answer_command_and_a_call_without_replies_read_unchanged():
-    command = _continuation_command()
-    assert command.reply_id is None
-    assert command.reply_text is None
-    assert ledger_record().client_replies == []
-    stored = ledger_record().model_dump(mode="json")
-    stored.pop("client_replies")
-    assert AgentCallLedgerRecord.model_validate(stored).client_replies == []
-
-
-def test_a_binding_has_no_proof_of_delivery_until_set():
-    binding = A2AClientReplyBinding(
-        reply_id="r-1",
-        command_id="continuation-reply-1",
-        interaction_id="interaction-1",
-        interaction_fingerprint="fp",
-        round=0,
-        text_digest="digest",
-        summary="summary",
-        committed_at=NOW,
-    )
-    assert binding.acknowledged_at is None
-
-
-def _terminal(record: AgentCallLedgerRecord) -> AgentCallLedgerRecord:
-    result = ToolResult(
-        call_id=record.invocation_id,
-        tool_name=record.tool_name,
-        status="completed",
-        content=[ResultText(text="done")],
-        artifact_refs=[],
-    )
-    return transition_call(
-        record,
-        to_state="completed",
-        updated_at=NOW + timedelta(seconds=1),
-        terminal_result=result,
-        terminal_result_digest=sha256(result.model_dump_json().encode()).hexdigest(),
-    )
-
-
-def test_a_terminal_move_blanks_the_reply_text_and_keeps_the_command():
-    resuming = ledger_record(state="resuming").model_copy(
-        update={"continuation_command": _reply_command()}
-    )
-
-    ended = _terminal(resuming)
-
-    assert ended.continuation_command is not None
-    assert ended.continuation_command.reply_id == "r-1"
-    assert ended.continuation_command.reply_text is None
-    assert ended.continuation_command.command_id == "continuation-reply-1"
-
-
-def test_a_terminal_move_keeps_an_answer_command_whole():
-    command = _continuation_command()
-    resuming = ledger_record(state="resuming").model_copy(
-        update={"continuation_command": command}
-    )
-
-    assert _terminal(resuming).continuation_command == command
 
 
 # -- The message the Agent gets -------------------------------------------------

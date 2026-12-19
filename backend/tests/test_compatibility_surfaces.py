@@ -22,17 +22,6 @@ def test_health_body_drops_the_legacy_redis_key():
     assert result["body"]["redis_service_connected"] is True
 
 
-@pytest.mark.parametrize(
-    "name", ["store", "database" + "_service", "db" + "_service", "a2a_service"]
-)
-def test_hitl_factory_rejects_retired_arguments_without_an_alias_list(name):
-    from approval import factory
-
-    with pytest.raises(TypeError, match="unexpected argument"):
-        factory.create_hitl_service(**{name: object()})
-    assert "legacy" not in inspect.getsource(factory)
-
-
 def test_turn_notes_json_has_no_retired_provider_fallback():
     from common.utils import context_utils
 

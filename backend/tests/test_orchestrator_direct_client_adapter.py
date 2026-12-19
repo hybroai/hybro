@@ -5,9 +5,11 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from typing import Literal
 
 import pytest
 from google.protobuf.json_format import MessageToDict
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from a2a_adapter.address_policy import (
     REFUSED_DESTINATION_MESSAGE,
@@ -23,6 +25,7 @@ from a2a_adapter.orchestrator_direct_client import (
     _extract_interaction_spec,
     endpoint_scope_digest,
 )
+from chat.orchestrator.contracts.models import ContentPart, ToolResult
 from common.a2a_constants import (
     HYBRO_A2A_DURABLE_USER_CONTEXT_ROLE,
     HYBRO_A2A_ERROR_METADATA_KEY,
@@ -42,6 +45,7 @@ from common.dto.hitl import (
     HITLSingleChoiceAnswer,
     HITLTextAnswer,
 )
+from common.public_text import public_agent_error_text
 from common.types import (
     Artifact,
     DataPart,
@@ -51,22 +55,7 @@ from common.types import (
     TaskState,
     TextPart,
 )
-from execution.orchestrator.a2a_runtime.errors import (
-    AgentCardContractError,
-    RecoverableAdapterError,
-    RecoverableTransportError,
-    StaleRoomEpochError,
-)
-from execution.orchestrator.a2a_runtime.models import (
-    A2ACancellationCommand,
-    A2AContinuationCommand,
-    A2ADispatchCommand,
-    A2ADispatchReceipt,
-    MaterializedResourcePart,
-    NormalizedA2AObservation,
-)
-from execution.orchestrator.models import ToolResult
-from execution.orchestrator.public_text import public_agent_error_text
+from conversation.repository.room_epochs import RecoverableAdapterError
 from tests._a2a_task_builders import (
     build_completed_text_task,
     build_failed_text_task,
@@ -74,6 +63,141 @@ from tests._a2a_task_builders import (
 )
 
 NOW = datetime.now(UTC)
+
+
+# Local stand-ins for the step path's command, receipt and observation models
+# and its errors. The adapter takes them by structure (the factories and the
+# command attributes), so these carry only the fields it reads or writes.
+
+
+class RecoverableTransportError(RecoverableAdapterError):
+    """Transport failed before a remote side effect was known to be possible."""
+
+
+class AgentCardContractError(RuntimeError):
+    """Agent Card resolution failed for a non-retryable reason."""
+
+
+class StaleRoomEpochError(RuntimeError):
+    """The adapter matches this name and keeps the error recoverable."""
+
+
+class _StandIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class MaterializedResourcePart(_StandIn):
+    ref_id: str
+    kind: Literal["text", "data", "file"]
+    content_digest: str
+    payload: str | dict[str, object] | list[object]
+    mime_type: str | None = None
+    metadata: dict[str, object] | None = None
+
+
+class A2APushNotificationConfig(_StandIn):
+    url: str
+    token: SecretStr
+
+
+class A2ADispatchCommand(_StandIn):
+    command_id: str
+    call_record_id: str
+    invocation_id: str
+    message_id: str
+    binding_id: str
+    agent_id: str
+    skill_id: str | None = None
+    endpoint_scope: str
+    transport_kind: Literal["direct", "relay"]
+    direct_mode: Literal["sync", "stream", "poll"] | None = None
+    task: str
+    materialized_resources: list[MaterializedResourcePart]
+    conversation_id: str
+    room_epoch: int = Field(ge=1)
+    deadline_at: datetime
+    push_notification: A2APushNotificationConfig | None = None
+    observation_cursor: str | None = None
+
+
+class A2AContinuationCommand(_StandIn):
+    command_id: str
+    transport_kind: Literal["direct", "relay"]
+    call_record_id: str
+    interaction_id: str
+    interaction_revision: int = Field(ge=1)
+    answer_digest: str
+    answers: list[HITLQuestionAnswer]
+    binding_id: str
+    binding_digest: str
+    requesting_subject_digest: str
+    task_id: str
+    context_id: str
+    conversation_id: str
+    room_epoch: int = Field(ge=1)
+    created_at: datetime
+    reply_id: str | None = None
+    reply_text: str | None = None
+
+
+class A2ACancellationCommand(_StandIn):
+    command_id: str
+    transport_kind: Literal["direct", "relay"]
+    call_record_id: str
+    reason: str
+    deletion_id: str | None = None
+    created_at: datetime
+
+
+class InlineDataArtifact(_StandIn):
+    ref_id: str
+    artifact_id: str | None = None
+    artifact_name: str | None = None
+    artifact_description: str | None = None
+    artifact_index: int = Field(ge=0)
+    part_index: int = Field(ge=0)
+    content_index: int = Field(ge=0)
+    mime_type: str = "application/json"
+    size_bytes: int = Field(gt=0)
+    content_digest: str
+
+
+class NormalizedA2AObservation(_StandIn):
+    observation_id: str
+    call_record_id: str | None = None
+    source_kind: Literal["direct", "webhook", "relay", "poll", "inspection"]
+    source_identity: str
+    binding_scope: str
+    event_kind: Literal[
+        "working", "artifact", "input_required", "auth_required", "terminal"
+    ]
+    observed_at: datetime
+    task_id: str | None = None
+    context_id: str | None = None
+    agent_id: str | None = None
+    status: Literal["completed", "failed", "canceled", "rejected", "expired"] | None = (
+        None
+    )
+    content: list[ContentPart] = Field(default_factory=list)
+    inline_artifacts: list[InlineDataArtifact] = Field(default_factory=list)
+    artifact_refs: list[str] = Field(default_factory=list)
+    interaction_spec: dict[str, object] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    agent_error_code: str | None = None
+    agent_error_message: str | None = None
+    cursor: str | None = None
+
+
+class A2ADispatchReceipt(_StandIn):
+    outcome: Literal[
+        "accepted", "terminal", "delivery_uncertain", "rejected", "interaction"
+    ]
+    task_id: str | None = None
+    context_id: str | None = None
+    terminal_observation: NormalizedA2AObservation | None = None
+    interaction_observation: NormalizedA2AObservation | None = None
+    transport_journal_id: str | None = None
 
 
 def _card() -> dict:
@@ -127,7 +251,7 @@ def _dispatch_command(**updates) -> A2ADispatchCommand:
         "direct_mode": "sync",
         "task": "do work",
         "materialized_resources": [],
-        "room_id": "room-1",
+        "conversation_id": "room-1",
         "room_epoch": 1,
         "deadline_at": NOW + timedelta(seconds=30),
     }

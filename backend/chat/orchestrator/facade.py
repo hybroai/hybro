@@ -21,10 +21,8 @@ from chat.orchestrator import questions
 from chat.orchestrator.accept import AcceptDeps, accept
 from chat.orchestrator.client import ClientApi
 from chat.orchestrator.core_reads import (
-    ActiveRunReader,
     ClientRequestIdResolver,
     MessageStatusReader,
-    PendingQuestionReader,
     RoomEpochReader,
 )
 from chat.orchestrator.driver import run_turn
@@ -88,8 +86,6 @@ class ChatOrchestrator:
         recovery: RecoveryDeps,
         conversation: ConversationRuntime,
         get_messages: Callable[[list[str]], Awaitable[list[MessageRecord]]],
-        pending_questions: PendingQuestionReader,
-        active_runs: ActiveRunReader,
         epochs: RoomEpochReader,
         driver_id: str,
         interval_seconds: float,
@@ -120,8 +116,6 @@ class ChatOrchestrator:
             conversation=conversation,
             get_room=turn_deps.get_room,
             get_messages=get_messages,
-            pending_questions=pending_questions,
-            active_runs=active_runs,
             epochs=epochs,
             event_publisher=turn_deps.event_publisher,
             request_ids=turn_deps.request_ids,
@@ -506,8 +500,6 @@ def build_chat_orchestrator(
     model_runtime: Any,
     context_compiler: Any,
     secret_values: Callable[[], tuple[str, ...]],
-    pending_questions: PendingQuestionReader,
-    active_runs: ActiveRunReader,
     epochs: RoomEpochReader,
     request_ids: ClientRequestIdResolver,
     message_statuses: MessageStatusReader,
@@ -570,8 +562,6 @@ def build_chat_orchestrator(
         ),
         conversation=conversation,
         get_messages=get_messages,
-        pending_questions=pending_questions,
-        active_runs=active_runs,
         epochs=epochs,
         # One id per process, made once at startup.
         driver_id="driver_" + secrets.token_hex(8),

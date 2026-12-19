@@ -10,11 +10,15 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import finished, marker
+from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker
 from tests.chat_scenarios.proxy import Fault
 from tests.chat_scenarios.test_turn_recovery import INTERRUPT_SECONDS
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 # The app's 5-s graceful bound, and a second for the process to end.
 SHUTDOWN_SECONDS = 6.0

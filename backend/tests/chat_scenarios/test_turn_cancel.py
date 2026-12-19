@@ -12,11 +12,15 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import finished, marker
+from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker
 from tests.chat_scenarios.proxy import Fault, coded
 from tests.chat_scenarios.test_turn_recovery import INTERRUPT_SECONDS
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 
 def _was_canceled(ack: dict[str, Any], message_id: str) -> None:

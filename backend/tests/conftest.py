@@ -458,18 +458,6 @@ def mock_sse_transport():
 
 
 @pytest.fixture
-def mock_hitl_service():
-    """Create a mock HITL service."""
-    mock = MagicMock()
-    mock.get_pending_requests = AsyncMock(return_value=[])
-    mock.cancel_request = AsyncMock()
-    mock.cancel_requests_for_message = AsyncMock()
-    mock.get_pending_hitl = AsyncMock(return_value=[])
-    mock.cancel_hitl_interaction = AsyncMock(return_value=1)
-    return mock
-
-
-@pytest.fixture
 def mock_a2a_service():
     """Create a mock A2A service."""
     mock = MagicMock()
@@ -617,23 +605,12 @@ def make_api_gateway_deps(
     mock_agent_catalog,
     mock_chat_rooms,
     mock_sse_transport,
-    mock_hitl_service,
     mock_s3_service,
 ):
     """Factory for complete APIGatewayDeps instances."""
     from api_gateway.dependencies import APIGatewayDeps
-    from common.dto import ExecutionAck
 
     def _make(**overrides):
-        execution_engine = MagicMock()
-        execution_engine.execute = AsyncMock(
-            return_value=ExecutionAck(success=True, message_id="new-message-id")
-        )
-        execution_engine.start_orchestration = AsyncMock()
-        execution_engine.schedule_orchestration = MagicMock()
-        execution_engine.get_runs_for_room = AsyncMock(return_value=[])
-        execution_engine.cancel = AsyncMock(return_value=True)
-
         agent_service = MagicMock()
         agent_service.get_agent = AsyncMock(return_value=None)
         agent_service.get_agent_by_agent_id = AsyncMock(return_value=None)
@@ -662,15 +639,12 @@ def make_api_gateway_deps(
             ),
             "file_storage": mock_s3_service,
             "room_ownership_reader": room_ownership_reader,
-            "hitl_manager": mock_hitl_service,
             "inspection_center": MagicMock(),
             "chat_rooms": mock_chat_rooms,
             "room_store": mock_db_service,
             "agent_selection_service": agent_selection_service,
-            "execution_engine": execution_engine,
             "sse_store": mock_db_service,
             "sse_transport": mock_sse_transport,
-            "session_facade": MagicMock(),
         }
         defaults.update(overrides)
         return APIGatewayDeps(**defaults)
@@ -683,24 +657,17 @@ def patch_sse_deps(
     mock_db_service,
     mock_sse_transport,
     mock_mongodb,
-    mock_hitl_service,
     make_api_gateway_deps,
 ):
     """Return explicit SSE endpoint dependencies."""
-    execution_engine = MagicMock()
-    execution_engine.cancel = AsyncMock(return_value=True)
     return {
         "db_service": mock_db_service,
         "sse_transport": mock_sse_transport,
         "mongodb": mock_mongodb,
-        "hitl_service": mock_hitl_service,
-        "execution_engine": execution_engine,
         "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             sse_store=mock_db_service,
             sse_transport=mock_sse_transport,
-            hitl_manager=mock_hitl_service,
-            execution_engine=execution_engine,
         ),
     }
 
@@ -708,24 +675,13 @@ def patch_sse_deps(
 @pytest.fixture
 def patch_chat_rooms_deps(mock_db_service, mock_chat_rooms, make_api_gateway_deps):
     """Return explicit room endpoint dependencies."""
-    from common.dto import ExecutionAck
-
-    execution_engine = MagicMock()
-    execution_engine.execute = AsyncMock(
-        return_value=ExecutionAck(success=True, message_id="new-message-id")
-    )
-    execution_engine.start_orchestration = AsyncMock()
-    execution_engine.get_runs_for_room = AsyncMock(return_value=[])
-    execution_engine.cancel = AsyncMock(return_value=True)
     return {
         "db_service": mock_db_service,
         "chat_rooms": mock_chat_rooms,
-        "execution_engine": execution_engine,
         "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             room_store=mock_db_service,
             chat_rooms=mock_chat_rooms,
-            execution_engine=execution_engine,
         ),
     }
 

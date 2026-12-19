@@ -125,13 +125,8 @@ ignore = ["E501"]
 "chat/orchestrator/loop/loop.py" = ["C901"]
 "chat/orchestrator/loop/model_runtime.py" = ["C901"]
 "delivery/translator.py" = ["C901"]
-"approval/service.py" = ["C901"]
-"execution/orchestrator/kernel.py" = ["C901"]
-"execution/orchestrator/run_state.py" = ["C901"]
-"execution/orchestrator/transcript.py" = ["C901"]
 "llm_gateway/providers/openai_provider.py" = ["C901"]
 "llm_gateway/structured_generation.py" = ["C901"]
-"jobs/stale_task_checker.py" = ["C901"]
 "main.py" = ["B008", "C901"]
 "models/agent.py" = ["UP042"]
 "models/hitl.py" = ["UP042"]
@@ -162,8 +157,6 @@ packages = [
     "account",
     "account.repository",
     "agent",
-    "approval",
-    "approval.repository",
     "agent.repository",
     "chat",
     "chat.orchestrator",
@@ -173,25 +166,17 @@ packages = [
     "conversation",
     "conversation.repository",
     "room_files",
-    "session",
-    "session.repository",
     "client",
     "client.repository",
     "dal",
     "dal.mongo",
     "dal.redis",
-    "execution.repository.orchestrator",
     "delivery",
     "delivery.sse",
     "delivery.event_bus",
     "diagnostics",
     "diagnostics.repository",
     "instance_settings",
-    "execution",
-    "execution.adapters",
-    "execution.orchestrator",
-    "execution.orchestrator.a2a_runtime",
-    "execution.repository",
     "local_agents",
     "api_gateway",
     "api_gateway.routes",

@@ -24,7 +24,6 @@ from api_gateway.routes.sse_routes import (
     stream_room_messages,
 )
 from common.dto import CancellationAck
-from common.errors import NotFoundError
 from tests.conftest import FakeChatOrchestrator
 
 
@@ -304,6 +303,9 @@ class TestGetRoomSseStatus:
 # =============================================================================
 
 
+APPLIED = CancellationAck(status="canceled", cancellation_applied=True, reconciled=True)
+
+
 class TestCancelMessage:
     """Tests for cancel_message endpoint."""
 
@@ -317,14 +319,14 @@ class TestCancelMessage:
             "db_service"
         ].get_room_user_message_by_message_id.return_value = sample_user_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(APPLIED)
 
         caplog.set_level(logging.INFO, logger="api_gateway.routes.sse_routes")
         result = await cancel_message(
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
         assert result["success"] is True
@@ -334,11 +336,13 @@ class TestCancelMessage:
         [record] = [r for r in caplog.records if r.getMessage() == "message_cancelled"]
         assert record.message_id == sample_user_message.message_id
         assert record.user_id == mock_user.user_id
-        deps["execution_engine"].cancel.assert_awaited_once_with(
-            conversation_id=sample_user_message.conversation_id,
-            message_id=sample_user_message.message_id,
-            requested_by_user_id=mock_user.user_id,
-        )
+        assert orchestrator.cancels == [
+            (
+                sample_user_message.conversation_id,
+                sample_user_message.message_id,
+                mock_user.user_id,
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_terminal_message_cancel_is_idempotent(
@@ -351,13 +355,13 @@ class TestCancelMessage:
             "db_service"
         ].get_room_user_message_by_message_id.return_value = terminal_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(APPLIED)
 
         result = await cancel_message(
             terminal_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
         assert result == {
@@ -367,10 +371,10 @@ class TestCancelMessage:
             "status": "failed",
             "outcome": "already_terminal",
         }
-        deps["execution_engine"].cancel.assert_not_awaited()
+        assert orchestrator.cancels == []
 
     @pytest.mark.asyncio
-    async def test_canceled_projection_retries_engine_side_effects(
+    async def test_canceled_projection_retries_the_turn_cancel(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
     ):
         deps = patch_sse_deps
@@ -380,45 +384,46 @@ class TestCancelMessage:
             "db_service"
         ].get_room_user_message_by_message_id.return_value = canceled_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(APPLIED)
 
         result = await cancel_message(
             canceled_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
         assert result["outcome"] == "canceled"
-        deps["execution_engine"].cancel.assert_awaited_once_with(
-            conversation_id=canceled_message.conversation_id,
-            message_id=canceled_message.message_id,
-            requested_by_user_id=mock_user.user_id,
-        )
+        assert orchestrator.cancels == [
+            (
+                canceled_message.conversation_id,
+                canceled_message.message_id,
+                mock_user.user_id,
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_completion_winner_returns_already_terminal_outcome(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
     ):
-        from common.dto import CancellationAck
-
         deps = patch_sse_deps
         deps[
             "db_service"
         ].get_room_user_message_by_message_id.return_value = sample_user_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
-        deps["execution_engine"].cancel.return_value = CancellationAck(
-            status="completed",
-            cancellation_applied=False,
-            reconciled=True,
+        orchestrator = _TurnCancel(
+            CancellationAck(
+                status="completed",
+                cancellation_applied=False,
+                reconciled=True,
+            )
         )
 
         result = await cancel_message(
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
         assert result["status"] == "completed"
@@ -428,25 +433,24 @@ class TestCancelMessage:
     async def test_persisted_marker_with_pending_finalization_is_accepted(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
     ):
-        from common.dto import CancellationAck
-
         deps = patch_sse_deps
         deps[
             "db_service"
         ].get_room_user_message_by_message_id.return_value = sample_user_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
-        deps["execution_engine"].cancel.return_value = CancellationAck(
-            status="cancellation_pending",
-            cancellation_applied=False,
-            reconciled=False,
+        orchestrator = _TurnCancel(
+            CancellationAck(
+                status="cancellation_pending",
+                cancellation_applied=False,
+                reconciled=False,
+            )
         )
 
         result = await cancel_message(
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
         assert result == {
@@ -462,15 +466,11 @@ class TestCancelMessage:
         """Should raise 404 when message doesn't exist."""
         mock_db_service.get_room_user_message_by_message_id.return_value = None
 
-        engine = MagicMock()
-        engine.cancel = AsyncMock(return_value=True)
-
         with pytest.raises(HTTPException) as exc_info:
             await cancel_message(
                 "nonexistent-message",
                 mock_user,
                 db=mock_db_service,
-                engine=engine,
                 orchestrator=FakeChatOrchestrator(),
             )
 
@@ -486,15 +486,11 @@ class TestCancelMessage:
         )
         mock_db_service.get_room_by_room_id.return_value = None
 
-        engine = MagicMock()
-        engine.cancel = AsyncMock(return_value=True)
-
         with pytest.raises(HTTPException) as exc_info:
             await cancel_message(
                 sample_user_message.message_id,
                 mock_user,
                 db=mock_db_service,
-                engine=engine,
                 orchestrator=FakeChatOrchestrator(),
             )
 
@@ -510,68 +506,39 @@ class TestCancelMessage:
         )
         mock_db_service.get_room_by_room_id.return_value = sample_room
 
-        engine = MagicMock()
-        engine.cancel = AsyncMock(return_value=True)
-
         with pytest.raises(HTTPException) as exc_info:
             await cancel_message(
                 sample_user_message.message_id,
                 mock_user_2,
                 db=mock_db_service,
-                engine=engine,
                 orchestrator=FakeChatOrchestrator(),
             )
 
         assert exc_info.value.status_code == 403
 
     @pytest.mark.asyncio
-    async def test_returns_500_when_execution_cancel_returns_false(
+    async def test_returns_404_when_message_has_no_chat_turn(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
     ):
-        """Should return 500 when execution cancellation persistence fails."""
+        """A message with no chat turn has nothing to cancel."""
         deps = patch_sse_deps
         deps[
             "db_service"
         ].get_room_user_message_by_message_id.return_value = sample_user_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
-        deps["execution_engine"].cancel.return_value = False
+        orchestrator = _TurnCancel(None)
 
         with pytest.raises(HTTPException) as exc_info:
             await cancel_message(
                 sample_user_message.message_id,
                 mock_user,
                 db=deps["db_service"],
-                engine=deps["execution_engine"],
-                orchestrator=deps["chat_orchestrator"],
-            )
-
-        assert exc_info.value.status_code == 500
-        assert "Failed to persist cancellation" in exc_info.value.detail
-
-    @pytest.mark.asyncio
-    async def test_returns_404_when_message_has_no_run_or_pending_processing(
-        self, mock_user, sample_room, sample_user_message, patch_sse_deps
-    ):
-        """A message with no Run and no orchestration task has nothing to cancel."""
-        deps = patch_sse_deps
-        deps[
-            "db_service"
-        ].get_room_user_message_by_message_id.return_value = sample_user_message
-        deps["db_service"].get_room_by_room_id.return_value = sample_room
-        deps["execution_engine"].cancel.side_effect = NotFoundError(
-            "Message processing", sample_user_message.message_id
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await cancel_message(
-                sample_user_message.message_id,
-                mock_user,
-                db=deps["db_service"],
-                engine=deps["execution_engine"],
-                orchestrator=deps["chat_orchestrator"],
+                orchestrator=orchestrator,
             )
 
         assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "No processing found for this message"
+        assert len(orchestrator.cancels) == 1
 
     @pytest.mark.asyncio
     async def test_unexpected_cancel_failure_does_not_leak_error_text(
@@ -582,8 +549,8 @@ class TestCancelMessage:
             "db_service"
         ].get_room_user_message_by_message_id.return_value = sample_user_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
-        deps["execution_engine"].cancel.side_effect = RuntimeError(
-            "mongodb://internal-host:27017 timed out"
+        orchestrator = _TurnCancel(
+            error=RuntimeError("mongodb://internal-host:27017 timed out")
         )
 
         with pytest.raises(HTTPException) as exc_info:
@@ -591,43 +558,44 @@ class TestCancelMessage:
                 sample_user_message.message_id,
                 mock_user,
                 db=deps["db_service"],
-                engine=deps["execution_engine"],
-                orchestrator=deps["chat_orchestrator"],
+                orchestrator=orchestrator,
             )
 
         assert exc_info.value.status_code == 500
         assert "internal-host" not in exc_info.value.detail
 
     @pytest.mark.asyncio
-    async def test_execution_cancel_receives_audit_user(
+    async def test_turn_cancel_receives_audit_user(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
     ):
-        """Should pass room, message, and requesting user to Execution."""
+        """Should pass room, message, and requesting user to the chat port."""
         deps = patch_sse_deps
         deps[
             "db_service"
         ].get_room_user_message_by_message_id.return_value = sample_user_message
         deps["db_service"].get_room_by_room_id.return_value = sample_room
+        orchestrator = _TurnCancel(APPLIED)
 
         await cancel_message(
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
-        deps["execution_engine"].cancel.assert_awaited_once_with(
-            conversation_id=sample_user_message.conversation_id,
-            message_id=sample_user_message.message_id,
-            requested_by_user_id=mock_user.user_id,
-        )
+        assert orchestrator.cancels == [
+            (
+                sample_user_message.conversation_id,
+                sample_user_message.message_id,
+                mock_user.user_id,
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_route_does_not_call_sse_cancel_directly(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
     ):
-        """SSE route delegates cancellation internals to Execution."""
+        """SSE route delegates cancellation internals to the chat port."""
         deps = patch_sse_deps
         deps[
             "db_service"
@@ -638,8 +606,7 @@ class TestCancelMessage:
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=_TurnCancel(APPLIED),
         )
 
         deps["sse_transport"].cancel_message_and_broadcast.assert_not_called()
@@ -664,22 +631,23 @@ class TestCancelMessage:
         ].get_room_agent_messages_by_related_message_id.return_value = [
             sample_agent_message_with_task
         ]
-        deps["execution_engine"].cancel.return_value = True
+        orchestrator = _TurnCancel(APPLIED)
 
         result = await cancel_message(
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=deps["chat_orchestrator"],
+            orchestrator=orchestrator,
         )
 
         assert result["success"] is True
-        deps["execution_engine"].cancel.assert_awaited_once_with(
-            conversation_id=sample_user_message.conversation_id,
-            message_id=sample_user_message.message_id,
-            requested_by_user_id=mock_user.user_id,
-        )
+        assert orchestrator.cancels == [
+            (
+                sample_user_message.conversation_id,
+                sample_user_message.message_id,
+                mock_user.user_id,
+            )
+        ]
 
 
 class _TurnCancel(FakeChatOrchestrator):
@@ -773,7 +741,6 @@ class TestCancelMessageOnTheChatPath:
             sample_user_message.message_id,
             mock_user,
             db=deps["db_service"],
-            engine=deps["execution_engine"],
             orchestrator=orchestrator,
         )
 
@@ -787,29 +754,6 @@ class TestCancelMessageOnTheChatPath:
                 mock_user.user_id,
             )
         ]
-        deps["execution_engine"].cancel.assert_not_awaited()
-
-    async def test_a_message_without_a_turn_goes_to_the_engine(
-        self, mock_user, sample_room, sample_user_message, patch_sse_deps
-    ):
-        deps = patch_sse_deps
-        deps[
-            "db_service"
-        ].get_room_user_message_by_message_id.return_value = sample_user_message
-        deps["db_service"].get_room_by_room_id.return_value = sample_room
-        orchestrator = _TurnCancel(None)
-
-        result = await cancel_message(
-            sample_user_message.message_id,
-            mock_user,
-            db=deps["db_service"],
-            engine=deps["execution_engine"],
-            orchestrator=orchestrator,
-        )
-
-        assert result["outcome"] == "canceled"
-        assert len(orchestrator.cancels) == 1
-        deps["execution_engine"].cancel.assert_awaited_once()
 
     async def test_a_port_error_is_the_fixed_500(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
@@ -826,13 +770,11 @@ class TestCancelMessageOnTheChatPath:
                 sample_user_message.message_id,
                 mock_user,
                 db=deps["db_service"],
-                engine=deps["execution_engine"],
                 orchestrator=orchestrator,
             )
 
         assert exc_info.value.status_code == 500
         assert exc_info.value.detail == "Failed to cancel message"
-        deps["execution_engine"].cancel.assert_not_awaited()
 
     async def test_a_session_room_message_is_refused_before_the_port(
         self, mock_user, sample_room, sample_user_message, patch_sse_deps
@@ -850,7 +792,6 @@ class TestCancelMessageOnTheChatPath:
                 sample_user_message.message_id,
                 mock_user,
                 db=deps["db_service"],
-                engine=deps["execution_engine"],
                 orchestrator=orchestrator,
             )
 

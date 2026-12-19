@@ -33,9 +33,6 @@ from typing import Any
 import httpx
 import uvicorn
 
-from execution.orchestrator.a2a_runtime.models import TERMINAL_AGENT_CALL_STATES
-from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
-from tests.chat_scenarios.faults import PARK_PHASES
 from tests.chat_scenarios.proxy import FaultProxy
 from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
@@ -56,7 +53,7 @@ LOG_DUMP_BYTES = 2_000_000
 SCRIPT_MODULE = "tests.chat_scenarios.scripts"
 TURN_END_SECONDS = 60.0
 OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
-# The core's worker and the chat recovery pass run this often in the rig.
+# The chat recovery pass runs this often in the rig.
 WORKER_INTERVAL_SECONDS = 2
 HOLD_SECONDS = 30.0
 # MongoDB keeps a transaction whose client died, and its locks, until the
@@ -64,41 +61,6 @@ HOLD_SECONDS = 30.0
 # app inside a room event's append would leave the room's next events waiting
 # for that long.
 RIG_TRANSACTION_LIFETIME_SECONDS = 5
-
-
-_CALL_FIELDS = (
-    "call_record_id",
-    "run_id",
-    "invocation_id",
-    "state",
-    "state_version",
-    "claim_owner",
-    "claim_expires_at",
-    "next_attempt_at",
-    "accepted_at",
-    "updated_at",
-)
-_RUN_FIELDS = (
-    "run_id",
-    "client_request_id",
-    "status",
-    "state_version",
-    "recovery_claim",
-    "created_at",
-    "updated_at",
-)
-_INBOX_FIELDS = (
-    "observation_id",
-    "call_record_id",
-    "state",
-    "state_version",
-    "delivery_route",
-    "delivery_state",
-    "claim_owner",
-    "claim_expires_at",
-    "next_attempt_at",
-    "attempt_count",
-)
 
 
 def free_port() -> int:
@@ -378,16 +340,6 @@ def _turn_summary(turn: dict[str, Any] | None) -> str:
     )
 
 
-def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
-    """A Step's Run document without its transcript and catalog."""
-
-    return {
-        key: value
-        for key, value in run.items()
-        if key not in {"transcript", "tool_catalog", "projection_outbox"}
-    }
-
-
 def _working(task_id: str, context_id: str) -> dict[str, Any]:
     return {
         "id": task_id,
@@ -566,21 +518,15 @@ class Rig:
     def failure_dump(self) -> str:
         """What a failed scenario leaves for its diagnosis: for the last turn
         and every turn with a failed call, each call's result code and
-        message, its Step's Run document, and the proxy's requests that name
-        the turn's Session; the core's open Agent calls, open Runs and open
-        inbox rows, which show where a Step that never ran stopped; then the
-        scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end, since
-        pytest removes older temporary folders and the log with them."""
+        message, and the proxy's requests that name the turn's Session; then
+        the scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end,
+        since pytest removes older temporary folders and the log with them."""
 
         lines = [f"whole app log: {self.log_path}"]
         try:
             self._dump_turns(lines)
         except Exception as exc:
             lines.append(f"(dump stopped: {type(exc).__name__})")
-        try:
-            self._dump_open_work(lines)
-        except Exception as exc:
-            lines.append(f"(open work dump stopped: {type(exc).__name__})")
         lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
         try:
             own = self.log_path.read_bytes()[self.log_mark :]
@@ -613,16 +559,6 @@ class Rig:
                     f"error_code={result.get('error_code')} "
                     f"error_message={str(result.get('error_message'))[:500]!r}"
                 )
-                if result.get("error_code"):
-                    runs = self._find(
-                        "orchestrator_runs",
-                        {"client_request_id": call.get("step_id")},
-                    )
-                    for run in runs[:2]:
-                        lines.append(
-                            "    step run "
-                            + json.dumps(_run_summary(run), default=str)[:12000]
-                        )
             session_id = turn.get("session_id")
             if session_id:
                 seen = [
@@ -631,45 +567,6 @@ class Rig:
                     if session_id in path
                 ]
                 lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
-
-    def _dump_open_work(self, lines: list[str]) -> None:
-        calls = self._find(
-            "orchestrator_agent_calls",
-            {"state": {"$nin": sorted(TERMINAL_AGENT_CALL_STATES)}},
-        )
-        lines.append(f"open agent calls ({len(calls)}):")
-        for call in calls[:50]:
-            lines.append(
-                "  "
-                + json.dumps({key: call.get(key) for key in _CALL_FIELDS}, default=str)
-            )
-        runs = self._find(
-            "orchestrator_runs", {"status": {"$in": list(NON_TERMINAL_RUN_STATUSES)}}
-        )
-        lines.append(f"open runs ({len(runs)}):")
-        for run in runs[:50]:
-            entries = [
-                {
-                    "call_id": entry.get("call_id"),
-                    "state": entry.get("state"),
-                    "accepted": entry.get("acceptance") is not None,
-                }
-                for batch in run.get("tool_batches") or []
-                for entry in batch.get("entries") or []
-            ]
-            summary = {key: run.get(key) for key in _RUN_FIELDS}
-            summary["entries"] = entries
-            lines.append("  " + json.dumps(summary, default=str)[:4000])
-        rows = self._find(
-            "orchestrator_a2a_observations",
-            {"state": {"$nin": ["completed", "quarantined"]}},
-        )
-        lines.append(f"open inbox rows ({len(rows)}):")
-        for row in rows[:50]:
-            lines.append(
-                "  "
-                + json.dumps({key: row.get(key) for key in _INBOX_FIELDS}, default=str)
-            )
 
     # -- the scripted model's holds ------------------------------------------------
 
@@ -695,8 +592,7 @@ class Rig:
     def arm(self, point: str, action: str = "kill", *, content: str = "") -> None:
         """Make the app exit (``kill``) or raise (``raise``) at ``point``
         (``tests/chat_scenarios/faults.py``); ``content`` is what a point
-        reads from its file, such as ``event_commit``'s room. ``park``'s action
-        is the recovery phase to run there."""
+        reads from its file, such as ``event_commit``'s room."""
 
         directory = self.home / "faults"
         directory.mkdir(exist_ok=True)
@@ -708,7 +604,7 @@ class Rig:
         return (self.home / "faults" / f"{point}.{action}").exists()
 
     def disarm(self, point: str) -> None:
-        for action in ("kill", "raise", "write", *PARK_PHASES):
+        for action in ("kill", "raise"):
             (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
 
     async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:

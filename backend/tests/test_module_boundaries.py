@@ -4,8 +4,8 @@ A domain module imports another domain module only through its package root
 or its ``protocols`` module. ``a2a_adapter`` is the A2A SDK boundary and is
 open to every module. ``common`` and ``models`` import no domain module, and
 ``dal`` imports none outside the listed debt. ``api_gateway`` has its own
-boundary test; ``container.py`` and ``orchestrator_composition.py`` are the
-composition root and are not scanned by the domain rule.
+boundary test; ``container.py`` is the composition root and is not scanned by
+the domain rule.
 
 The debt allowlists are exact: an entry that no longer matches a real import
 fails the test, so they can only shrink. They are tracked as cleanup debt.
@@ -14,10 +14,7 @@ fails the test, so they can only shrink. They are tracked as cleanup debt.
 from __future__ import annotations
 
 import ast
-import importlib
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,19 +22,16 @@ DOMAIN_MODULES = frozenset(
     {
         "account",
         "agent",
-        "approval",
         "chat",
         "conversation",
         "delivery",
         "diagnostics",
-        "execution",
         "instance_settings",
         "jobs",
         "llm_gateway",
         "local_agents",
         "policy",
         "room_files",
-        "session",
         "source",
     }
 )
@@ -48,7 +42,6 @@ DAL_ROOT = "dal"
 # package root or protocols.
 DOMAIN_IMPORT_DEBT = frozenset(
     {
-        ("jobs/orchestrator_workers.py", "execution.adapters.canary_metrics"),
         ("local_agents/card_probe.py", "agent.url_utils"),
     }
 )
@@ -134,28 +127,6 @@ def test_dal_imports_no_domain_module_outside_the_debt():
     assert files == DAL_IMPORT_DEBT
 
 
-# -- the model loop's old homes -------------------------------------------------
-
-# Module paths the model loop had in ``execution``. It is now
-# ``chat/orchestrator/loop/``, and no re-export may bring one back. Each names a
-# module that held code: a leftover ``__pycache__`` makes a bare package
-# importable.
-MODEL_LOOP_SHIMS = (
-    "execution.adapters.profiles",
-    "execution.model_loop.loop",
-    "execution.orchestrator.compaction",
-    "execution.orchestrator.context",
-    "execution.orchestrator.model_runtime",
-    "execution.orchestrator.streaming",
-)
-
-
-@pytest.mark.parametrize("module", MODEL_LOOP_SHIMS)
-def test_the_model_loop_is_gone_from_the_core(module):
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(module)
-
-
 # -- scanner self-tests ---------------------------------------------------------
 
 
@@ -171,8 +142,8 @@ def test_scanner_resolves_both_import_forms_to_submodules(tmp_path):
     root = _tree(
         tmp_path,
         {
-            "execution/__init__.py": "",
-            "execution/engine.py": (
+            "conversation/__init__.py": "",
+            "conversation/engine.py": (
                 "import llm_gateway.errors\n"
                 "from llm_gateway import gateway, LLMGatewayImpl\n"
                 "from agent import protocols\n"
@@ -186,7 +157,7 @@ def test_scanner_resolves_both_import_forms_to_submodules(tmp_path):
         },
     )
 
-    assert imported_modules(root / "execution/engine.py", root=root) == {
+    assert imported_modules(root / "conversation/engine.py", root=root) == {
         "llm_gateway.errors",
         "llm_gateway",
         "llm_gateway.gateway",
@@ -194,8 +165,8 @@ def test_scanner_resolves_both_import_forms_to_submodules(tmp_path):
         "agent.protocols",
     }
     assert domain_violations(root) == {
-        ("execution/engine.py", "llm_gateway.errors"),
-        ("execution/engine.py", "llm_gateway.gateway"),
+        ("conversation/engine.py", "llm_gateway.errors"),
+        ("conversation/engine.py", "llm_gateway.gateway"),
     }
 
 
@@ -220,10 +191,10 @@ def test_scanner_ignores_build_copies_and_unscanned_roots(tmp_path):
     root = _tree(
         tmp_path,
         {
-            "build/lib/chat/service.py": "from execution.engine import run\n",
-            "container.py": "from execution.engine import run\n",
-            "execution/__init__.py": "",
-            "execution/engine.py": "",
+            "build/lib/chat/service.py": "from conversation.engine import run\n",
+            "container.py": "from conversation.engine import run\n",
+            "conversation/__init__.py": "",
+            "conversation/engine.py": "",
         },
     )
 
@@ -255,24 +226,17 @@ def _attribute_uses(root: Path, names: set[str]) -> set[tuple[str, str, str]]:
 _NOT_PRODUCTION = {"tests", "scripts", "docs", "build"}
 
 
-def test_only_the_owner_wait_starts_a_run():
-    """``OwnerWait`` asks the rules; another caller would skip them."""
-    assert _attribute_uses(ROOT, {"schedule_orchestration", "start_orchestration"}) == {
-        ("session/owner_wait.py", "_engine", "schedule_orchestration")
-    }
+def test_nothing_starts_a_run():
+    """No caller starts a Run; a new one would skip the owner's rules."""
+    assert (
+        _attribute_uses(ROOT, {"schedule_orchestration", "start_orchestration"})
+        == set()
+    )
 
 
-def test_only_a_session_send_admits_a_message_to_the_engine():
-    uses = _attribute_uses(ROOT, {"execute"})
-
-    assert {use for use in uses if "engine" in use[1]} == {
-        ("session/facade.py", "_engine", "execute")
-    }
-    # The kernel's own calls of its tool runtime; a new receiver is looked at.
-    assert {use for use in uses if "engine" not in use[1]} == {
-        ("execution/orchestrator/a2a_runtime/runtime.py", "self", "execute"),
-        ("execution/orchestrator/kernel.py", "tool_runtime", "execute"),
-    }
+def test_nothing_admits_a_message_to_an_engine():
+    # A new receiver of ``execute`` is looked at.
+    assert _attribute_uses(ROOT, {"execute"}) == set()
 
 
 def test_the_attribute_scan_finds_calls_and_handed_on_methods(tmp_path):

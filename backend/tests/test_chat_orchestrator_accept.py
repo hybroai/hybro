@@ -202,8 +202,6 @@ async def _wired(**overrides) -> Wired:
     def start(turn):
         started.append(turn.turn_id)
 
-    pending = SimpleNamespace(get_pending_requests=AsyncMock(return_value=[]))
-    active = SimpleNamespace(get_runs_for_room=AsyncMock(return_value=[]))
     epochs = SimpleNamespace(
         read_active=AsyncMock(return_value=SimpleNamespace(epoch=3))
     )
@@ -215,8 +213,6 @@ async def _wired(**overrides) -> Wired:
         "conversation": conversation,
         "get_room": get_room,
         "get_messages": conversation.get_messages_by_ids,
-        "pending_questions": pending,
-        "active_runs": active,
         "epochs": epochs,
         "event_publisher": publisher,
         "request_ids": request_ids,
@@ -237,8 +233,6 @@ async def _wired(**overrides) -> Wired:
         started=started,
         rooms=rooms,
         live=live,
-        pending=pending,
-        active=active,
         epochs=epochs,
     )
 
@@ -460,44 +454,13 @@ async def test_a_different_body_with_the_same_id_is_409():
     assert (conflict.success, conflict.status_code) == (False, 409)
 
 
-# -- step 2: refusals -------------------------------------------------------------------
+# -- step 2: the epoch refusal -------------------------------------------------------------------
 
 
-async def test_a_pending_question_refuses_the_send():
-    wired = await _wired()
-    wired.pending.get_pending_requests.return_value = [object()]
-
-    ack = await accept(_request(), wired.deps)
-
-    assert ack.status_code == 409
-    assert ack.error == (
-        "Room is waiting for your input before it can process another message."
-    )
-    assert wired.conversation.persisted == []
-    assert await wired.store.get_by_request(ROOM, "request-1") is None
-
-
-async def test_an_active_run_refuses_the_send():
-    wired = await _wired()
-    wired.active.get_runs_for_room.return_value = [object()]
-
-    ack = await accept(_request(), wired.deps)
-
-    assert (ack.status_code, ack.error) == (
-        409,
-        "Room is already processing another message.",
-    )
-    assert await wired.store.get_by_request(ROOM, "request-1") is None
-
-
-@pytest.mark.parametrize("read", ["pending", "active", "epoch", "no_epoch"])
+@pytest.mark.parametrize("read", ["epoch", "no_epoch"])
 async def test_a_failed_read_refuses_with_room_state_unavailable(read, caplog):
     wired = await _wired()
-    if read == "pending":
-        wired.pending.get_pending_requests.side_effect = RuntimeError("down")
-    elif read == "active":
-        wired.active.get_runs_for_room.side_effect = RuntimeError("down")
-    elif read == "epoch":
+    if read == "epoch":
         wired.epochs.read_active.side_effect = RuntimeError("down")
     else:
         wired.epochs.read_active.return_value = None
@@ -509,19 +472,14 @@ async def test_a_failed_read_refuses_with_room_state_unavailable(read, caplog):
         "Could not check whether the room is free. Please try again.",
     )
     assert wired.conversation.persisted == []
-    expected_event = {
-        "pending": "pending_hitl_lookup_failed",
-        "active": "active_run_lookup_failed",
-        "epoch": "chat_room_epoch_lookup_failed",
-    }.get(read)
-    if expected_event is not None:
-        assert events(caplog, expected_event)
+    if read == "epoch":
+        assert events(caplog, "chat_room_epoch_lookup_failed")
 
 
 async def test_a_refusal_runs_the_replay_again():
     wired = await _wired()
     first = await accept(_request(), wired.deps)
-    wired.active.get_runs_for_room.return_value = [object()]
+    wired.epochs.read_active.return_value = None
     lookups = []
     original = wired.conversation.get_idempotent_user_message
 
@@ -960,11 +918,11 @@ async def test_a_lost_start_failed_write_is_logged(caplog):
 
 async def test_ids_in_accept_logs_go_through_log_id(caplog):
     wired = await _wired()
-    wired.pending.get_pending_requests.side_effect = RuntimeError("down")
+    wired.epochs.read_active.side_effect = RuntimeError("down")
 
     await accept(_request(client_request_id="free text with spaces"), wired.deps)
 
-    (record,) = events(caplog, "pending_hitl_lookup_failed")
+    (record,) = events(caplog, "chat_room_epoch_lookup_failed")
     assert record.client_request_id == "invalid"
 
 
@@ -996,10 +954,6 @@ async def _orchestrator(scripts=None, **wire_kwargs):
         ),
         conversation=conversation,  # type: ignore[arg-type]
         get_messages=conversation.get_messages_by_ids,
-        pending_questions=SimpleNamespace(
-            get_pending_requests=AsyncMock(return_value=[])
-        ),
-        active_runs=SimpleNamespace(get_runs_for_room=AsyncMock(return_value=[])),
         epochs=SimpleNamespace(
             read_active=AsyncMock(return_value=SimpleNamespace(epoch=1))
         ),

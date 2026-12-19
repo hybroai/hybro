@@ -1,4 +1,4 @@
-"""The container binds the owner's check rules and hands them to execution."""
+"""The container binds the owner's check rules."""
 
 from __future__ import annotations
 
@@ -42,8 +42,7 @@ def test_the_rule_repository_creates_its_indexes_with_the_other_owners():
 
 
 def test_only_the_container_and_the_rule_routes_import_policy():
-    # Execution reads the rules through its own port; only the container
-    # wires the two together.
+    # Only the container wires the rules; the routes edit them.
     backend = Path(container.__file__).parent
     importers = set()
     for path in backend.rglob("*.py"):
@@ -71,23 +70,3 @@ def test_policy_imports_only_common_and_libraries():
             if root not in allowed and root not in sys.stdlib_module_names:
                 found.add((path.relative_to(backend).as_posix(), module))
     assert found == set()
-
-
-def test_session_asks_the_rules_and_the_runtime_does_not():
-    lifespan = inspect.getsource(container._runtime_lifespan)
-
-    assert lifespan.count("rules=app.state.policy_rules,") == 1
-    assert lifespan.index("app.state.policy_rules = create_policy_rules(") < (
-        lifespan.index("rules=app.state.policy_rules,")
-    )
-    # Asked twice, a call the owner approved would wait for them again.
-    assert "agent_call_check" not in lifespan
-
-
-def test_the_rules_implement_the_session_port():
-    from session.protocols import CallRules
-
-    rules = container.create_policy_rules(
-        mongo=SimpleNamespace(collection=lambda _name: MagicMock())
-    )
-    assert isinstance(rules, CallRules)

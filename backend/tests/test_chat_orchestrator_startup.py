@@ -76,7 +76,8 @@ def test_the_lifespan_ensures_the_client_then_issues_its_token():
     registry = source.index("app.state.client_registry = create_client_registry(")
     ensure = source.index("await app.state.client_registry.ensure_managed_client()")
     issue = source.index(
-        "await app.state.client_registry.issue_managed_token(MANAGED_CLIENT_ID)"
+        "await app.state.client_registry.issue_managed_token(\n"
+        "            MANAGED_CLIENT_ID\n"
     )
     build = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
     ready = source.index(
@@ -88,7 +89,7 @@ def test_the_lifespan_ensures_the_client_then_issues_its_token():
 def test_the_token_goes_only_into_the_client():
     source = _lifespan()
     start = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    call = source[start : source.index("\n            )\n", start)]
+    call = source[start : source.index("\n        )\n", start)]
 
     assert "token=chat_orchestrator_token" in call
     assert source.count("chat_orchestrator_token") == 2
@@ -149,8 +150,6 @@ def _built(asked: list[httpx.Request]) -> ChatOrchestrator:
         model_runtime=SimpleNamespace(),
         context_compiler=SimpleNamespace(),
         secret_values=lambda: (),
-        pending_questions=SimpleNamespace(get_pending_requests=AsyncMock()),
-        active_runs=SimpleNamespace(get_runs_for_room=AsyncMock()),
         epochs=SimpleNamespace(read_active=AsyncMock()),
         request_ids=SimpleNamespace(resolve_client_request_id=AsyncMock()),
         message_statuses=SimpleNamespace(has_status=AsyncMock(return_value=False)),
@@ -191,7 +190,7 @@ def test_each_build_has_its_own_driver_id():
 def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
     source = _lifespan()
     start = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    call = source[start : source.index("\n            )\n", start)]
+    call = source[start : source.index("\n        )\n", start)]
 
     for argument in (
         "mongo=mongo_dal",
@@ -202,9 +201,8 @@ def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
         "get_messages=_room_facade.get_messages_by_ids",
         "message_writer=message_store",
         "profiles=chat_profiles",
-        "secret_values=_orchestrator_runtime.public_secret_values",
-        "pending_questions=hitl_manager",
-        "active_runs=active_runs",
+        "secret_values=public_secret_values_getter(",
+        'getattr(\n                    llm_provider, "provider_secret_values", ()\n',
         "epochs=require_room_epoch_store()",
         "request_ids=execution_client_request_id_resolver",
         "message_statuses=_room_event_store",
@@ -216,36 +214,39 @@ def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
         assert argument in call, argument
     assert "app.state.llm_turn_gateway or llm_provider" in call
     assert "model_runtime=GatewayModelRuntime(" in call
-    assert "execution_facade.bind_active_run_reader(active_runs)" in source
-    assert source.index("active_runs = _CanonicalActiveRunReader()") < start
+    assert "pending_questions" not in call
+    assert "active_runs" not in call
 
 
 def test_the_chat_profiles_resolve_before_the_first_change_of_a_start():
-    """A bad value stops the start with no Run canceled and nothing dropped."""
+    """A bad value stops the start with nothing dropped and no token issued."""
     source = _lifespan()
-    composed = source.index("create_orchestrator_runtime(")
     resolved = source.index("chat_profiles = resolve_chat_profiles(")
-    failed = source.index("raise OrchestratorCompositionError(", resolved)
+    failed = source.index(
+        'raise RuntimeError("Chat orchestrator profiles are invalid")', resolved
+    )
 
-    ended = source.index("await end_model_loop_runs(")
     dropped = source.index("await drop_room_memory_collections(")
-    assert composed < resolved < failed < ended < dropped
+    ensured = source.index("await app.state.client_registry.ensure_managed_client()")
+    assert resolved < failed < dropped < ensured
 
 
 def test_the_default_origin_is_the_backends_own_address():
     assert container.DEFAULT_ORCHESTRATOR_ORIGIN == "http://127.0.0.1:8000"
 
 
-def test_the_lifespan_binds_the_dispatching_reader_after_the_build():
+def test_the_lifespan_binds_the_orchestrators_call_reader_after_the_build():
     source = _lifespan()
     build = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    dispatch = source.index(
-        "app.state.canonical_agent_call_detail_reader = DispatchingAgentCallReader("
+    reader = source.index(
+        "app.state.canonical_agent_call_detail_reader = (\n"
+        "            app.state.chat_orchestrator.call_details\n"
     )
 
-    assert build < dispatch
-    assert source.count("_room_facade.bind_agent_call_reader(") == 2
-    assert source.rindex("_room_facade.bind_agent_call_reader(") > dispatch
+    assert build < reader
+    assert "DispatchingAgentCallReader" not in source
+    assert source.count("_room_facade.bind_agent_call_reader(") == 1
+    assert source.index("_room_facade.bind_agent_call_reader(") > reader
 
 
 # -- indexes ------------------------------------------------------------------------
@@ -298,13 +299,13 @@ def test_production_passes_no_seam():
 # -- shutdown -------------------------------------------------------------------------
 
 
-def test_shutdown_closes_the_orchestrator_before_execution():
+def test_shutdown_closes_the_orchestrator_before_the_delivery_drain():
     source = _lifespan()
     serve = source.index("yield")
     shutdown = source[serve:]
 
     close = shutdown.index('("chat-orchestrator", close_chat_orchestrator)')
-    assert close < shutdown.index('("execution", cancel_execution)')
+    assert close < shutdown.index('("delivery-drain", drain_delivery)')
     startup_failure = source[: source.index("# ── Phase 3")]
     assert '("chat-orchestrator", close_chat_orchestrator)' in startup_failure
 

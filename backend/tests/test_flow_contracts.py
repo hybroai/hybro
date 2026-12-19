@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from common.auth import ClerkUser
-from common.dto import ExecutionAck
+from common.dto import CancellationAck, ExecutionAck
 from common.dto.agent import AgentInfo
 from models.response import (
     RoomCenterRoomMessageResponse,
@@ -111,12 +111,6 @@ class TestRoomLifecycleFlow:
 
         mock_rmc = MagicMock()
         mock_rmc.process_room_user_message = AsyncMock()
-        mock_execution_engine = MagicMock()
-        mock_execution_engine.execute = AsyncMock(
-            return_value=ExecutionAck(success=True, message_id=message_id)
-        )
-        mock_execution_engine.start_orchestration = AsyncMock()
-        mock_execution_engine.get_runs_for_room = AsyncMock(return_value=[])
 
         # Step 1: Create room (real endpoint parses request JSON,
         # passes typed arguments to the ChatRooms port)
@@ -147,7 +141,6 @@ class TestRoomLifecycleFlow:
             conversation_id,
             flow_user,
             store=mock_db,
-            engine=mock_execution_engine,
             orchestrator=orchestrator,
             rooms=mock_rc,
         )
@@ -176,7 +169,6 @@ class TestRoomLifecycleFlow:
         assert send_resp.success is True
         assert send_resp.message_id == message_id
         orchestrator.accept.assert_awaited_once()
-        mock_execution_engine.execute.assert_not_called()
 
         # Step 4: Query messages
         msgs_resp = await inquiry_room_messages(
@@ -226,7 +218,6 @@ class TestRoomLifecycleFlow:
             if endpoint_fn is not inquiry_active_runs:
                 kwargs["rooms"] = MagicMock()
             if endpoint_fn is not inquiry_room_messages:
-                kwargs["engine"] = MagicMock()
                 kwargs["orchestrator"] = FakeChatOrchestrator()
             with pytest.raises(HTTPException) as exc:
                 await endpoint_fn("guarded-room", **kwargs)
@@ -384,25 +375,25 @@ class TestMessageCancellationFlow:
         mock_sse = MagicMock()
         mock_sse.cancel_message_and_broadcast = AsyncMock()
 
-        mock_hitl = MagicMock()
-        mock_hitl.cancel_requests_for_message = AsyncMock()
-        mock_execution_engine = MagicMock()
-        mock_execution_engine.cancel = AsyncMock(return_value=True)
+        orchestrator = FakeChatOrchestrator()
+        orchestrator.cancel = AsyncMock(
+            return_value=CancellationAck(
+                status="canceled", cancellation_applied=True, reconciled=True
+            )
+        )
 
         result = await cancel_message(
             msg_id,
             flow_user,
             db=mock_db,
-            engine=mock_execution_engine,
-            orchestrator=FakeChatOrchestrator(),
+            orchestrator=orchestrator,
         )
 
         assert result["success"] is True
         assert result["message_id"] == msg_id
-        mock_execution_engine.cancel.assert_awaited_once_with(
-            conversation_id=conversation_id,
-            message_id=msg_id,
-            requested_by_user_id=flow_user.user_id,
+        assert result["outcome"] == "canceled"
+        orchestrator.cancel.assert_awaited_once_with(
+            conversation_id, msg_id, requested_by_user_id=flow_user.user_id
         )
 
 

@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError, OperationFailure
 
-from approval.repository import HITLRequestStore
 from conversation.repository import ConversationMessageStore
 from models.hitl import HITLPromptType
 
@@ -23,21 +21,16 @@ class _FakeCollection:
         find_one_results: list[Any] | None = None,
         find_one_and_update_results: list[Any] | None = None,
         update_one_results: list[Any] | None = None,
-        create_index_side_effect_by_name: dict[str | None, Exception] | None = None,
         documents: list[dict[str, Any]] | None = None,
     ) -> None:
         self.insert_one_side_effect = insert_one_side_effect
         self.find_one_results = list(find_one_results or [])
         self.find_one_and_update_results = list(find_one_and_update_results or [])
         self.update_one_results = list(update_one_results or [])
-        self.create_index_side_effect_by_name = dict(
-            create_index_side_effect_by_name or {}
-        )
         self.insert_one_calls: list[dict[str, Any]] = []
         self.find_one_calls: list[dict[str, Any]] = []
         self.find_one_and_update_calls: list[tuple[dict[str, Any], dict, dict]] = []
         self.update_one_calls: list[tuple[dict[str, Any], dict, dict]] = []
-        self.create_index_calls: list[tuple[list[tuple[str, int]], dict]] = []
         self.documents = [deepcopy(document) for document in documents or []]
 
     async def insert_one(self, document: dict[str, Any]):
@@ -101,31 +94,15 @@ class _FakeCollection:
             return False
         return True
 
-    async def create_index(self, keys: list[tuple[str, int]], **kwargs):
-        self.create_index_calls.append((deepcopy(keys), deepcopy(kwargs)))
-        name = kwargs.get("name")
-        error = self.create_index_side_effect_by_name.get(name)
-        if error is not None:
-            raise error
-        return name or "index-name"
-
-    async def drop_index(self, name: str):
-        if name in self.create_index_side_effect_by_name:
-            del self.create_index_side_effect_by_name[name]
-
 
 def _store(
     *,
-    hitl_requests: _FakeCollection | None = None,
     room_agent_messages: _FakeCollection | None = None,
-) -> HITLRequestStore:
-    return HITLRequestStore(
-        hitl_requests=hitl_requests or _FakeCollection(),
-        message_writer=ConversationMessageStore(
-            room_agent_messages=room_agent_messages or _FakeCollection(),
-            room_user_messages=_FakeCollection(),
-            message_repository=object(),
-        ),
+) -> ConversationMessageStore:
+    return ConversationMessageStore(
+        room_agent_messages=room_agent_messages or _FakeCollection(),
+        room_user_messages=_FakeCollection(),
+        message_repository=object(),
     )
 
 
@@ -211,283 +188,6 @@ def _apply_update(document: dict[str, Any], update: dict[str, Any]) -> None:
         _set_dotted(document, path, value)
     for path in update.get("$unset", {}):
         _unset_dotted(document, path)
-
-
-@pytest.mark.asyncio
-async def test_scoped_pending_query_uses_agent_message_identity_only():
-    existing = {"request_id": "req-1"}
-    hitl_requests = _FakeCollection(find_one_results=[existing, existing])
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.find_pending_hitl_request_for_agent_message(
-        conversation_id="room-1",
-        display_message_id="display-msg-1",
-        continuation_message_id="continuation-msg-1",
-        agent_id="agent-1",
-        a2a_task_id="task-1",
-        a2a_context_id="ctx-1",
-    )
-
-    assert result == existing
-    assert hitl_requests.find_one_calls == [
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"display_message_id": "display-msg-1"}],
-        },
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"continuation_message_id": "continuation-msg-1"}],
-        },
-    ]
-    for query in hitl_requests.find_one_calls:
-        assert "agent_id" not in query
-        assert "a2a_task_id" not in query
-        assert "a2a_context_id" not in query
-
-
-@pytest.mark.asyncio
-async def test_public_pending_query_returns_none_for_ambiguous_identities():
-    hitl_requests = _FakeCollection(
-        find_one_results=[
-            {"request_id": "req-display", "display_message_id": "display-msg-1"},
-            {
-                "request_id": "req-continuation",
-                "continuation_message_id": "continuation-msg-1",
-            },
-        ]
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.find_pending_hitl_request_for_agent_message(
-        conversation_id="room-1",
-        display_message_id="display-msg-1",
-        continuation_message_id="continuation-msg-1",
-        agent_id="agent-1",
-        a2a_task_id="task-1",
-        a2a_context_id="ctx-1",
-    )
-
-    assert result is None
-    assert hitl_requests.find_one_calls == [
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"display_message_id": "display-msg-1"}],
-        },
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"continuation_message_id": "continuation-msg-1"}],
-        },
-    ]
-
-
-@pytest.mark.asyncio
-async def test_pending_query_without_display_or_continuation_identity_returns_none():
-    hitl_requests = _FakeCollection()
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.find_pending_hitl_request_for_agent_message(
-        conversation_id="room-1",
-        display_message_id=None,
-        continuation_message_id=None,
-        agent_id="agent-1",
-        a2a_task_id="task-1",
-        a2a_context_id="ctx-1",
-    )
-
-    assert result is None
-    assert hitl_requests.find_one_calls == []
-
-
-@pytest.mark.asyncio
-async def test_duplicate_insert_reads_existing_doc_without_a2a_metadata_filter():
-    existing = {"request_id": "req-existing", "display_message_id": "display-msg-1"}
-    hitl_requests = _FakeCollection(
-        insert_one_side_effect=DuplicateKeyError("duplicate display"),
-        find_one_results=[existing],
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.create_or_reuse_pending_hitl_request(
-        {
-            "request_id": "req-new",
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "display_message_id": "display-msg-1",
-            "continuation_message_id": "cont-1",
-            "agent_id": "agent-1",
-            "a2a_task_id": "task-1",
-            "a2a_context_id": "ctx-1",
-        }
-    )
-
-    assert result == (existing, False)
-    assert hitl_requests.insert_one_calls[0]["request_id"] == "req-new"
-    assert hitl_requests.find_one_calls == [
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"display_message_id": "display-msg-1"}],
-        },
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"continuation_message_id": "cont-1"}],
-        },
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("duplicate_error", "expected_query"),
-    [
-        (
-            DuplicateKeyError(
-                "E11000 duplicate key error index: uq_pending_hitl_display_message"
-            ),
-            {"$or": [{"display_message_id": "display-msg-1"}]},
-        ),
-        (
-            DuplicateKeyError(
-                "duplicate key",
-                details={"indexName": "uq_pending_hitl_continuation_message"},
-            ),
-            {"$or": [{"continuation_message_id": "cont-1"}]},
-        ),
-    ],
-)
-async def test_index_specific_duplicate_readback_validates_both_identities(
-    duplicate_error,
-    expected_query,
-):
-    existing = {"request_id": "req-existing"}
-    hitl_requests = _FakeCollection(
-        insert_one_side_effect=duplicate_error,
-        find_one_results=[existing, existing],
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.create_or_reuse_pending_hitl_request(
-        {
-            "request_id": "req-new",
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "display_message_id": "display-msg-1",
-            "continuation_message_id": "cont-1",
-        }
-    )
-
-    assert result == (existing, False)
-    other_query = (
-        {"$or": [{"continuation_message_id": "cont-1"}]}
-        if expected_query == {"$or": [{"display_message_id": "display-msg-1"}]}
-        else {"$or": [{"display_message_id": "display-msg-1"}]}
-    )
-    assert hitl_requests.find_one_calls == [
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            **expected_query,
-        },
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            **other_query,
-        },
-    ]
-
-
-@pytest.mark.asyncio
-async def test_named_duplicate_readback_returns_none_for_ambiguous_identities():
-    hitl_requests = _FakeCollection(
-        insert_one_side_effect=DuplicateKeyError(
-            "E11000 duplicate key error index: uq_pending_hitl_display_message"
-        ),
-        find_one_results=[
-            {"request_id": "req-display", "display_message_id": "display-msg-1"},
-            {"request_id": "req-cont", "continuation_message_id": "cont-1"},
-        ],
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.create_or_reuse_pending_hitl_request(
-        {
-            "request_id": "req-new",
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "display_message_id": "display-msg-1",
-            "continuation_message_id": "cont-1",
-        }
-    )
-
-    assert result is None
-    assert hitl_requests.find_one_calls == [
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"display_message_id": "display-msg-1"}],
-        },
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"continuation_message_id": "cont-1"}],
-        },
-    ]
-
-
-@pytest.mark.asyncio
-async def test_ambiguous_unidentified_duplicate_readback_returns_none():
-    hitl_requests = _FakeCollection(
-        insert_one_side_effect=DuplicateKeyError("E11000 duplicate key error"),
-        find_one_results=[
-            {"request_id": "req-display", "display_message_id": "display-msg-1"},
-            {"request_id": "req-cont", "continuation_message_id": "cont-1"},
-        ],
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    result = await store.create_or_reuse_pending_hitl_request(
-        {
-            "request_id": "req-new",
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "display_message_id": "display-msg-1",
-            "continuation_message_id": "cont-1",
-        }
-    )
-
-    assert result is None
-    assert hitl_requests.find_one_calls == [
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"display_message_id": "display-msg-1"}],
-        },
-        {
-            "room_id": "room-1",
-            "status": "pending",
-            "public_source": "agent",
-            "$or": [{"continuation_message_id": "cont-1"}],
-        },
-    ]
 
 
 @pytest.mark.asyncio
@@ -1079,83 +779,3 @@ async def test_persist_pending_hitl_rejects_delayed_cross_interaction_projection
         ]
         == "req-b"
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "index_name",
-    [
-        "uq_pending_hitl_display_message",
-        "uq_pending_hitl_continuation_message",
-    ],
-)
-async def test_ensure_indexes_raises_when_critical_unique_index_fails(
-    index_name,
-):
-    error = RuntimeError(f"{index_name} failed")
-    hitl_requests = _FakeCollection(
-        create_index_side_effect_by_name={index_name: error}
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    with pytest.raises(RuntimeError, match=f"{index_name} failed"):
-        await store.ensure_indexes()
-
-    assert any(
-        kwargs.get("name") == index_name
-        for _keys, kwargs in hitl_requests.create_index_calls
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "index_name",
-    [
-        "uq_pending_hitl_display_message",
-        "uq_pending_hitl_continuation_message",
-    ],
-)
-async def test_ensure_indexes_recreates_critical_index_when_options_conflict(
-    index_name,
-):
-    error = OperationFailure(
-        f"Index with name: {index_name} already exists with different options",
-        code=85,
-    )
-    hitl_requests = _FakeCollection(
-        create_index_side_effect_by_name={index_name: error}
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    await store.ensure_indexes()
-
-    matching_calls = [
-        kwargs
-        for _keys, kwargs in hitl_requests.create_index_calls
-        if kwargs.get("name") == index_name
-    ]
-    # First call failed with OperationFailure, then drop_index was called, and second create_index succeeded
-    assert len(matching_calls) == 2
-
-
-@pytest.mark.asyncio
-async def test_ensure_indexes_recreates_noncritical_index_when_options_conflict():
-    index_name = "uq_hitl_interaction_question"
-    error = OperationFailure(
-        f"Index with name: {index_name} already exists with different options",
-        code=85,
-    )
-    hitl_requests = _FakeCollection(
-        create_index_side_effect_by_name={index_name: error}
-    )
-    store = _store(hitl_requests=hitl_requests)
-
-    await store.ensure_indexes()
-
-    matching_calls = [
-        kwargs
-        for _keys, kwargs in hitl_requests.create_index_calls
-        if kwargs.get("name") == index_name
-    ]
-    # First call failed with OperationFailure, then drop_index was called, and second create_index succeeded
-    assert len(matching_calls) == 2

@@ -15,15 +15,14 @@ from common.config.loader import Settings
 from common.observability import get_instance_id
 from common.observability.logging import StructuredFormatter
 from common.observability.sinks import RingBufferSink, SinkHandler
+from container import configured_public_secret_values
 from diagnostics.models import (
     HealthSection,
     ProviderSection,
-    RecoveryRun,
     SseSection,
     StoreSection,
 )
 from diagnostics.store_sink import StoreSink
-from orchestrator_composition import configured_public_secret_values
 
 
 class _Repository:
@@ -111,19 +110,6 @@ def _fakes(**overrides) -> dict:
             self.kwargs = kwargs
             return [{"agent_id": "a1"}]
 
-    async def collect_canary() -> dict:
-        return {
-            "runs_by_status": {"running": 2, "queued": 1, "completed": 9},
-            "runs_by_status_window": {},
-            "projection_outbox_pending": 0,
-            "projection_outbox_blocked": 1,
-            "projection_outbox_blocked_oldest_at": None,
-            "agent_calls_outstanding": 0,
-            "observation_conflicts_open": 0,
-            "recovery_cycle_last_run_at": None,
-            "collected_at": T0,
-        }
-
     values = {
         "app_state": SimpleNamespace(
             provider_runtime=SimpleNamespace(
@@ -139,9 +125,6 @@ def _fakes(**overrides) -> dict:
         ),
         "leader": object(),
         "agent_repository": _Agents(),
-        "recovery_job": SimpleNamespace(last_completed_at=T0),
-        "recovery_cycle": SimpleNamespace(last_failed_phases=["dispatch"]),
-        "collect_canary": collect_canary,
         "settings": Settings(redis_url="redis://cache:6379/0"),
         "store_sink": None,
     }
@@ -240,44 +223,10 @@ def test_sse_counts_rooms_and_connections():
     assert section == SseSection(rooms=2, connections=2)
 
 
-def test_recovery_run_reads_the_job_and_cycle():
-    run = container.build_snapshot_sources(**_fakes()).recovery_run()
-
-    assert run == RecoveryRun(
-        last_cycle_completed_at=T0, last_cycle_failed_phases=["dispatch"]
-    )
-
-
-@pytest.mark.parametrize(
-    "cycle", [None, SimpleNamespace(last_failed_phases=None)], ids=["none", "unrun"]
-)
-def test_recovery_run_without_a_cycle_has_no_failed_phases(cycle):
-    fakes = _fakes(
-        recovery_cycle=cycle, recovery_job=SimpleNamespace(last_completed_at=None)
-    )
-
-    run = container.build_snapshot_sources(**fakes).recovery_run()
-
-    assert run == RecoveryRun(last_cycle_completed_at=None, last_cycle_failed_phases=[])
-
-
-async def test_canary_reading_with_breaches_and_non_terminal_runs():
+def test_no_recovery_source_or_canary_runs_in_this_build():
     sources = container.build_snapshot_sources(**_fakes())
 
-    assert sources.canary is not None
-    reading = await sources.canary()
-
-    assert reading.job_enabled is False
-    assert reading.non_terminal_runs == 3
-    assert reading.metrics.runs_by_status["completed"] == 9
-    assert [breach.metric for breach in reading.breaches] == [
-        "projection_outbox_blocked"
-    ]
-
-
-def test_canary_is_none_without_a_collector():
-    sources = container.build_snapshot_sources(**_fakes(collect_canary=None))
-
+    assert sources.recovery_run is None
     assert sources.canary is None
 
 
@@ -326,7 +275,6 @@ def test_lifespan_binds_and_resets_the_diagnostics_access():
     assert source.count("app.state.diagnostics_access = None") == 2
     assert "app.state.diagnostics_access = create_diagnostics_access(" in source
     bind = source.index("app.state.diagnostics_access = create_diagnostics_access(")
-    assert source.index("_collect_canary = collect_orchestrator_canary") < bind
     assert bind < source.index("except BaseException:")
 
 

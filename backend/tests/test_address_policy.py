@@ -614,14 +614,6 @@ async def test_compressed_card_is_refused(monkeypatch):
     assert seen and set(seen) == {"identity"}
 
 
-def test_orchestrator_dispatch_uses_the_checked_card_fetch():
-    import orchestrator_composition
-
-    assert orchestrator_composition.sdk_fetch_agent_card is (
-        client_facade.fetch_dispatch_card
-    )
-
-
 async def test_registered_host_rebinding_cannot_flip_the_classification(monkeypatch):
     # The third party controls the registered host's DNS: public while Hybro
     # fetches the card, loopback afterwards. One call classifies the agent

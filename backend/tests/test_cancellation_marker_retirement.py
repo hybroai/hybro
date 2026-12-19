@@ -34,15 +34,11 @@ def _guard_kwargs(**overrides):
     return kwargs
 
 
-@pytest.mark.parametrize(
-    "module",
+def test_cancellation_marker_module_is_gone():
     # A leftover __pycache__ directory makes the bare package name importable as
-    # an empty namespace package, so check modules that held code.
-    ["execution.cancellation.runtime", "common.utils.cancellation"],
-)
-def test_cancellation_marker_modules_are_gone(module):
+    # an empty namespace package, so check a module that held code.
     with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(module)
+        importlib.import_module("common.utils.cancellation")
 
 
 def test_multi_worker_guard_requires_mongo_transactions():
@@ -168,76 +164,6 @@ def test_conversation_runtime_needs_no_cancellation_control():
     assert not hasattr(runtime, "bind_cancellation_control")
     assert "cancellation_control" not in runtime.missing_required_bindings()
     assert "token" not in RoomMessagePreflightContext.__dataclass_fields__
-
-
-def test_execution_facade_takes_no_cancellation_marker_dependencies():
-    from execution.facade import ExecutionFacade
-
-    parameters = inspect.signature(ExecutionFacade).parameters
-    for name in (
-        "cancellation_state",
-        "cancellation_repository",
-        "cancellation_message_reader",
-        "agent_task_cleanup",
-        "orchestration_run_store",
-    ):
-        assert name not in parameters
-    assert not hasattr(ExecutionFacade, "finalize_pending_cancellation")
-    assert not hasattr(ExecutionFacade, "cancellation_service")
-
-
-@pytest.mark.asyncio
-async def test_execution_facade_cancel_requires_the_orchestrator_router():
-    from execution.facade import ExecutionFacade
-
-    facade = object.__new__(ExecutionFacade)
-    facade._orchestrator_router = None
-
-    with pytest.raises(RuntimeError, match="router"):
-        await facade.cancel("room-1", "message-1", requested_by_user_id="user-1")
-
-
-@pytest.mark.core
-@pytest.mark.asyncio
-async def test_execution_facade_cancel_routes_to_the_orchestrator():
-    from execution.facade import ExecutionFacade
-
-    facade = object.__new__(ExecutionFacade)
-    router = MagicMock()
-    router.route_cancellation_by_user_message = AsyncMock(return_value=True)
-    facade._orchestrator_router = router
-    facade._hitl_message_cancellation = MagicMock(
-        cancel_requests_for_message=AsyncMock()
-    )
-
-    assert await facade.cancel("room-1", "message-1", requested_by_user_id="u") is True
-    router.route_cancellation_by_user_message.assert_awaited_once()
-
-
-def test_hitl_message_cancellation_adapter_lives_with_execution_adapters():
-    from execution.adapters.hitl import HITLMessageCancellationAdapter
-
-    assert HITLMessageCancellationAdapter.__module__ == "execution.adapters.hitl"
-
-
-@pytest.mark.asyncio
-async def test_hitl_message_cancellation_adapter_forwards_to_hitl_manager():
-    from execution.adapters.hitl import HITLMessageCancellationAdapter
-
-    manager = MagicMock(cancel_requests_for_message=AsyncMock())
-
-    await HITLMessageCancellationAdapter(manager).cancel_requests_for_message("m-1")
-
-    manager.cancel_requests_for_message.assert_awaited_once_with("m-1")
-
-
-def test_stale_checker_no_longer_reconciles_cancellation_markers():
-    from jobs.stale_task_checker import StaleTaskChecker
-
-    checker = StaleTaskChecker()
-
-    assert not hasattr(checker, "set_cancellation_reconciliation_deps")
-    assert not hasattr(checker, "_is_message_cancelled_for_recovery")
 
 
 def test_room_state_deletion_no_longer_lists_cancelled_messages():

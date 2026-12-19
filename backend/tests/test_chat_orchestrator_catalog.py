@@ -1,22 +1,17 @@
 """The bundled orchestrator's tool catalog, built from agent discovery.
 
-Expected values come from today's assembler over the fixtures of
-``tests/test_agent_discovery_agreement.py``: discovery and the assembler read
-one registry, so the catalog built from discovery must name, label and
-describe each tool as the assembler does.
+Expected values were frozen from the core's assembler over the fixtures of
+``tests/test_agent_discovery_agreement.py`` before the old step path was
+removed: discovery and the assembler read one registry, so the catalog built
+from discovery names, labels and describes each tool as the assembler did.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.facade import AgentFacade
-from agent.network import AgentNetworkService
-from agent.protocols import AgentGroupStore
 from chat.orchestrator.catalog import (
     TASK_MAX_LENGTH,
     ChatToolCatalog,
@@ -24,83 +19,82 @@ from chat.orchestrator.catalog import (
     build_catalog,
     scope_agent_ids,
 )
-from chat.orchestrator.contracts.models import (
-    AuthorizationBasis,
-    CandidateScopeSnapshot,
-    RunResourceManifestSnapshot,
-)
+from chat.orchestrator.contracts.models import RunResourceManifestSnapshot
 from chat.orchestrator.contracts.tools import deterministic_tool_name
-from execution.adapters.agent_candidates import AgentServiceCandidateSource
-from execution.orchestrator.a2a_runtime.catalog_assembler import (
-    AgentToolCatalogAssembler,
-)
 from models.agent_network import DiscoveredAgent, DiscoveredSkill
-from tests.orchestrator_harness.a2a_in_memory import (
-    InMemoryAgentToolBindingStore,
-    InMemoryRoomEpochStore,
-)
-from tests.test_agent_discovery_agreement import _docs
-from tests.test_agent_facade import Resolver
-from tests.test_agent_repository import _repo
+from tests.test_agent_discovery_agreement import discover
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 TURN = "turn_" + "a" * 32
 
-
-async def _discovery_and_assembler():
-    docs = _docs()
-    repository, _ = _repo(docs)
-    exclusion = SimpleNamespace(
-        get_excluded_agent_ids=AsyncMock(return_value=frozenset({"excluded"}))
-    )
-    registry = AgentFacade(
-        repository=repository,
-        card_resolver=Resolver(),
-        exclusion_reader=exclusion,
-        id_factory=lambda: "unused",
-        now=lambda: datetime.now(UTC),
-    )
-    network = AgentNetworkService(
-        registry,
-        AsyncMock(spec=AgentGroupStore),
-        registry,
-        exclusion_reader=exclusion,
-        requesting_user_id="owner",
-    )
-    epochs = InMemoryRoomEpochStore()
-    await epochs.activate("room-1", "create-1", activated_at=NOW)
-    assembler = AgentToolCatalogAssembler(
-        candidate_source=AgentServiceCandidateSource(
-            agents=registry, exclusion_reader=exclusion
-        ),
-        binding_store=InMemoryAgentToolBindingStore(),
-        room_epoch_store=epochs,
-    )
-    discovered = (await network.discover()).agents
-    prepared = await assembler.prepare(
-        run_id="run-1",
-        conversation_id="room-1",
-        room_epoch=1,
-        requesting_subject_id="owner",
-        candidate_scope=CandidateScopeSnapshot(
-            snapshot_id="scope-1",
-            source="test",
-            conversation_id="room-1",
-            agent_ids=[doc["agent_id"] for doc in docs],
-            authorization_basis=AuthorizationBasis(kind="room_member"),
-        ),
-        resource_manifest=RunResourceManifestSnapshot(
-            manifest_id="resources", refs=[], content_digest="empty"
-        ),
-        authorization_basis_digest="auth-basis",
-        created_at=NOW,
-    )
-    return discovered, prepared.snapshot
+_TRAVEL_IO = " Input: text, image/png; Output: text, 3"
+_TRAVEL = ("Travel", ["text", "image/png"], "parallel", "external")
+# (name, label, description, agent_display_name, input_modes, execution_mode,
+# side_effect_level) of each entry the core's assembler built.
+ASSEMBLED = [
+    (
+        "agent_8ed3f6ad685b959ead70_c8cf489ed229d3a214f1",
+        "Travel - flights",
+        "Find flights" + _TRAVEL_IO,
+        *_TRAVEL,
+    ),
+    (
+        "agent_8ed3f6ad685b959ead70_9e499e4cdaf42f925ad7",
+        "Travel - Cars",
+        "Plans trips" + _TRAVEL_IO,
+        *_TRAVEL,
+    ),
+    (
+        "agent_8ed3f6ad685b959ead70_01ea5f12947fe9d824f7",
+        "Travel - Numbered",
+        "Plans trips" + _TRAVEL_IO,
+        *_TRAVEL,
+    ),
+    (
+        "agent_8ed3f6ad685b959ead70_5b6c989793686afecb5f",
+        "Travel - Hotels",
+        "7" + _TRAVEL_IO,
+        *_TRAVEL,
+    ),
+    (
+        "agent_8ed3f6ad685b959ead70_db896828beff010b89ab",
+        "Travel -  trains",
+        "Plans trips" + _TRAVEL_IO,
+        *_TRAVEL,
+    ),
+    (
+        "agent_f144a6907dc4284d1f9f",
+        "bravo",
+        "bravo",
+        "bravo",
+        [],
+        "parallel",
+        "external",
+    ),
+    (
+        "agent_b9dd960c1753459a7811_fc66f021c67d064c1490",
+        "- " + "S" * 118,
+        "D" * 500,
+        None,
+        ["text", "5", "True"],
+        "parallel",
+        "external",
+    ),
+    (
+        "agent_4f4a9410ffcdf895c4ad",
+        "Delta",
+        "Delta Input: text",
+        "Delta",
+        ["text"],
+        "parallel",
+        "external",
+    ),
+]
 
 
 @pytest.mark.asyncio
 async def test_names_labels_descriptions_and_card_fields_equal_the_assemblers():
-    discovered, assembled = await _discovery_and_assembler()
+    discovered = await discover()
 
     # Discovery lists agents in its own order; the catalog sorts by id.
     built = build_catalog(TURN, list(reversed(discovered)), created_at=NOW)
@@ -119,7 +113,7 @@ async def test_names_labels_descriptions_and_card_fields_equal_the_assemblers():
             for entry in entries
         ]
 
-    assert view(built.snapshot.entries) == view(assembled.entries)
+    assert view(built.snapshot.entries) == ASSEMBLED
     assert built.snapshot.created_at == NOW
     # One target per tool, naming the agent and skill a Step is sent to.
     assert [t.tool_name for t in built.targets] == [
@@ -130,7 +124,7 @@ async def test_names_labels_descriptions_and_card_fields_equal_the_assemblers():
             target.agent_id, target.skill_id
         )
     labels = {t.tool_name: t.label for t in built.targets}
-    assert labels == {e.definition.name: e.definition.label for e in assembled.entries}
+    assert labels == {name: label for name, label, *_ in ASSEMBLED}
 
 
 def _agent(agent_id, *skills, name=None):
@@ -276,36 +270,61 @@ MANIFEST = _manifest(
 )
 
 
-@pytest.mark.parametrize(
-    "modes",
-    [["text", "file"], ["text"], ["image/*"], ["text/plain", "text/csv"], []],
-)
-def test_the_per_run_schema_is_the_frozen_catalogs_with_b6s_differences(modes):
-    from execution.orchestrator.a2a_runtime.catalog import FrozenToolCatalog
+_R1 = "/api/v1/files/r1/content"
+_R2 = "/api/v1/files/r2/content"
 
+
+# The refs the core's ``FrozenToolCatalog`` offered for each agent's input modes,
+# frozen before the old step path was removed. The chat's schema differs as B6
+# decided: no ``context_refs``, the task keeps the new path's limit and pattern,
+# and each ref field holds at most 10.
+@pytest.mark.parametrize(
+    ("modes", "refs"),
+    [
+        (
+            ["text", "file"],
+            {"artifact_refs": [_R1, _R2], "attachment_refs": ["a" * 32, "b" * 32]},
+        ),
+        (["text"], {}),
+        (["image/*"], {"attachment_refs": ["a" * 32]}),
+        (
+            ["text/plain", "text/csv"],
+            {"artifact_refs": [_R1], "attachment_refs": ["b" * 32]},
+        ),
+        ([], {}),
+    ],
+)
+def test_the_per_run_schema_is_the_frozen_catalogs_with_b6s_differences(modes, refs):
     built = build_catalog(TURN, [_modes_agent("alpha", modes)], created_at=NOW)
     run = _run(built.snapshot).model_copy(update={"resource_manifest": MANIFEST})
     [ours] = ChatToolCatalog(built.snapshot, TURN, frozenset).list_tools(run)
-    [today] = FrozenToolCatalog(built.snapshot).list_tools(run)
 
-    expected = dict(today.input_schema)
-    properties = dict(expected["properties"])
-    # Q1: no context_refs; the task keeps the new path's limit and pattern.
-    properties.pop("context_refs", None)
-    properties["task"] = {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": TASK_MAX_LENGTH,
-        "pattern": "\\S",
+    properties: dict[str, object] = {
+        "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": TASK_MAX_LENGTH,
+            "pattern": "\\S",
+        }
     }
-    for field in ("artifact_refs", "attachment_refs"):
-        if field in properties:
-            properties[field] = {**properties[field], "maxItems": 10}
-    expected["properties"] = properties
-    assert ours.input_schema == expected
-    assert ours.model_copy(update={"input_schema": {}}) == today.model_copy(
-        update={"input_schema": {}}
-    )
+    for field, enum in refs.items():
+        properties[field] = {
+            "type": "array",
+            "items": {"type": "string", "enum": enum},
+            "uniqueItems": True,
+            "maxItems": 10,
+        }
+    assert ours.input_schema == {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["task"],
+        "properties": properties,
+    }
+    # Only the schema is per run.
+    assert ours.model_copy(update={"input_schema": {}}) == built.snapshot.entries[
+        0
+    ].definition.model_copy(update={"input_schema": {}})
     # resolve gives the same per-run definition.
     resolved = ChatToolCatalog(built.snapshot, TURN, frozenset).resolve(run, ours.name)
     assert resolved.definition == ours

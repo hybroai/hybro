@@ -12,9 +12,13 @@ import time
 
 import pytest
 
-from tests.chat_scenarios.checks import marker, with_message
+from tests.chat_scenarios.checks import NEEDS_STEP, marker, with_message
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 
 async def _send(rig, room_id, text, **options):

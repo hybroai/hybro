@@ -12,10 +12,14 @@ import secrets
 
 import pytest
 
-from tests.chat_scenarios.checks import finished, marker
+from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker
 from tests.chat_scenarios.test_turn_questions import _card, _card_frames, _rule
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 
 async def _send(rig, room_id: str, text: str, request_id: str | None = None):

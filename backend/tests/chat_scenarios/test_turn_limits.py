@@ -12,6 +12,7 @@ import time
 import pytest
 
 from tests.chat_scenarios.checks import (
+    NEEDS_STEP,
     finished,
     marker,
     tool_results,
@@ -19,7 +20,11 @@ from tests.chat_scenarios.checks import (
 )
 from tests.chat_scenarios.rig import Concurrency
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 FAST_DEADLINE_SECONDS = 10
 # Each Step is held under its own limit and the turn's remaining time.

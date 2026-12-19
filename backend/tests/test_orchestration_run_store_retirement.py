@@ -4,67 +4,13 @@ from __future__ import annotations
 
 import importlib
 import inspect
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 
-@pytest.mark.parametrize(
-    "module",
-    [
-        "execution.orchestration.run_store",
-        "models.orchestration",
-    ],
-)
-def test_first_generation_run_modules_are_gone(module):
+def test_first_generation_run_models_are_gone():
     with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(module)
-
-
-def test_terminal_lifecycle_adapter_takes_no_orchestration_run_store():
-    from approval.adapters import HITLTerminalLifecycleAdapter
-
-    parameters = inspect.signature(HITLTerminalLifecycleAdapter).parameters
-
-    assert "orchestration_run_store" not in parameters
-
-
-def test_reconciler_takes_no_orchestration_run_store():
-    from approval.reconciler import HITLLifecycleReconciler
-
-    parameters = inspect.signature(HITLLifecycleReconciler).parameters
-
-    assert "orchestration_run_store" not in parameters
-
-
-@pytest.mark.asyncio
-async def test_reconciler_still_recovers_open_interaction_projections():
-    from approval.reconciler import HITLLifecycleReconciler
-
-    interactions = [
-        {"interaction_id": "i-open", "status": "open"},
-        {"interaction_id": "i-partial", "status": "partially_answered"},
-        {"interaction_id": "i-applying", "status": "applying"},
-    ]
-
-    async def iter_active_interactions(*, limit):
-        for interaction in interactions:
-            yield interaction
-
-    service = MagicMock(recover_open_interaction_projection=AsyncMock(return_value=1))
-    reconciler = HITLLifecycleReconciler(
-        lifecycle=SimpleNamespace(iter_active_interactions=iter_active_interactions),
-        service=service,
-        application=MagicMock(),
-    )
-
-    assert await reconciler._recover_open_projections() == 2
-    recovered = [
-        call.args[0]["interaction_id"]
-        for call in service.recover_open_interaction_projection.await_args_list
-    ]
-    assert recovered == ["i-open", "i-partial"]
+        importlib.import_module("models.orchestration")
 
 
 def test_candidate_scope_snapshot_types_live_in_conversation():

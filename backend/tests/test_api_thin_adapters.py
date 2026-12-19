@@ -264,8 +264,12 @@ def test_phase9_route_inventory_matches_live_app_routes():
         if route["path"] not in docs_paths
     }
     live = {}
+    unlisted = set()
     for route in app.routes:
         if not isinstance(route, APIRoute) or route.path in docs_paths:
+            continue
+        if not route.include_in_schema:
+            unlisted.add((route.path, route.name))
             continue
         methods = tuple(
             sorted(
@@ -316,6 +320,11 @@ def test_phase9_route_inventory_matches_live_app_routes():
             "status_code": route.status_code,
         }
 
+    # Only the step path's two 503 catch-alls stay out of the schema.
+    assert unlisted == {
+        ("/api/v1/sessions", "steps_unavailable"),
+        ("/api/v1/sessions/{rest:path}", "steps_unavailable"),
+    }
     assert set(recorded) == set(live)
     for key, route in recorded.items():
         assert route["module"] == live[key]["module"]
@@ -542,17 +551,13 @@ def test_room_center_route_inventory_records_live_protocol_owners():
     }
     expected = {
         "inquiry_active_runs": {
-            "owner": "common.protocols.ExecutionEngine",
-            "supporting": {
-                "chat.protocols.ChatOrchestratorPort",
-                "common.protocols.RoomRouteReader",
-            },
+            "owner": "chat.protocols.ChatOrchestratorPort",
+            "supporting": {"common.protocols.RoomRouteReader"},
         },
         "inquiry_room_setting": {
             "owner": "chat.protocols.ChatRooms",
             "supporting": {
                 "chat.protocols.ChatOrchestratorPort",
-                "common.protocols.ExecutionEngine",
                 "common.protocols.RoomRouteReader",
             },
         },
@@ -598,8 +603,8 @@ def test_room_center_protocol_inventory_matches_handler_calls():
 
     expectations = {
         "inquiry_active_runs": (
-            "common.protocols.ExecutionEngine",
-            ["_active_run_refs_for_room(", "conversation_id, engine, orchestrator"],
+            "chat.protocols.ChatOrchestratorPort",
+            ["_active_run_refs_for_room(conversation_id, orchestrator)"],
         ),
         "send_message": (
             "chat.protocols.ChatOrchestratorPort",
@@ -634,7 +639,7 @@ def test_room_center_protocol_inventory_matches_handler_calls():
     )
 
 
-def test_room_active_runs_inventory_records_execution_support():
+def test_room_active_runs_inventory_records_chat_turn_support():
     from api_gateway.routes import room_routes as room_center
 
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
@@ -654,16 +659,16 @@ def test_room_active_runs_inventory_records_execution_support():
     room_runtime_source = Path("conversation/runtime.py").read_text()
 
     assert "_require_execution_engine" not in route_source
-    assert "runs = await engine.get_runs_for_room(conversation_id)" in route_source
+    assert "get_runs_for_room" not in route_source
     assert "turns = await orchestrator.active_turns([conversation_id])" in (
         route_source
     )
-    assert "conversation_id, engine, orchestrator" in route_source
+    assert "_active_run_refs_for_room(conversation_id, orchestrator)" in route_source
     assert "_read_active_runs_for_room" not in room_runtime_source
-    assert "common.protocols.ExecutionEngine" in set(
+    assert "chat.protocols.ChatOrchestratorPort" in set(
         room_setting_route.get("supporting_protocols") or []
     )
-    assert active_runs_route["owning_protocol"] == "common.protocols.ExecutionEngine"
+    assert active_runs_route["owning_protocol"] == "chat.protocols.ChatOrchestratorPort"
 
 
 def test_legacy_410_routes_are_not_bound_to_legacy_execution_centers_at_startup():
@@ -695,7 +700,6 @@ def test_route_owner_protocols_match_handler_calls():
         SSEStateReader,
     )
     from policy.protocols import RuleRegistry
-    from session.protocols import OwnerSessionAccess, SessionAccess
 
     expected_by_protocol = {
         AgentCapabilityIssueStore: {
@@ -733,18 +737,6 @@ def test_route_owner_protocols_match_handler_calls():
             "resolve_target",
             "search",
         },
-        SessionAccess: {
-            "answer",
-            "cancel_step",
-            "check",
-            "close",
-            "delete",
-            "follow",
-            "open",
-            "send",
-            "step",
-        },
-        OwnerSessionAccess: {"close", "get_record", "get_steps", "list_sessions"},
         ClientRegistry: {
             "create",
             "list_clients",
@@ -894,14 +886,13 @@ def test_agent_route_inventory_records_live_protocol_owners():
     )
 
 
-def test_sse_cancel_route_inventory_records_execution_owner():
+def test_sse_cancel_route_inventory_records_chat_owner():
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
     route = next(route for route in routes if route["name"] == "cancel_message")
 
     assert route["module"] == "api_gateway.routes.sse_routes"
-    assert route["owning_protocol"] == "common.protocols.ExecutionEngine"
+    assert route["owning_protocol"] == "chat.protocols.ChatOrchestratorPort"
     assert set(route.get("supporting_protocols") or []) == {
-        "chat.protocols.ChatOrchestratorPort",
         "common.protocols.SSEStateReader",
     }
 

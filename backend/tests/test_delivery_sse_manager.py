@@ -757,32 +757,6 @@ async def test_an_ended_listener_counts_until_its_stream_closes_it():
     assert transport.active_listener_count() == 0
 
 
-def test_the_transport_and_the_logs_implement_the_session_ports():
-    from delivery.room_events import MongoRoomEventStore
-    from delivery.sse.listener import RoomListener
-    from session.protocols import (
-        ConversationEventsPort,
-        ConversationWakeups,
-        WakeupSubscription,
-    )
-    from tests.fakes.room_events import InMemoryRoomEventStore
-
-    assert isinstance(make_transport(), ConversationWakeups)
-    assert issubclass(MongoRoomEventStore, ConversationEventsPort)
-    assert isinstance(InMemoryRoomEventStore(), ConversationEventsPort)
-
-    async def release(_listener) -> None:
-        return None
-
-    listener = RoomListener(
-        conversation_id="room-1",
-        listener_id="l-1",
-        on_wake=lambda: None,
-        release=release,
-    )
-    assert isinstance(listener, WakeupSubscription)
-
-
 @pytest.mark.asyncio
 async def test_a_listener_admitted_while_a_drain_begins_is_ended():
     event_bus = FakeEventBus()

@@ -4,18 +4,19 @@ Provides endpoints for users to respond to, query, and cancel HITL requests
 that are generated when agents or the supervisor need human input.
 
 A card that a chat turn of the path's room holds is answered and canceled by
-the bundled orchestrator (``ChatOrchestratorPort``); every other id, a
-Session room's included, goes to the HITL manager as before. The pending list
-is the manager's rows, then the orchestrator's cards.
+the bundled orchestrator (``ChatOrchestratorPort``); any other id answers 404,
+as no other owner of questions exists in this build. The pending list is the
+orchestrator's cards.
 
 See docs/HITL_DESIGN.md §7.4 for design details.
 """
+
+from typing import NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from api_gateway.dependencies import (
     get_chat_orchestrator,
-    get_hitl_manager,
     get_room_ownership_reader,
 )
 from api_gateway.owner_session import get_current_user
@@ -26,7 +27,7 @@ from common.dto import HITLCancelCommand, HITLRequest
 from common.json_types import JsonMap
 from common.observability import events as E
 from common.observability import log_id
-from common.protocols import HITLManager, RoomOwnershipReader
+from common.protocols import RoomOwnershipReader
 from common.utils.logger import get_logger
 from models.hitl import HITLBatchResponseRequest
 
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/rooms/{conversation_id}/hitl", tags=["hitl"])
 logger = get_logger(__name__)
 
 HITL_ROUTE_FAILED_DETAIL = "HITL request failed."
+HITL_NOT_FOUND_DETAIL = "HITL interaction not found"
 # Routing and delivery errors can wrap storage or transport text, so the client
 # gets fixed text for them; the original message goes to the server log.
 _FIXED_HITL_ERROR_DETAIL = {
@@ -154,12 +156,15 @@ def _raise_http_for_refusal(refused: ChatQuestionRefused) -> None:
     raise HTTPException(status_code=refused.status, detail=refused.detail)
 
 
+def _raise_not_found() -> NoReturn:
+    raise HTTPException(status_code=404, detail=HITL_NOT_FOUND_DETAIL)
+
+
 @router.post("/respond-batch")
 async def respond_to_hitl_interaction(
     conversation_id: str,
     body: HITLBatchResponseRequest,
     user: ClerkUser = Depends(get_current_user),
-    manager: HITLManager = Depends(get_hitl_manager),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
 ):
@@ -180,39 +185,19 @@ async def respond_to_hitl_interaction(
         _raise_http_for_hitl_error(
             exc, conversation_id=conversation_id, operation="respond_batch"
         )
-
-    try:
-        response = await manager.resolve_hitl_batch(
-            conversation_id,
-            body.interaction_id,
-            [answer.model_dump() for answer in body.answers],
-            user.user_id,
-            body.client_request_id,
-        )
-    except Exception as exc:
-        _raise_http_for_hitl_error(
-            exc, conversation_id=conversation_id, operation="respond_batch"
-        )
-    return {
-        "status": response.status,
-        "request_id": response.request_id,
-        "interaction_id": body.interaction_id,
-        "client_request_id": response.client_request_id,
-    }
+    _raise_not_found()
 
 
 @router.get("/pending")
 async def get_pending_hitl_requests(
     conversation_id: str,
     user: ClerkUser = Depends(get_current_user),
-    manager: HITLManager = Depends(get_hitl_manager),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
 ):
     """Get pending HITL requests for a room (SSE reconnect catch-up)."""
     await verify_room_ownership(conversation_id, user, room_ownership)
 
-    requests = await manager.get_pending_hitl(conversation_id)
     try:
         cards = await orchestrator.pending_questions(conversation_id)
     except Exception as exc:
@@ -224,12 +209,7 @@ async def get_pending_hitl_requests(
             status=500,
         )
         raise HTTPException(status_code=500, detail=HITL_ROUTE_FAILED_DETAIL) from None
-    return {
-        "requests": [
-            *(_pending_hitl_public_payload(r) for r in requests),
-            *(_pending_chat_card_payload(card) for card in cards),
-        ]
-    }
+    return {"requests": [_pending_chat_card_payload(card) for card in cards]}
 
 
 @router.post("/interactions/{interaction_id}/cancel")
@@ -238,7 +218,6 @@ async def cancel_hitl_interaction(
     interaction_id: str,
     body: HITLCancelCommand,
     user: ClerkUser = Depends(get_current_user),
-    manager: HITLManager = Depends(get_hitl_manager),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
 ):
@@ -261,21 +240,7 @@ async def cancel_hitl_interaction(
         _raise_http_for_hitl_error(
             exc, conversation_id=conversation_id, operation="cancel_interaction"
         )
-    try:
-        new_version = await manager.cancel_hitl_interaction(
-            conversation_id,
-            interaction_id,
-            body.expected_interaction_version,
-        )
-    except Exception as exc:
-        _raise_http_for_hitl_error(
-            exc, conversation_id=conversation_id, operation="cancel_interaction"
-        )
-    return {
-        "status": "canceled",
-        "interaction_id": interaction_id,
-        "interaction_version": new_version,
-    }
+    _raise_not_found()
 
 
 _mark_declared_owner(router, __name__)

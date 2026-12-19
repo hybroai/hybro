@@ -324,16 +324,10 @@ class TestHITLHTTPIntegration:
             return_value=integration_user.user_id
         )
 
-        mock_hitl = MagicMock()
-        mock_hitl.get_pending_hitl = AsyncMock(return_value=[])
-
         from api_gateway.routes import hitl_routes as hitl_api
 
         integration_app.dependency_overrides[hitl_api.get_room_ownership_reader] = (
             lambda: room_ownership_reader
-        )
-        integration_app.dependency_overrides[hitl_api.get_hitl_manager] = lambda: (
-            mock_hitl
         )
         integration_app.dependency_overrides[hitl_api.get_chat_orchestrator] = (
             FakeChatOrchestrator
@@ -344,7 +338,6 @@ class TestHITLHTTPIntegration:
             integration_app.dependency_overrides.pop(
                 hitl_api.get_room_ownership_reader, None
             )
-            integration_app.dependency_overrides.pop(hitl_api.get_hitl_manager, None)
             integration_app.dependency_overrides.pop(
                 hitl_api.get_chat_orchestrator, None
             )

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import inspect
 import logging
 from types import SimpleNamespace
 
@@ -30,18 +29,6 @@ from conversation.retired_collections import drop_room_memory_collections
 def test_the_room_memory_modules_are_gone(module):
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module(module)
-
-
-def test_the_leader_gate_outlives_the_compaction_sweep():
-    from jobs import session_close_sweep
-    from jobs.leader_gate import LeaderGate
-
-    assert session_close_sweep.LeaderGate is LeaderGate
-    assert set(inspect.signature(LeaderGate.try_acquire).parameters) == {
-        "self",
-        "name",
-        "ttl_seconds",
-    }
 
 
 class _Database:

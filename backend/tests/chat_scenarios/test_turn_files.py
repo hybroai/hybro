@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from tests.chat_scenarios.checks import (
+    NEEDS_STEP,
     Finished,
     finished,
     marker,
@@ -22,7 +23,11 @@ from tests.chat_scenarios.checks import (
 )
 from tests.chat_scenarios.proxy import Fault, coded
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    NEEDS_STEP,
+]
 
 MESSAGES = "/api/v1/sessions/messages"
 FILES = r"/api/v1/sessions/[^/]+/files"

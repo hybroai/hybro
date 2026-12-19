@@ -1,8 +1,8 @@
-"""The rooms' read routes show a room's open chat turn beside its Runs.
+"""The rooms' read routes show a room's open chat turn.
 
-A chat turn is read from the bundled orchestrator's port; a pre-switch chat
-Run and a Session room's Run are read from the execution engine, as before.
-Each read that fails is logged and reads as empty, so the other still shows.
+A chat turn is read from the bundled orchestrator's port; it is the only
+source of a room's active runs. A read that fails is logged and reads as
+empty.
 """
 
 from __future__ import annotations
@@ -64,21 +64,9 @@ class _Turns(FakeChatOrchestrator):
         return [turn for turn in self.turns if turn.conversation_id in room_ids]
 
 
-def _engine(runs=(), error: Exception | None = None, latest=None):
-    async def get_runs_for_room(_room_id):
-        if error is not None:
-            raise error
-        return list(runs)
-
-    return SimpleNamespace(
-        get_runs_for_room=AsyncMock(side_effect=get_runs_for_room),
-        get_latest_runs_for_rooms=AsyncMock(return_value=dict(latest or {})),
-    )
-
-
-async def _active(orchestrator, engine):
+async def _active(orchestrator):
     response = await inquiry_active_runs(
-        ROOM, user=_user(), store=_store(), engine=engine, orchestrator=orchestrator
+        ROOM, user=_user(), store=_store(), orchestrator=orchestrator
     )
     return [(ref.state, ref.trigger_message_id) for ref in response.active_runs]
 
@@ -87,56 +75,34 @@ async def _active(orchestrator, engine):
 
 
 @pytest.mark.parametrize(
-    ("turns", "runs", "expected"),
+    ("turns", "expected"),
     [
         # A chat room with a turn.
-        ([_run(ROOM, "processing", "m-new")], [], [("processing", "m-new")]),
-        # A chat room with a Run from before the switch.
-        ([], [_run(ROOM, "awaiting_input", "m-old")], [("awaiting_input", "m-old")]),
-        # Both: the turn first.
-        (
-            [_run(ROOM, "awaiting_input", "m-new")],
-            [_run(ROOM, "processing", "m-old")],
-            [("awaiting_input", "m-new"), ("processing", "m-old")],
-        ),
-        # A Session room: the port holds no turn, the engine its Run.
-        (
-            [],
-            [_run(ROOM, "processing", "step-1", "agent-1")],
-            [("processing", "step-1")],
-        ),
+        ([_run(ROOM, "processing", "m-new")], [("processing", "m-new")]),
+        # A room with no open turn, a Session room's included.
+        ([], []),
     ],
 )
-async def test_active_runs_list_the_turn_then_the_runs(turns, runs, expected):
+async def test_active_runs_list_the_rooms_turn(turns, expected):
     orchestrator = _Turns(turns)
 
-    assert await _active(orchestrator, _engine(runs)) == expected
+    assert await _active(orchestrator) == expected
     assert orchestrator.active_turn_calls == [[ROOM]]
 
 
-async def test_a_failed_turn_read_alone_still_lists_the_runs(caplog):
+async def test_a_failed_turn_read_is_logged_and_lists_nothing(caplog):
     caplog.set_level(logging.INFO)
     orchestrator = _Turns(error=RuntimeError("mongodb://internal-host down"))
 
-    listed = await _active(orchestrator, _engine([_run(ROOM, "processing", "m-old")]))
+    listed = await _active(orchestrator)
 
-    assert listed == [("processing", "m-old")]
+    assert listed == []
     (record,) = [
         r for r in caplog.records if r.getMessage() == "active_run_lookup_failed"
     ]
     assert record.error_class == "RuntimeError"
     assert record.conversation_id == ROOM
     assert "internal-host" not in caplog.text
-
-
-async def test_a_failed_run_read_alone_still_lists_the_turn(caplog):
-    caplog.set_level(logging.INFO)
-    orchestrator = _Turns([_run(ROOM, "processing", "m-new")])
-
-    listed = await _active(orchestrator, _engine(error=RuntimeError("down")))
-
-    assert listed == [("processing", "m-new")]
-    assert [r for r in caplog.records if r.getMessage() == "active_run_lookup_failed"]
 
 
 async def test_the_room_setting_carries_the_same_active_runs():
@@ -149,14 +115,12 @@ async def test_the_room_setting_carries_the_same_active_runs():
         ROOM,
         user=_user(),
         store=_store(),
-        engine=_engine([_run(ROOM, "processing", "m-old")]),
         orchestrator=orchestrator,
         rooms=rooms,
     )
 
     assert [(r.state, r.trigger_message_id) for r in response.active_runs] == [
         ("awaiting_input", "m-new"),
-        ("processing", "m-old"),
     ]
 
 
@@ -182,47 +146,40 @@ def _history(*room_ids: str):
     )
 
 
-async def _badges(orchestrator, latest):
+async def _badges(orchestrator):
     response = await get_room_history(
         user=_user(),
-        engine=_engine(latest=latest),
         orchestrator=orchestrator,
         rooms=_history("turn", "old", "both", "none"),
     )
     return {item.conversation_id: item.status for item in response.items}
 
 
-async def test_the_list_badge_reads_a_turn_over_the_latest_run():
+async def test_the_list_badge_reads_the_rooms_open_turn():
     orchestrator = _Turns(
         [_run("turn", "processing", "a"), _run("both", "awaiting_input", "b")]
     )
 
-    badges = await _badges(
-        orchestrator,
-        {
-            "old": _run("old", "awaiting_input", "c"),
-            "both": _run("both", "completed", "d"),
-        },
-    )
+    badges = await _badges(orchestrator)
 
     assert badges == {
         "turn": "processing",
-        "old": "awaiting_input",
+        "old": "idle",
         "both": "awaiting_input",
         "none": "idle",
     }
     assert orchestrator.active_turn_calls == [["turn", "old", "both", "none"]]
 
 
-async def test_a_failed_turn_read_leaves_the_list_on_its_runs(caplog):
+async def test_a_failed_turn_read_leaves_the_list_idle(caplog):
     caplog.set_level(logging.INFO)
     orchestrator = _Turns(error=RuntimeError("mongodb://internal-host down"))
 
-    badges = await _badges(orchestrator, {"old": _run("old", "processing", "c")})
+    badges = await _badges(orchestrator)
 
     assert badges == {
         "turn": "idle",
-        "old": "processing",
+        "old": "idle",
         "both": "idle",
         "none": "idle",
     }

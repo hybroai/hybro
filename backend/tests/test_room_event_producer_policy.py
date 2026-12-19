@@ -4,13 +4,13 @@ from types import UnionType
 from typing import Annotated, get_args, get_origin
 
 from common.dto.delivery import DeliveryEvent
+from common.public_text import enforce_public_label_policy
 from delivery.producer_policy import (
     ROOM_EVENT_PRODUCER_POLICY,
     canonical_processing_status_adapter,
 )
 from delivery.translator import to_sse_frame
-from execution.orchestrator.public_text import enforce_public_label_policy
-from tests._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW
 
 
 def _delivery_models() -> set[type]:

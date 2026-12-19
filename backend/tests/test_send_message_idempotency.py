@@ -10,12 +10,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pymongo.errors import DuplicateKeyError
 
+from chat.orchestrator.contracts.fingerprint import (
+    IDEMPOTENCY_FINGERPRINT_VERSION,
+    build_execution_request_fingerprint,
+)
 from common.dto import ExecutionRequest
 from conversation import ConversationFacade
 from conversation.repository import MessageMongoRepository
 from conversation.runtime import ConversationRuntime
 from conversation.user_message_persistence import UserMessageCommitService
-from execution.facade import ExecutionFacade
+from models.request import RoomCenterUserMessageRequest
 from models.response import RoomCenterUserMessageResponse
 from models.room import Room
 
@@ -107,14 +111,6 @@ class _RoomFiles:
         self.releases.append(message_id)
 
 
-class _DeliveryEventPublisher:
-    def __init__(self) -> None:
-        self.public_events = []
-
-    async def emit(self, event) -> None:
-        self.public_events.append(event)
-
-
 def _execution_request(message_text: str = "hello") -> ExecutionRequest:
     return ExecutionRequest(
         conversation_id="room-1",
@@ -134,8 +130,36 @@ def _execution_request(message_text: str = "hello") -> ExecutionRequest:
     )
 
 
+async def _send(
+    conversation: ConversationRuntime, request: ExecutionRequest
+) -> tuple[RoomCenterUserMessageResponse, bool]:
+    """A stand-in for the deleted send owner: store the message, then preflight.
+
+    Returns the response and whether this request stored the message.
+    """
+    persisted, context = await conversation.persist_message_to_room(
+        RoomCenterUserMessageRequest(
+            conversation_id=request.conversation_id,
+            user_id=request.sender_id,
+            user_name=request.sender_name,
+            message=request.message,
+            attachments=request.attachments,
+            inline_file_ids=request.inline_file_ids,
+            client_request_id=request.client_request_id,
+            extend_info={"execution_mode": request.mode},
+        ),
+        "room_team",
+        list(request.agent_scope.agent_ids),
+        idempotency_fingerprint=build_execution_request_fingerprint(request),
+        idempotency_fingerprint_version=IDEMPOTENCY_FINGERPRINT_VERSION,
+    )
+    if context is None:
+        return persisted, False
+    return await conversation.run_message_preflight_to_room(context), True
+
+
 @pytest.mark.asyncio
-async def test_concurrent_send_requests_create_one_message_and_one_effect_chain():
+async def test_concurrent_send_requests_create_one_message_and_one_preflight():
     user_messages = _RacingUniqueCollection()
     message_repository = MessageMongoRepository(mongo=_Mongo(user_messages))
     ids = count(1)
@@ -190,7 +214,6 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
             )
         )
     )
-    delivery_publisher = _DeliveryEventPublisher()
     room_services.bind_user_message_commit(
         UserMessageCommitService(
             writer=room_facade,
@@ -213,45 +236,19 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
         )
 
     room_services.run_message_preflight_to_room = AsyncMock(side_effect=preflight)
-    orchestrator_router = SimpleNamespace(process_room_user_message=AsyncMock())
-    engine = ExecutionFacade(
-        room_center=room_services,
-        orchestrator_router=orchestrator_router,
-        hitl_manager=SimpleNamespace(get_pending_requests=AsyncMock(return_value=[])),
-        hitl_message_cancellation=SimpleNamespace(
-            cancel_requests_for_message=AsyncMock(),
-        ),
-        event_publisher=delivery_publisher,
-        client_request_id_resolver=SimpleNamespace(
-            resolve_client_request_id=AsyncMock(
-                side_effect=lambda _message_id, provided: provided
-            )
-        ),
-    )
-    engine.bind_active_run_reader(
-        SimpleNamespace(get_runs_for_room=AsyncMock(return_value=[]))
-    )
-
-    first_ack, second_ack = await asyncio.gather(
-        engine.execute(_execution_request()),
-        engine.execute(_execution_request()),
-    )
-    await asyncio.gather(
-        engine.start_orchestration(_execution_request(), first_ack),
-        engine.start_orchestration(_execution_request(), second_ack),
+    (first, first_stored), (second, second_stored) = await asyncio.gather(
+        _send(room_services, _execution_request()),
+        _send(room_services, _execution_request()),
     )
 
     assert len(user_messages.docs) == 1
-    assert {first_ack.message_id, second_ack.message_id} == {
+    assert first.success and second.success
+    assert {first.message_id, second.message_id} == {
         user_messages.docs[0]["message_id"]
     }
-    assert sorted(
-        (first_ack.should_start_orchestration, second_ack.should_start_orchestration)
-    ) == [False, True]
+    assert sorted((first_stored, second_stored)) == [False, True]
     assert preflight_count == 1
     assert room_services.run_message_preflight_to_room.await_count == 1
-    assert orchestrator_router.process_room_user_message.await_count == 1
-    assert len(delivery_publisher.public_events) == 1
     assert len(room_files.claims) == 2
     assert len(set(room_files.claims)) == 2
     assert "same-client-supplied-message-id" not in room_files.claims
@@ -262,20 +259,20 @@ async def test_concurrent_send_requests_create_one_message_and_one_effect_chain(
     side_effect_counts = (
         len(user_messages.docs),
         preflight_count,
-        orchestrator_router.process_room_user_message.await_count,
         len(room_files.claims),
         len(room_files.commits),
         len(room_files.releases),
     )
-    conflict = await engine.execute(_execution_request("different text"))
+    conflict, conflict_stored = await _send(
+        room_services, _execution_request("different text")
+    )
 
     assert conflict.success is False
     assert conflict.status_code == 409
-    assert conflict.should_start_orchestration is False
+    assert conflict_stored is False
     assert (
         len(user_messages.docs),
         preflight_count,
-        orchestrator_router.process_room_user_message.await_count,
         len(room_files.claims),
         len(room_files.commits),
         len(room_files.releases),

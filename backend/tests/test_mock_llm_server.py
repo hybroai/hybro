@@ -29,7 +29,7 @@ from chat.orchestrator.contracts.transcript import agent_messages_to_model
 from chat.orchestrator.loop.model_runtime import _to_gateway_request
 from llm_gateway.providers.openai_provider import _gateway_messages, _gateway_tool
 from tests._chat_model_helpers import make_run, user_message
-from tests._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "mock_llm_server.py"
 AGENT = "agent_travel_planner"

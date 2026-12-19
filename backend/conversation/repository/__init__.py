@@ -1,4 +1,5 @@
 from conversation.repository.client_request_ids import ClientRequestIdStore
+from conversation.repository.hitl_requests import StoredHITLRequestReader
 from conversation.repository.messages import ConversationMessageStore
 from conversation.repository.mongo import MessageMongoRepository, RoomMongoRepository
 from conversation.repository.quote_mongo import RoomQuoteMongoRepository
@@ -11,4 +12,5 @@ __all__ = [
     "MessageMongoRepository",
     "RoomMongoRepository",
     "RoomQuoteMongoRepository",
+    "StoredHITLRequestReader",
 ]

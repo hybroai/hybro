@@ -192,20 +192,18 @@ async def test_history_uses_repository_order_and_bulk_status():
             return_value=SimpleNamespace(success=True, room_list=rooms)
         )
     )
-    engine = SimpleNamespace(
-        get_latest_runs_for_rooms=AsyncMock(
-            return_value={
-                "pinned-one": SimpleNamespace(state="awaiting_input"),
-                "recent-new": SimpleNamespace(state="completed"),
-                "recent-old": SimpleNamespace(state="failed"),
-            }
-        )
+    orchestrator = FakeChatOrchestrator()
+    orchestrator.active_turns = AsyncMock(
+        return_value=[
+            SimpleNamespace(conversation_id="pinned-one", state="awaiting_input"),
+            SimpleNamespace(conversation_id="recent-new", state="completed"),
+            SimpleNamespace(conversation_id="recent-old", state="failed"),
+        ]
     )
 
     response = await get_room_history(
         user=_user(),
-        engine=engine,
-        orchestrator=FakeChatOrchestrator(),
+        orchestrator=orchestrator,
         rooms=chat_rooms,
     )
 
@@ -221,7 +219,7 @@ async def test_history_uses_repository_order_and_bulk_status():
         "idle",
         "idle",
     ]
-    engine.get_latest_runs_for_rooms.assert_awaited_once_with(
+    orchestrator.active_turns.assert_awaited_once_with(
         ["pinned-one", "pinned-two", "recent-new", "recent-old"]
     )
     chat_rooms.list_room_history.assert_awaited_once_with("owner")

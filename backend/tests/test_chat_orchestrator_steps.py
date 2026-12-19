@@ -30,10 +30,7 @@ from chat.orchestrator.steps import (
     step_tool_result,
 )
 from chat.orchestrator.task import TurnWriteConflict
-from execution.orchestrator.models import StoredStepResult
-from execution.orchestrator_routing import step_result_from_stored
 from models.session import SessionStepError, SessionStepEvent, SessionStepStatus
-from session import projection
 from tests._chat_model_helpers import final_events, profile, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
@@ -59,32 +56,25 @@ QUESTION_REPEATED_TEXT = (
 # -- 9.6: the result the model sees -------------------------------------------------
 
 
+# The core's Step reasons, frozen from ``session/projection.py`` before the old
+# step path was removed.
+RUN_NOT_STARTED = "run_not_started"
+CLIENT_CANCELED = "canceled:client_canceled"
+DENIED_RULE_1 = "The owner's check rule rule-1 denied this agent call."
+DISPATCH_FAILED_TEXT = "Hybro could not complete the call to the agent."
+
+
 def _core_step(
     state: str,
     *,
     reason: str | None = None,
-    stored: ToolResult | None = None,
-    terminal_reason: str | None = None,
+    error: dict[str, str] | None = None,
     reply: str | None = None,
 ) -> SessionStepStatus:
-    """A Step as the core builds it from a kernel result (``step_result_from_stored``
-    and ``session/facade.py``'s ``SessionStepError``)."""
+    """A Step as the core built it. ``error`` was frozen from the core's
+    ``step_result_from_stored`` over a kernel result and ``session/facade.py``'s
+    ``SessionStepError``, before the old step path was removed."""
 
-    error = None
-    if stored is not None:
-        result = step_result_from_stored(
-            StoredStepResult(
-                run_id="run-1",
-                status="completed" if stored.status == "completed" else "failed",
-                terminal_reason=terminal_reason,
-                result_status=stored.status,
-                error_code=stored.error_code,
-                agent_error_code=stored.agent_error_code,
-                agent_error_message=stored.agent_error_message,
-            )
-        )
-        if result.error is not None:
-            error = SessionStepError(**result.error.model_dump())
     return SessionStepStatus(
         step_id="step-1",
         text="task",
@@ -92,20 +82,7 @@ def _core_step(
         reason=reason,
         reply=reply,
         sent_at=NOW,
-        error=error,
-    )
-
-
-def _kernel(status: str, code: str | None = None, **agent: str) -> ToolResult:
-    return ToolResult(
-        call_id="model-1",
-        tool_name="agent_x",
-        status=status,  # type: ignore[arg-type]
-        content=[TextPart(text="the kernel's own message")],
-        artifact_refs=[],
-        error_code=code,
-        error_message="the kernel's own message" if code else None,
-        **agent,
+        error=SessionStepError(**error) if error is not None else None,
     )
 
 
@@ -132,12 +109,12 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="dispatch failed",
-                stored=_kernel(
-                    "failed",
-                    "dispatch_failed",
-                    agent_error_code="E42",
-                    agent_error_message="the agent's words",
-                ),
+                error={
+                    "code": "dispatch_failed",
+                    "message": DISPATCH_FAILED_TEXT,
+                    "agent_code": "E42",
+                    "agent_message": "the agent's words",
+                },
             ),
             (
                 "failed",
@@ -153,7 +130,7 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="secret free text from a settlement",
-                stored=_kernel("failed", None, agent_error_code="E7"),
+                error={"code": "agent_failed", "agent_code": "E7"},
             ),
             ("failed", [], "agent_failed", None, "E7", None),
             id="failed-without-stored-code",
@@ -162,8 +139,10 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="dispatch failed",
-                stored=_kernel("failed", "dispatch_failed"),
-                terminal_reason="passthrough_file_not_accepted",
+                error={
+                    "code": "file_not_accepted",
+                    "message": "The agent does not accept one of the step's files.",
+                },
             ),
             (
                 "failed",
@@ -179,8 +158,10 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="x",
-                stored=_kernel("failed", "dispatch_failed"),
-                terminal_reason="passthrough_skill_not_found",
+                error={
+                    "code": "skill_not_found",
+                    "message": "The agent has no skill with this id.",
+                },
             ),
             (
                 "failed",
@@ -196,8 +177,10 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="The run could not be completed.",
-                stored=_kernel("canceled", "interaction_abandoned"),
-                terminal_reason="agent_question_repeated",
+                error={
+                    "code": "agent_question_repeated",
+                    "message": QUESTION_REPEATED_TEXT,
+                },
             ),
             (
                 "failed",
@@ -210,7 +193,7 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             id="agent-question-repeated",
         ),
         pytest.param(
-            _core_step("failed", reason=projection.RUN_NOT_STARTED),
+            _core_step("failed", reason=RUN_NOT_STARTED),
             ("failed", [FIXED_TEXT], "run_not_started", FIXED_TEXT, None, None),
             id="run-not-started",
         ),
@@ -218,8 +201,8 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             # A canceled Step carries an error too; the reason row wins.
             _core_step(
                 "failed",
-                reason=projection.CLIENT_CANCELED,
-                stored=_kernel("canceled", None, agent_error_code="E1"),
+                reason=CLIENT_CANCELED,
+                error={"code": "agent_canceled", "agent_code": "E1"},
             ),
             ("canceled", [FIXED_TEXT], "step_canceled", FIXED_TEXT, None, None),
             id="canceled-with-error",
@@ -245,7 +228,7 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             id="rejected",
         ),
         pytest.param(
-            _core_step("denied", reason=projection.denied_reason("rule-1")),
+            _core_step("denied", reason=DENIED_RULE_1),
             (
                 "rejected",
                 [_AGENT_CALL_DENIED_TEXT],
@@ -297,7 +280,7 @@ def test_a_refused_send_carries_the_cores_code():
 
 
 def test_run_not_started_matches_the_core():
-    assert steps.RUN_NOT_STARTED == projection.RUN_NOT_STARTED
+    assert steps.RUN_NOT_STARTED == RUN_NOT_STARTED
 
 
 def test_the_new_codes_are_listed_once():

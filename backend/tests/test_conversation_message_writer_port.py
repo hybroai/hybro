@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock
-
-import pytest
 
 from tests.test_module_protocol_inventory import EXPECTED_METHODS
 
@@ -58,79 +54,8 @@ def test_conversation_stores_implement_the_ports():
     )
 
 
-def test_hitl_store_holds_no_message_collection():
-    from approval.repository import HITLRequestStore, hitl_store
-
-    assert set(inspect.signature(HITLRequestStore).parameters) == {
-        "hitl_requests",
-        "message_writer",
-    }
-    source = inspect.getsource(hitl_store)
-    assert "room_agent_messages" not in source
-    assert "room_user_messages" not in source
-
-
-@pytest.mark.asyncio
-async def test_hitl_store_forwards_each_write_to_the_port():
-    from approval.repository import HITLRequestStore
-
-    writer = AsyncMock()
-    for name in WRITER_METHODS:
-        getattr(writer, name).return_value = True
-    store = HITLRequestStore(hitl_requests=object(), message_writer=writer)
-    projection_at = datetime(2026, 10, 21, tzinfo=UTC)
-
-    assert await store.update_agent_message_task_state("m1", "completed") is True
-    assert await store.persist_hitl_request_id_on_message("m1", "r1") is True
-    assert await store.persist_hitl_user_answer("m1", "yes") is True
-    assert (
-        await store.persist_hitl_interaction_metadata(
-            "m1", interaction_id="i1", question_count=2, question_index=1
-        )
-        is True
-    )
-    assert (
-        await store.persist_pending_hitl_on_agent_message(
-            "m1",
-            request_id="r1",
-            prompt="Approve?",
-            prompt_type="confirmation",
-            choices=None,
-            a2a_task_id=None,
-            a2a_context_id=None,
-            interaction_id="i1",
-            question_count=1,
-            question_index=0,
-            expected_request_id="r0",
-            projection_at=projection_at,
-        )
-        is True
-    )
-
-    writer.update_agent_message_task_state.assert_awaited_once_with("m1", "completed")
-    writer.persist_hitl_request_id_on_message.assert_awaited_once_with("m1", "r1")
-    writer.persist_hitl_user_answer.assert_awaited_once_with("m1", "yes")
-    writer.persist_hitl_interaction_metadata.assert_awaited_once_with(
-        "m1", interaction_id="i1", question_count=2, question_index=1
-    )
-    writer.persist_pending_hitl_on_agent_message.assert_awaited_once_with(
-        "m1",
-        request_id="r1",
-        prompt="Approve?",
-        prompt_type="confirmation",
-        choices=None,
-        a2a_task_id=None,
-        a2a_context_id=None,
-        interaction_id="i1",
-        question_count=1,
-        question_index=0,
-        expected_request_id="r0",
-        projection_at=projection_at,
-    )
-
-
 def test_sse_resolver_is_typed_against_the_port():
-    from execution.client_request_id import SSEClientRequestIdResolver
+    from conversation.client_request_ids import SSEClientRequestIdResolver
 
     annotation = (
         inspect.signature(SSEClientRequestIdResolver).parameters["resolver"].annotation

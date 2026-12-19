@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import Depends, HTTPException, Request
 
@@ -16,31 +16,56 @@ from agent.protocols import (
     AgentNetworkAccess,
     AgentSuggestionService,
 )
-from api_gateway.client_token import (
-    RequestClientDependency,
-    SignedInOwnerDependency,
-)
+from api_gateway.client_token import RequestClientDependency
 from chat.protocols import ChatOrchestratorPort, ChatRooms
 from common.protocols import (
     AgentExclusionReader,
     AgentMatcher,
     AgentRegistry,
-    ExecutionEngine,
     FileStorage,
-    HITLManager,
     RoomOwnershipReader,
     RoomRouteReader,
     SSERouteTransport,
     SSEStateReader,
 )
-from execution.ports import A2APushNotificationReceiver
 from local_agents.protocols import LocalAgentDiscovery
-from session.access import BoundOwnerSessionAccess, BoundSessionAccess
-from session.protocols import (
-    OwnerSessionAccess,
-    SessionAccess,
-    SessionService,
-)
+
+A2APushOutcome = Literal[
+    "accepted", "unauthorized", "invalid", "too_large", "unavailable"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class A2APushReceipt:
+    """Result of one push notification.
+
+    An unknown, terminal, or token-less call and a wrong token all report
+    ``unauthorized``, so the outcome never reveals whether a call exists.
+    ``observation_id`` names recorded evidence still to be processed.
+    """
+
+    outcome: A2APushOutcome
+    observation_id: str | None = None
+
+
+class A2APushNotificationReceiver(Protocol):
+    """The A2A push ingress served by the API Gateway.
+
+    No receiver is bound in this build, so the push route answers 503.
+    """
+
+    @property
+    def max_body_bytes(self) -> int: ...
+
+    async def authenticate(
+        self, call_record_id: str, *, token: str | None
+    ) -> A2APushReceipt: ...
+
+    async def receive(
+        self, call_record_id: str, *, token: str | None, body: bytes
+    ) -> A2APushReceipt: ...
+
+    async def process(self, observation_id: str) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,15 +77,12 @@ class APIGatewayDeps:
     agent_group_store: AgentGroupStore
     file_storage: FileStorage
     room_ownership_reader: RoomOwnershipReader
-    hitl_manager: HITLManager
     inspection_center: AgentInspection
     chat_rooms: ChatRooms
     room_store: RoomRouteReader
     agent_selection_service: AgentSuggestionService
-    execution_engine: ExecutionEngine
     sse_store: SSEStateReader
     sse_transport: SSERouteTransport
-    session_facade: SessionService
     agent_exclusion_reader: AgentExclusionReader
     local_agent_discovery: LocalAgentDiscovery | None = None
 
@@ -143,12 +165,6 @@ def get_room_ownership_reader(
     return deps.room_ownership_reader
 
 
-def get_hitl_manager(
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> HITLManager:
-    return deps.hitl_manager
-
-
 def get_inspection_center(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> AgentInspection:
@@ -173,12 +189,6 @@ def get_agent_selection_service(
     return deps.agent_selection_service
 
 
-def get_execution_engine(
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> ExecutionEngine:
-    return deps.execution_engine
-
-
 def get_sse_store(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> SSEStateReader:
@@ -192,7 +202,7 @@ def get_sse_transport(
 
 
 def get_a2a_push_receiver(request: Request) -> A2APushNotificationReceiver:
-    """Execution's push ingress, bound after the orchestrator runtime is built."""
+    """The push ingress; none is bound in this build, so this answers 503."""
     receiver = getattr(request.app.state, "a2a_push_receiver", None)
     if receiver is None:
         raise HTTPException(status_code=503, detail="Push ingress is unavailable")
@@ -227,42 +237,3 @@ def get_agent_network(
 
 
 AgentNetworkDependency = Annotated[AgentNetworkAccess, Depends(get_agent_network)]
-
-
-def get_session_access(
-    caller: RequestClientDependency,
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> SessionAccess:
-    """Bind the session facade to one client and its owner for one request."""
-    return BoundSessionAccess(
-        deps.session_facade,
-        owner=caller.owner,
-        client=caller.client,
-        resolver=AgentNetworkService(
-            deps.agent_service,
-            deps.agent_group_store,
-            deps.agent_matcher,
-            exclusion_reader=deps.agent_exclusion_reader,
-            requesting_user_id=caller.owner.user_id,
-        ),
-    )
-
-
-SessionAccessDependency = Annotated[SessionAccess, Depends(get_session_access)]
-
-
-def get_owner_session_access(
-    owner: SignedInOwnerDependency,
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> OwnerSessionAccess:
-    """Bind the session facade to the signed-in owner for one request.
-
-    It is the identity the Client API acts for, so the owner sees the
-    sessions that clients opened.
-    """
-    return BoundOwnerSessionAccess(deps.session_facade, owner=owner)
-
-
-OwnerSessionAccessDependency = Annotated[
-    OwnerSessionAccess, Depends(get_owner_session_access)
-]

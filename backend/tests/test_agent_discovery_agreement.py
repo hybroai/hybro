@@ -1,8 +1,10 @@
-"""Agent discovery lists exactly the tools a step's catalog offers.
+"""Agent discovery lists exactly the tools a chat turn's catalog offers.
 
-Both read one registry: discovery through ``AgentNetworkService`` and the
-catalog through the real candidate source and assembler. A client that picks
-an agent and a ``skill_id`` from discovery names a tool the core accepts.
+Discovery reads the registry through ``AgentNetworkService``; the bundled
+orchestrator builds its catalog from that listing (``build_catalog``). A Step
+that names an agent and a ``skill_id`` from discovery names a tool of the
+catalog. The discovered values are frozen from the core's candidate source and
+assembler, which read the same registry before the old step path was removed.
 """
 
 from datetime import UTC, datetime
@@ -14,24 +16,12 @@ import pytest
 from agent.facade import AgentFacade
 from agent.network import AgentNetworkService
 from agent.protocols import AgentGroupStore
-from execution.adapters.agent_candidates import AgentServiceCandidateSource
-from execution.orchestrator.a2a_runtime.catalog_assembler import (
-    AgentToolCatalogAssembler,
-)
-from execution.orchestrator.models import (
-    AuthorizationBasis,
-    CandidateScopeSnapshot,
-    RunResourceManifestSnapshot,
-)
-from execution.orchestrator.tools import deterministic_tool_name
-from tests.orchestrator_harness.a2a_in_memory import (
-    InMemoryAgentToolBindingStore,
-    InMemoryRoomEpochStore,
-)
+from chat.orchestrator.catalog import build_catalog
+from chat.orchestrator.contracts.tools import deterministic_tool_name
+from models.agent_network import DiscoveredAgent
+from tests._kept_helpers import NOW
 from tests.test_agent_facade import Resolver, _doc
 from tests.test_agent_repository import _repo
-
-from ._orchestrator_helpers import NOW
 
 
 def _docs() -> list[dict]:
@@ -80,10 +70,10 @@ def _docs() -> list[dict]:
     ]
 
 
-@pytest.mark.asyncio
-async def test_discovery_and_the_catalog_offer_the_same_tools():
-    docs = _docs()
-    repository, _ = _repo(docs)
+async def discover() -> list[DiscoveredAgent]:
+    """Discovery over ``_docs``, with ``excluded`` excluded for the owner."""
+
+    repository, _ = _repo(_docs())
     exclusion = SimpleNamespace(
         get_excluded_agent_ids=AsyncMock(return_value=frozenset({"excluded"}))
     )
@@ -101,65 +91,60 @@ async def test_discovery_and_the_catalog_offer_the_same_tools():
         exclusion_reader=exclusion,
         requesting_user_id="owner",
     )
-    epochs = InMemoryRoomEpochStore()
-    await epochs.activate("room-1", "create-1", activated_at=NOW)
-    assembler = AgentToolCatalogAssembler(
-        candidate_source=AgentServiceCandidateSource(
-            agents=registry, exclusion_reader=exclusion
-        ),
-        binding_store=InMemoryAgentToolBindingStore(),
-        room_epoch_store=epochs,
-    )
-    scope_ids = [doc["agent_id"] for doc in docs]
+    return (await network.discover()).agents
 
-    discovered = (await network.discover()).agents
-    prepared = await assembler.prepare(
-        run_id="run-1",
-        conversation_id="room-1",
-        room_epoch=1,
-        requesting_subject_id="owner",
-        candidate_scope=CandidateScopeSnapshot(
-            snapshot_id="scope-1",
-            revision=1,
-            source="test",
-            conversation_id="room-1",
-            agent_ids=scope_ids,
-            authorization_basis=AuthorizationBasis(kind="room_member"),
-        ),
-        resource_manifest=RunResourceManifestSnapshot(
-            manifest_id="resources", refs=[], content_digest="empty"
-        ),
-        authorization_basis_digest="auth-basis",
-        created_at=NOW,
-    )
 
-    assert sorted(agent.agent_id for agent in discovered) == [
-        "alpha",
-        "bravo",
-        "charlie",
-        "delta",
+@pytest.mark.asyncio
+async def test_discovery_lists_the_agents_and_skills_the_core_catalog_offered():
+    discovered = await discover()
+
+    assert [
+        (
+            agent.agent_id,
+            agent.name,
+            [skill.skill_id for skill in agent.skills],
+            agent.input_modes,
+            agent.output_modes,
+        )
+        for agent in discovered
+    ] == [
+        (
+            "alpha",
+            "Travel",
+            ["flights", "Cars", "Numbered", "hotels", " trains "],
+            ["text", "image/png"],
+            ["text", "3"],
+        ),
+        ("bravo", "bravo", [], [], []),
+        ("charlie", "   ", ["long"], ["text", "5", "True"], ["application/json"]),
+        ("delta", "Delta", [], ["text"], []),
     ]
+
+
+@pytest.mark.asyncio
+async def test_discovery_and_the_catalog_offer_the_same_tools():
+    discovered = await discover()
+    built = build_catalog("turn-1", discovered, created_at=NOW)
+
     discovered_pairs = [
         (agent.agent_id, skill_id)
         for agent in discovered
         for skill_id in ([s.skill_id for s in agent.skills] or [None])
     ]
-    catalog_pairs = [
-        (binding.agent_id, binding.skill_id) for binding in prepared.bindings
-    ]
+    catalog_pairs = [(target.agent_id, target.skill_id) for target in built.targets]
     assert set(discovered_pairs) == set(catalog_pairs)
     assert len(discovered_pairs) == len(catalog_pairs)
 
-    entry_names = [entry.definition.name for entry in prepared.snapshot.entries]
+    entries = {entry.definition.name: entry for entry in built.snapshot.entries}
     for agent in discovered:
-        bindings = [b for b in prepared.bindings if b.agent_id == agent.agent_id]
+        targets = [t for t in built.targets if t.agent_id == agent.agent_id]
         # Card order, so a step that names no skill gets discovery's first.
         assert [s.skill_id for s in agent.skills] == [
-            b.skill_id for b in bindings if b.skill_id is not None
+            t.skill_id for t in targets if t.skill_id is not None
         ]
-        for binding in bindings:
-            assert binding.input_modes == agent.input_modes
-            assert binding.output_modes == agent.output_modes
-            assert binding.agent_display_name == (agent.name.strip()[:120] or None)
+        for target in targets:
+            entry = entries[target.tool_name]
+            assert entry.input_modes == agent.input_modes
+            assert entry.agent_display_name == (agent.name.strip()[:120] or None)
         for skill_id in [s.skill_id for s in agent.skills] or [None]:
-            assert deterministic_tool_name(agent.agent_id, skill_id) in entry_names
+            assert deterministic_tool_name(agent.agent_id, skill_id) in entries

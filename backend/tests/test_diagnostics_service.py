@@ -148,14 +148,14 @@ class _Sources:
         self._check("store")
         return _store(self.store_ready)
 
-    def build(self, *, canary: bool = True) -> SnapshotSources:
+    def build(self, *, canary: bool = True, recovery: bool = True) -> SnapshotSources:
         return SnapshotSources(
             health=self.health,
             provider=self.provider,
             agents=self.agents,
             leader=self.leader,
             sse=self.sse,
-            recovery_run=self.recovery_run,
+            recovery_run=self.recovery_run if recovery else None,
             canary=self.canary if canary else None,
             store=self.store,
         )
@@ -185,11 +185,12 @@ def _service(
     auth_mode: str = "clerk",
     clock: _Clock | None = None,
     canary: bool = True,
+    recovery: bool = True,
     log_level: Callable[[], str] = lambda: "INFO",
 ) -> DiagnosticsService:
     sources = sources or _Sources()
     return DiagnosticsService(
-        sources.build(canary=canary),
+        sources.build(canary=canary, recovery=recovery),
         repository=repository or _Repository(),
         ring=ring,
         token=token,
@@ -303,6 +304,14 @@ async def test_without_a_canary_source_canary_is_null_without_an_error():
     assert snapshot.errors == []
     assert snapshot.recovery is not None
     assert snapshot.recovery.projection_outbox_pending is None
+
+
+async def test_without_a_recovery_source_recovery_is_null_without_an_error():
+    snapshot = await _service(canary=False, recovery=False).snapshot()
+
+    assert snapshot.recovery is None
+    assert snapshot.canary is None
+    assert snapshot.errors == []
 
 
 async def test_uptime_follows_the_clock():

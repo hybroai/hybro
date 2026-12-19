@@ -4,9 +4,9 @@ import pytest
 from fastapi import HTTPException
 
 from api_gateway.routes.room_routes import get_canonical_agent_call_detail
+from chat.orchestrator.contracts.models import DataPart, TextPart, ToolResult
 from common.auth import ClerkUser
 from conversation.agent_call_detail import CanonicalAgentCallDetailService
-from execution.orchestrator.models import DataPart, TextPart, ToolResult
 
 
 class RunStore:
