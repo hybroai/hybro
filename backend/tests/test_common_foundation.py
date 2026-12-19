@@ -666,6 +666,7 @@ def test_protocol_methods_match_design_doc():
             "close",
             "ping",
             "supports_transactions",
+            "start_session",
         },
         protocols.MongoCollection: {
             "find_one",

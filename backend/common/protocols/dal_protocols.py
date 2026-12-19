@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
 
@@ -10,6 +11,7 @@ class MongoDAL(Protocol):
     async def close(self) -> None: ...
     async def ping(self) -> bool: ...
     async def supports_transactions(self) -> bool: ...
+    def start_session(self) -> AbstractAsyncContextManager[Any]: ...
 
 
 @runtime_checkable

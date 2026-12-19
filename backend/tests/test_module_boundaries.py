@@ -26,6 +26,7 @@ DOMAIN_MODULES = frozenset(
         "conversation",
         "delivery",
         "diagnostics",
+        "events",
         "instance_settings",
         "jobs",
         "llm_gateway",
@@ -120,6 +121,25 @@ def test_domain_modules_import_only_package_roots_and_protocols():
 
 def test_common_and_models_import_no_domain_module():
     assert domain_imports_from(ROOT, SHARED_ROOTS) == set()
+
+
+# The core's step path keeps out of the room store, Room chat and the routes.
+CORE_STEP_MODULES = ("session", "execution", "events")
+OUTSIDE_THE_CORE = frozenset(
+    {"conversation", "delivery", "chat", "api_gateway", "room_files"}
+)
+
+
+def test_core_step_modules_import_no_room_chat_or_route_module():
+    tops = tuple(top for top in CORE_STEP_MODULES if (ROOT / top).is_dir())
+    assert "events" in tops
+    found = set()
+    for top in tops:
+        for path in _source_files(ROOT, top):
+            for module in imported_modules(path, root=ROOT):
+                if module.split(".", 1)[0] in OUTSIDE_THE_CORE:
+                    found.add((path.relative_to(ROOT).as_posix(), module))
+    assert found == set()
 
 
 def test_dal_imports_no_domain_module_outside_the_debt():

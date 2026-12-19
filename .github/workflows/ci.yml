@@ -95,6 +95,9 @@ jobs:
           docker exec rig-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]})'
           timeout 60 sh -c "until docker exec rig-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true ; do sleep 1; done"
 
+      - name: Run the event log contract tests
+        run: uv run pytest -m integration tests/test_events_commit.py -q
+
       - name: Run the chat scenarios
         run: uv run pytest -m integration tests/chat_scenarios -q
 

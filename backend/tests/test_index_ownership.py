@@ -57,6 +57,7 @@ def _owners():
         RoomQuoteMongoRepository,
     )
     from diagnostics.repository import DiagnosticsMongoRepository
+    from events import MongoEventLog
     from policy.repository import MongoRuleRepository
 
     return (
@@ -73,6 +74,7 @@ def _owners():
         MongoChatTurnStore,
         MongoRoomSessionLinkStore,
         MongoQuestionDecisionStore,
+        MongoEventLog,
     )
 
 
@@ -95,6 +97,6 @@ def test_container_only_calls_the_owners():
     source = inspect.getsource(container.ensure_runtime_indexes)
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 13
+    assert source.count("ensure_indexes()") == 14
     assert "ensure_room_epoch_indexes(" in source
     assert "ensure_room_file_indexes(" in source

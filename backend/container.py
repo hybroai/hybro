@@ -99,6 +99,7 @@ from diagnostics.models import (
 )
 from diagnostics.repository import DiagnosticsMongoRepository
 from diagnostics.store_sink import StoreSink
+from events import MongoEventLog
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -1400,6 +1401,7 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     await MongoRoomSessionLinkStore(mongo).ensure_indexes()
     await MongoQuestionDecisionStore(mongo).ensure_indexes()
     await MongoRuleRepository(mongo).ensure_indexes()
+    await MongoEventLog(mongo).ensure_indexes()
     return {
         "agent_search_index_ready": agent_search_index_ready,
         "diagnostics_store_ready": diagnostics_store_ready,

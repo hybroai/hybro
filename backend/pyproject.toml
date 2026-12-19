@@ -176,6 +176,7 @@ packages = [
     "delivery.event_bus",
     "diagnostics",
     "diagnostics.repository",
+    "events",
     "instance_settings",
     "local_agents",
     "api_gateway",

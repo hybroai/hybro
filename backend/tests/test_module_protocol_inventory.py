@@ -128,6 +128,10 @@ EXPECTED_METHODS = {
             "update_room_default_mode",
         },
     },
+    "events.protocols": {
+        "EventLog": {"commit", "last_seq", "read", "waiter"},
+        "EventWaiter": {"wait"},
+    },
     "policy.protocols": {
         "RuleRegistry": {"create", "delete", "list_rules", "reorder", "update"},
         "RuleStore": {

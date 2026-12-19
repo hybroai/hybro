@@ -62,6 +62,7 @@ flowchart TD
 | Core | `execution` | The engine: the orchestrator kernel, the A2A tool runtime, HITL continuation, cancellation, Run lifecycle, and recovery. |
 | Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
+| Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; waking readers. No other module uses it yet. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
 | Support | `client` | The clients that send work through the Client API: their names, token hashes, rotation and revocation, the token check, and the owner's grant to answer permission questions. |
 | Support | `policy` | The owner's check rules: an ordered list that answers allow, deny or ask for an agent. Asked when a Step is sent, before its Run exists. |
@@ -1846,7 +1847,7 @@ Each repository declares the indexes for the collections it owns in an
 `ensure_indexes` method (`AgentMongoRepository`, `AgentRuntimeStore`,
 `AgentCapabilityIssueMongoRepository`, `RoomQuoteMongoRepository`,
 `RoomMongoRepository`, `MessageMongoRepository`, and the two
-`approval.repository` HITL stores); the orchestrator and room-file collections
+`approval.repository` HITL stores, and `events.log.MongoEventLog`); the orchestrator and room-file collections
 use
 `execution.repository.orchestrator.indexes.ensure_orchestrator_indexes` and
 `room_files.ensure_room_file_indexes`. `create_index` (critical indexes abort
@@ -1873,6 +1874,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `hitl_requests` | `approval.repository.HITLRequestStore` |
 | `hitl_interactions`, `hitl_resume_commands` | `approval.repository.HITLLifecycleStore` |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
+| `core_events`, `core_event_seq` | `events.log.MongoEventLog` (inside the transaction of the change it records) |
 | `sessions`, `session_steps` | `session.repository.mongo.MongoSessionRepository` |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
@@ -1999,7 +2001,7 @@ port, or facade port, update the exact method inventory in
 | `LeaderElector` | `common.protocols.dal_protocols` | `dal.redis.lock.LeaderElectorImpl` | crosses to `agent`; composition root; `dal` |
 | `MongoChangeStream` | `common.protocols.dal_protocols` | the Motor change stream returned by `dal.mongo.client.MongoCollectionAdapter.watch` (third-party) | crosses to `dal` |
 | `MongoCollection` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoCollectionAdapter` | crosses to composition root; `conversation`; `dal` |
-| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `conversation`; `dal`; `execution`; `room_files`; `session` |
+| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `conversation`; `dal`; `events`; `execution`; `room_files`; `session` |
 | `RedisKV` | `common.protocols.dal_protocols` | `dal.redis.kv.RedisKVImpl` | crosses to composition root; `dal`; `delivery` |
 | `RedisPubSub` | `common.protocols.dal_protocols` | `dal.redis.pubsub.RedisPubSubImpl` | crosses to composition root; `dal`; `delivery` |
 | `DeliveryEventPublisher` | `common.protocols.delivery_protocols` | `delivery.event_publisher.EventPublisherImpl` | crosses to composition root; `delivery`; `execution` |
@@ -2040,6 +2042,8 @@ port, or facade port, update the exact method inventory in
 | `TaskRunner` | `delivery.types` | callable shape (functions or callables) | crosses to composition root |
 | `DiagnosticsAccess` | `diagnostics.protocols` | `diagnostics.service.DiagnosticsService` | crosses to `api_gateway` |
 | `A2APushNotificationReceiver` | `api_gateway.dependencies` | none bound in this build (the push route answers `503`) | `api_gateway.routes.a2a_push_routes` reads `app.state.a2a_push_receiver` |
+| `EventLog` | `events.protocols` | `events.log.MongoEventLog` | internal to `events` until `session` consumes it |
+| `EventWaiter` | `events.protocols` | `events.log._Waiter` | internal to `events` until `session` consumes it |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `LeaderGate` | `jobs.cleanup_orphaned_uploads` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |
 | `_AgentLLMProxyPort` | `llm_gateway.agent_proxy` | `llm_gateway.agent_proxy.AgentLLMProxy` | crosses to `api_gateway` |
