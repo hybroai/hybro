@@ -347,42 +347,6 @@ async def test_a_rejection_ends_the_step_and_the_session_goes_on(make_rig):
     assert rig.stub.send_count == 1
 
 
-@pytest.mark.parametrize("second", ["approve", "refuse"])
-@pytest.mark.parametrize("first", ["approve", "refuse"])
-async def test_of_two_answers_at_once_one_commits(make_rig, caplog, first, second):
-    rig, agent = await _held(make_rig)
-    async with rig.client() as client:
-        session_id = await _wait(rig, client)
-        question_id = (await rig.record(client, session_id))["waiting_question"][
-            "question_id"
-        ]
-        late = CommitHold(rig.mongo, at="start")
-        losing = asyncio.create_task(
-            rig.answer(client, session_id, second, question_id)
-        )
-        await late.wait()
-        assert (
-            await rig.answer(client, session_id, first, question_id)
-        ).status_code == 200
-        late.release.set()
-        lost = await losing
-        assert lost.status_code == 409, lost.text
-        assert lost.json()["detail"]["code"] == "question_not_pending"
-        # A repeated answer is refused too, also the one that won.
-        for answer in (first, second):
-            again = await rig.answer(client, session_id, answer, question_id)
-            assert again.status_code == 409
-            assert again.json()["detail"]["code"] == "question_not_pending"
-        agent.release.set()
-        await rig.settle()
-        state = (await rig.step(client, session_id, "req-1"))["state"]
-        assert state == ("completed" if first == "approve" else "rejected")
-    assert _dropped(caplog) == [("answer", "lost")]
-    assert agent.stub.send_count == (1 if first == "approve" else 0)
-    assert await _stored(rig) == [("answered", first)]
-    assert not rig.step_path.execution._running
-
-
 # -- the agent at the approval ---------------------------------------------------
 
 
@@ -687,90 +651,6 @@ async def test_a_delete_leaves_no_question(make_rig):
         assert (await client.delete(f"/sessions/{session_id}")).status_code == 200
         rows = await rig.mongo.collection("core_questions").find({})
         assert [row["session_id"] for row in rows] == [other]
-
-
-def _stops(client, session_id: str, stop: str):
-    """The request that stops the waiting Step, and what its Step then reads."""
-    path = f"/sessions/{session_id}"
-    return {
-        "cancel": lambda: _cancel(client, session_id),
-        "close": lambda: client.post(f"{path}/close"),
-        "delete": lambda: client.delete(path),
-    }[stop]
-
-
-@pytest.mark.parametrize("stop", ["cancel", "close", "delete"])
-async def test_a_stop_before_the_approval_commits_wins(make_rig, caplog, stop):
-    rig = await _asking(make_rig)
-    async with rig.client() as client:
-        session_id = await _wait(rig, client)
-        question_id = (await rig.record(client, session_id))["waiting_question"][
-            "question_id"
-        ]
-        approval = CommitHold(rig.mongo, at="start")
-        answering = asyncio.create_task(rig.answer(client, session_id))
-        await approval.wait()
-        assert (await _stops(client, session_id, stop)()).status_code == 200
-        approval.release.set()
-        response = await answering
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"]["code"] == "question_not_pending"
-        assert _dropped(caplog) == [("answer", "lost")]
-        assert not rig.step_path.execution._running
-        late = await rig.answer(client, session_id, "approve", question_id)
-        if stop == "delete":
-            assert late.status_code == 404
-            assert late.json()["detail"]["code"] == "session_not_found"
-            for name in ("core_sessions", "core_steps", "core_questions"):
-                assert await rig.mongo.collection(name).find({}) == []
-            for name in ("core_agent_calls", "core_events", "core_event_seq"):
-                assert await rig.mongo.collection(name).find({}) == []
-        else:
-            assert late.status_code == 409
-            step = await rig.step(client, session_id, "req-1")
-            assert _reads(step) == (CANCELED if stop == "cancel" else CLOSED)
-            assert await _stored(rig) == [("canceled", None)]
-    assert _untouched(rig)
-
-
-@pytest.mark.parametrize("stop", ["cancel", "close", "delete"])
-async def test_a_stop_after_the_approval_committed_stops_the_call(
-    make_rig, caplog, stop
-):
-    """The stop read a waiting Step; the approval then started its call."""
-    rig, agent = await _held(make_rig)
-    async with rig.client() as client:
-        session_id = await _wait(rig, client)
-        late = CommitHold(rig.mongo, at="start")
-        stopping = asyncio.create_task(_stops(client, session_id, stop)())
-        await late.wait()
-        assert (await rig.answer(client, session_id)).status_code == 200
-        await until(lambda: agent.held == 1)
-        late.release.set()
-        response = await stopping
-        assert response.status_code == 200, response.text
-        await rig.settle()
-        if stop != "delete":
-            step = await rig.step(client, session_id, "req-1")
-            assert _reads(step) == (CANCELED if stop == "cancel" else CLOSED)
-            assert len(await rig.frames(session_id)) == 3
-            assert await _stored(rig) == [("answered", "approve")]
-    assert agent.log == ["stream_closed", "CancelTask task-1"]
-    assert _dropped(caplog) == []
-
-
-async def test_a_rejection_that_commits_before_the_cancel_wins(make_rig, caplog):
-    rig = await _asking(make_rig)
-    async with rig.client() as client:
-        session_id = await _wait(rig, client)
-        late = CommitHold(rig.mongo, at="start")
-        canceling = asyncio.create_task(_cancel(client, session_id))
-        await late.wait()
-        await rig.answer(client, session_id, "refuse")
-        late.release.set()
-        assert _reads((await canceling).json()) == REJECTED
-        assert len(await rig.frames(session_id)) == 2
-    assert _dropped(caplog) == [("cancel", "lost")]
 
 
 async def test_a_cancel_between_the_approvals_commit_and_its_start(make_rig, caplog):

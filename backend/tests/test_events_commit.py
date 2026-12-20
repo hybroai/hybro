@@ -8,44 +8,21 @@ fails). The collections are test-only.
 from __future__ import annotations
 
 import asyncio
-import os
-import uuid
 
 import pytest
 from pymongo.errors import DuplicateKeyError
 
 from events import Lost, MongoEventLog
+from tests._core_mongo import MONGO_KINDS, core_mongo
 from tests.fakes.mongo_collection import FakeMongo, transient_error
 
 RECORDS = "core_test_records"
 
 
-def _replica_url() -> str:
-    url = os.environ.get("HYBRO_TEST_MONGO_URL")
-    if not url:
-        if os.environ.get("CI"):
-            pytest.fail("HYBRO_TEST_MONGO_URL must name a replica-set MongoDB in CI")
-        pytest.skip("set HYBRO_TEST_MONGO_URL to a throwaway replica-set MongoDB")
-    return url
-
-
-@pytest.fixture(
-    params=["fake", pytest.param("replica_set", marks=pytest.mark.integration)]
-)
+@pytest.fixture(params=MONGO_KINDS)
 async def mongo(request):
-    if request.param == "fake":
-        yield FakeMongo()
-        return
-    from dal.mongo.client import MongoDALImpl
-
-    name = f"hybro_events_test_{uuid.uuid4().hex[:12]}"
-    dal = MongoDALImpl(url=_replica_url(), db_name=name)
-    await dal.connect()
-    try:
-        yield dal
-    finally:
-        await dal._client.drop_database(name)
-        await dal.close()
+    async with core_mongo(request.param) as mongo:
+        yield mongo
 
 
 @pytest.fixture

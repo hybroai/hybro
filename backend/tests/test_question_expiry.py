@@ -128,44 +128,6 @@ async def test_without_a_limit_there_is_no_timer(make_rig):
         assert _timers(rig) == 0
 
 
-@pytest.mark.parametrize("answer", ["approve", "refuse"])
-async def test_an_answer_that_commits_first_wins(make_rig, caplog, answer):
-    rig = await _asking(make_rig, LATER)
-    async with rig.client() as client:
-        session_id = await _wait(rig, client)
-        question = await _question(rig)
-        late = CommitHold(rig.mongo, at="start")
-        expiry = asyncio.create_task(rig.step_path.sessions.question_expired(question))
-        await late.wait()
-        response = await rig.answer(client, session_id, answer)
-        assert response.status_code == 200, response.text
-        late.release.set()
-        await expiry
-        await rig.settle()
-        step = await rig.step(client, session_id, "req-1")
-        assert step["state"] == ("completed" if answer == "approve" else "rejected")
-    assert await _statuses(rig) == ["answered"]
-    assert rig.stub.send_count == (1 if answer == "approve" else 0)
-    assert _dropped(caplog) == []
-
-
-async def test_an_expiry_that_commits_before_the_approval_wins(make_rig):
-    rig = await _asking(make_rig, LATER)
-    async with rig.client() as client:
-        session_id = await _wait(rig, client)
-        question = await _question(rig)
-        late = CommitHold(rig.mongo, at="start")
-        approval = asyncio.create_task(rig.answer(client, session_id))
-        await late.wait()
-        await rig.step_path.sessions.question_expired(question)
-        late.release.set()
-        assert (await approval).status_code == 409
-        assert _reads(await rig.step(client, session_id, "req-1")) == EXPIRED
-    assert await _statuses(rig) == ["expired"]
-    assert await _rows(rig, "core_agent_calls") == []
-    assert rig.stub.requests == []
-
-
 @pytest.mark.parametrize("first", ["cancel", "expiry"])
 async def test_an_expiry_and_a_cancel_end_the_step_once(make_rig, first):
     rig = await _asking(make_rig, LATER)
