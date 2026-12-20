@@ -89,6 +89,9 @@ WAITING_CALL_SECONDS = 600.0
 READ_AFTER = timedelta(seconds=60)
 # The fixed text of a call that did not succeed, as the core gives it.
 FIXED_TEXT = "Hybro could not complete the call to the agent."
+# What the room shows of a call a check rule holds for the owner. The frontend
+# matches this text (``frontend/src/lib/turn-lifecycle/owner-wait.ts``).
+OWNER_WAIT_TEXT = "Waiting for the owner's decision."
 # A Step that waits on someone with no question the orchestrator can read
 # (B5 plan 4.3.3, Q8).
 AGENT_QUESTION_UNSUPPORTED = "agent_question_unsupported"
@@ -98,7 +101,6 @@ STEP_RESULT_CODES = (
     "step_canceled",
     "step_failed",
     "session_closed",
-    "owner_rejected",
     "file_not_found",
     "file_too_large",
     "files_too_large",
@@ -181,7 +183,11 @@ def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> Tool
             _AGENT_CALL_DENIED_TEXT,
         )
     if state == "rejected":
-        return _failed(model_call_id, tool_name, "canceled", "owner_rejected")
+        return _tool_error(
+            ToolCall(call_id=model_call_id, tool_name=tool_name, arguments={}),
+            AGENT_CALL_REFUSED,
+            _AGENT_CALL_REFUSED_TEXT,
+        )
     if state == "closed":
         return _failed(model_call_id, tool_name, "canceled", "session_closed")
     reason = step.reason
@@ -967,6 +973,7 @@ async def _read_open(host: ChatTurnHost, call: TurnCall, reads: _Reads) -> bool:
             status.state in questions.WAITING_STATES
             or undecided_end(status)
             or call.step_id in host.notes.questioned
+            or _entry_of(host, call)[3].owner_wait
         ):
             # Reconciled by the marked reads of the loop's next pass.
             host.notes.due.add(call.step_id)
@@ -1094,7 +1101,8 @@ def _mark_questioned(host: ChatTurnHost) -> None:
     host.notes.questioned = {
         call.step_id
         for call in _open_calls(host)
-        if _entry_of(host, call)[3].state in questions.QUESTION_STATES
+        if (entry := _entry_of(host, call)[3]).state in questions.QUESTION_STATES
+        or entry.owner_wait
     } | {card.step_id for card in questions.open_cards(host) if card.step_id}
 
 
@@ -1137,6 +1145,11 @@ async def _reconcile(
     if status.state in ENDED_STATES and not undecided_end(status):
         reads.forget(call.step_id)
         await _end_call(host, call, status)
+        return None
+    await _show_owner_wait(host, call, status.state == "waiting_on_owner")
+    if status.state == "waiting_on_owner":
+        # Nothing to read until the owner decides; the stream reports that.
+        reads.forget(call.step_id)
         return None
     undecided = status.state in ENDED_STATES or not await _reconcile_cards(
         host, call, status
@@ -1211,6 +1224,41 @@ async def _reconcile(
         )
     await questions.show_next(host)
     return None
+
+
+async def _show_owner_wait(host: ChatTurnHost, call: TurnCall, waits: bool) -> None:
+    """Write the call's ``suspended`` frame when its Step waits for the owner,
+    and its ``running`` frame when it no longer does, once each."""
+
+    run, batch_index, entry_index, entry = _entry_of(host, call)
+    if entry.owner_wait == waits:
+        return
+    reported = host.notes.steps.get(call.step_id)
+    if waits and reported is not None and reported.state != "waiting_on_owner":
+        # The owner decided while the read was under way.
+        return
+    update_index = entry.public_update_index + 1
+    run = await _write_entry(
+        host,
+        run,
+        batch_index,
+        entry_index,
+        {"owner_wait": waits, "public_update_index": update_index},
+        command=f"chat-owner-wait:{call.call_id}:{update_index}",
+    )
+    await host._emit(
+        host.lifecycle,
+        "tool_execution_updated",
+        run,
+        choices.update_payload(
+            host,
+            run,
+            entry,
+            update_index,
+            status="suspended" if waits else "running",
+            text=OWNER_WAIT_TEXT if waits else "",
+        ),
+    )
 
 
 async def _reconcile_cards(
@@ -1518,6 +1566,8 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
     rule (4.3.3), then the result, read by the question states (4.6)."""
 
     assert call.model_call_id is not None
+    # Its end frame waits for the batch; the owner has nothing left to decide.
+    await _show_owner_wait(host, call, False)
     states = list(getattr(step, "question_states", None) or [])
     shown = questions.carded(host, call.step_id)
     # I5: closing a shown card waits for the answer in flight and applies
@@ -1538,18 +1588,9 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
             ),
         )
     outcome = questions.ended_outcome(step.state, states, shown)
-    if outcome == "refused":
-        result = _tool_error(
-            ToolCall(
-                call_id=call.model_call_id, tool_name=call.tool_name, arguments={}
-            ),
-            AGENT_CALL_REFUSED,
-            _AGENT_CALL_REFUSED_TEXT,
-        )
-    else:
-        result = step_tool_result(call.model_call_id, call.tool_name, step)
-        if outcome is not None and host.question_end is None:
-            host.question_end = outcome
+    result = step_tool_result(call.model_call_id, call.tool_name, step)
+    if outcome in ("canceled", "expired") and host.question_end is None:
+        host.question_end = outcome
     await _end_result(
         host,
         call,

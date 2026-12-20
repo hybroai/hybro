@@ -116,6 +116,8 @@ export interface AgentResultViewModel {
   status: 'completed' | 'failed' | 'canceled' | 'awaiting_input' | 'working'
   /** Canonical Tool lifecycle status shared verbatim by Trace and Agent Card. */
   executionStatus?: 'running' | 'awaiting_input' | 'completed' | 'failed' | 'canceled'
+  /** A check rule holds the call: `awaiting_input` waits for the owner's decision. */
+  awaitsOwner?: boolean
   content: string
   artifacts: ArtifactData[]
   /** Task-level status hint (for terminal/interactive states). */

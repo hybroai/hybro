@@ -15,7 +15,6 @@ import pytest
 
 from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
-    NEEDS_RULES,
     NEEDS_SESSION_ROOM,
     NEEDS_SLOW_AGENTS,
     finished,
@@ -259,60 +258,63 @@ async def _rule(rig, agent_id, answer):
     return response.json()["rule_id"]
 
 
-@NEEDS_RULES
-async def test_an_owner_ask_rule_waits_until_the_owner_answers(rig):
+@pytest.mark.parametrize("answer", ["approve", "refuse"])
+async def test_an_owner_ask_rule_waits_until_the_owner_answers(rig, answer):
     agent_id, agent = await rig.add_agent(reply="approved reply")
     rule_id = await _rule(rig, agent_id, "ask")
     room_id = await rig.create_room([agent_id])
     tag = marker("one_call")
     try:
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+        request_id, ack = await _send(rig, room_id, f"ask {tag}")
 
-        async def waiting():
-            turn = await rig.turn(room_id, request_id)
-            if not turn or not turn.get("calls"):
-                return None
-            step = await _step(rig, turn["session_id"], turn["calls"][0]["step_id"])
-            if step is None or step["state"] != "waiting_on_owner":
-                return None
-            return turn, step
+        async def shown():
+            rows = await rig.rows(room_id)
+            return [
+                row["payload_public"]
+                for row in rows
+                if row["payload_public"].get("type") == "tool_execution_update"
+            ]
 
-        turn, step = await _until(waiting)
+        await _until(shown)
+        turn = await rig.turn(room_id, request_id)
+        (call,) = turn["calls"]
+        step = await _step(rig, turn["session_id"], call["step_id"])
+        assert step["state"] == "waiting_on_owner"
         assert agent.received == []
-        (question,) = step["questions"]
-        assert question["prompt_type"] == "approval"
-        # The owner answers in the Panel: the HITL route of the Session's room.
-        response = await rig.owner.get(
-            f"{rig.api_url}/sessions/{turn['session_id']}/record"
+        # No card: the room goes on reading as running.
+        assert await rig.cards(room_id) == []
+        (active,) = await rig.active([room_id])
+        assert (active["state"], active["trigger_message_id"]) == (
+            "processing",
+            ack["message_id"],
         )
-        session_room = response.json()["conversation_id"]
-        hitl = f"{rig.api_url}/rooms/{session_room}/hitl"
-        response = await rig.owner.get(f"{hitl}/pending")
+        question = await rig.waiting_question(turn["session_id"])
+        assert question["step_id"] == call["step_id"]
+        assert question["text"].endswith(with_message("first task", f"ask {tag}"))
+        response = await rig.decide(turn["session_id"], question["question_id"], answer)
         assert response.status_code == 200, response.text
-        (pending,) = response.json()["requests"]
-        response = await rig.owner.post(
-            f"{hitl}/respond-batch",
-            json={
-                "interaction_id": pending["interaction_id"],
-                # container.py's RULE_ASK_APPROVE.
-                "answers": [
-                    {"request_id": pending["request_id"], "user_input": "Approve"}
-                ],
-                "client_request_id": pending["client_request_id"],
-            },
-        )
-        assert response.status_code == 200, response.text
-
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
-    assert agent.received == [with_message("first task", f"ask {tag}")]
     assert done.turn["status"] == "completed"
-    assert done.turn["calls"][0]["step_state"] == "completed"
+    updates = [
+        (update["status"], update["partial_result"])
+        for update in done.of_type("tool_execution_update")
+    ]
+    waited = ("suspended", "Waiting for the owner's decision.")
+    (end,) = done.of_type("tool_execution_end")
+    assert updates == [waited, ("running", "")]
+    if answer == "approve":
+        assert agent.received == [with_message("first task", f"ask {tag}")]
+        assert done.turn["calls"][0]["step_state"] == "completed"
+        assert end["outcome"] == "completed"
+    else:
+        assert agent.received == []
+        assert (end["outcome"], end["error_code"]) == ("failed", "agent_call_refused")
+        assert _codes(done.requests[1]) == ["agent_call_refused"]
 
 
-@NEEDS_RULES
 async def test_a_deny_rule_fails_the_call_with_no_retry(rig):
     agent_id, agent = await rig.add_agent()
     rule_id = await _rule(rig, agent_id, "deny")

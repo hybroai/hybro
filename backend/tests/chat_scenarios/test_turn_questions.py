@@ -12,12 +12,7 @@ import time
 
 import pytest
 
-from tests.chat_scenarios.checks import (
-    NEEDS_QUESTIONS,
-    NEEDS_RULES,
-    marker,
-    with_message,
-)
+from tests.chat_scenarios.checks import NEEDS_QUESTIONS, marker
 
 pytestmark = [
     pytest.mark.integration,
@@ -94,7 +89,8 @@ async def test_a_held_question_never_expires(rig):
             == []
         )
         response = await rig.owner.post(
-            f"{rig.api_url}/test/chat/questions/{state['question_id']}/expire"
+            f"{rig.api_url}/test/chat/sessions/{turn['session_id']}/questions/"
+            f"{state['question_id']}/expire"
         )
         assert response.status_code == 404, response.text
         response = await rig.owner.post(f"{rig.api_url}/test/chat/hitl/reconcile")
@@ -111,7 +107,7 @@ async def test_a_held_question_never_expires(rig):
     assert ended["status"] == "canceled"
 
 
-# -- the rule's ask on a card (plan 6: scenarios 1, 3, 4, 7, 12) ---------------------
+# -- a rule's ask, answered in the Inbox ---------------------------------------------
 
 
 async def _rule(rig, agent_id):
@@ -168,137 +164,22 @@ def _order(done) -> list[str]:
     return kinds
 
 
-@pytest.mark.parametrize(
-    ("text", "outcome"), [("Approve", "sent"), ("Reject", "refused")]
-)
-@NEEDS_RULES
-async def test_a_rules_ask_is_answered_on_the_card(rig, text, outcome):
-    from tests.chat_scenarios.checks import finished
+async def _asked(rig, room_id, request_id, count=1):
+    """The turn, once ``count`` of its calls wait for the owner."""
 
-    agent_id, agent = await rig.add_agent(reply="approved reply")
-    rule_id = await _rule(rig, agent_id)
-    room_id = await rig.create_room([agent_id])
-    tag = marker("one_call")
-    try:
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        assert card["prompt_type"] == "approval"
-        assert card["choices"] == ["Approve", "Reject"]
-        assert card["source"] == "supervisor"
-        assert card["interaction_version"] == 1
-        response = await _answer(rig, room_id, card, text)
-        assert response.status_code == 200, response.text
-        assert response.json()["status"] == "accepted"
-        done = await finished(rig, room_id, request_id, tag)
-    finally:
-        await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
-
-    assert done.turn["status"] == "completed"
-    assert done.snapshot["turns"][-1]["state"] == "completed"
-    request_frame, response_frame = _card_frames(done)
-    assert request_frame["prompt_type"] == "approval"
-    assert response_frame["status"] == "responded"
-    assert response_frame["answer_text"] == text
-    order = _order(done)
-    assert order.index("hitl_request") < order.index("run_waiting_input")
-    assert order.index("hitl_response") < order.index("run_resumed")
-    assert order.index("run_resumed") < order.index("run_settled")
-    if outcome == "sent":
-        assert agent.received == [with_message("first task", f"ask {tag}")]
-        assert done.turn["calls"][0]["step_state"] == "completed"
-    else:
-        assert agent.received == []
-        (end,) = done.of_type("tool_execution_end")
-        # execution/orchestrator/run_state.py's AGENT_CALL_REFUSED (D25).
-        assert end["error_code"] == "agent_call_refused"
-    assert await _cards(rig, room_id) == []
-
-
-@NEEDS_RULES
-async def test_a_rules_ask_answered_in_the_inbox_first_shows_its_decision(rig):
-    from tests.chat_scenarios.checks import finished
-
-    agent_id, agent = await rig.add_agent(reply="approved reply")
-    rule_id = await _rule(rig, agent_id)
-    room_id = await rig.create_room([agent_id])
-    tag = marker("one_call")
-    try:
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
+    async def waiting():
         turn = await rig.turn(room_id, request_id)
-        response = await rig.owner.get(
-            f"{rig.api_url}/sessions/{turn['session_id']}/record"
+        if not turn or not turn.get("session_id"):
+            return None
+        stored = await rig.find(
+            "core_questions", {"session_id": turn["session_id"], "status": "pending"}
         )
-        hitl = f"{rig.api_url}/rooms/{response.json()['conversation_id']}/hitl"
-        response = await rig.owner.get(f"{hitl}/pending")
-        (pending,) = response.json()["requests"]
-        assert pending["interaction_id"] == card["interaction_id"]
-        response = await rig.owner.post(
-            f"{hitl}/respond-batch",
-            json={
-                "interaction_id": pending["interaction_id"],
-                "answers": [
-                    {"request_id": pending["request_id"], "user_input": "Approve"}
-                ],
-                "client_request_id": pending["client_request_id"],
-            },
-        )
-        assert response.status_code == 200, response.text
-        done = await finished(rig, room_id, request_id, tag)
-        # The card's own answer after the Inbox's is no longer pending.
-        late = await _answer(rig, room_id, card, "Reject")
-        assert late.status_code == 409, late.text
-    finally:
-        await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
+        return turn if len(stored) == count else None
 
-    assert agent.received == [with_message("first task", f"ask {tag}")]
-    assert done.turn["status"] == "completed"
-    _request, response_frame = _card_frames(done)
-    assert response_frame["status"] == "responded"
-    # A rule's ask shows its decision, as the Inbox gave it (4.6).
-    assert response_frame["answer_text"] == "Approve"
-    order = _order(done)
-    assert order.index("run_resumed") < order.index("run_settled")
+    return await _until(waiting)
 
 
-@NEEDS_RULES
-async def test_a_card_canceled_cancels_the_turn(rig):
-    from tests.chat_scenarios.checks import finished
-
-    agent_id, agent = await rig.add_agent()
-    rule_id = await _rule(rig, agent_id)
-    room_id = await rig.create_room([agent_id])
-    tag = marker("one_call")
-    try:
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        stale = await rig.cancel_card(room_id, card["interaction_id"], 9)
-        assert stale.status_code == 409, stale.text
-        response = await rig.cancel_card(
-            room_id, card["interaction_id"], card["interaction_version"]
-        )
-        assert response.status_code == 200, response.text
-        assert response.json() == {
-            "status": "canceled",
-            "interaction_id": card["interaction_id"],
-            "interaction_version": card["interaction_version"] + 1,
-        }
-        done = await finished(rig, room_id, request_id, tag)
-    finally:
-        await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
-
-    assert agent.received == []
-    assert done.turn["status"] == "canceled"
-    assert done.snapshot["turns"][-1]["state"] == "canceled"
-    _request, response_frame = _card_frames(done)
-    assert response_frame["status"] == "canceled"
-    order = _order(done)
-    assert order.index("hitl_response") < order.index("run_settled")
-    assert "run_resumed" not in order
-
-
-@NEEDS_RULES
-async def test_two_rule_asks_in_one_batch_show_one_card_at_a_time(rig):
+async def test_two_rule_asks_in_one_batch_wait_in_the_inbox(rig):
     from tests.chat_scenarios.checks import finished
 
     agent_id, agent = await rig.add_agent(reply="approved reply")
@@ -307,42 +188,29 @@ async def test_two_rule_asks_in_one_batch_show_one_card_at_a_time(rig):
     tag = marker("two_calls")
     try:
         request_id, _ack = await _send(rig, room_id, f"ask twice {tag}")
-        first = await _card(rig, room_id)
-
-        async def both_asked():
-            turn = await rig.turn(room_id, request_id)
-            questions = (turn or {}).get("questions") or []
-            return len(questions) == 2 and questions
-
-        questions = await _until(both_asked)
-        assert sorted(q["status"] for q in questions) == ["queued", "shown"]
-        assert len(await _cards(rig, room_id)) == 1
-        response = await _answer(rig, room_id, first, "Approve")
+        turn = await _asked(rig, room_id, request_id, 2)
+        assert await _cards(rig, room_id) == []
+        first = await rig.waiting_question(turn["session_id"])
+        response = await rig.decide(turn["session_id"], first["question_id"], "approve")
         assert response.status_code == 200, response.text
-        second = await _card(rig, room_id, other_than=first["interaction_id"])
-        response = await _answer(rig, room_id, second, "Approve")
+        second = await rig.waiting_question(turn["session_id"])
+        assert second["question_id"] != first["question_id"]
+        response = await rig.decide(turn["session_id"], second["question_id"], "refuse")
         assert response.status_code == 200, response.text
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
-    assert sorted(agent.received) == [
-        with_message("task 0", f"ask twice {tag}"),
-        with_message("task 1", f"ask twice {tag}"),
-    ]
+    (received,) = agent.received
+    assert first["text"].endswith(received)
     assert done.turn["status"] == "completed"
-    frames = _card_frames(done)
-    assert [(f.get("status"), f["interaction_id"]) for f in frames] == [
-        (None, first["interaction_id"]),
-        ("responded", first["interaction_id"]),
-        (None, second["interaction_id"]),
-        ("responded", second["interaction_id"]),
-    ]
+    states = {call["step_id"]: call["step_state"] for call in done.turn["calls"]}
+    assert states == {first["step_id"]: "completed", second["step_id"]: "rejected"}
+    assert _card_frames(done) == []
 
 
-@NEEDS_RULES
-async def test_a_rules_ask_that_expires_fails_the_turn(rig):
-    from tests.chat_scenarios.checks import finished
+async def test_a_rules_ask_that_expires_fails_its_call(rig):
+    from tests.chat_scenarios.checks import finished, tool_results
 
     agent_id, agent = await rig.add_agent()
     rule_id = await _rule(rig, agent_id)
@@ -350,9 +218,11 @@ async def test_a_rules_ask_that_expires_fails_the_turn(rig):
     tag = marker("one_call")
     try:
         request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
+        turn = await _asked(rig, room_id, request_id)
+        question = await rig.waiting_question(turn["session_id"])
         response = await rig.owner.post(
-            f"{rig.api_url}/test/chat/questions/{card['interaction_id']}/expire"
+            f"{rig.api_url}/test/chat/sessions/{turn['session_id']}/questions/"
+            f"{question['question_id']}/expire"
         )
         assert response.status_code == 200, response.text
         done = await finished(rig, room_id, request_id, tag)
@@ -360,57 +230,12 @@ async def test_a_rules_ask_that_expires_fails_the_turn(rig):
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
     assert agent.received == []
-    assert done.turn["status"] == "failed"
-    # chat/orchestrator/questions.py's EXPIRED_REASON.
-    assert done.turn["reason"] == "Human input deadline expired"
-    _request, response_frame = _card_frames(done)
-    assert response_frame["status"] == "expired"
-    order = _order(done)
-    assert order.index("hitl_response") < order.index("run_settled")
-
-
-@NEEDS_RULES
-async def test_an_inbox_cancel_of_a_shown_rules_ask_is_a_reject(rig):
-    from tests.chat_scenarios.checks import finished
-
-    agent_id, agent = await rig.add_agent()
-    rule_id = await _rule(rig, agent_id)
-    room_id = await rig.create_room([agent_id])
-    tag = marker("one_call")
-    try:
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        turn = await rig.turn(room_id, request_id)
-        response = await rig.owner.get(
-            f"{rig.api_url}/sessions/{turn['session_id']}/record"
-        )
-        hitl = f"{rig.api_url}/rooms/{response.json()['conversation_id']}/hitl"
-        response = await rig.owner.get(f"{hitl}/pending")
-        (pending,) = response.json()["requests"]
-        response = await rig.owner.post(
-            f"{hitl}/interactions/{pending['interaction_id']}/cancel",
-            json={
-                "interaction_id": pending["interaction_id"],
-                "expected_interaction_version": pending["interaction_version"],
-                "client_request_id": pending["client_request_id"],
-            },
-        )
-        assert response.status_code == 200, response.text
-        done = await finished(rig, room_id, request_id, tag)
-    finally:
-        await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
-
-    assert card["interaction_id"] == pending["interaction_id"]
-    assert agent.received == []
-    # Q12 (a): the owner's cancel of a rule's ask is a Reject; the turn goes on.
     assert done.turn["status"] == "completed"
     (end,) = done.of_type("tool_execution_end")
-    assert end["error_code"] == "agent_call_refused"
-    _request, response_frame = _card_frames(done)
-    assert response_frame["status"] == "responded"
-    assert response_frame["answer_text"] == "Reject"
-    order = _order(done)
-    assert order.index("run_resumed") < order.index("run_settled")
+    assert (end["outcome"], end["error_code"]) == ("failed", "question_expired")
+    (result,) = tool_results(done.requests[1])
+    assert result["is_error"] is True
+    assert "The owner did not answer in time." in result["content"]
 
 
 # -- #332: a re-ask of an answered question ------------------------------------------

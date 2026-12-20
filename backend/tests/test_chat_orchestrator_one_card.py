@@ -40,7 +40,7 @@ def _steps(core: FakeCore) -> list[str]:
 
 def _ask_rule(core: FakeCore, step_id: str, qid: str) -> None:
     core.statuses[step_id] = [asking(step_id, qid)]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
 
 
 async def _approve(core: FakeCore, wired: Wired, step_id: str, qid: str) -> None:
@@ -337,12 +337,12 @@ def _publish(core: FakeCore, step_id: str) -> None:
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
 
 
 @pytest.mark.parametrize(

@@ -321,12 +321,12 @@ async def _show_card(wired, step_id, question_id):
     wired.core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(question_id, "passed_on")],
             questions_=[asked(step_id, question_id)],
         )
     ]
-    wired.core.waiting(step_id, "waiting_on_owner")
+    wired.core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", question_id)
 
 

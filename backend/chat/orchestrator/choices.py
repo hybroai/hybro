@@ -392,6 +392,32 @@ async def publish_ends(
     return run
 
 
+def update_payload(
+    host: ChatTurnHost,
+    run: OrchestratorRunState,
+    entry: ToolBatchEntry,
+    update_index: int,
+    *,
+    status: Literal["suspended", "running"],
+    text: str = "",
+) -> dict[str, object]:
+    """The payload of a call's ``tool_execution_updated`` frame."""
+
+    return {
+        "public_event_id": (
+            f"public:{run.run_id}:{entry.opaque_public_call_id}:update:{update_index}"
+        ),
+        "call_id": entry.call_id,
+        "public_call_id": entry.opaque_public_call_id,
+        "internal_turn_id": run.active_internal_turn_id or entry.assistant_message_id,
+        "tool_name": entry.tool_name,
+        "agent_label": host._tool_label(run, entry.tool_name),
+        "update_index": update_index,
+        "status": status,
+        "partial_result": text,
+    }
+
+
 async def _publish_suspensions(
     host: ChatTurnHost,
     run: OrchestratorRunState,
@@ -410,21 +436,7 @@ async def _publish_suspensions(
             lifecycle,
             "tool_execution_updated",
             run,
-            {
-                "public_event_id": (
-                    f"public:{run.run_id}:{entry.opaque_public_call_id}:"
-                    f"update:{update_index}"
-                ),
-                "call_id": entry.call_id,
-                "public_call_id": entry.opaque_public_call_id,
-                "internal_turn_id": run.active_internal_turn_id
-                or entry.assistant_message_id,
-                "tool_name": entry.tool_name,
-                "agent_label": host._tool_label(run, entry.tool_name),
-                "update_index": update_index,
-                "status": "suspended",
-                "partial_result": "",
-            },
+            update_payload(host, run, entry, update_index, status="suspended"),
         )
         run = await _write_entry(
             host,
@@ -1593,4 +1605,5 @@ __all__ = [
     "should_decide",
     "surface",
     "surface_failed",
+    "update_payload",
 ]

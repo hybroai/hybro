@@ -699,7 +699,14 @@ parts so far:
   result the model sees comes from the ended Step: the reply and the
   returned files as `/api/v1/files/{file_id}/content` refs, the core's
   error fields, or a fixed text with `run_not_started`, `step_canceled`,
-  `step_failed`, `session_closed` or `owner_rejected`. A batch's returned
+  `step_failed` or `session_closed`; a call a check rule denied is the tool
+  error `agent_call_denied`, and one the owner refused `agent_call_refused`.
+  A Step that reads `waiting_on_owner` is a plain wait, with no card and no
+  timed read: the turn writes one `tool_execution_update` `suspended` with
+  the fixed text "Waiting for the owner's decision.", and one `running` with
+  no text once the Step no longer waits, whatever the owner decided. The entry's `owner_wait` says which was
+  written, stored before the frame, so a repeated read or a restart writes
+  no second one. A batch's returned
   files join the run's `artifact_refs`, and the host's
   `artifact_metadata_reader` adds them to the manifest before the next
   model turn. The core gives a Step `closed` only

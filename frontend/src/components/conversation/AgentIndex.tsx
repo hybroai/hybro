@@ -6,6 +6,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import type { AgentResultViewModel, TurnViewModel } from '@/lib/room-timeline/types'
 import { getAgentTheme, type AgentDisplayProps } from '@/lib/selectors/conversation-types'
 import { mapResultDisplayProps } from '@/lib/room-timeline/map-result-display'
+import { OWNER_WAIT_LABEL } from '@/lib/turn-lifecycle/owner-wait'
 import {
   countDurableArtifactFiles,
   hasUnavailableArtifactOutput,
@@ -35,6 +36,7 @@ function IndexRow({
 }) {
   const { content, isStreaming, artifacts } = useResultStreamDisplay(result)
   const baseDisplay = mapResultDisplayProps(result, isStreaming, content)
+  const waitingLabel = result.awaitsOwner ? OWNER_WAIT_LABEL : 'Waiting for input'
   const canonicalDisplay: AgentDisplayProps | undefined = result.executionStatus
     ? ({
         running: {
@@ -42,8 +44,8 @@ function IndexRow({
           ariaLabel: `${result.agentName} — Running`,
         },
         awaiting_input: {
-          label: 'Waiting for input', tone: 'warning', isAnimated: true,
-          ariaLabel: `${result.agentName} — Waiting for input`,
+          label: waitingLabel, tone: 'warning', isAnimated: true,
+          ariaLabel: `${result.agentName} — ${waitingLabel}`,
         },
         completed: {
           label: 'Completed', tone: 'muted', isAnimated: false,

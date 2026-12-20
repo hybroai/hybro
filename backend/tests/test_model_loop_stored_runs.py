@@ -37,6 +37,10 @@ async def test_a_stored_chat_turn_loads_and_dumps_back_the_same(name):
 
     turn = ChatTurn.model_validate(frozen)
 
+    # ``owner_wait`` came later: no stored call waits for the owner.
+    for batch in (frozen["loop_state"] or {}).get("tool_batches", []):
+        for entry in batch["entries"]:
+            entry["owner_wait"] = False
     assert turn.model_dump(mode="json") == frozen
     store = MongoChatTurnStore(FakeMongo())
     await store.ensure_indexes()

@@ -451,9 +451,9 @@ async def test_undecided_reads_for_ten_minutes_end_the_turn():
 async def test_three_empty_reads_cancel_the_step_as_unsupported():
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
-    core.statuses[step_id] = [read(step_id, "waiting_on_owner")]
+    core.statuses[step_id] = [read(step_id, "waiting_on_client")]
 
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: len(core.reads) == 1)
     for expected in (2, 3, 4):
         await wired.manual.parked(1)
@@ -475,16 +475,16 @@ async def test_three_empty_reads_cancel_the_step_as_unsupported():
     "later",
     [
         lambda step_id: read(step_id, "working"),
-        lambda step_id: read(step_id, "waiting_on_owner", partial=True),
+        lambda step_id: read(step_id, "waiting_on_client", partial=True),
     ],
     ids=["working", "partial"],
 )
 async def test_an_empty_read_followed_by_another_read_cancels_nothing(later):
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
-    core.statuses[step_id] = [read(step_id, "waiting_on_owner"), later(step_id)]
+    core.statuses[step_id] = [read(step_id, "waiting_on_client"), later(step_id)]
 
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: len(core.reads) == 1)
     await wired.manual.parked(1)
     wired.manual.advance_to_next()
@@ -503,8 +503,8 @@ async def test_an_empty_read_of_an_entry_that_had_a_question_cancels_nothing():
     await _parked(core, wired, step_id, held(step_id))
     reads = len(core.reads)
 
-    core.statuses[step_id] = [read(step_id, "waiting_on_owner")]
-    core.waiting(step_id, "waiting_on_owner")
+    core.statuses[step_id] = [read(step_id, "waiting_on_client")]
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: len(core.reads) == reads + 1)
     for _ in range(20):
         await asyncio.sleep(0)
@@ -535,13 +535,7 @@ async def test_a_step_waiting_on_the_owner_keeps_its_slot():
     wired, core, runner = await _started(*calls)
     await until(lambda: len(core.sends) == 3)
     first = core.sends[0]["client_request_id"]
-    core.statuses[first] = [
-        read(
-            first,
-            "waiting_on_owner",
-            states=[state(status="with_owner", asked_by="system")],
-        )
-    ]
+    core.statuses[first] = [read(first, "waiting_on_owner")]
 
     core.waiting(first, "waiting_on_owner")
     await until(lambda: len(core.reads) == 1)
@@ -582,9 +576,9 @@ async def test_a_failed_unsupported_cancel_is_tried_again_at_the_turns_end():
     wired, core, runner = await _started(core=core)
     step_id = core.sends[0]["client_request_id"]
     core.cancel_errors[step_id] = ClientApiUnavailable(503, "unavailable")
-    core.statuses[step_id] = [read(step_id, "waiting_on_owner")]
+    core.statuses[step_id] = [read(step_id, "waiting_on_client")]
 
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: len(core.reads) == 1)
     for expected in (2, 3, 4):
         await wired.manual.parked(1)

@@ -20,7 +20,9 @@ from chat.orchestrator.client import (
 from chat.orchestrator.contracts.models import TextPart, ToolResult
 from chat.orchestrator.contracts.run_state import (
     _AGENT_CALL_DENIED_TEXT,
+    _AGENT_CALL_REFUSED_TEXT,
     AGENT_CALL_DENIED,
+    AGENT_CALL_REFUSED,
 )
 from chat.orchestrator.host import HostWriteError
 from chat.orchestrator.steps import (
@@ -224,7 +226,14 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
         ),
         pytest.param(
             _core_step("rejected"),
-            ("canceled", [FIXED_TEXT], "owner_rejected", FIXED_TEXT, None, None),
+            (
+                "rejected",
+                [_AGENT_CALL_REFUSED_TEXT],
+                AGENT_CALL_REFUSED,
+                _AGENT_CALL_REFUSED_TEXT,
+                None,
+                None,
+            ),
             id="rejected",
         ),
         pytest.param(
@@ -289,7 +298,6 @@ def test_the_new_codes_are_listed_once():
         "step_canceled",
         "step_failed",
         "session_closed",
-        "owner_rejected",
         "file_not_found",
         "file_too_large",
         "files_too_large",
@@ -358,7 +366,7 @@ def _model_results(wired, request_index: int) -> list[Any]:
         ("completed", "completed", None),
         ("failed", "failed", "execution"),
         ("closed", "canceled", None),
-        ("rejected", "canceled", None),
+        ("rejected", "failed", "rejected"),
         ("denied", "failed", "rejected"),
     ],
 )
@@ -697,6 +705,248 @@ async def test_a_held_step_keeps_the_batch_waiting(held):
     core.end(step_id)
     await runner
 
+    assert (await wired.stored()).status == "completed"
+
+
+# -- the owner's decision on a check rule's ask ----------------------------------------
+
+OWNER_WAIT = ("suspended", "Waiting for the owner's decision.")
+# The owner decided, whatever they decided: the call no longer waits for them.
+DECIDED = ("running", "")
+
+
+async def _updates(wired) -> list[tuple[str, str]]:
+    return [
+        (event["status"], event["partial_result"])
+        for event in await _run_events(wired)
+        if event["type"] == "tool_execution_update"
+    ]
+
+
+def _reads(step_id: str, state: str) -> SessionStepStatus:
+    return SessionStepStatus(
+        step_id=step_id,
+        text="task",
+        state=state,  # type: ignore[arg-type]
+        sent_at=NOW,
+    )
+
+
+async def _asked():
+    """A turn whose one Step waits for the owner, its frame written."""
+
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "waiting_on_owner"
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    step_id = core.sends[0]["client_request_id"]
+    core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_updates(wired, 1)
+    return wired, core, runner, step_id
+
+
+async def _until_updates(wired, count: int) -> None:
+    for _ in range(1000):
+        if len(await _updates(wired)) >= count:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError(f"not {count} updates: {await _updates(wired)}")
+
+
+async def test_a_step_that_waits_for_the_owner_is_a_plain_wait():
+    wired, core, runner, step_id = await _asked()
+
+    for count in range(2, 7):
+        core.waiting(step_id, "waiting_on_owner")
+        await until(lambda count=count: len(core.reads) == count)
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+    assert core.cancels == []
+    assert await _updates(wired) == [OWNER_WAIT]
+    assert (await wired.stored()).status == "waiting"
+    # No card, and no timed read: the stream reports the decision.
+    assert wired.turn.questions == []
+    assert wired.manual.now == 0
+
+    core.statuses[step_id] = [_reads(step_id, "working")]
+    core.waiting(step_id, "working")
+    await _until_updates(wired, 2)
+    core.waiting(step_id, "working")
+    core.end(step_id, reply="sent")
+    await runner
+
+    assert await _updates(wired) == [OWNER_WAIT, DECIDED]
+    indexes = [
+        event["update_index"]
+        for event in await _run_events(wired)
+        if event["type"] == "tool_execution_update"
+    ]
+    assert indexes == [1, 2]
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.calls[0].result["content"][0]["text"] == "sent"
+
+
+@pytest.mark.parametrize(
+    ("state", "fields", "code"),
+    [
+        ("rejected", {}, AGENT_CALL_REFUSED),
+        (
+            "failed",
+            {
+                "error": SessionStepError(
+                    code="question_expired",
+                    message="The owner did not answer in time.",
+                )
+            },
+            "question_expired",
+        ),
+    ],
+)
+async def test_the_turn_goes_on_after_a_refused_or_expired_ask(state, fields, code):
+    wired, core, runner, step_id = await _asked()
+
+    core.end(step_id, state, **fields)
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.calls[0].result["error_code"] == code
+    assert len(wired.runtime.requests) == 2
+    (end,) = await _ends(wired)
+    assert (end["outcome"], end["error_code"]) == ("failed", code)
+    assert await _updates(wired) == [OWNER_WAIT, DECIDED]
+
+
+async def test_a_decided_call_stops_waiting_while_another_ask_is_open():
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "waiting_on_owner"
+    wired = await wire(
+        [tool_events(task_call("c1"), task_call("c2")), final_events("done")],
+        core=core,
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+    first, second = (send["client_request_id"] for send in core.sends)
+    for step_id in (first, second):
+        core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
+        core.waiting(step_id, "waiting_on_owner")
+    await _until_updates(wired, 2)
+
+    core.end(first, "rejected")
+    await _until_updates(wired, 3)
+
+    # The batch is still open, so the refused call has no end frame yet.
+    assert await _ends(wired) == []
+    assert await _updates(wired) == [OWNER_WAIT, OWNER_WAIT, DECIDED]
+    core.end(second, reply="sent")
+    await runner
+    assert await _updates(wired) == [OWNER_WAIT, OWNER_WAIT, DECIDED, DECIDED]
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize("approved", [False, True], ids=["still-waits", "approved"])
+async def test_a_restart_repeats_no_owner_wait_frame(approved):
+    from tests.test_chat_orchestrator_choices import _recovering
+    from tests.test_chat_orchestrator_recovery import restart
+
+    wired, core, runner, step_id = await _asked()
+    runner.cancel()
+    await asyncio.wait({runner})
+    restart(wired)
+
+    if approved:
+        core.statuses[step_id] = [_reads(step_id, "working")]
+    reads = len(core.reads)
+    recovering = await _recovering(wired)
+    await until(lambda: len(core.reads) > reads + 1)
+    if not approved:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert await _updates(wired) == [OWNER_WAIT]
+        core.statuses[step_id] = [_reads(step_id, "working")]
+        core.waiting(step_id, "working")
+    await _until_updates(wired, 2)
+    core.end(step_id, reply="sent")
+    await recovering
+
+    assert await _updates(wired) == [OWNER_WAIT, DECIDED]
+    assert (await wired.stored()).status == "completed"
+
+
+async def test_a_crash_before_the_owner_wait_frame_still_shows_the_decision(
+    monkeypatch,
+):
+    from tests.test_chat_orchestrator_choices import _recovering
+    from tests.test_chat_orchestrator_recovery import restart
+
+    def crash(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "waiting_on_owner"
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    with monkeypatch.context() as patched:
+        patched.setattr("chat.orchestrator.steps.choices.update_payload", crash)
+        runner = asyncio.create_task(wired.run())
+        await until(lambda: len(core.sends) == 1)
+        step_id = core.sends[0]["client_request_id"]
+        core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
+        core.waiting(step_id, "waiting_on_owner")
+        await asyncio.wait({runner})
+    assert await _updates(wired) == []
+    restart(wired)
+
+    core.statuses[step_id] = [_reads(step_id, "working")]
+    recovering = await _recovering(wired)
+    await _until_updates(wired, 1)
+    core.end(step_id, reply="sent")
+    await recovering
+
+    assert await _updates(wired) == [DECIDED]
+
+
+@pytest.mark.parametrize("reported", ["working", "completed"])
+async def test_a_decision_during_the_first_read_leaves_no_suspended(reported):
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    read_step = core.read_step
+
+    async def decided_meanwhile(session_id, step_id, **kwargs):
+        # The stream reports the decision while the read is under way.
+        first = not core.reads
+        status = await read_step(session_id, step_id, **kwargs)
+        if first:
+            if reported == "working":
+                core.waiting(step_id, "working")
+            else:
+                core.end(step_id, reply="sent")
+            seen = until(lambda: wired.notes.steps[step_id].state == reported)
+            await kwargs["waits"].wait(seen)
+        return status
+
+    core.read_step = decided_meanwhile  # type: ignore[method-assign]
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    step_id = core.sends[0]["client_request_id"]
+    core.statuses[step_id] = [
+        _reads(step_id, "waiting_on_owner"),
+        _reads(step_id, "working"),
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await until(lambda: len(core.reads) == 1)
+    if reported == "working":
+        core.end(step_id, reply="sent")
+    await runner
+
+    assert await _updates(wired) == []
     assert (await wired.stored()).status == "completed"
 
 

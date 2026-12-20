@@ -577,6 +577,10 @@ MessageStore task entities never own execution state.
 Repeated calls remain separate and activity summaries count calls, not unique
 Agent names. Both surfaces expose the same `data-call-id` and normalized
 `data-status`, including cancellation.
+A call that waits for a check rule's answer arrives as a
+`tool_execution_update` with status `suspended`. It has no card in the chat:
+both surfaces show "Waiting for your decision", and the Trace row links
+to the Inbox (`src/lib/turn-lifecycle/owner-wait.ts`).
 
 Canonical `model_decision` events fold into `TurnProjection.activity` entries of
 `kind:"decision"` (validated in `contract.ts`, folded in `fold.ts`, rendered by

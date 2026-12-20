@@ -295,6 +295,40 @@ describe('RoomPageShell agent detail pane', () => {
     expect(screen.queryByText(/HTTP error/i)).not.toBeInTheDocument()
   })
 
+  it.each([
+    ["Waiting for the owner's decision.", 'Waiting for your decision'],
+    ['', 'Needs Input'],
+  ])('names what a suspended call waits for (%j)', (partialResult, label) => {
+    const messageId = 'orchestrator:run-ask:inv_ask_0001'
+    useTurnStore.getState().replaceSnapshot('room-1', [{
+      hybro_turn_id: 'run-ask', run_id: 'run-ask', user_message_id: 'user-1',
+      client_request_id: 'client-ask', state: 'active',
+      started_at: '2030-01-01T00:00:00.000Z', settled_at: null,
+      duration_ms: null, terminal_code: null, terminal_summary: null,
+      internal_turns: [{
+        internal_turn_id: 'turn-1', attempt: 1, message_ids: [],
+        tool_call_ids: ['inv_ask_0001'], status: 'active',
+      }],
+      activity: [{
+        kind: 'tool', id: 'inv_ask_0001', internal_turn_id: 'turn-1',
+        tool_call_id: 'inv_ask_0001', label: 'Researcher Alex', input: {},
+        partial_result: partialResult, result: null, is_error: null, duration_ms: null,
+        status: 'suspended', update_index: 1, execution_kind: 'agent',
+        target_name: 'Researcher Alex', request_summary: 'Research a2a agents',
+        detail_available: false, order: 1,
+      }],
+      current_assistant: null, final_answer: null, final_committed: false,
+      hitl_interactions: [], active_interaction_id: null,
+      agent_call_message_ids: [messageId],
+    }])
+
+    render(<RoomPageShell adapter={{ ...makeAdapter(), getToken: async () => 'token' }} />)
+    act(() => useRoomUiStore.getState().openAgentDetail('room-1', messageId))
+
+    const pane = screen.getByTestId('agent-response-detail-pane')
+    expect(within(pane).getByText(label)).toBeInTheDocument()
+  })
+
   it('retries a transient terminal canonical 404 until private detail is durable', async () => {
     const messageId = 'orchestrator:run-1:inv_pending_0001'
     useMessageStore.getState().upsertMessage(createAgentMessage({

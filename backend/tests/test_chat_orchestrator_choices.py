@@ -146,12 +146,12 @@ async def test_a_surface_passes_the_question_on_and_shows_its_card():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", "q-1")
     shown = wired.turn.questions[0]
     assert shown.status == "shown"
@@ -523,12 +523,12 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", "q-1")
 
     request_id = wired.turn.questions[0].requests[0].request_id
@@ -567,12 +567,12 @@ async def test_a_later_rounds_card_gets_its_own_frames():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", "q-1")
     first = wired.turn.questions[0]
     answer = [{"request_id": first.requests[0].request_id, "user_input": "Paris"}]
@@ -591,12 +591,12 @@ async def test_a_later_rounds_card_gets_its_own_frames():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="answered"), state(round=1, status="passed_on")],
             questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(
         lambda: any(q.status == "shown" and q.round == 1 for q in wired.turn.questions)
     )
@@ -629,12 +629,12 @@ async def test_a_later_rounds_card_is_answerable_after_a_read_closed_the_first()
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", "q-1")
     # The owner answers round 0 in the Inbox; a read closes its card and
     # finds the agent asking again.
@@ -650,12 +650,12 @@ async def test_a_later_rounds_card_is_answerable_after_a_read_closed_the_first()
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="answered"), state(round=1, status="passed_on")],
             questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(
         lambda: any(q.status == "shown" and q.round == 1 for q in wired.turn.questions)
     )
@@ -680,12 +680,12 @@ async def test_a_crash_at_a_follow_ups_park_takes_it_on_recovery():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", "q-1")
     request_id = wired.turn.questions[0].requests[0].request_id
     answer = [{"request_id": request_id, "user_input": "Paris"}]
@@ -1038,12 +1038,12 @@ async def test_a_restart_with_a_passed_on_card_reads_its_step_and_ends():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await _until_frame(wired, "run_waiting_input", "q-1")
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
@@ -1251,19 +1251,19 @@ async def test_a_passed_on_question_read_with_no_items_shows_no_empty_card():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id, items=[])],
         ),
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id)],
         ),
     ]
     reads = len(core.reads)
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: len(core.reads) > reads)
     for _ in range(20):
         await asyncio.sleep(0)
@@ -1397,12 +1397,12 @@ async def test_a_passed_on_question_whose_items_never_come_ends_the_turn():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="passed_on")],
             questions_=[asked(step_id, items=[])],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
 
     # Undecided reads, on their backoff, until the failing limit.
     await asyncio.wait_for(advance_until_done(wired.manual, runner, sleepers=1), 10)

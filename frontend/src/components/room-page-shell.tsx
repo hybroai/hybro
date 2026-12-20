@@ -37,6 +37,7 @@ import {
 import { canonicalAgentCallDetailQueryOptions } from '@/lib/api/canonical-agent-call-detail-query'
 import type { MessageEntity } from '@/stores/message-store/types'
 import type { TurnActivityItem } from '@/lib/turn-lifecycle/types'
+import { awaitsOwner } from '@/lib/turn-lifecycle/owner-wait'
 import { ApiError } from '@/lib/api-client'
 import { isTerminalState } from '@/lib/types/sse'
 
@@ -184,6 +185,7 @@ export function RoomPageShell({ adapter }: RoomPageShellProps) {
           agentSource: undefined,
           messageId: selectedMessageId,
           status,
+          awaitsOwner: awaitsOwner(item),
           content: '',
           artifacts: [],
           isSummaryAgent: false,

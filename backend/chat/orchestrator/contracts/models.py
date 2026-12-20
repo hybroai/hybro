@@ -334,6 +334,9 @@ class ToolBatchEntry(ContractModel):
     acceptance: ToolAcceptance | None = None
     buffered_terminal_result: ToolResult | None = None
     public_update_index: int = Field(default=0, ge=0)
+    # The room shows this call as waiting for the owner's decision on a check
+    # rule's ask. Stored before the frame, so that no frame is written twice.
+    owner_wait: bool = False
     public_terminal_emitted: bool = False
     processed_observation_ids: list[str] = Field(default_factory=list)
     # Model-first HITL: an input_required/auth_required entry whose interaction

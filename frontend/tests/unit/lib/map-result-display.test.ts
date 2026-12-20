@@ -39,4 +39,11 @@ describe('mapResultDisplayProps', () => {
     const result = makeResult({ content: '' })
     expect(mapResultDisplayProps(result, true, '').label).toBe('Working')
   })
+
+  it('names a call that waits for the owner apart from one that needs input', () => {
+    const result = makeResult({ status: 'awaiting_input' })
+    expect(mapResultDisplayProps(result, false).label).toBe('Needs Input')
+    expect(mapResultDisplayProps({ ...result, awaitsOwner: true }, false).label)
+      .toBe('Waiting for your decision')
+  })
 })

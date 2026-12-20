@@ -338,7 +338,7 @@ async def test_a_queued_card_cannot_be_answered():
     first, second = (send["client_request_id"] for send in core.sends)
     await _shown(core, wired, first, "rule-a")
     core.statuses[second] = [asking(second, "rule-b")]
-    core.waiting(second, "waiting_on_owner")
+    core.waiting(second, "waiting_on_client")
     await until(
         lambda: any(
             q.interaction_id == "rule-b" and q.status == "queued"
@@ -553,12 +553,12 @@ async def test_an_agents_question_answered_by_the_client_shows_the_pinned_text()
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state("q-1", "passed_on")],
             questions_=[question],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
     request_id = deterministic_request_id("q-1", 0)
     pin = wired.task.card("q-1", 0)
@@ -601,12 +601,12 @@ async def test_an_agents_question_answered_by_the_owner_shows_no_text():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state("q-1", "passed_on")],
             questions_=[question],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
 
     core.statuses[step_id] = [
@@ -843,12 +843,12 @@ async def test_a_recovered_cards_answer_stores_the_text_its_frames_show():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state("q-1", "passed_on")],
             questions_=[question],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
     request_id = deterministic_request_id("q-1", 0)
     # A recovered card: an answer may have reached the core before the restart.
@@ -857,7 +857,7 @@ async def test_a_recovered_cards_answer_stores_the_text_its_frames_show():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state("q-1", "answered", answered_by="client")],
         )
     ]

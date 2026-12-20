@@ -32,7 +32,6 @@ def needs(piece: int, what: str) -> pytest.MarkDecorator:
     )
 
 
-NEEDS_RULES = needs(4, "the rule check's deny and ask")
 NEEDS_QUESTIONS = needs(5, "the agent's question")
 NEEDS_FILES = needs(6, "files")
 NEEDS_SLOW_AGENTS = needs(7, "polling a task the agent acknowledged")

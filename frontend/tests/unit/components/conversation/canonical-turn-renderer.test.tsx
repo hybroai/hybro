@@ -393,6 +393,38 @@ describe('canonical Turn renderer', () => {
     expect(card).toHaveAttribute('data-call-id', 'inv_weather_0001')
     expect(card).toHaveAttribute('data-status', 'awaiting_input')
     expect(screen.getAllByText('Waiting for input').length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByRole('link', { name: /inbox/i })).not.toBeInTheDocument()
+  })
+
+  it('shows a call that waits for the owner, with a link to the Inbox', () => {
+    const value = turn({
+      activity: [toolItem('inv_weather_0001', {
+        executionKind: 'agent', targetName: 'Weather Agent', status: 'suspended',
+        partialResult: "Waiting for the owner's decision.", durationMs: undefined,
+      })],
+      internalTurns: [{
+        internalTurnId: 'turn-1', attempt: 1, messageIds: [],
+        toolCallIds: ['inv_weather_0001'], status: 'active',
+      }],
+    })
+    useTurnPresentationStore.getState().ensure(value, false)
+    const { container, rerender } = render(<CanonicalTurnRenderer turn={value} isLastTurn />)
+
+    const traceCall = container.querySelector('[data-kind="agent-call"]')
+    const card = container.querySelector('.conversation-agent-card')
+    expect(traceCall).toHaveTextContent('Waiting for your decision')
+    expect(card).toHaveTextContent('Waiting for your decision')
+    expect(screen.queryByText('Waiting for input')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the Inbox' }))
+      .toHaveAttribute('href', '/sessions?status=waiting_on_owner')
+
+    const item = value.activity[0] as Extract<TurnActivityItem, { kind: 'tool' }>
+    rerender(<CanonicalTurnRenderer
+      turn={{ ...value, activity: [{ ...item, status: 'running', partialResult: '' }] }}
+      isLastTurn
+    />)
+    expect(screen.queryByText('Waiting for your decision')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open the Inbox' })).not.toBeInTheDocument()
   })
 
   it('uses Finished for a canceled Run while Trace and Card share canceled call state', () => {

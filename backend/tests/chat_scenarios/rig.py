@@ -967,6 +967,28 @@ class Rig:
             },
         )
 
+    # -- a check rule's ask, through the Inbox's routes --------------------------------
+
+    async def waiting_question(self, session_id: str) -> dict[str, Any] | None:
+        """``GET /sessions/{id}/record``'s oldest question for the owner."""
+
+        assert self.owner is not None
+        response = await self.owner.get(f"{self.api_url}/sessions/{session_id}/record")
+        response.raise_for_status()
+        return response.json()["waiting_question"]
+
+    async def decide(
+        self, session_id: str, question_id: str, answer: str
+    ) -> httpx.Response:
+        """``POST /sessions/{id}/record/questions/{question_id}/answer``."""
+
+        assert self.owner is not None
+        return await self.owner.post(
+            f"{self.api_url}/sessions/{session_id}/record/questions/"
+            f"{question_id}/answer",
+            json={"answer": answer},
+        )
+
     async def turn(self, room_id: str, client_request_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(
             self._find_one,

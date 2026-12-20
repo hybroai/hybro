@@ -15,13 +15,13 @@ from common.a2a_constants import HYBRO_A2A_INTERACTION_METADATA_KEY
 from common.utils.time import utcnow
 from tests.chat_scenarios.checks import (
     NEEDS_QUESTIONS,
-    NEEDS_RULES,
     finished,
     marker,
     with_message,
 )
 from tests.chat_scenarios.test_turn_questions import (
     _answer,
+    _asked,
     _card,
     _card_frames,
     _cards,
@@ -275,36 +275,42 @@ async def test_request_user_input_expired_fails_the_turn(rig):
     assert response_frame["status"] == "expired"
 
 
-@NEEDS_RULES
-async def test_request_user_input_shows_before_a_rules_ask_of_its_batch(rig):
+@pytest.mark.parametrize("first", ["card", "inbox"])
+async def test_request_user_input_and_a_rules_ask_of_its_batch(rig, first):
+    """The card in the chat and the ask in the Inbox, answered in either order."""
+
     agent_id, agent = await rig.add_agent(reply="sent")
     rule_id = await _rule(rig, agent_id)
     room_id = await rig.create_room([agent_id])
     tag = marker("ask_and_call")
+
+    async def answer_card():
+        response = await _answer(rig, room_id, card, "Paris")
+        assert response.status_code == 200, response.text
+
+    async def approve():
+        response = await rig.decide(
+            turn["session_id"], question["question_id"], "approve"
+        )
+        assert response.status_code == 200, response.text
+
     try:
         request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        first = await _card(rig, room_id)
-        assert first["prompt_type"] != "approval"
-
-        async def queued():
-            turn = await rig.turn(room_id, request_id)
-            cards = (turn or {}).get("questions") or []
-            return len(cards) == 2 and cards
-
-        cards = await _until(queued)
-        assert [card["status"] for card in cards] == ["shown", "queued"]
-        response = await _answer(rig, room_id, first, "Paris")
-        assert response.status_code == 200, response.text
-        second = await _card(rig, room_id, other_than=first["interaction_id"])
-        assert second["prompt_type"] == "approval"
-        response = await _answer(rig, room_id, second, "Approve")
-        assert response.status_code == 200, response.text
+        card = await _card(rig, room_id)
+        assert card["prompt_type"] != "approval"
+        turn = await _asked(rig, room_id, request_id)
+        question = await rig.waiting_question(turn["session_id"])
+        for answer in (
+            (answer_card, approve) if first == "card" else (approve, answer_card)
+        ):
+            await answer()
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
     assert agent.received == [with_message("first task", f"ask {tag}")]
     assert done.turn["status"] == "completed"
+    assert len(_card_frames(done)) == 2
 
 
 # -- 14: drop -----------------------------------------------------------------------

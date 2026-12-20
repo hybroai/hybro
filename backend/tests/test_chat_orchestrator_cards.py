@@ -7,7 +7,6 @@ import asyncio
 from typing import Any
 
 from chat.orchestrator import questions
-from chat.orchestrator.contracts.fingerprint import deterministic_request_id
 from chat.orchestrator.contracts.run_state import AGENT_CALL_REFUSED
 from models.session import (
     SessionClientChoice,
@@ -51,7 +50,7 @@ def rule_question(step_id: str, qid: str = RULE) -> SessionClientQuestion:
 def asking(step_id: str, qid: str = RULE):
     return read(
         step_id,
-        "waiting_on_owner",
+        "waiting_on_client",
         states=[rule_state(qid=qid)],
         questions_=[rule_question(step_id, qid)],
     )
@@ -67,7 +66,7 @@ def card(wired: Wired, interaction_id: str = RULE):
 
 async def _shown(core: FakeCore, wired: Wired, step_id: str, qid: str = RULE):
     core.statuses[step_id] = [asking(step_id, qid)]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(
         lambda: any(
             q.interaction_id == qid and q.status == "shown"
@@ -103,111 +102,6 @@ async def _frames(wired: Wired, *kinds: str) -> list[dict[str, Any]]:
 # -- the rule's ask (4.6) ------------------------------------------------------------
 
 
-async def test_a_rules_ask_is_shown_as_an_approval_card():
-    wired, core, runner = await _started()
-    step_id = core.sends[0]["client_request_id"]
-
-    await _shown(core, wired, step_id)
-
-    shown = card(wired)
-    assert shown.kind == "rule_ask"
-    assert shown.source == "step"
-    assert shown.step_id == step_id
-    assert shown.call_id == wired.turn.calls[0].call_id
-    assert shown.interaction_version == 1
-    assert shown.message_id == wired.turn.calls[0].assistant_message_id
-    (request,) = shown.requests
-    assert request.request_id == deterministic_request_id(RULE, 0)
-    assert request.prompt_type == "approval"
-    assert request.choices == ["Approve", "Reject"]
-    assert request.prompt == "Allow agent-a to send the email?"
-    (hitl,) = await _frames(wired, "hitl_request")
-    payload = hitl["payload_public"]
-    assert payload["interaction_id"] == RULE
-    assert payload["request_id"] == request.request_id
-    assert payload["prompt_type"] == "approval"
-    assert payload["source"] == "supervisor"
-    kinds = await wired.kinds()
-    assert kinds[-3:] == [
-        "hitl_request",
-        "run_waiting_input",
-        "processing_status:awaiting_input",
-    ]
-    assert await wired.folded() == "awaiting_input"
-    # The entry keeps its state: the Step waits on the owner.
-    assert entry(wired).state == "accepted"
-    assert len(wired.runtime.requests) == 1
-    runner.cancel()
-
-
-async def test_an_approve_closes_the_card_and_the_turn_goes_on():
-    wired, core, runner = await _started()
-    step_id = core.sends[0]["client_request_id"]
-    await _shown(core, wired, step_id)
-
-    core.statuses[step_id] = [
-        read(step_id, "working", states=[rule_state("answered", decision="approve")])
-    ]
-    core.waiting(step_id, "working")
-    await until(lambda: card(wired).status == "answered")
-    core.end(step_id, reply="sent")
-    await runner
-
-    closed = card(wired)
-    assert closed.cause == "read"
-    assert closed.decided_by == "answered"
-    assert closed.interaction_version == 2
-    (response,) = await _frames(wired, "hitl_response")
-    assert response["payload_public"]["status"] == "responded"
-    assert response["payload_public"]["answer_text"] == "Approve"
-    kinds = await wired.kinds()
-    assert kinds.index("hitl_response") < kinds.index("run_resumed")
-    stored = await wired.stored()
-    assert stored.status == "completed"
-    assert stored.calls[0].result["content"][0]["text"] == "sent"
-    assert await wired.folded() == "completed"
-
-
-async def test_a_reject_gives_agent_call_refused_and_the_turn_goes_on():
-    wired, core, runner = await _started()
-    step_id = core.sends[0]["client_request_id"]
-    await _shown(core, wired, step_id)
-
-    rejected = [rule_state("answered", decision="reject")]
-    core.statuses[step_id] = [read(step_id, "waiting_on_owner", states=rejected)]
-    core.waiting(step_id, "waiting_on_owner")
-    await until(lambda: card(wired).status == "answered")
-    core.end(step_id, "rejected", question_states=rejected)
-    await runner
-
-    (response,) = await _frames(wired, "hitl_response")
-    assert response["payload_public"]["answer_text"] == "Reject"
-    stored = await wired.stored()
-    assert stored.status == "completed"
-    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
-    assert await wired.folded() == "completed"
-
-
-async def test_an_inbox_cancel_of_a_shown_rules_ask_closes_as_reject():
-    wired, core, runner = await _started()
-    step_id = core.sends[0]["client_request_id"]
-    await _shown(core, wired, step_id)
-
-    canceled = [rule_state("canceled", seq=7)]
-    core.end(step_id, "rejected", question_states=canceled)
-    await runner
-
-    closed = card(wired)
-    assert closed.status == "answered"
-    (response,) = await _frames(wired, "hitl_response")
-    assert response["payload_public"]["status"] == "responded"
-    assert response["payload_public"]["answer_text"] == "Reject"
-    assert "run_resumed" in await wired.kinds()
-    stored = await wired.stored()
-    assert stored.status == "completed"
-    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
-
-
 async def test_a_rejected_rules_ask_with_no_card_is_still_refused():
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
@@ -223,7 +117,7 @@ async def test_a_rejected_rules_ask_with_no_card_is_still_refused():
     assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
 
 
-async def test_a_rejected_step_with_no_question_states_is_owner_rejected():
+async def test_a_rejected_step_with_no_question_states_is_refused():
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
 
@@ -231,7 +125,7 @@ async def test_a_rejected_step_with_no_question_states_is_owner_rejected():
     await runner
 
     stored = await wired.stored()
-    assert stored.calls[0].result["error_code"] == "owner_rejected"
+    assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
 
 
 # -- the queue (4.7) -----------------------------------------------------------------
@@ -244,7 +138,7 @@ async def test_two_rule_asks_show_one_card_and_queue_the_other():
     await _shown(core, wired, first, "rule-a")
 
     core.statuses[second] = [asking(second, "rule-b")]
-    core.waiting(second, "waiting_on_owner")
+    core.waiting(second, "waiting_on_client")
     await until(lambda: any(q.interaction_id == "rule-b" for q in wired.turn.questions))
     assert card(wired, "rule-b").status == "queued"
     assert len(await _frames(wired, "hitl_request")) == 1
@@ -275,7 +169,7 @@ async def test_a_cancel_shows_no_queued_card_while_it_ends_the_steps():
     first, second = (send["client_request_id"] for send in core.sends)
     await _shown(core, wired, first, "rule-a")
     core.statuses[second] = [asking(second, "rule-b")]
-    core.waiting(second, "waiting_on_owner")
+    core.waiting(second, "waiting_on_client")
     await until(lambda: any(q.interaction_id == "rule-b" for q in wired.turn.questions))
 
     # The first Step's end is applied in the same wait as the cancel: the
@@ -296,7 +190,7 @@ async def test_a_queued_card_answered_elsewhere_is_dropped_with_no_frame():
     first, second = (send["client_request_id"] for send in core.sends)
     await _shown(core, wired, first, "rule-a")
     core.statuses[second] = [asking(second, "rule-b")]
-    core.waiting(second, "waiting_on_owner")
+    core.waiting(second, "waiting_on_client")
     await until(lambda: any(q.interaction_id == "rule-b" for q in wired.turn.questions))
 
     core.statuses[second] = [
@@ -323,13 +217,13 @@ async def test_a_published_question_with_no_card_joins_the_queue():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="with_owner")],
             questions_=[question],
         )
     ]
 
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: wired.turn.questions and card(wired, "q-1").status == "shown")
 
     shown = card(wired, "q-1")
@@ -373,12 +267,12 @@ async def test_an_inbox_cancel_of_a_passed_on_question_cancels_the_turn():
     core.statuses[step_id] = [
         read(
             step_id,
-            "waiting_on_owner",
+            "waiting_on_client",
             states=[state(status="with_owner")],
             questions_=[question],
         )
     ]
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: wired.turn.questions and card(wired, "q-1").status == "shown")
 
     core.end(step_id, "rejected", question_states=[state(status="canceled", seq=8)])
@@ -425,7 +319,7 @@ async def test_stop_with_a_card_shown_cancels_it_before_run_settled():
     first, second = (send["client_request_id"] for send in core.sends)
     await _shown(core, wired, first, "rule-a")
     core.statuses[second] = [asking(second, "rule-b")]
-    core.waiting(second, "waiting_on_owner")
+    core.waiting(second, "waiting_on_client")
     await until(lambda: any(q.interaction_id == "rule-b" for q in wired.turn.questions))
 
     wired.task.cancel()
@@ -486,7 +380,7 @@ async def test_a_partial_rejected_read_is_read_again_before_it_decides():
         session_id=SESSION, step_id=step_id, client_request_id=step_id, state="working"
     )
 
-    core.waiting(step_id, "waiting_on_owner")
+    core.waiting(step_id, "waiting_on_client")
     await until(lambda: len(core.reads) == 1)
     await wired.manual.parked(1)
     assert wired.turn.calls[0].result is None
