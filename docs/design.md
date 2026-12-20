@@ -175,7 +175,7 @@ The states of each record:
 | Record | States |
 |---|---|
 | Session | open, closed |
-| Step | accepted, waiting for an answer, running, done, failed, denied, canceled |
+| Step | waiting for an answer, running, done, failed, denied, canceled |
 | Agent call | queued, running, waiting for input, done, failed, canceled |
 | Question | pending, answered, canceled, expired, error |
 | Event | never changes once written |
@@ -186,15 +186,9 @@ The states of each record:
 Waiting is a state of a Step. A Session reads as waiting while one of its
 Steps waits; that is a view of its Steps, not a state of the Session.
 
-Today a step from the Client API that a check rule refused, or that was
-refused at a check rule's Question, has one of two states: `denied` when a
-check rule denied the call, and `rejected` when it was refused at the
-Question. These two become the one state denied when phase 5 replaces the
-`session` module; which value a released route returns for it is open in the
-roadmap. A step whose Question the owner canceled also reads
-`rejected` today. The step view also shows a Question as `unanswered` when its
-step ended while it was still pending; that is a view of the step, not a state
-of the Question.
+The `/sessions` routes return the one state denied as two values: `denied` when
+a check rule denied the call, and `rejected`, which v0.4.10 also returns, when
+the owner refused it at the rule's Question.
 
 Four more words:
 
@@ -366,15 +360,18 @@ sequenceDiagram
     participant E as evaluation
 
     S->>API: 1 send a step
-    API->>SE: 2 store the Step
-    API-->>S: step id, at once
-    SE->>R: 3 which agent?
+    API->>SE: the prompt, labels, agent
+    SE->>R: 2 which agent?
     R-->>SE: the agent, and how it was chosen
-    SE->>P: 4 may this call go?
+    SE->>P: 3 may this call go?
     P-->>SE: allow, deny or ask
+    SE->>SE: 4 store the Step with that answer
     opt the answer is ask
-        SE->>A: 5 hold a Question for the owner
-        A-->>SE: the owner's answer
+        SE->>A: with the Step, a Question for the owner
+    end
+    API-->>S: step id, at once
+    opt the answer is ask
+        A-->>SE: 5 the owner's answer
     end
     SE->>X: 6 start the Agent call
     X->>AG: 7 send the prompt, unchanged
@@ -398,13 +395,14 @@ sequenceDiagram
 
 1. A client sends a step through the Client API: a prompt, optional labels, and
    optionally the agent to use.
-2. `session` stores the Step, with a request id so that a retry does not run it
-   twice. The send returns at once with a step id.
-3. `session` asks `routing` which agent gets the step.
-4. `session` asks `policy` whether the call may go. The answer is allow, deny
-   or ask.
-5. On "ask", `approval` holds a Question for the owner, and the Step waits
-   until the owner answers in the Panel.
+2. `session` asks `routing` which agent gets the step.
+3. `session` asks `policy` whether the call may go. The answer is allow, deny
+   or ask. If the rules cannot be read, the send fails and nothing is stored.
+4. `session` stores the Step with what the answer says: running with its Agent
+   call, denied, or waiting with a Question that `approval` holds for the owner.
+   The Step keeps its request id, so that a retry does not run it twice. The
+   send returns at once with a step id.
+5. After an "ask", the Step waits until the owner answers in the Panel.
 6. `session` starts an Agent call in `execution`, which puts it in the queue.
 7. `execution` sends the prompt, unchanged, through the Protocol adapter.
 8. The agent's result returns to `execution`, then to `session`. If the agent
@@ -422,9 +420,9 @@ orchestrator plans the work and sends its first step:
 | # | What happens | Record written |
 |---|---|---|
 | 1 | The orchestrator sends the prompt "Fix the failing login test on main and open a pull request", with the labels `workflow=fix-test` and `step=fix`. It names no agent. | none yet |
-| 2 | The step is stored as sent. | Session, Step |
-| 3 | No agent is named, so routing looks at the owner's route rules. One says steps with `step=fix` go to the agent "coder". No LLM pick is needed. | Step: the agent, and that a rule chose it |
-| 4 | A check rule says to ask before any step goes to "coder". The answer is "ask". | Event |
+| 2 | No agent is named, so routing looks at the owner's route rules. One says steps with `step=fix` go to the agent "coder". No LLM pick is needed. | none yet |
+| 3 | A check rule says to ask before any step goes to "coder". The answer is "ask". | none yet |
+| 4 | The step is stored as sent, with the agent, that a rule chose it, and the rule that asks. | Session, Step, Question |
 | 5 | The Step waits. The owner approves in the Panel. | Question |
 | 6 | One call to "coder" joins the queue. | Agent call |
 | 7 | The prompt goes to "coder" as it was written. | Event |
@@ -503,9 +501,10 @@ agent, the first rule that is on and matches decides, and no match means
 allow. A check rule gates the start of a call only: a client's answer to a
 running call's question is not checked.
 
-`session` asks the rules when a Step is sent, before any call starts, and an
-"ask" makes the Step wait for the owner there. Every agent call starts as a
-Step, so one check covers Room chat and the `/sessions` routes.
+`session` asks the rules when a Step is sent, before it is stored, and an
+"ask" makes the Step wait for the owner. Every agent call starts as a
+Step, so one check covers Room chat and the `/sessions` routes. The rules in
+force at the send decide: a rule changed later does not touch a Step that waits.
 
 A check rule runs before the call. It knows the step and the chosen agent, not
 what the agent will do during the call. When an agent wants to do something
@@ -556,6 +555,8 @@ Why the two differ:
 - **A check rule is the owner's control over what clients send.** A client
   never answers a rule's ask: a gate that the gated client can open is not a
   gate.
+  In Room chat the Chat page says that the call waits and links to the Inbox;
+  the orchestrator goes on after the answer.
 - **An agent's question is part of the work the client asked for.** The
   client wrote the prompt, so it has the context. The owner does not answer it
   for the client.
@@ -584,8 +585,8 @@ What holds for every Question:
 - Each ask is one Question. An agent that asks again creates a new one, and
   one fixed limit on the Questions of a Step stops a client and an agent from
   asking and answering without end.
-- A Question that is never answered expires. The Step then fails, with that
-  reason.
+- A Question that is never answered expires, after 7 days unless the owner sets
+  another limit or none. The Step then fails, with that reason.
 - Every answer is recorded with who gave it: the owner or the client. The text
   of an answer to a sign-in request is not stored.
 - The owner sees every Question of a Session on the Sessions page, with its
@@ -672,7 +673,7 @@ work on it starts. This list fixes which pages exist and what belongs on each.
 
 | Page | What it shows | Today |
 |---|---|---|
-| Overview | What needs the owner now, what failed, and recent activity. Its Inbox is the one home for the Questions the owner answers: a check rule's asks. | Exists; today the Inbox also holds agents' questions |
+| Overview | What needs the owner now, what failed, and recent activity. Its Inbox is the one home for the Questions the owner answers: a check rule's asks. | Exists |
 | Chat | Room chat, where a person places an order with the bundled orchestrator. | Exists |
 | Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists under the name Inbox, for API and MCP clients, with each Step; how the agent was chosen and the Scores are new |
 | Network | Agents and Groups. | Exists |
@@ -748,7 +749,7 @@ Each module in today's code has one of three statuses:
 | `instance_settings` | Stable | `settings` |
 | `diagnostics` | Stable | Support: logs |
 | `account` | Stable | `account` |
-| `client` | Stable | `client`; the grant that lets a client answer permission questions is removed in phase 5 |
+| `client` | Stable | `client` |
 | `policy` | Stable | `policy`; it holds the check rules, and route and access rules are new |
 | `MCP/server.py` | Stable | A client that uses the Client API; its `answer_question` tool then answers an agent's question |
 | `default_agents` | Stable | The bundled agents |
@@ -833,10 +834,6 @@ complete.
 - **The `error` status of a Question.** The states above list it. Phase 5
   decides whether a Question still needs it once an answer whose delivery
   fails ends the Step.
-- **A check rule's ask in Room chat.** The owner answers it, never the
-  orchestrator. Whether the Chat page shows the owner's card or only links to
-  the Inbox is decided in phase 5. Either way the answer goes through the
-  owner's sign-in, not through a client.
 - **Room chat's attachments.** Today they and a Session's files share one
   store. Phase 5 decides how the bundled orchestrator keeps its own.
 

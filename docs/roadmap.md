@@ -752,7 +752,7 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 3 are done. The decisions below were
+**Status.** In progress; pieces 0 to 4 are done. The decisions below were
 settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
@@ -832,8 +832,13 @@ against a scripted A2A agent.
   went to the owner's Inbox for every `/sessions` client. A client that does
   not answer leaves the Question to expire, and its Step then fails. The
   release notes say so.
-- The Inbox holds a check rule's asks only. Which route the Panel answers
-  them through is open (see "Open in this phase").
+- The Inbox holds a check rule's asks only. The Panel answers them through
+  `POST /sessions/{session_id}/record/questions/{question_id}/answer`.
+- A question nobody answers ends after 7 days: the default of
+  `approval_deadline_hours` goes from no limit to 168. The Step of a check
+  rule's ask then fails (`question_expired`). The same setting ends Room chat's
+  own question cards. A value the owner set is kept, and a `null` in
+  `config.json` still means no limit.
 - A sign-in request from an agent reaches the client too.
 - The time limit of a step (`orchestrator_passthrough_deadline_seconds`, or the
   step's shorter `time_limit_seconds`) also ends the call to an agent that does
@@ -841,8 +846,8 @@ against a scripted A2A agent.
   agent keeps its time, the setting's default goes from 300 to 600. A value
   the owner set is kept.
 - In Room chat an agent's question still shows as a card, and the
-  orchestrator answers it as the client. A check rule's ask is answered by
-  the owner (see [Open questions](design.md#open-questions)).
+  orchestrator answers it as the client. A check rule's ask has no card: the
+  chat says that it waits for the owner's decision, with a link to the Inbox.
 - Sessions that v0.4.10 stored appear on the Sessions page after the upgrade.
 
 **Removed with no deprecated release.** An exception to the deprecation rule
@@ -866,8 +871,8 @@ and what its client reads carries no question.
 
 - From phase 3: a step that a check rule refused reads `denied` (a deny
   rule) or `rejected` (refused at the rule's Question). The design has one
-  state, denied. `rejected` also covers a request whose Question the owner
-  canceled; piece 4 decides which state that case takes. The values the
+  state, denied. Settled by piece 4: the owner approves or rejects and cannot
+  cancel the Question, so a refusal always reads `rejected`. The values the
   released routes return are in "The `state` values of the released routes".
 - From phase 4: `orchestrator_run_events` goes with the Run. A Session's
   Events replace it.
@@ -885,7 +890,7 @@ are on `main` but not in v0.4.10).
 
 | Step | `state` | Piece |
 |---|---|---|
-| accepted, running | `working` | 4, 2 |
+| running | `working` | 2 |
 | done / failed | `completed` / `failed`, with `reason` the error code | 2 |
 | canceled by its client / by the Session's close | `failed` with reason `canceled:client_canceled` / `closed` | 3 |
 | waiting for the owner / for the client | `waiting_on_owner` / *`waiting_on_client`* | 4 / 5 |
@@ -896,20 +901,17 @@ Step runs; else its latest Step's state; *`open`* with none.
 
 **Open in this phase.**
 
-- **The owner's answer routes.** The routes the Panel answers a Question
-  through are `/rooms/{conversation_id}/hitl/...`, in v0.4.10 and today, and a
-  Session will have no room. The Panel, which ships in the same image, is
-  their one caller. Piece 4 decides what the Panel calls for a rule's ask, and
-  what happens to these routes. A released route is not removed without a
-  deprecated release.
+- **The owner's answer routes.** Settled by piece 4. The Panel answers a rule's
+  ask through the Session's record (above). The released
+  `/rooms/{conversation_id}/hitl/...` routes stay as they are, for Room chat's
+  own cards only.
 - **Chat Runs left open by 0.4.x.** A startup step in the old `execution`
   ends them today. Piece 8 decides what an upgrade from v0.4.10 still needs
   once there is no Run.
 - **Sessions that an unreleased build wrote.** The rename in phase 3 did not
   move such data. Piece 8 decides whether the migration does.
-- The three open questions of `design.md`: piece 5 decides the `error`
-  status, piece 4 a check rule's ask in Room chat, and piece 6 Room chat's
-  attachments.
+- The two open questions of `design.md`: piece 5 decides the `error`
+  status, and piece 6 Room chat's attachments.
 
 **The main risk.** The agent call runtime that piece 1 deletes holds what
 Hybro learned about A2A agents: streaming, push notifications, tasks that are
@@ -929,8 +931,7 @@ old code stays readable at the commit before piece 1.
 
 **What stays the same.** The `/sessions` routes and MCP tools that v0.4.10
 contains, with their shapes, the chat pages, the rooms API, and everything a
-user has stored. The two open points above about released routes are the
-exceptions still to settle.
+user has stored.
 
 **Not in this phase.**
 
@@ -1005,15 +1006,12 @@ feature is in which edition.
 
 The step path exists in a small form. `POST /sessions/messages` sends one
 message to one named agent, returns a receipt without waiting, and uses
-`client_request_id` so that a retry is safe. The owner approves in the app, or
-a client with the owner's grant answers a permission question through the
-Client API, and the state is read from the event log.
+`client_request_id` so that a retry is safe. The owner approves a rule's ask in
+the Panel, and the state is read from the Step's record.
 
-It has five limits:
+It has four limits:
 
 - The client names itself, and the name is not verified. Phase 2 removes this.
 - A message is text only. Phase 4 removes this.
 - The client polls for the result. Phase 4 removes this.
-- A Session keeps its history in a room, and a Step's state is read from the
-  room's event log. Phase 5 removes this.
 - The agent must be named. Phase 6 removes this.
