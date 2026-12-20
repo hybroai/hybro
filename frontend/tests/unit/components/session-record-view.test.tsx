@@ -66,13 +66,12 @@ function question(overrides: Record<string, unknown> = {}) {
     answers: [],
     answered_by: null,
     answered_by_client_id: null,
-    replies: [],
     ...overrides,
   }
 }
 
 // What an agent asked, as a recorded Question shows it.
-const AGENT_ASKED = { asked_by: 'agent', prompt_type: 'text', items: [{ label: 'Destination', text: 'Which destination?' }] }
+const AGENT_ASKED = { asked_by: 'agent', prompt_type: 'information', items: [{ label: 'Destination', text: 'Which destination?' }] }
 
 function step(overrides: Record<string, unknown> = {}) {
   return {
@@ -331,20 +330,21 @@ describe('SessionRecordView', () => {
     await waitFor(() => expect(api.closeSession).toHaveBeenCalledWith('sess-1', expect.any(Function)))
   })
 
-  it('tells the story of an answered request with the owner\'s answer, the reply and the skill', async () => {
+  it('tells the story of an answered request with the client\'s answer, the reply and the skill', async () => {
     api.record = { ...api.record, waiting_question: null }
     api.record = { ...api.record, state: 'completed' }
     api.steps = [settledAt({
       state: 'completed',
       result: 'Day 1: Fushimi Inari',
       duration_ms: 61000,
-      questions: [question({ ...AGENT_ASKED, outcome: 'answered', resolved_at: '2026-10-14T09:01:00Z', answers: [{ label: 'Destination', text: 'Kyoto' }], answered_by: 'owner' })],
+      questions: [question({ ...AGENT_ASKED, outcome: 'answered', resolved_at: '2026-10-14T09:01:00Z', answers: [{ label: 'Destination', text: 'Kyoto' }], answered_by: 'client', answered_by_client_id: 'no_token' })],
     })]
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(await within(record).findByText('Day 1: Fushimi Inari')).toBeInTheDocument()
-    expect(within(record).getByText('asked you')).toBeInTheDocument()
+    expect(within(record).getByText('asked the client')).toBeInTheDocument()
+    expect(within(record).queryByText('asked you')).toBeNull()
     expect(within(record).getByText('Which destination?')).toBeInTheDocument()
     expect(within(record).getByText('answered')).toBeInTheDocument()
     expect(within(record).getByText('Kyoto')).toBeInTheDocument()
@@ -569,9 +569,7 @@ describe('SessionRecordView', () => {
 
   it.each([
     ['expired', 'The question expired before anyone answered.'],
-    ['unanswered', 'The request ended before anyone answered.'],
     ['canceled', 'The question was canceled.'],
-    ['error', 'The question could not be completed.'],
   ])('shows a %s question and why the request failed', async (outcome, text) => {
     api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
@@ -639,80 +637,91 @@ describe('SessionRecordView', () => {
     expect(await screen.findByText('This session was not found.')).toBeInTheDocument()
   })
 
-  it('shows a held question with the client without a no-answer entry', async () => {
-    api.record = { ...api.record, waiting_question: null }
-    api.steps = [settledAt({
+  it('shows an agent\'s pending question as waiting for the client, with no control', async () => {
+    api.record = { ...api.record, state: 'waiting_on_client', paused_agent_id: null, waiting_question: null }
+    api.steps = [step({
       state: 'waiting_on_client',
-      questions: [question({ outcome: 'with_client' })],
+      questions: [question({ ...AGENT_ASKED, items: [{ label: null, text: 'Plan the trip' }, ...AGENT_ASKED.items] })],
     })]
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
-    expect(within(record).getByText('asked the client')).toBeInTheDocument()
-    expect(within(record).getByText('has the question')).toBeInTheDocument()
-    expect(within(record).queryByText('The question is with the client.')).toBeNull()
-    expect(within(record).queryByText('got no answer')).toBeNull()
+    const asked = within(record).getByText('asked the client').closest('li') as HTMLElement
+    expect(within(asked).getByText('Travel Planner Agent')).toBeInTheDocument()
+    expect(within(asked).getByText('Plan the trip')).toBeInTheDocument()
+    expect(within(asked).getByText('Destination')).toBeInTheDocument()
+    expect(within(asked).getByText('Which destination?')).toBeInTheDocument()
+    expect(within(asked).getByText('Waiting for the client')).toBeInTheDocument()
     expect(within(record).queryByText('asked you')).toBeNull()
-  })
-
-  it('shows a question the client replied to, with its replies', async () => {
-    api.record = { ...api.record, waiting_question: null }
-    api.steps = [settledAt({
-      state: 'working',
-      questions: [question({ outcome: 'replied', replies: ['Paris, if it is cheaper.'] })],
-    })]
-    render(<SessionRecordView sessionId="sess-1" />)
-
-    const record = await screen.findByRole('list', { name: 'Session record' })
-    expect(within(record).getByText('asked the client')).toBeInTheDocument()
-    expect(within(record).getByText('replied')).toBeInTheDocument()
-    expect(within(record).getByText('Paris, if it is cheaper.')).toBeInTheDocument()
     expect(within(record).queryByText('got no answer')).toBeNull()
-    expect(within(record).queryByText('asked you')).toBeNull()
+    expect(within(record).queryByRole('button')).toBeNull()
+    expect(within(record).queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('region', { name: /needs your/ })).toBeNull()
   })
 
-  it('shows that the client replied when its replies could not be read', async () => {
+  it('shows the client\'s answer to its agent\'s question', async () => {
     api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
-      state: 'working',
-      questions: [question({ outcome: 'replied', replies: [] })],
+      state: 'completed',
+      result: 'Booked',
+      questions: [question({
+        ...AGENT_ASKED,
+        outcome: 'answered',
+        resolved_at: '2026-10-14T09:01:00Z',
+        answers: [{ label: 'Destination', text: 'Kyoto' }],
+        answered_by: 'client',
+        answered_by_client_id: 'no_token',
+      })],
     })]
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
-    expect(within(record).getByText('asked the client')).toBeInTheDocument()
-    expect(within(record).getByText('replied')).toBeInTheDocument()
+    const answered = within(record).getByText('answered').closest('li') as HTMLElement
+    expect(within(answered).getByText('No token')).toBeInTheDocument()
+    expect(within(answered).getByText('Kyoto')).toBeInTheDocument()
+    expect(within(record).queryByText('Waiting for the client')).toBeNull()
   })
 
-  it('shows the earlier replies of a question the agent asked again', async () => {
+  it('says that the answer to a sign-in is not stored', async () => {
     api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
-      state: 'waiting_on_client',
-      questions: [question({ outcome: 'with_client', replies: ['Paris', 'Rome'] })],
+      state: 'completed',
+      result: 'Booked',
+      questions: [question({
+        asked_by: 'agent',
+        prompt_type: 'sign_in',
+        items: [{ label: null, text: 'Open https://login.test/?token=abc' }],
+        outcome: 'answered',
+        resolved_at: '2026-10-14T09:01:00Z',
+        answered_by: 'client',
+        answered_by_client_id: 'no_token',
+      })],
     })]
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
-    expect(within(record).getByText('has the question')).toBeInTheDocument()
-    expect(within(record).getByText('Paris')).toBeInTheDocument()
-    expect(within(record).getByText('Rome')).toBeInTheDocument()
+    const answered = within(record).getByText('answered').closest('li') as HTMLElement
+    expect(within(answered).getByText('Not stored')).toBeInTheDocument()
   })
 
-  it('shows a dropped question without saying the agent asked you', async () => {
+  it.each([
+    ['question_expired', 'The client did not answer in time.'],
+    ['question_limit_reached', 'The agent asked too many questions.'],
+    ['agent_question_unusable', 'The agent asked a question that Hybro could not use.'],
+  ])('says why a step ended with %s', async (reason, text) => {
     api.record = { ...api.record, waiting_question: null }
+    // A check rule's answered question comes first; the agent's decides the text.
+    const approved = question({ outcome: 'answered', answered_by: 'owner', answers: [{ label: null, text: 'Approve' }] })
     api.steps = [settledAt({
       state: 'failed',
-      reason: 'canceled:client_canceled',
-      questions: [question({ outcome: 'dropped' })],
+      reason,
+      questions: [approved, question({ ...AGENT_ASKED, question_id: 'int-2', outcome: 'expired' })],
     })]
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
-    expect(within(record).getByText('asked the client')).toBeInTheDocument()
-    expect(within(record).getByText('dropped the question')).toBeInTheDocument()
-    expect(within(record).queryByText('canceled the step')).toBeNull()
-    expect(within(record).queryByText('asked you')).toBeNull()
-    expect(within(record).queryByText('got no answer')).toBeNull()
+    expect(within(record).getByText(text)).toBeInTheDocument()
+    expect(within(record).queryByText('You did not answer in time.')).toBeNull()
   })
 })
 

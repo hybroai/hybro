@@ -201,8 +201,6 @@ function Reply({ text }: { text: string }) {
 const QUESTION_END: Partial<Record<SessionStepQuestion['outcome'], string>> = {
   canceled: 'The question was canceled.',
   expired: 'The question expired before anyone answered.',
-  error: 'The question could not be completed.',
-  unanswered: 'The request ended before anyone answered.',
 }
 
 // A run's failure code, as the owner reads it. A reason that is not a code is
@@ -216,6 +214,8 @@ const FAILURE_TEXT: Record<string, string> = {
   rejected: 'The request was rejected.',
   time_limit_exceeded: 'The step ran over its time limit.',
   question_expired: 'You did not answer in time.',
+  question_limit_reached: 'The agent asked too many questions.',
+  agent_question_unusable: 'The agent asked a question that Hybro could not use.',
   agent_not_found: 'The agent was not found.',
   agent_unavailable: 'The agent is not available.',
   subnet_not_found: 'The network was not found.',
@@ -223,8 +223,9 @@ const FAILURE_TEXT: Record<string, string> = {
   internal_error: 'The run could not be completed.',
 }
 
-function failureText(reason: string | null): string | null {
+function failureText({ reason, questions }: SessionStep): string | null {
   if (!reason) return null
+  if (reason === 'question_expired' && questions.at(-1)?.asked_by === 'agent') return 'The client did not answer in time.'
   if (FAILURE_TEXT[reason]) return FAILURE_TEXT[reason]
   return /^[a-z0-9_:]+$/.test(reason) ? null : reason
 }
@@ -250,43 +251,23 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   client: string
   open: boolean
 }) {
-  const asker = question.asked_by === 'system' ? 'owner' : 'agent'
-  const askedBy = question.asked_by === 'system' ? 'Your check rules' : agent
-  const askedClient = question.outcome === 'with_client'
-    || question.outcome === 'dropped'
-    || question.outcome === 'replied'
+  // A check rule asks the owner, an agent its client.
+  const byRule = question.asked_by === 'system'
+  const asker = byRule ? 'owner' : 'agent'
+  const askedBy = byRule ? 'Your check rules' : agent
   const entries: ReactNode[] = [
     <Entry
       key="asked"
       actor={asker}
       agentId={agentId}
       name={askedBy}
-      action={
-        open
-          ? 'needs your answer below'
-          : askedClient
-            ? 'asked the client'
-            : 'asked you'
-      }
+      action={open ? 'needs your answer below' : byRule ? 'asked you' : 'asked the client'}
       at={question.asked_at}
     >
       {!open && question.items.length ? <Items items={question.items} /> : null}
+      {!byRule && question.outcome === 'pending' ? <p className="mt-1.5 text-muted-foreground">Waiting for the client</p> : null}
     </Entry>,
   ]
-  // A replied question whose replies could not be read still shows the reply.
-  if (question.replies.length || question.outcome === 'replied') {
-    entries.push(
-      <Entry key="replies" actor="client" name={client} action="replied" at={null}>
-        {question.replies.length ? (
-          <ul className="space-y-1">
-            {question.replies.map((reply, index) => (
-              <li key={index} className="whitespace-pre-wrap break-words">{reply}</li>
-            ))}
-          </ul>
-        ) : null}
-      </Entry>,
-    )
-  }
   if (question.outcome === 'answered') {
     const by = answerer(question, step, client)
     entries.push(
@@ -299,18 +280,11 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
       >
         {by.recorded ? null : <p className="text-xs text-muted-foreground">Who answered was not recorded.</p>}
         {question.answers.length ? <Items items={question.answers} /> : null}
+        {question.prompt_type === 'sign_in' ? <p className="text-muted-foreground">Not stored</p> : null}
       </Entry>,
     )
   } else if (question.outcome === 'canceled' && step.state === 'rejected') {
     entries.push(<Entry key="rejected" actor="owner" name="You" action="rejected the request" at={question.resolved_at} />)
-  } else if (question.outcome === 'with_client') {
-    entries.push(
-      <Entry key="with-client" actor="client" name={client} action="has the question" at={question.resolved_at} />,
-    )
-  } else if (question.outcome === 'dropped') {
-    entries.push(
-      <Entry key="dropped" actor="client" name={client} action="dropped the question" at={question.resolved_at} />,
-    )
   } else if (QUESTION_END[question.outcome]) {
     entries.push(
       <Entry key="ended" actor={asker} agentId={agentId} name={askedBy} action="got no answer" at={question.resolved_at}>
@@ -373,7 +347,7 @@ function StepEntries({ step, client, answeredBelow }: {
         </Entry>
       ) : step.state === 'failed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`couldn't finish${after}`} at={step.finished_at}>
-          <p className="text-destructive">{failureText(step.reason) ?? 'The request failed.'}</p>
+          <p className="text-destructive">{failureText(step) ?? 'The request failed.'}</p>
         </Entry>
       ) : step.state === 'closed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action="stopped; the session was closed" at={step.finished_at} />

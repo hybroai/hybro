@@ -59,8 +59,6 @@ export interface SessionWaitingQuestion {
 export interface SessionRecord {
   session_id: string
   state: SessionState
-  /** Whether the session's agent questions wait for the owner or its client. */
-  agent_questions: 'owner' | 'client'
   paused_agent_id: string | null
   reason: string | null
   agents: SessionAgent[]
@@ -76,17 +74,7 @@ export interface SessionRecord {
   waiting_question: SessionWaitingQuestion | null
 }
 
-/** How a Question ended. `unanswered`: the Step ended before anyone answered. */
-export type QuestionOutcome =
-  | 'pending'
-  | 'answered'
-  | 'canceled'
-  | 'expired'
-  | 'error'
-  | 'unanswered'
-  | 'with_client'
-  | 'dropped'
-  | 'replied'
+export type QuestionOutcome = 'pending' | 'answered' | 'canceled' | 'expired'
 
 export interface SessionStepItem {
   /** The question's short header, when it has one. */
@@ -98,20 +86,19 @@ export interface SessionStepQuestion {
   question_id: string
   /** `agent`, or `system` for a check rule's question. */
   asked_by: string | null
+  /** `approval` for a check rule's; else `information`, `permission` or `sign_in`. */
   prompt_type: string | null
   asked_at: string | null
   items: SessionStepItem[]
   outcome: QuestionOutcome
   resolved_at: string | null
+  // Empty for an answered sign-in: its answer is not stored.
   answers: SessionStepItem[]
   // Who answered an answered Question; null when it was not answered or the
   // record does not say.
   answered_by: 'owner' | 'client' | null
   // The client that answered, when answered_by is 'client'.
   answered_by_client_id: string | null
-  // The client's replies to the question, in order: a short summary of each,
-  // or a fixed label for a sign-in request.
-  replies: string[]
 }
 
 /** One prompt from a client for one agent, with its result. */
@@ -138,14 +125,6 @@ export interface SessionSteps {
   steps: SessionStep[]
   /** Every Step of the session; the ones left out are older than `steps`. */
   total_steps: number
-}
-
-export interface SessionQuestionPassedOn {
-  session_id: string
-  step_id: string
-  question_id: string
-  client_request_id: string
-  status: 'passed_on'
 }
 
 export interface SessionQuestionAnswered {

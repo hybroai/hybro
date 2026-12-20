@@ -1,8 +1,9 @@
 // tests/e2e/sessions.spec.ts
-// A client opens a session through the API; the owner sees it in the sidebar,
-// approves the agent's question on the session page, and the client reads the
-// completed reply. Requires the live stack (./scripts/hybro start).
-import { type APIRequestContext, type Locator } from '@playwright/test'
+// A client opens a session through the API. The owner finds it in the Inbox and
+// approves a check rule's question on the session page. An agent's question is
+// answered by the client over the API, and the page shows it with the answer.
+// Requires the live stack (./scripts/hybro start).
+import { type APIRequestContext, type Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000/api/v1'
@@ -17,110 +18,160 @@ async function travelPlannerId(request: APIRequestContext): Promise<string> {
   return agent.agent_id
 }
 
-// Answer every question on the card: the first suggested choice, or the
-// prepared text for free-form questions, then send.
-async function answerQuestions(card: Locator): Promise<void> {
-  for (let step = 0; step < 6; step += 1) {
-    const text = card.getByPlaceholder('Type your answer…')
-    if (await text.isVisible()) await text.fill(ANSWER)
-    else await card.locator('fieldset:not([hidden])').getByRole('radio').or(card.locator('fieldset:not([hidden])').getByRole('checkbox')).first().check()
-    const send = card.getByRole('button', { name: 'Send' })
-    if (await send.isVisible()) {
-      await send.click()
-      // The card leaves its questions once the answers are accepted.
-      await expect(card.locator('fieldset:not([hidden])')).toHaveCount(0, { timeout: 30_000 })
-      return
-    }
-    await card.getByRole('button', { name: 'Next' }).click()
-  }
-  throw new Error('The question card never offered Send')
+interface ClientItem {
+  item_id: string
+  answer_kind: string
+  choices: { value: string }[]
+  allow_other: boolean
 }
 
-async function sessionState(request: APIRequestContext, sessionId: string): Promise<Record<string, unknown>> {
+interface ClientSession {
+  state: string
+  history: { reply: string | null; question: { question_id: string; items: ClientItem[] } | null }[]
+}
+
+async function sendRequest(request: APIRequestContext, agentId: string, label: string): Promise<string> {
+  const send = await request.post(`${BACKEND_URL}/sessions/messages`, {
+    data: {
+      agent_id: agentId,
+      text: 'Generate a travel plan',
+      client_request_id: crypto.randomUUID(),
+      client_label: label,
+    },
+    timeout: 60_000,
+  })
+  expect(send.ok()).toBeTruthy()
+  return (await send.json()).session_id
+}
+
+// The prepared text where the item takes it, else its first choice.
+function answerTo(item: ClientItem): { item_id: string; value: unknown } {
+  const [choice] = item.choices
+  const value = (() => {
+    if (item.answer_kind === 'confirmation') return true
+    if (item.answer_kind === 'single_choice') return item.allow_other ? { other: ANSWER } : { choice: choice.value }
+    if (item.answer_kind === 'multi_choice') return item.allow_other ? { choices: [], other: ANSWER } : { choices: [choice.value] }
+    return ANSWER
+  })()
+  return { item_id: item.item_id, value }
+}
+
+// The first rule that matches decides: one of the owner's own that already
+// matches the agent would decide in place of the test's.
+async function expectNoRuleFor(request: APIRequestContext, agentId: string): Promise<void> {
+  const resp = await request.get(`${BACKEND_URL}/rules`)
+  expect(resp.ok()).toBeTruthy()
+  const rules = ((await resp.json()).rules || []) as { agent_id: string | null; enabled: boolean }[]
+  const matching = rules.filter(rule => rule.enabled && (rule.agent_id === agentId || rule.agent_id === null))
+  if (matching.length) throw new Error('An enabled check rule already matches the Travel Planner Agent; disable it to run this test')
+}
+
+async function sessionState(request: APIRequestContext, sessionId: string): Promise<ClientSession> {
   const resp = await request.get(`${BACKEND_URL}/sessions/${sessionId}`)
   expect(resp.ok()).toBeTruthy()
   return resp.json()
 }
 
+async function approveOnTheSessionPage(page: Page, request: APIRequestContext, sessionId: string, label: string) {
+  await page.goto('/sessions')
+  await expect(page.getByRole('link', { name: /^Inbox, \d+ need input/ })).toBeVisible({ timeout: 30_000 })
+  // The ticket list: filter by status, search, and open the ticket.
+  await page.getByRole('button', { name: 'Filter by status' }).click()
+  await page.getByRole('menuitemcheckbox', { name: 'Needs you' }).click()
+  await page.keyboard.press('Escape')
+  await page.getByRole('searchbox', { name: 'Search sessions' }).fill(label)
+  const table = page.getByRole('table', { name: 'Inbox' })
+  await expect(table.getByRole('row')).toHaveCount(2)
+  // The Client column shows the client CI created, with the client's label beside it.
+  await expect(table.getByRole('cell', { name: `CI “${label}”` })).toBeVisible()
+  await table.getByRole('link', { name: 'Generate a travel plan' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Generate a travel plan' })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Details' }).getByText(label)).toBeVisible()
+  // The session record is not a chat: no message composer.
+  await expect(page.getByPlaceholder(/message/i)).toHaveCount(0)
+
+  const decision = page.getByRole('region', { name: /needs your approval/ })
+  await expect(decision).toBeVisible({ timeout: 30_000 })
+  await decision.getByRole('button', { name: 'Approve' }).click()
+  const thread = page.getByRole('list', { name: 'Session record' })
+  await expect(thread.getByText('answered').first()).toBeVisible({ timeout: 30_000 })
+  await expect(decision).toHaveCount(0)
+  // The call went to the agent, which now asks the client and not the owner.
+  await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
+    .toBe('waiting_on_client')
+
+  // Back returns to the same filtered list. Scope to the page: the sidebar
+  // link is also named "Inbox" once no session waits on the owner.
+  await page.getByRole('main').getByRole('link', { name: 'Inbox', exact: true }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue(label)
+  await expect(page).toHaveURL(/status=waiting_on_owner/)
+
+  // The session is not a chat: it has no room.
+  const record = await request.get(`${BACKEND_URL}/sessions/${sessionId}/record`)
+  expect(record.ok()).toBeTruthy()
+  expect((await record.json()).conversation_id).toBeNull()
+}
+
 test.describe('Inbox', () => {
   test.setTimeout(180_000)
 
-  test('owner approves a client session in the app', async ({ page, request }) => {
+  test("the owner approves a rule's question on the session page", async ({ page, request }) => {
     const agentId = await travelPlannerId(request)
+    await expectNoRuleFor(request, agentId)
     const label = `E2E client ${Date.now()}`
-    const send = await request.post(`${BACKEND_URL}/sessions/messages`, {
-      data: {
-        agent_id: agentId,
-        text: 'Generate a travel plan',
-        client_request_id: crypto.randomUUID(),
-        client_label: label,
-      },
-      timeout: 60_000,
-    })
-    expect(send.ok()).toBeTruthy()
-    const sent = await send.json()
-    const sessionId = sent.session_id as string
-
-    await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
-      .toBe('waiting_on_owner')
-
-    await page.goto('/sessions')
-    await expect(page.getByRole('link', { name: /^Inbox, \d+ need input/ })).toBeVisible({ timeout: 30_000 })
-    // The ticket list: filter by status, search, and open the ticket.
-    await page.getByRole('button', { name: 'Filter by status' }).click()
-    await page.getByRole('menuitemcheckbox', { name: 'Needs you' }).click()
-    await page.keyboard.press('Escape')
-    await page.getByRole('searchbox', { name: 'Search sessions' }).fill(label)
-    const table = page.getByRole('table', { name: 'Inbox' })
-    await expect(table.getByRole('row')).toHaveCount(2)
-    // The Client column shows the client CI created, with the client's label beside it.
-    await expect(table.getByRole('cell', { name: `CI “${label}”` })).toBeVisible()
-    await table.getByRole('link', { name: 'Generate a travel plan' }).click()
-    await expect(page.getByRole('heading', { level: 1, name: 'Generate a travel plan' })).toBeVisible()
-    await expect(page.getByRole('complementary', { name: 'Details' }).getByText(label)).toBeVisible()
-    // The session record is not a chat: no message composer.
-    await expect(page.getByPlaceholder(/message/i)).toHaveCount(0)
-
-    // The pending question uses the chat question card at the end of the record.
-    const decision = page.getByRole('region', { name: /needs your input/ })
-    await expect(decision).toBeVisible({ timeout: 30_000 })
-    await expect(page.getByRole('list', { name: 'Session record' })).toBeVisible()
-    await answerQuestions(decision)
-
-    // The agent may ask a follow-up round before it replies. Right after an
-    // answer the state can still read waiting_on_owner, so wait for either
-    // completion or a fresh question card that can be answered.
-    const openQuestion = decision.locator('fieldset:not([hidden])')
-    for (let round = 0; round < 3; round += 1) {
-      let outcome = ''
-      await expect.poll(async () => {
-        if ((await sessionState(request, sessionId)).state === 'completed') outcome = 'completed'
-        else if (await openQuestion.count() > 0) outcome = 'question'
-        else outcome = ''
-        return outcome
-      }, { timeout: 120_000 }).not.toBe('')
-      if (outcome === 'completed') break
-      await answerQuestions(decision)
+    const created = await request.post(`${BACKEND_URL}/rules`, { data: { agent_id: agentId, answer: 'ask', enabled: true } })
+    expect(created.ok()).toBeTruthy()
+    const rule = await created.json()
+    let sessionId = ''
+    try {
+      try {
+        sessionId = await sendRequest(request, agentId, label)
+        await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
+          .toBe('waiting_on_owner')
+      } finally {
+        await request.delete(`${BACKEND_URL}/rules/${rule.rule_id}`)
+      }
+      await approveOnTheSessionPage(page, request, sessionId, label)
+    } finally {
+      // The agent's question stays pending: close the session, ending its call.
+      if (sessionId) await request.post(`${BACKEND_URL}/sessions/${sessionId}/close`)
     }
-    // The client's view: its own messages and the agent's reply, no owner decisions.
+  })
+
+  test("an agent's question is answered by the client and shown to the owner", async ({ page, request }) => {
+    const agentId = await travelPlannerId(request)
+    await expectNoRuleFor(request, agentId)
+    const sessionId = await sendRequest(request, agentId, `E2E client ${Date.now()}`)
+    await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
+      .toBe('waiting_on_client')
+
+    await page.goto(`/sessions/${sessionId}`)
+    const thread = page.getByRole('list', { name: 'Session record' })
+    await expect(thread.getByText('Waiting for the client')).toBeVisible({ timeout: 30_000 })
+    // The owner sees the question and cannot answer it.
+    await expect(page.getByRole('region', { name: /needs your/ })).toHaveCount(0)
+
+    // The agent may ask again before it replies.
+    for (let round = 0; round < 4; round += 1) {
+      await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 120_000 })
+        .toMatch(/^(waiting_on_client|completed)$/)
+      const question = (await sessionState(request, sessionId)).history.at(-1)?.question
+      if (!question) break
+      const answer = question.items.length ? { items: question.items.map(answerTo) } : { text: ANSWER }
+      const answered = await request.post(
+        `${BACKEND_URL}/sessions/${sessionId}/questions/${question.question_id}/answer`,
+        { data: answer },
+      )
+      expect(answered.ok()).toBeTruthy()
+    }
+
     const client = await sessionState(request, sessionId)
     expect(client.state).toBe('completed')
-    const requests = client.history as { text: string; reply: string | null }[]
-    expect(requests.at(-1)?.reply).toBeTruthy()
-    expect(JSON.stringify(client)).not.toContain(ANSWER)
-    const thread = page.getByRole('list', { name: 'Session record' })
+    expect(client.history.at(-1)?.reply).toBeTruthy()
+    await expect(thread.getByText('asked the client').first()).toBeVisible({ timeout: 30_000 })
     await expect(thread.getByText('answered').first()).toBeVisible({ timeout: 30_000 })
+    await expect(thread.getByText(ANSWER).first()).toBeVisible()
     await expect(thread.getByText(/^replied/)).toBeVisible({ timeout: 30_000 })
-
-    // Back returns to the same filtered list. Scope to the page: the sidebar
-    // link is also named "Inbox" once no session waits on the owner.
-    await page.getByRole('main').getByRole('link', { name: 'Inbox', exact: true }).click()
-    await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue(label)
-    await expect(page).toHaveURL(/status=waiting_on_owner/)
-
-    // The chat history excludes the session container.
-    const record = await (await request.get(`${BACKEND_URL}/sessions/${sessionId}/record`)).json()
-    const history = await (await request.get(`${BACKEND_URL}/rooms`)).json()
-    expect((history.items as { conversation_id: string }[]).map(item => item.conversation_id)).not.toContain(record.conversation_id)
+    await expect(thread.getByText('Waiting for the client')).toHaveCount(0)
   })
 })
