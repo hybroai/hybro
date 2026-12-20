@@ -1,4 +1,4 @@
-"""The port ``approval`` owns."""
+"""What ``approval`` calls, and the port it owns."""
 
 from __future__ import annotations
 
@@ -6,6 +6,12 @@ from typing import Protocol
 
 from approval.models import Answer, EndStatus, Question
 from events import Change
+
+
+class QuestionExpired(Protocol):
+    """Told that a Question reached its limit. It may have ended before."""
+
+    async def question_expired(self, question: Question) -> None: ...
 
 
 class QuestionRepository(Protocol):
@@ -38,5 +44,7 @@ class QuestionRepository(Protocol):
 
     async def waiting_sessions(self, *, limit: int) -> list[str]: ...
 
+    async def expiring(self, *, after: str, limit: int) -> list[Question]: ...
 
-__all__ = ["QuestionRepository"]
+
+__all__ = ["QuestionExpired", "QuestionRepository"]

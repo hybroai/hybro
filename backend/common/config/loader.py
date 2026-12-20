@@ -137,8 +137,9 @@ class Settings(BaseModel):
     # writes it into the Caddyfile; a checkout has no Caddy and ignores it. At
     # most 10: no supported chain is longer.
     proxy_hops: int = Field(default=0, ge=0, le=10)
-    # Supervisor ask_user approval deadline; None means no deadline.
-    approval_deadline_hours: float | None = Field(default=None, gt=0, le=87600)
+    # How long a check rule's question and a chat ask_user card wait for the
+    # owner; None means no limit.
+    approval_deadline_hours: float | None = Field(default=168.0, gt=0, le=87600)
 
     # Sessions. A step with no lifecycle event within this grace after its
     # send reads as not started.

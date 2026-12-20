@@ -9,7 +9,7 @@ startup share one set of rules.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from annotated_types import Ge, Gt, Le
 from pydantic import BaseModel
@@ -98,7 +98,7 @@ def _spec(
         description=description,
         kind=kind,
         options=options,
-        nullable=info.default is None,
+        nullable=type(None) in get_args(info.annotation),
         minimum=minimum,
         maximum=maximum,
         exclusive_minimum=exclusive_minimum,
@@ -147,7 +147,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "number",
         "Approval deadline (hours)",
-        "How long a Run waits for your approval; empty means no deadline.",
+        "How long a question waits for you before it expires. For no limit, set "
+        "null in config.json.",
     ),
     _spec(
         "backend",

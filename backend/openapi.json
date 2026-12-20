@@ -1648,7 +1648,7 @@
           "session"
         ],
         "summary": "Check Session",
-        "description": "Return the session state and its history: each client message, oldest\nfirst, and the agents' final replies.\n\nEach history entry carries `error`, why the call to the agent did not\nsucceed; `reason` of a failed entry is its error code. A message whose step\nits client canceled reads `failed` with reason `canceled:client_canceled`,\none the session's close canceled reads `closed`, one the owner's check rule\ndenied reads `denied`, and one the owner refused reads `rejected`; these\nhave no `error`. While the owner has to allow a call, its message reads\n`waiting_on_owner`.",
+        "description": "Return the session state and its history: each client message, oldest\nfirst, and the agents' final replies.\n\nEach history entry carries `error`, why the call to the agent did not\nsucceed; `reason` of a failed entry is its error code. A message whose step\nits client canceled reads `failed` with reason `canceled:client_canceled`,\none the session's close canceled reads `closed`, one the owner's check rule\ndenied reads `denied`, and one the owner refused reads `rejected`; these\nhave no `error`. While the owner has to allow a call, its message reads\n`waiting_on_owner`; without an answer in time it fails with\n`question_expired`.",
         "operationId": "check_session_api_v1_sessions__session_id__get",
         "parameters": [
           {

@@ -111,6 +111,7 @@ _STEP_STATES: dict[str, StepState] = {
 }
 _ANSWERS: dict[Answer, str] = {"approve": "Approve", "refuse": "Reject"}
 _DENIED = CallError("denied_by_rule", "The owner's check rule denied the agent call.")
+_EXPIRED = CallError("question_expired", "The owner did not answer in time.")
 _REFUSED = CallError("refused_by_owner", "The owner refused the agent call.")
 _STORE_UNAVAILABLE = "The step store is unavailable; retry."
 _FILES_UNAVAILABLE = "Files are unavailable in this build."
@@ -406,7 +407,7 @@ class SessionService:
 
         async def write(
             change: Change,
-        ) -> tuple[SessionRecord, StepRecord, AgentCall | None]:
+        ) -> tuple[SessionRecord, StepRecord, AgentCall | Question | None]:
             at = _ms(change.at)
             if new:
                 record = SessionRecord(
@@ -452,24 +453,31 @@ class SessionService:
             return record, *await self._create_step(change, step, agent)
 
         try:
-            record, step, call = await self._events.commit(session_id, write)
+            record, step, opened = await self._events.commit(session_id, write)
         except DuplicateKeyError:
             self._execution.forget(call_id)
-            # A send with this request id committed first.
-            async with _reading(session_id, "send"):
-                stored = await self._steps.get_for_client(client.client_id, step_id)
-                if stored is not None:
-                    return await self._retried(stored, fingerprint)
-            raise self._dropped(session_id, "send", "failed") from None
+            return await self._sent_first(session_id, step_id, client, fingerprint)
         except Lost:
             self._execution.forget(call_id)
             raise _error("session_closed", "The session is closed") from None
         except Exception as exc:
             self._execution.forget(call_id)
             raise self._dropped(session_id, "send", "failed", exc) from None
-        if call is not None:
-            self._execution.start(call, step.prompt, time_limit=self._limit(step))
+        if isinstance(opened, Question):
+            self._approval.watch(opened)
+        if isinstance(opened, AgentCall):
+            self._execution.start(opened, step.prompt, time_limit=self._limit(step))
         return self._receipt(record, step)
+
+    async def _sent_first(
+        self, session_id: str, step_id: str, client: ClientIdentity, fingerprint: str
+    ) -> SessionMessageResponse:
+        """The receipt of the send with this request id that committed first."""
+        async with _reading(session_id, "send"):
+            stored = await self._steps.get_for_client(client.client_id, step_id)
+            if stored is not None:
+                return await self._retried(stored, fingerprint)
+        raise self._dropped(session_id, "send", "failed")
 
     async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:
         async with _reading(session_id, "check"):
@@ -896,6 +904,25 @@ class SessionService:
         except Exception as exc:
             self._dropped(call.session_id, "end", "failed", exc, **ids)
 
+    async def question_expired(self, question: Question) -> None:
+        """The end of an unanswered Question and of its Step, in one commit. After
+        a failed one the Question stays pending until something else ends it, or
+        the next start."""
+        try:
+            await self._events.commit(
+                question.session_id,
+                lambda change: self._settle(
+                    change, question, "expired", None, "failed", _EXPIRED
+                ),
+            )
+        except Lost:
+            # Its timer outlives a Question that was answered, canceled or deleted.
+            return
+        except Exception as exc:
+            self._dropped(
+                question.session_id, "expire", "failed", exc, step_id=question.step_id
+            )
+
     async def start_pass(self) -> None:
         """Fail every call left running by the last process ``interrupted``,
         with its Step. A failed commit stops the start."""
@@ -1019,7 +1046,7 @@ class SessionService:
 
     async def _create_step(
         self, change: Change, step: StepRecord, agent: AgentInfo
-    ) -> tuple[StepRecord, AgentCall | None]:
+    ) -> tuple[StepRecord, AgentCall | Question | None]:
         """Write a new Step with its Event and what its state needs: a running
         one its call, a waiting one its Question, a denied one its end."""
         at = step.sent_at
@@ -1028,7 +1055,7 @@ class SessionService:
         step = replace(step, seq=await self._step_event(change, step, at))
         await self._steps.create(change, step)
         if step.state == "waiting_on_owner":
-            await self._approval.ask(
+            return step, await self._approval.ask(
                 change,
                 session_id=step.session_id,
                 step_id=step.step_id,

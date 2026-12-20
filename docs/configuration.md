@@ -252,7 +252,7 @@ Waits for the owner or for a remote Agent:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.approval_deadline_hours` | `null` (no deadline) | Hours before an unanswered supervisor question expires and fails its Run. Must be greater than 0 when set. |
+| `backend.approval_deadline_hours` | `168` (seven days) | Hours a question waits for the owner. A check rule's question that expires fails its Step with `question_expired`, and the agent is not called; a question card in Room chat that expires fails its turn. Must be greater than 0. `null` means no limit. A question keeps the limit it was asked with. |
 | `backend.orchestrator_call_wait_ceiling_hours` | `168` (seven days) | Hours an acknowledged remote Agent task is polled with `tasks/get` before the call expires. Must be greater than 0. |
 | `backend.a2a_push_callback_base_url` | `""` (push disabled) | Base URL that remote Agents can reach. Must be `https`; plain `http` is accepted only for loopback (`localhost`, `127.0.0.0/8`, `::1`), `host.docker.internal`, or a private RFC 1918 address, because the per-call push token travels in a request header. When set, Hybro registers a per-call push notification URL with Agents whose card advertises push support, so late results arrive without waiting for the next poll. Polling stays the fallback. |
 

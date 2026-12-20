@@ -74,11 +74,13 @@ EXPECTED_METHODS = {
         "AgentSuggestionService": {"suggest_agents"},
     },
     "approval.protocols": {
+        "QuestionExpired": {"question_expired"},
         "QuestionRepository": {
             "create",
             "delete",
             "end",
             "ensure_indexes",
+            "expiring",
             "for_steps",
             "get",
             "oldest_pending",

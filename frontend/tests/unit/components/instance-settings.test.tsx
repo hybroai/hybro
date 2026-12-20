@@ -254,6 +254,29 @@ describe('ConfigurationSection', () => {
     expect(advanced).toBeDisabled()
   })
 
+  it('shows a stored null as None and returns it to the default', async () => {
+    view = settingsView({}, FIELDS.map(f => f.key === 'backend.approval_deadline_hours' ? { ...f, value: null, source: 'config' } : f))
+    renderWith(<ConfigurationSection />)
+    const deadline = await screen.findByLabelText('Approval deadline (hours)')
+    expect(deadline).toHaveValue('')
+    expect(deadline).toHaveAttribute('placeholder', 'None')
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Approval deadline (hours) to default' }))
+    expect(deadline).toHaveValue('168')
+    fireEvent.click(within(saveBar()).getByRole('button', { name: 'Save changes' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('none → 168')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(puts).toEqual([{ revision: 'rev-1', values: { 'backend.approval_deadline_hours': null } }]))
+  })
+
+  it('shows the default in a field emptied of it, not None', async () => {
+    renderWith(<ConfigurationSection />)
+    const deadline = await screen.findByLabelText('Approval deadline (hours)')
+    expect(deadline).toHaveValue('168')
+    fireEvent.change(deadline, { target: { value: '' } })
+    expect(deadline).toHaveAttribute('placeholder', '168')
+  })
+
   it('returns a field set in config.json to its default', async () => {
     renderWith(<ConfigurationSection />)
     await screen.findByLabelText('Health check interval (seconds)')

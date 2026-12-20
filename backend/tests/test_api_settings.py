@@ -185,8 +185,24 @@ async def test_null_resets_a_key_to_its_default(harness):
     assert response.json()["changed"] == ["backend.approval_deadline_hours"]
     assert "approval_deadline_hours" not in harness.store.read_config().backend
     reset = field(response.json()["settings"], "backend.approval_deadline_hours")
-    assert (reset["value"], reset["source"]) == (None, "default")
+    assert (reset["value"], reset["source"]) == (168, "default")
     assert response.json()["restart_required"] is False
+
+
+async def test_a_stored_null_shows_as_none_and_resets_to_the_default(harness):
+    key = "backend.approval_deadline_hours"
+    config = harness.store.read_config()
+    with_null = {**config.model_dump(mode="json"), "backend": {key[8:]: None}}
+    harness.store.home.mkdir(parents=True, exist_ok=True)
+    (harness.store.home / "config.json").write_text(json.dumps(with_null))
+    view = (await harness.http.get("/settings")).json()
+    stored = field(view, key)
+    assert (stored["value"], stored["source"]) == (None, "config")
+    assert (stored["default"], stored["nullable"]) == (168, True)
+    response = await put(harness, {key: None})
+    assert response.json()["changed"] == [key]
+    reset = field(response.json()["settings"], key)
+    assert (reset["value"], reset["source"]) == (168, "default")
 
 
 async def test_no_op_edit_writes_nothing(harness):

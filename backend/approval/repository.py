@@ -115,5 +115,19 @@ class MongoQuestionRepository:
         )
         return list(dict.fromkeys(document["session_id"] for document in documents))
 
+    async def expiring(self, *, after: str, limit: int) -> list[Question]:
+        """The pending Questions that have a limit, in question id order after
+        ``after``."""
+        documents = await self._mongo.collection(QUESTIONS_COLLECTION).find(
+            {
+                "question_id": {"$gt": after},
+                "status": "pending",
+                "expires_at": {"$ne": None},
+            },
+            sort=[("question_id", 1)],
+            limit=limit,
+        )
+        return [Question.from_doc(document) for document in documents]
+
 
 __all__ = ["QUESTIONS_COLLECTION", "MongoQuestionRepository"]

@@ -384,7 +384,8 @@ async def check_session(
     one the session's close canceled reads `closed`, one the owner's check rule
     denied reads `denied`, and one the owner refused reads `rejected`; these
     have no `error`. While the owner has to allow a call, its message reads
-    `waiting_on_owner`."""
+    `waiting_on_owner`; without an answer in time it fails with
+    `question_expired`."""
     try:
         return await sessions.check(session_id)
     except AppError as exc:

@@ -99,6 +99,14 @@ describe('settings drafts', () => {
     expect(pendingChanges([field({})], { 'backend.agent_health_check_interval': null }).keys).toEqual([])
   })
 
+  it('sends a reset of a stored null to the default', () => {
+    const deadline = field({ key: 'backend.approval_deadline_hours', kind: 'number', nullable: true, default: 168, value: null, source: 'config' })
+    for (const draft of [null, '']) {
+      expect(pendingChanges([deadline], { [deadline.key]: draft }).values).toEqual({ [deadline.key]: null })
+    }
+    expect(pendingChanges([{ ...deadline, value: 168, source: 'default' }], { [deadline.key]: '' }).keys).toEqual([])
+  })
+
   it('keeps text, options and switches as they are', () => {
     expect(parseDraft(field({ kind: 'url', default: '', value: '' }), ' https://hybro.example.com ')).toEqual({ value: 'https://hybro.example.com' })
     expect(parseDraft(field({ kind: 'enum', options: ['DEBUG', 'INFO'] }), 'DEBUG')).toEqual({ value: 'DEBUG' })

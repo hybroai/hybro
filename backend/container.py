@@ -1033,6 +1033,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             time_limit_seconds=(
                 runtime.settings.orchestrator_passthrough_deadline_seconds
             ),
+            ask_deadline_hours=runtime.settings.approval_deadline_hours,
         )
         await start_step_path(_step_path, mongo=mongo_dal)
 
@@ -1410,10 +1411,12 @@ def create_mongo_dal() -> MongoDAL:
 
 @dataclass(frozen=True, slots=True)
 class StepPath:
-    """The core step path: the event log, the Agent calls and the Sessions."""
+    """The core step path: the event log, the Agent calls, the owner's Questions
+    and the Sessions."""
 
     events: MongoEventLog
     execution: Execution
+    approval: Approval
     sessions: SessionService
 
 
@@ -1424,25 +1427,33 @@ def create_step_path(
     rules: CallRules,
     secret_values: Callable[[], Iterable[str]],
     time_limit_seconds: float,
+    ask_deadline_hours: float | None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> StepPath:
-    """``time_limit_seconds`` is the owner's limit for a Step's Agent call."""
+    """``time_limit_seconds`` is the owner's limit for a Step's Agent call, and
+    ``ask_deadline_hours`` how long a check rule's question waits for them."""
     events = MongoEventLog(mongo)
     execution = Execution(
         MongoAgentCallRepository(mongo), secret_values=secret_values, sleep=sleep
+    )
+    approval = Approval(
+        MongoQuestionRepository(mongo), deadline_hours=ask_deadline_hours
     )
     sessions = SessionService(
         sessions=MongoSessionRepository(mongo),
         steps=MongoStepRepository(mongo),
         events=events,
         execution=execution,
-        approval=Approval(MongoQuestionRepository(mongo)),
+        approval=approval,
         rules=rules,
         clients=clients,
         time_limit_seconds=time_limit_seconds,
     )
     execution.bind(sessions)
-    return StepPath(events=events, execution=execution, sessions=sessions)
+    approval.bind(sessions)
+    return StepPath(
+        events=events, execution=execution, approval=approval, sessions=sessions
+    )
 
 
 async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
@@ -1454,7 +1465,8 @@ async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
 
 
 async def start_step_path(step_path: StepPath, *, mongo: MongoDAL) -> None:
-    """Refuse a MongoDB without transactions, then run the start pass."""
+    """Refuse a MongoDB without transactions, then run the start pass and watch
+    the pending Questions."""
     if not await mongo.supports_transactions():
         raise RuntimeError(
             "Hybro needs MongoDB as a replica set (or mongos) for transactions. "
@@ -1462,9 +1474,11 @@ async def start_step_path(step_path: StepPath, *, mongo: MongoDAL) -> None:
             "does this for its embedded MongoDB."
         )
     await step_path.sessions.start_pass()
+    await step_path.approval.start()
 
 
 async def stop_step_path(step_path: StepPath) -> None:
+    await step_path.approval.stop()
     await step_path.execution.stop()
     await step_path.events.close()
 

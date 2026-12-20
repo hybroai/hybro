@@ -60,7 +60,7 @@ flowchart TD
 | Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, and the start pass that fails calls a stopped process left running. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
-| Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens. It never decides what follows an answer. |
+| Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
 | Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; deleting a Session's log; waking readers. `session` commits every state change through it. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
@@ -750,7 +750,7 @@ parts so far:
   the turn `canceled` or `failed` with the core's expiry reason. A card
   cancel cancels the turn. Every open card is closed before
   `run_settled`. A `request_user_input` card expires after
-  `approval_deadline_hours` when that is set.
+  `approval_deadline_hours` (seven days by default; `null` is no limit).
 - `stream.StreamReader`: reads the Session's event stream for one batch,
   from the link's `stream_cursor`, and hands each `step_state` to the task.
   It reconnects with `Last-Event-ID` after 0.5 s doubling to 8 s, on a
@@ -2049,6 +2049,7 @@ port, or facade port, update the exact method inventory in
 | `EventLog` | `events.protocols` | `events.log.MongoEventLog` | crosses to `session` |
 | `EventWaiter` | `events.protocols` | `events.log._Waiter` | crosses to `session` |
 | `AgentCallRepository` | `execution.protocols` | `execution.repository.MongoAgentCallRepository` | internal to `execution` |
+| `QuestionExpired` | `approval.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `QuestionRepository` | `approval.protocols` | `approval.repository.MongoQuestionRepository` | internal to `approval` |
 | `CallEnded` | `execution.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
@@ -4705,10 +4706,8 @@ HITL uses three durable projections: `hitl_requests` for question APIs,
 `hitl_resume_commands`, which only older builds wrote; nothing resumes a Run from
 a stored command. New interactions use the `session_step`
 application route (see [`approval`](#approval)). Canonical Agent interactions live in
-`orchestrator_hitl_interactions` and carry no expiry. A check rule's question
-takes its deadline from `approval_deadline_hours`; the default
-`None` stores no `expires_at`, so the interaction never appears in
-`iter_due_interactions`; a set value expires the interaction and fails its Step.
+`orchestrator_hitl_interactions` and carry no expiry. A check rule's question is
+not one of these: it is a Question of [`approval`](#approval).
 The stale-task checker's leader lease gates HITL lifecycle reconciliation, and
 HITL terminal reconciliation persists every member response and clears aggregate
 ownership before invoking the Run terminalizer.

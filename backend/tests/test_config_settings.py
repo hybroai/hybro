@@ -108,11 +108,17 @@ def test_legacy_config_aliases_are_rejected(key: str) -> None:
         Settings.model_validate({key: "value"})
 
 
-def test_wait_semantics_settings_default_to_no_approval_deadline_and_week_ceiling():
+def test_wait_semantics_settings_default_to_a_week():
     settings = Settings()
 
-    assert settings.approval_deadline_hours is None
+    assert settings.approval_deadline_hours == 168.0
     assert settings.orchestrator_call_wait_ceiling_hours == 168.0
+
+
+def test_a_null_approval_deadline_means_no_limit():
+    settings = Settings.model_validate({"approval_deadline_hours": None})
+
+    assert settings.approval_deadline_hours is None
 
 
 @pytest.mark.parametrize("value", [48, 48.5])

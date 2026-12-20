@@ -56,7 +56,7 @@ async def log(mongo):
 
 @pytest.fixture
 async def approval(mongo):
-    service = Approval(MongoQuestionRepository(mongo))
+    service = Approval(MongoQuestionRepository(mongo), deadline_hours=None)
     await service.ensure_indexes()
     return service
 
@@ -239,6 +239,20 @@ async def test_the_sessions_that_wait_longest(log, approval):
     # Read from the oldest three pending Questions: s2, s3 and s2 again.
     assert await approval.waiting_sessions(limit=3) == ["s2", "s3"]
     assert await approval.waiting_sessions(limit=100) == ["s2", "s3", "s4"]
+
+
+async def test_the_pending_questions_with_a_limit_in_pages(mongo, log, approval):
+    await _ask(log, approval, "s1", "step-no-limit")
+    questions = MongoQuestionRepository(mongo)
+    limited = Approval(questions, deadline_hours=1.5)
+    asked = [await _ask(log, limited, "s1", f"step-{n}") for n in range(1, 5)]
+    assert all(q.expires_at == T0 + timedelta(hours=1.5) for q in asked)
+    await log.commit("s1", _end(limited, "answered", "approve"))
+
+    pending = sorted(asked[1:], key=lambda question: question.question_id)
+    first = await questions.expiring(after="", limit=2)
+    assert first == pending[:2]
+    assert await questions.expiring(after=first[-1].question_id, limit=2) == pending[2:]
 
 
 async def test_the_indexes(mongo, approval):

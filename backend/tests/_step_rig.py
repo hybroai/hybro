@@ -256,6 +256,7 @@ class StepRig:
         secret_values: tuple[str, ...] = (),
         sleep: Callable[[float], Awaitable[None]] | None = None,
         time_limit: float = 300.0,
+        ask_deadline_hours: float | None = None,
     ) -> None:
         from api_gateway.owner_session import get_current_user, get_optional_user
         from container import create_policy_rules
@@ -284,6 +285,7 @@ class StepRig:
             "secret_values": lambda: secret_values,
             "sleep": sleep or no_sleep,
             "time_limit_seconds": time_limit,
+            "ask_deadline_hours": ask_deadline_hours,
         }
         self._build()
         monkeypatch.setattr(
