@@ -60,8 +60,6 @@ router = APIRouter()
 _ERROR_STATUS = {
     "request_rejected": 400,
     "forbidden": 403,
-    "answer_not_granted": 403,
-    "question_owner_only": 403,
     "session_not_found": 404,
     "step_not_found": 404,
     "agent_not_found": 404,

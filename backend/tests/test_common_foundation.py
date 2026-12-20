@@ -435,7 +435,6 @@ def test_delivery_event_schemas_match_design_doc():
             "answer_text",
             "answered_by",
             "answered_by_client_id",
-            "answered_by_person",
             "related_message_id",
             "related_user_message_id",
             "client_request_id",
@@ -787,13 +786,11 @@ def test_protocol_methods_match_design_doc():
             "answer",
             "responder_id",
             "answered_by_client_id",
-            "answered_by_person",
-            "granted",
         ],
     )
     _assert_params(
         protocols.HITLManager.reply_client_question,
-        ["self", "conversation_id", "interaction_id", "reply_id", "text", "granted"],
+        ["self", "conversation_id", "interaction_id", "reply_id", "text"],
     )
     _assert_params(protocols.SSEConnectionLike.get_message, ["self", "timeout"])
     _assert_params(

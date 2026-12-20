@@ -5513,67 +5513,6 @@
         }
       }
     },
-    "/api/v1/clients/{client_id}/answer-grant": {
-      "put": {
-        "tags": [
-          "clients"
-        ],
-        "summary": "Set Client Answer Grant",
-        "description": "Let the client answer permission questions, or stop it.\n\nAny number of clients may hold it. Rotating and renaming keep it; revoking\nclears it.",
-        "operationId": "set_client_answer_grant_api_v1_clients__client_id__answer_grant_put",
-        "parameters": [
-          {
-            "name": "client_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Client Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClientAnswerGrantChange"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Authentication required"
-          },
-          "403": {
-            "description": "Only the owner manages clients"
-          },
-          "503": {
-            "description": "The owner is not known yet"
-          },
-          "404": {
-            "description": "No client has this id"
-          },
-          "409": {
-            "description": "The client is revoked, built in, or managed by Hybro"
-          },
-          "422": {
-            "description": "The body is not {\"granted\": true or false}"
-          }
-        }
-      }
-    },
     "/api/v1/rules": {
       "get": {
         "tags": [
@@ -7379,20 +7318,6 @@
         ],
         "title": "ChatRequest"
       },
-      "ClientAnswerGrantChange": {
-        "properties": {
-          "granted": {
-            "type": "boolean",
-            "title": "Granted"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "granted"
-        ],
-        "title": "ClientAnswerGrantChange"
-      },
       "ClientCreate": {
         "properties": {
           "name": {
@@ -7451,10 +7376,6 @@
           "has_token": {
             "type": "boolean",
             "title": "Has Token"
-          },
-          "answer_grant": {
-            "type": "boolean",
-            "title": "Answer Grant"
           },
           "managed": {
             "type": "boolean",
@@ -7521,7 +7442,6 @@
           "client_id",
           "name",
           "has_token",
-          "answer_grant",
           "managed",
           "created_at"
         ],
@@ -7541,10 +7461,6 @@
           "has_token": {
             "type": "boolean",
             "title": "Has Token"
-          },
-          "answer_grant": {
-            "type": "boolean",
-            "title": "Answer Grant"
           },
           "managed": {
             "type": "boolean",
@@ -7615,7 +7531,6 @@
           "client_id",
           "name",
           "has_token",
-          "answer_grant",
           "managed",
           "created_at",
           "token"
@@ -11164,7 +11079,7 @@
           "text"
         ],
         "title": "SessionQuestion",
-        "description": "A permission question the client may answer, shown only with the grant.\n\nA permission question is a check rule's ask or an Agent's own approval\nquestion. Every other question stays with the owner and is never shown."
+        "description": "An Agent's own approval question that the client may answer.\n\nA check rule's question is the owner's alone and is never shown here."
       },
       "SessionQuestionAnswered": {
         "properties": {
@@ -11267,7 +11182,7 @@
               }
             ],
             "title": "Decision",
-            "description": "A check rule's question answered by the owner or a client: its Approve or Reject. Absent otherwise."
+            "description": "Always absent: a client does not see the owner's decision."
           },
           "answered_by": {
             "anyOf": [
@@ -11395,7 +11310,7 @@
                 "type": "null"
               }
             ],
-            "description": "The permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+            "description": "The agent's approval question that this client may answer; absent otherwise. A check rule's question is never here: the owner answers it in Hybro."
           },
           "questions": {
             "items": {
@@ -11748,7 +11663,7 @@
               }
             ],
             "title": "Answered By",
-            "description": "Who answered an answered question: ``owner``, or ``client`` for a client with the owner's grant. Null when the question was not answered or the record does not say who answered."
+            "description": "Who answered an answered question: ``owner``, or ``client`` for the Session's client. Null when the question was not answered or the record does not say who answered."
           },
           "answered_by_client_id": {
             "anyOf": [
@@ -11761,18 +11676,6 @@
             ],
             "title": "Answered By Client Id",
             "description": "The client that answered, when ``answered_by`` is ``client``."
-          },
-          "answered_by_person": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Answered By Person",
-            "description": "Whether the answering client said a person gave the answer."
           }
         },
         "type": "object",
@@ -11898,7 +11801,7 @@
                 "type": "null"
               }
             ],
-            "description": "The Step's permission question waiting for an answer. Present only for a client the owner allowed to answer permission questions; absent otherwise."
+            "description": "The agent's approval question that this client may answer; absent otherwise. A check rule's question is never here: the owner answers it in Hybro."
           },
           "questions": {
             "items": {
@@ -11931,7 +11834,7 @@
           "sent_at"
         ],
         "title": "SessionStepStatus",
-        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nOn an opted-in Session, ``question_states`` says what became of each of\nthe Step's questions the client may read: one held for it, always, and a\ncheck rule's question only with the permission-answer grant. So a granted\nclient reads the owner's Approve or Reject of a check rule's question,\nand every client reads whether a question it passed on was answered, and\nby whom. No answer text is ever included."
+        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nOn an opted-in Session, ``question_states`` says what became of each of\nthe Step's questions the client may read: whether one it passed on was\nanswered, and by whom. No answer text is ever included."
       },
       "SessionSteps": {
         "properties": {

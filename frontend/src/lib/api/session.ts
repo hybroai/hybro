@@ -109,8 +109,6 @@ export interface SessionStepQuestion {
   answered_by: 'owner' | 'client' | null
   // The client that answered, when answered_by is 'client'.
   answered_by_client_id: string | null
-  // The answering client's claim that a person gave the answer.
-  answered_by_person: boolean | null
   // The client's replies to the question, in order: a short summary of each,
   // or a fixed label for a sign-in request.
   replies: string[]

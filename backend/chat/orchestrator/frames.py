@@ -303,7 +303,6 @@ class FrameWriter:
         answer_text: str | None = None,
         answered_by: Literal["owner", "client"] | None = None,
         answered_by_client_id: str | None = None,
-        answered_by_person: bool | None = None,
         question_count: int = 1,
         question_index: int = 0,
     ) -> None:
@@ -321,7 +320,6 @@ class FrameWriter:
             answer_text=answer_text,
             answered_by=answered_by,
             answered_by_client_id=answered_by_client_id,
-            answered_by_person=answered_by_person,
             question_count=question_count,
             question_index=question_index,
             related_user_message_id=turn.user_message_id,

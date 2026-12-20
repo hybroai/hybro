@@ -108,7 +108,7 @@ def test_a_rules_ask_maps_to_approve_or_refuse(text, decision):
 
     mapped = map_answer(rule, _answer(text))
 
-    assert mapped.body == {"answer": decision, "by_person": True}
+    assert mapped.body == {"answer": decision}
     shown = "Approve" if decision == "approve" else "Reject"
     assert mapped.texts == {"r": shown}
 
@@ -158,7 +158,6 @@ def test_a_text_item_sends_its_text():
 
     assert mapped.body == {
         "items": [{"item_id": "i", "value": "blue"}],
-        "by_person": True,
     }
 
 
@@ -238,7 +237,7 @@ async def test_an_answer_on_a_rules_ask_card_is_sent_and_written_by_the_port():
         "interaction_id": RULE,
         "client_request_id": REQUEST,
     }
-    assert core.answers == [(RULE, {"answer": "approve", "by_person": True})]
+    assert core.answers == [(RULE, {"answer": "approve"})]
     (response,) = await _frames(wired, "hitl_response")
     assert response["payload_public"]["status"] == "responded"
     assert response["payload_public"]["answer_text"] == "Approve"

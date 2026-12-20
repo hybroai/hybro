@@ -1093,10 +1093,6 @@ LOCAL_AGENT_RECORDS_PRUNED = define(
 CLIENT_LAST_USE_WRITE_FAILED = define(
     "client_last_use_write_failed", WARNING, required={"client_id"}
 )
-# The owner gave or took back a client's right to answer permission questions.
-CLIENT_ANSWER_GRANT_CHANGED = define(
-    "client_answer_grant_changed", INFO, required={"client_id", "granted"}
-)
 # Once at startup: other machines can reach the port, and a request without a
 # client token is accepted.
 CLIENT_TOKEN_NOT_REQUIRED_ON_PUBLIC_LISTENER = define(
@@ -1165,7 +1161,7 @@ SESSION_OWNER_WAIT_FAILED = define(
     WARNING,
     required={"session_id", "client_request_id"},
 )
-# A client with the owner's grant answered a permission question as the owner.
+# A client answered a question of its session.
 SESSION_QUESTION_ANSWERED = define(
     "session_question_answered",
     INFO,
@@ -1223,9 +1219,6 @@ SESSION_REPLY_FILE_MISSING = define(
     "session_reply_file_missing",
     DEBUG,
     required={"session_id", "step_id", "file_id"},
-)
-SESSION_ANSWER_GRANT_READ_FAILED = define(
-    "session_answer_grant_read_failed", WARNING, required={"client_id"}
 )
 # The client event stream. ``after`` is the integer cursor; ``reason`` of an
 # end is the stream_end reason, ``disconnected`` or ``failed``.

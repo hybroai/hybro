@@ -473,7 +473,7 @@ _FASTAPI_422 = {
             None,
         ),
         (httpx.Response(422, json=_FASTAPI_422), InvalidRequest, 422, None),
-        (coded(403, "question_owner_only"), ClientApiRefused, 403, None),
+        (coded(403, "forbidden"), ClientApiRefused, 403, None),
         (coded(409, "request_rejected"), ClientApiRefused, 409, "request_rejected"),
         (
             httpx.Response(404, json={"detail": "Not Found"}),
@@ -519,11 +519,11 @@ async def test_401_carries_its_code():
 
 async def test_a_403_code_is_kept():
     clock = ManualClock()
-    api = make_api(Server(coded(403, "question_owner_only")), clock)
+    api = make_api(Server(coded(403, "forbidden")), clock)
 
     with pytest.raises(ClientApiRefused) as raised:
         await _send(api, clock)
-    assert raised.value.code == "question_owner_only"
+    assert raised.value.code == "forbidden"
     await api.aclose()
 
 
@@ -1498,7 +1498,7 @@ async def test_answer_posts_the_body_as_given_and_returns_its_receipt():
     clock = ManualClock()
     server = Server(ok(ANSWERED))
     api = make_api(server, clock)
-    body = {"items": [{"item_id": "q1", "value": "Rome"}], "by_person": True}
+    body = {"items": [{"item_id": "q1", "value": "Rome"}]}
 
     outcome = await api.answer(
         "session-1",

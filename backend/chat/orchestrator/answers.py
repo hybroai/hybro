@@ -238,7 +238,7 @@ def map_answer(card: TurnQuestion, answers: list[dict[str, Any]]) -> Mapped:
         decision = _decision(given[request.request_id])
         shown = "Approve" if decision == APPROVE else "Reject"
         return Mapped(
-            body={"answer": decision, "by_person": True},
+            body={"answer": decision},
             key=decision,
             texts={request.request_id: shown},
         )
@@ -266,7 +266,7 @@ def map_answer(card: TurnQuestion, answers: list[dict[str, Any]]) -> Mapped:
             }
         )
     return Mapped(
-        body={"items": items, "by_person": True},
+        body={"items": items},
         key=tuple((item["item_id"], repr(item["value"])) for item in items),
         texts=dict(given),
     )

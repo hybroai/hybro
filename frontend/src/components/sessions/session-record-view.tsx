@@ -294,11 +294,10 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
         key="answered"
         actor={by.actor}
         name={by.name}
-        action={by.actor === 'client' ? 'answered for you' : 'answered'}
+        action="answered"
         at={question.resolved_at}
       >
         {by.recorded ? null : <p className="text-xs text-muted-foreground">Who answered was not recorded.</p>}
-        {question.answered_by_person ? <p className="text-xs text-muted-foreground">A person gave this answer.</p> : null}
         {question.answers.length ? <Items items={question.answers} /> : null}
       </Entry>,
     )

@@ -186,10 +186,8 @@ class HITLRequest(BaseModel):
     answered_at: datetime | None = None
     responded_at: datetime | None = None
     responded_by_user_id: str | None = None
-    # The client that answered as the owner; None when the owner answered.
+    # The client that answered; None when the owner did.
     answered_by_client_id: str | None = None
-    # The client's claim that a person gave the answer.
-    answered_by_person: bool = False
     claim_id: str | None = None
     routing_completed_at: datetime | None = None
     application_projected: bool = False

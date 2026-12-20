@@ -50,7 +50,7 @@ const summary = (id: string, title: string | null, label: string | null, state: 
 })
 
 const clientView = (id: string, name: string) => ({
-  client_id: id, name, has_token: true, answer_grant: false, token_last4: '1234', created_at: '2026-10-01T00:00:00Z',
+  client_id: id, name, has_token: true, token_last4: '1234', created_at: '2026-10-01T00:00:00Z',
   last_used_at: null, last_used_via: null, revoked_at: null, managed: false,
 })
 

@@ -493,5 +493,4 @@ export interface CanonicalHITLResponseData {
   answer_text?: string | null
   answered_by?: 'owner' | 'client' | null
   answered_by_client_id?: string | null
-  answered_by_person?: boolean | null
 }

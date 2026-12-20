@@ -329,10 +329,9 @@ def _answers() -> list[SessionAnswer]:
 
 
 class SessionQuestion(BaseModel):
-    """A permission question the client may answer, shown only with the grant.
+    """An Agent's own approval question that the client may answer.
 
-    A permission question is a check rule's ask or an Agent's own approval
-    question. Every other question stays with the owner and is never shown.
+    A check rule's question is the owner's alone and is never shown here.
     """
 
     question_id: str = Field(description="Answer it with this id.")
@@ -428,8 +427,7 @@ class SessionQuestionState(BaseModel):
     status: SessionQuestionStatusValue
     decision: Literal["approve", "reject"] | None = Field(
         default=None,
-        description="A check rule's question answered by the owner or a "
-        "client: its Approve or Reject. Absent otherwise.",
+        description="Always absent: a client does not see the owner's decision.",
         exclude_if=lambda value: value is None,
     )
     answered_by: Literal["owner", "client"] | None = Field(
@@ -462,9 +460,9 @@ class SessionStatus(BaseModel):
     history: list[SessionHistoryEntry] = Field(default_factory=list)
     question: SessionQuestion | None = Field(
         default=None,
-        description="The permission question waiting for an answer. Present "
-        "only for a client the owner allowed to answer permission questions; "
-        "absent otherwise.",
+        description="The agent's approval question that this client may answer; "
+        "absent otherwise. A check rule's question is never here: the owner "
+        "answers it in Hybro.",
         exclude_if=lambda value: value is None,
     )
     questions: list[SessionClientQuestion] = Field(
@@ -481,11 +479,8 @@ class SessionStepStatus(BaseModel):
 
     ``reason`` is ``canceled:client_canceled`` for a Step its client canceled.
     On an opted-in Session, ``question_states`` says what became of each of
-    the Step's questions the client may read: one held for it, always, and a
-    check rule's question only with the permission-answer grant. So a granted
-    client reads the owner's Approve or Reject of a check rule's question,
-    and every client reads whether a question it passed on was answered, and
-    by whom. No answer text is ever included.
+    the Step's questions the client may read: whether one it passed on was
+    answered, and by whom. No answer text is ever included.
     """
 
     step_id: str = Field(description="The Step: its client_request_id.")
@@ -507,9 +502,9 @@ class SessionStepStatus(BaseModel):
     )
     question: SessionQuestion | None = Field(
         default=None,
-        description="The Step's permission question waiting for an answer. "
-        "Present only for a client the owner allowed to answer permission "
-        "questions; absent otherwise.",
+        description="The agent's approval question that this client may answer; "
+        "absent otherwise. A check rule's question is never here: the owner "
+        "answers it in Hybro.",
         exclude_if=lambda value: value is None,
     )
     questions: list[SessionClientQuestion] = Field(
@@ -557,8 +552,7 @@ class SessionStepEnded(SessionStepEvent):
     point of the log, without its question.
 
     On an opted-in Session it carries ``question_states`` as a Step read at
-    that point lists them, so a granted client also reads the owner's
-    decision on a check rule's question here.
+    that point lists them.
     """
 
     text: str
@@ -635,8 +629,7 @@ class SessionQuestionAnswer(BaseModel):
     """A client's answer to a question of its session.
 
     Either ``answer`` (approve or refuse) or ``items``, one entry per question
-    item. ``by_person`` says a person gave the answer; an opted-in Session
-    requires it for a check rule's ask.
+    item.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -649,7 +642,6 @@ class SessionQuestionAnswer(BaseModel):
         | SkipJsonSchema[JsonValue]
         | None
     ) = None
-    by_person: bool | SkipJsonSchema[JsonValue] | None = None
 
     @model_validator(mode="after")
     def _one_body(self) -> Self:
@@ -858,16 +850,12 @@ class SessionStepQuestion(BaseModel):
     answered_by: Literal["owner", "client"] | None = Field(
         default=None,
         description="Who answered an answered question: ``owner``, or "
-        "``client`` for a client with the owner's grant. Null when the "
-        "question was not answered or the record does not say who answered.",
+        "``client`` for the Session's client. Null when the question was not "
+        "answered or the record does not say who answered.",
     )
     answered_by_client_id: str | None = Field(
         default=None,
         description="The client that answered, when ``answered_by`` is ``client``.",
-    )
-    answered_by_person: bool | None = Field(
-        default=None,
-        description="Whether the answering client said a person gave the answer.",
     )
 
     _utc_times = field_validator("asked_at", "resolved_at")(_utc)

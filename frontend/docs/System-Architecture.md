@@ -750,8 +750,9 @@ Canonical `hitl_request` and `hitl_response` require exact `run_id`,
 ID, and durable interaction/request/question identities. They also accept
 the public presentation fields the translator always sends (`header`,
 `required`, `allow_other`, `choice_options`) and, on a response, the sanitized
-`answer_text`, `answered_by` (`owner` or `client`), `answered_by_client_id`,
-and `answered_by_person` (a boolean); any other key is a protocol
+`answer_text`, `answered_by` (`owner` or `client`) and
+`answered_by_client_id`, and ignore `answered_by_person`, which only frames
+stored by an older version carry; any other key is a protocol
 violation. The ordered
 `run_waiting_input` and `run_resumed` controls make the interaction and Turn
 state change explicit; they reconstruct Turn-owned HITL history without recency
@@ -1137,12 +1138,10 @@ segment.
   skill when the Step has one), the agent, or your check rules for a rule's
   Question, asked you (each
   question under its header), and who answered, from the Question's
-  `answered_by`: you answered (your answer text), the client answered for
-  you (named as the session's client when `answered_by_client_id` matches
+  `answered_by`: you answered (your answer text), the client answered
+  (named as the session's client when `answered_by_client_id` matches
   the Step's `client_id`, otherwise "A client"), or "Someone" with "Who
-  answered was not recorded." for an answer recorded before the field; an
-  answer whose `answered_by_person` is true adds "A person gave this
-  answer.";
+  answered was not recorded." for an answer recorded before the field;
   a Question that ended without an answer says so (`canceled`, `expired`,
   `error`, or `unanswered` when the Step ended first),
   the agent replied after its duration (long replies fold behind Show full
@@ -1151,9 +1150,8 @@ segment.
   never started. A session opened without a Step reads Open (`open`) and
   shows "No requests yet."; a `denied` Step reads as the
   owner's check rules denying the agent call, with the backend's sentence
-  naming the rule, and a `rejected` Step (the owner, or a client with the
-  grant, rejected a check rule's question, or the owner rejected an agent's
-  question) reads as rejected by whoever gave the last answer. A Step its
+  naming the rule, and a `rejected` Step (the owner rejected a check rule's
+  question) reads as rejected by the owner. A Step its
   client canceled (`failed`, `canceled:client_canceled`) reads as the client
   canceling the request; another canceled Step reads as the agent stopping
   because the request was canceled. In a closed
@@ -1406,26 +1404,8 @@ never written to browser storage, a URL or a log.
 A client Hybro manages (`managed: true`, such as the bundled orchestrator) is
 listed like any other and marked "Managed by Hybro" under its name at every
 width. Its menu keeps Rename, Rotate token and Revoke (the last two only while
-it has a token), rendered disabled; its
-**Can answer** switch shows its grant, disabled; its **Sessions** link stays.
+it has a token), rendered disabled; its **Sessions** link stays.
 The backend refuses those changes with 409 `client_managed`.
-
-The **Can answer** column holds a switch per client for the owner's answer
-grant (`answer_grant`): with it, the client can approve or reject permission
-questions (a check rule's ask and an agent's own approval question) in its own
-sessions through the Client API or MCP; other questions stay with the owner
-  unless the Session opted in, where an agent's question is held for the
-  client until it passes it on.
-The text above the table says so, and each switch (labelled "{name} can answer
-permission questions") is described by it. A revoked client and a built-in one
-(`BUILT_IN_CLIENT_IDS`, "No token") show a dash instead. Turning a switch on
-asks for confirmation first, and closing it hands focus back to the switch,
-which stays focusable while its change is in flight (a further change to the
-same client is ignored until its request ends, tracked per client); turning it off applies
-at once. Both send
-`PUT /clients/{id}/answer-grant` (`setAnswerGrant`) and put the returned
-client into the `['clients']` list. A 404 or 409 shows fixed text and reloads
-the list; any other refusal shows the backend's coded message.
 
 The same tab holds the token requirement switch (`RequirementSwitch`,
 `token-requirement.tsx`): `useTokenRequirement` reads

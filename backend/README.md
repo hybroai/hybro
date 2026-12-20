@@ -188,12 +188,10 @@ hybro client create --name "CI bot"
 or, signed in as the owner, through the owner routes: `GET /clients`,
 `POST /clients` (returns the token once), `PATCH /clients/{client_id}`
 (rename), `POST /clients/{client_id}/rotate` (a new token; the old one stops
-working), `POST /clients/{client_id}/revoke` and
-`PUT /clients/{client_id}/answer-grant` (`{"granted": true}` lets the client
-answer permission questions in its own sessions). Hybro stores only a SHA-256
+working) and `POST /clients/{client_id}/revoke`. Hybro stores only a SHA-256
 hash of a token and its last four characters. A client Hybro creates for
-itself is listed with `managed: true`; these routes refuse to rename, rotate,
-revoke or change the grant of it with 409 `client_managed`.
+itself is listed with `managed: true`; these routes refuse to rename, rotate
+or revoke it with 409 `client_managed`.
 
 The Client API is the eleven routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
@@ -222,9 +220,8 @@ without a token, cannot read, continue or close it (`404 session_not_found`).
 
 A session is a conversation a client of the instance owner opens with the
 owner's agents. Each message names one agent; every turn is recorded in Hybro;
-when an agent or a check rule needs the owner's permission, the owner approves
-or rejects in the app (**Inbox** in the sidebar), or a client with the owner's grant does it in
-its own session. Sessions are stored under the owner's
+when a check rule asks for the owner's permission, the owner approves or
+rejects in the app (**Inbox** in the sidebar); no client can do it. Sessions are stored under the owner's
 identity; a client reaches only the sessions it opened, and the owner's routes
 need the owner's sign-in.
 
@@ -345,28 +342,18 @@ waiting step and returns it: it reads `failed` with reason
 `canceled:client_canceled`. A step that has ended is returned unchanged. An
 unknown step is `step_not_found` (404). A waiting request shows
 `waiting_on_owner`, or `waiting_on_client` while it holds a question for its
-client; for a client with the
-owner's grant, a pending permission question (a check rule's ask or an agent's
-own approval question of interaction kind `policy_decision`) is added as
-`question`, with its `question_id`, `kind`
-(`permission`), `text`, the agent, and the answers `approve` and `refuse`. The client answers it with
-`POST /sessions/{session_id}/questions/{question_id}/answer` and
-`{"answer": "approve"}`, `{"answer": "refuse"}`, or the same with
-`"by_person": true`; every other question stays with the owner unless the
-Session opted in. On an opted-in Session an information question is answered
-item by item, `{"items": [{"item_id", "value"}], "by_person": bool}`, with
+client. A check rule's question is the owner's alone: no client reads or
+answers it. On an opted-in Session an agent's information question is answered
+with `POST /sessions/{session_id}/questions/{question_id}/answer`
+item by item, `{"items": [{"item_id", "value"}]}`, with
 `value` typed by the item (text, a choice, choices plus other, or a boolean);
 answering a held question passes it on first, then answers, in the same
-request, and a sign-in request is never answered by a client (403
-`question_owner_only`). On an opted-in Session an answer to a check rule's ask
-needs `by_person: true`. An answer waits for the agent as the owner's does;
+request. An answer waits for the agent as the owner's does;
 past the transport timeout the route is 503 `answer_unconfirmed`; the answer
 may or may not have reached the agent. Check the Session or Step before
 retrying; a retry never applies an answer twice and returns the same receipt
-or 409. A request a check rule denied reads `denied`; one the owner or
-the client refused at a check rule's ask, or whose question the owner
-canceled, reads `rejected`. A refused `policy_decision` is the agent's deny decision, and
-the request's state follows the agent's result. A request with no run event within
+or 409. A request a check rule denied reads `denied`; one the owner
+refused at a check rule's ask reads `rejected`. A request with no run event within
 `backend.session_run_start_grace_seconds` (10) of its send reports `failed`
 with `run_not_started`, unless the backend is still running the task that starts
 the run. Text is limited to 10,000 characters; `data` and files
@@ -460,10 +447,10 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
   steps keep running. A canceled step reads `failed` with reason
   `canceled:client_canceled`.
-- `answer_question(session_id, question_id, answer)`: approves or refuses the
-  permission question that `check_session` shows a client with the owner's
-  grant, through `POST /sessions/{session_id}/questions/{question_id}/answer`;
-  `answer` is `approve` or `refuse`.
+- `answer_question(session_id, question_id, answer)`: approves or refuses an
+  agent's question that `check_session` shows, through
+  `POST /sessions/{session_id}/questions/{question_id}/answer`; `answer` is
+  `approve` or `refuse`. It never answers a check rule's question.
 
 For example, after `find_agents`, call `send_message` with:
 
@@ -495,13 +482,10 @@ Each message is a step, named by `step_id` (its `client_request_id`). The
 steps of one session run at once: a client that needs one step's result
 before the next waits until `check_session` shows the first step ended.
 `check_session` returns `state` (`completed`, `working`,
-`waiting_on_owner` while the owner decides (or, for a permission question, a
-client with the grant), `rejected`,
+`waiting_on_owner` while the owner decides, `rejected`,
 `denied`, `failed`, or `closed`) and `history`; the latest reply is the last
 entry's `reply`. A `failed` receipt sets `isError`. The client view never
-contains the owner's answer; it carries the permission `question` only for a
-client with the owner's grant, and `check_session` then points to
-`answer_question`. `include_raw: true` adds the backend response as
+contains the owner's answer. `include_raw: true` adds the backend response as
 `raw`. A missing `client_request_id` is generated; a retried call must pass the
 same value to get the same receipt instead of a new send.
 A missing `client_label` defaults to "MCP client" when a session is opened
@@ -518,9 +502,8 @@ when the adapter knows it, else the HTTP status:
 - By code: `session_closed` and `session_not_found` say to start a new
   session; `request_conflict` to use a new `client_request_id`; `no_account`
   to create the owner account; `unknown_host` to set `frontend.server_url`;
-  `cross_site_request` to send a client token; and `answer_not_granted`,
-  `question_owner_only`, `question_not_pending`, `answer_unconfirmed` and
-  `answer_failed` each have their own hint.
+  `cross_site_request` to send a client token; and `question_not_pending`,
+  `answer_unconfirmed` and `answer_failed` each have their own hint.
 - `answer_question` reads its own hints first: its `session_not_found` points
   to `check_session` and its `session_closed` to the user, never to a new
   session.

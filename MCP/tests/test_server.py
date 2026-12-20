@@ -1681,7 +1681,7 @@ async def test_check_session_denied_names_the_rule_reason():
 QUESTION = {
     "question_id": "int/1",
     "kind": "permission",
-    "text": "Allow this call to Travel Planner?",
+    "text": "May I book the hotel?",
     "agent_id": "travel",
     "agent_name": "Travel Planner",
     "answers": ["approve", "refuse"],
@@ -1772,8 +1772,6 @@ async def test_answer_question_takes_only_approve_or_refuse(answer):
 @pytest.mark.parametrize(
     ("status", "code", "hint"),
     [
-        (403, "answer_not_granted", "Connect page"),
-        (403, "question_owner_only", "owner answers"),
         (409, "question_not_pending", "check_session"),
         (503, "answer_unconfirmed", "check_session"),
         (502, "answer_failed", "check_session"),
@@ -1795,10 +1793,24 @@ async def test_answer_refusals_name_the_next_step(status, code, hint):
     assert hint in result.structured_content["next_action"]
 
 
-async def test_instructions_describe_answering_permission_questions():
+async def test_the_instructions_leave_the_owners_decision_to_the_owner():
     async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
         mcp_server = create_server(http)
-    assert "answer_question" in mcp_server.instructions
+        async with Client(mcp_server) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    texts = [
+        mcp_server.instructions,
+        tools["check_session"].description,
+        tools["answer_question"].description,
+        server.QUESTION_NEXT_ACTION,
+        server.ANSWERED_NEXT_ACTION,
+    ]
+    assert "no client can answer" in mcp_server.instructions
+    assert "never a check rule's" in tools["answer_question"].description
+    for text in texts:
+        assert "allowed this client" not in text
+        assert "permission" not in text
+        assert "owner's answer" not in text and "as the owner's" not in text
 
 
 @pytest.mark.parametrize("code", ["session_not_found", "session_closed"])

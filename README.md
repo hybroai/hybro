@@ -219,8 +219,7 @@ from the top: the first rule that is on and matches decides, and with no match
 the call is allowed. They are checked when a new agent call is about to be
 sent, in chats and for sessions that clients open alike. Deny refuses the
 call: a chat's model is told, and a session request ends `denied`. Ask holds
-the call until you approve or reject it, or until a client you allowed to
-answer does so in its own session.
+the call until you approve or reject it in the Inbox.
 
 **Explore the network.** **Network** shows every registered agent and the
 subnets (teams) that group them. Use **Add agent** to register your own A2A
@@ -249,11 +248,8 @@ under **Access**, **Clients** (`/connect/clients`) and put it in place of
 `<client token>`. The Overview **MCP gateway**
 tile shows whether MCP is reachable. Add the server manually to your client;
 Hybro does not automatically discover or register MCP clients. Sessions that
-clients open this way appear under **Inbox**, where you answer any question or
-approval an agent or a check rule raises. To let a client answer permission questions itself (a
-check rule's ask and an agent's own approval question, in its own sessions),
-turn on **Can answer** for it under **Access**, **Clients**: `check_session`
-then shows the question, and the client answers with `answer_question`.
+clients open this way appear under **Inbox**, where you approve or reject a step
+that a check rule holds for you. Only you can: no client can answer for you.
 
 <p align="center">
   <img src="assets/screenshots/connect.png" alt="The Access page with the MCP address and client setup commands" width="800">
@@ -345,19 +341,14 @@ shows `waiting_on_client` and lists the agent's questions in `questions`
 instead; the client passes each one on to you with
 `POST .../questions/<question_id>/pass-on`, or answers it item by item with
 `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
-`{"items": [{"item_id", "value"}], "by_person": true}`, or replies in its own
+`{"items": [{"item_id", "value"}]}`, or replies in its own
 words with `POST .../questions/<question_id>/reply` and
 `{"reply_id": "<its own id>", "text": "..."}`. The agent may answer a reply
-with the same question again; the record shows each reply. A
-client you allowed to answer permission questions (**Can answer** under
-**Access**, **Clients**) also gets the question in `question`, and answers it
-with the same route and `{"answer": "approve"}` or `{"answer": "refuse"}`.
+with the same question again; the record shows each reply.
 The Step read, `GET /api/v1/sessions/<session_id>/steps/<step_id>`, lists in
 `question_states` what became of each of the Step's questions the client may
 read: `held`, `passing_on`, `passed_on`, `with_owner`, `replied`, `answered`
-(with `answered_by`, and for a check rule's question the owner's `decision`,
-shown only to a client allowed to answer permission questions), `canceled`
-or `expired`, with the question's `round`. Answer text is never included.
+(with `answered_by`), `canceled` or `expired`, with the question's `round`. Answer text is never included.
 Take a question's items from `questions` and its fate from
 `question_states`; `question_states_partial: true` means read the Step again.
 If a question still reads `passing_on` more than 120 seconds after a pass
@@ -401,8 +392,7 @@ its data, and stops its running steps.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
 `send_message`, and `check_session`; `cancel_step` cancels one step,
-`delete_session` deletes a session, and a client with the grant answers with
-`answer_question`.
+and `delete_session` deletes a session.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when
@@ -599,7 +589,7 @@ port:
 - `backend/`: The FastAPI platform backend using MongoDB for persistence, plus the image entrypoint (`runtime_entrypoint.py`) that writes each service's configuration and starts the processes.
 - `frontend/`: A Next.js 16 application for chat, local agent discovery, agent management, and inspection.
 - `default_agents/`: Ready-to-use A2A agents, each running as a process in the container. The backend registers them at startup from `default_agents/agents.yaml`.
-- `MCP/`: An adapter exposing eight backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, three for opening, checking, and closing sessions, and one for answering a permission question.
+- `MCP/`: An adapter exposing eight backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, three for opening, checking, and closing sessions, and one for answering an agent's question.
 - `scripts/hybro`: The POSIX shell CLI that starts the container; `install.sh` installs it.
 
 For module boundaries, data flow, and streaming, see
