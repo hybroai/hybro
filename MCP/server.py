@@ -260,10 +260,6 @@ CANCEL_NEXT_ACTIONS = {
         "The step was not found in this session. Use the step_id from "
         "send_message or check_session's history."
     ),
-    "execution_error": (
-        "Hybro could not cancel the step. Call check_session with this "
-        "session_id before trying again."
-    ),
 }
 
 # The MCP server's own event catalog, rendered by the backend's formatter.
@@ -679,11 +675,9 @@ def create_server(
             "it), failed and closed end the "
             "request. cancel_step stops one step and leaves the others "
             "running; close_session ends a session and all its steps. "
-            "delete_session closes a session and permanently deletes it and "
-            "all its data, its messages, replies and questions included; call "
-            "it only when the user asks. While a step is still stopping it "
-            "returns session_delete_incomplete: call it again later, or leave "
-            "it, Hybro finishes the delete. "
+            "delete_session stops a session's running steps and permanently "
+            "deletes it and all its data, its messages, replies and questions "
+            "included; call it only when the user asks. "
             "5) When the owner allowed this client, check_session shows a "
             "permission question (question) while the state is "
             "waiting_on_owner; decide with the user, then call answer_question "
@@ -1124,19 +1118,15 @@ def create_server(
             str, Field(description="The session_id returned by send_message.")
         ],
     ) -> Annotated[CallToolResult, SessionDeleted]:
-        """Close a session and permanently delete it and all its data.
+        """Permanently delete a session and all its data.
 
-        Pending work is canceled first. Nothing of the session is left, also
+        Its running steps are stopped. Nothing of the session is left, also
         not for the owner in Hybro. Call it only when the user asks.
         """
         body = await request(
             "DELETE",
             f"sessions/{quote(session_id, safe='')}",
             hints={
-                "session_delete_incomplete": (
-                    "A step is still stopping. Call delete_session again later, "
-                    "or leave it: Hybro finishes the delete."
-                ),
                 "session_not_found": (
                     "The session was not found: it does not exist or is "
                     "already deleted. Check the session_id with the user; "

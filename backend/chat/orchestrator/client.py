@@ -67,11 +67,8 @@ _ANSWER_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/answer"
 _REPLY_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/reply"
 # A reply retries these as it retries a 5xx: the Step's Run is busy.
 _REPLY_RETRIED = frozenset({(409, "question_busy")})
-# The answers that end a Session's delete: gone, already gone, or one Hybro
-# finishes on its own.
-_DELETE_DONE = frozenset(
-    {(404, "session_not_found"), (503, "session_delete_incomplete")}
-)
+# The refusal that ends a Session's delete: it is already gone.
+_DELETE_DONE = frozenset({(404, "session_not_found")})
 
 
 class TurnWaits(Protocol):
@@ -471,10 +468,9 @@ class ClientApi:
         """Delete a Session, once: whether the delete is done.
 
         Not through ``_request``'s retry: one attempt, its 30-s timeout, no
-        backoff. A 2xx, 404 ``session_not_found`` and 503
-        ``session_delete_incomplete`` (Hybro finishes it) are done; any other
-        answer, a 404 with no code included, or no answer is not, and is
-        logged: some callers drop the answer.
+        backoff. A 2xx and 404 ``session_not_found`` are done; any other answer,
+        a 404 with no code included, or no answer is not, and is logged: some
+        callers drop the answer.
         """
 
         try:

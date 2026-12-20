@@ -752,7 +752,8 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress. The decisions below were settled on 2026-12-18.
+**Status.** In progress; pieces 0 to 3 are done. The decisions below were
+settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
 to read and to change.

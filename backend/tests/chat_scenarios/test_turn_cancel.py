@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import NEEDS_RESTART, NEEDS_STOPPING, finished, marker
+from tests.chat_scenarios.checks import NEEDS_RESTART, finished, marker
 from tests.chat_scenarios.proxy import Fault, coded
 from tests.chat_scenarios.test_turn_recovery import INTERRUPT_SECONDS
 
@@ -108,7 +108,6 @@ async def test_a_cancel_mid_model(rig):
     assert done.answer() is None
 
 
-@NEEDS_STOPPING
 async def test_a_cancel_mid_batch_cancels_its_step(rig):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "MidBatchCancelAgent", gate=gate)
@@ -138,7 +137,6 @@ async def test_a_cancel_mid_batch_cancels_its_step(rig):
     assert await rig.active([room_id]) == []
 
 
-@NEEDS_STOPPING
 async def test_a_cancel_during_a_send_retry(rig):
     room_id, _ = await _room(rig, "SendRetryAgent")
     cancels = rig.proxy.seen("POST", STEP_CANCEL)

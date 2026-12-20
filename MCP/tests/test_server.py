@@ -416,14 +416,14 @@ async def test_delete_session_sends_delete():
     assert result.structured_content == {"session_id": "s/1", "status": "deleted"}
 
 
-async def test_an_unfinished_delete_says_to_retry_later():
+async def test_a_delete_the_store_refused_gets_the_general_hint():
     def backend(request):
         return httpx.Response(
             503,
             json={
                 "detail": {
-                    "code": "session_delete_incomplete",
-                    "message": "not yet",
+                    "code": "step_store_unavailable",
+                    "message": "The step store is unavailable; retry.",
                     "session_id": "sess-1",
                 }
             },
@@ -434,7 +434,9 @@ async def test_an_unfinished_delete_says_to_retry_later():
     )
 
     assert result.is_error
-    assert "delete_session again later" in result.structured_content["next_action"]
+    assert result.structured_content["next_action"] == (
+        "Tell the user the Hybro request failed."
+    )
 
 
 async def test_a_delete_of_an_unknown_session_does_not_say_to_open_one():

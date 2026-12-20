@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import NEEDS_STOPPING, finished, marker, tool_results
+from tests.chat_scenarios.checks import finished, marker, tool_results
 from tests.chat_scenarios.proxy import Fault, coded
 
 pytestmark = [
@@ -50,7 +50,6 @@ async def _faulted(rig, room_id: str, fault: Fault, tag: str):
         rig.proxy.clear()
 
 
-@NEEDS_STOPPING
 async def test_a_close_after_a_step_was_accepted_fails_the_turn(rig):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "ClosedAfterStepAgent", gate=gate)
@@ -75,7 +74,6 @@ async def test_a_close_after_a_step_was_accepted_fails_the_turn(rig):
     assert (link["state"], link["session_id"]) == ("closed", turn["session_id"])
 
 
-@NEEDS_STOPPING
 async def test_an_idle_close_moves_the_next_turn_to_session_two(rig):
     room_id, agent = await _room(rig, "IdleCloseAgent", reply="second session")
     first_tag = marker("one_call")

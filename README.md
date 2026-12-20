@@ -381,8 +381,9 @@ missing, blank or not a string); left out, the step calls the agent's first
 skill, or the whole agent when its card lists none. A skill the card does not list
 fails the step with `error.code` `skill_not_found`.
 A send's optional `time_limit_seconds` (a whole number of seconds) gives the
-step a shorter active time limit than the owner's
-`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it.
+step a shorter time limit than the owner's
+`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it. At
+the limit the step fails with `error.code` `time_limit_exceeded`.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
@@ -392,12 +393,11 @@ when the agent asked again a question it had already asked in the step, or
 another code that may be added later), and
 `agent_code` and `agent_message` are the agent's own. A step run on Hybro
 0.4.10 or earlier may carry the agent's code in `code` instead. When the
-results cannot be read, the reads return 503 `results_unavailable`; retry.
+results cannot be read, the reads return 503 `step_store_unavailable`; retry.
 `POST /api/v1/sessions` with a `client_request_id` and an optional `title`
 opens a session before its first step; it reads `open` until then.
-`DELETE /api/v1/sessions/<session_id>` closes a session and permanently
-deletes it and all its data; while a step is still stopping it returns 503
-`session_delete_incomplete`, and Hybro finishes the delete.
+`DELETE /api/v1/sessions/<session_id>` permanently deletes a session and all
+its data, and stops its running steps.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
 `send_message`, and `check_session`; `cancel_step` cancels one step,

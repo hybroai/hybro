@@ -286,11 +286,11 @@ the step without calling the agent; a retry with another `skill_id` is
 `409 request_conflict`.
 
 A send's optional `time_limit_seconds` (a JSON integer from 1 to 315360000)
-is the step's active time limit; a value above
+is the time limit of the step's call to its agent; a value above
 `orchestrator_passthrough_deadline_seconds` is cut to it, and left out the
-setting applies. It stops the step before its call and during a streaming
-call, not an agent's acknowledged task or a non-streaming agent's blocking
-request; a retry with another value is `409 request_conflict`.
+setting applies. It covers the whole call, whether the agent streams or not;
+at the limit the step fails with `error.code` `time_limit_exceeded`. A retry
+with another value is `409 request_conflict`.
 
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
@@ -325,7 +325,7 @@ may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
 Hybro's message and no `agent_code`. When the results cannot be read,
 `GET /sessions/{session_id}`, the step read and the step cancel return
-`503 results_unavailable`; a retry is safe, also after a cancel. A Session opened with
+`503 step_store_unavailable`; a retry is safe, also after a cancel. A Session opened with
 `agent_questions: "client"` instead carries `questions`: each agent question
 it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
 choices and the actions it may take. Pass one on with
@@ -454,10 +454,8 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   messages and agents' replies, from `GET /sessions/{session_id}`; each
   history entry carries its `step_id`.
 - `close_session(session_id)`: `POST /sessions/{session_id}/close`.
-- `delete_session(session_id)`: closes the session, then permanently deletes it
-  and all its data, through `DELETE /sessions/{session_id}`. While a step is
-  still stopping it returns 503 `session_delete_incomplete`; call it again
-  later, or Hybro finishes the delete.
+- `delete_session(session_id)`: permanently deletes the session and all its
+  data, and stops its running steps, through `DELETE /sessions/{session_id}`.
 - `cancel_step(session_id, step_id)`: cancels one step and returns it, through
   `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
   steps keep running. A canceled step reads `failed` with reason
@@ -528,7 +526,7 @@ when the adapter knows it, else the HTTP status:
   session.
 - `cancel_step` reads its own hints first: `session_not_found` and
   `step_not_found` say there is nothing to cancel and where the ids come
-  from, and `execution_error` points to `check_session`.
+  from.
 - By status: a `401` asks for a current client token, a `409` with no known
   code says the agent is inactive or outside the subnet, and `403`, `404`,
   `413`, `422`, `429`, `502` and `504` each have a hint. Any other status gets

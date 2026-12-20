@@ -1126,7 +1126,11 @@ async def test_events_yield_the_opened_item_only_after_a_2xx_head():
     [
         (ok({"session_id": "session-1", "deleted": True}), True, None),
         (coded(404, "session_not_found"), True, None),
-        (coded(503, "session_delete_incomplete"), True, None),
+        (
+            coded(503, "session_delete_incomplete"),
+            False,
+            {"status": 503, "code": "session_delete_incomplete"},
+        ),
         (
             httpx.Response(404, json={"detail": "Not Found"}),
             False,

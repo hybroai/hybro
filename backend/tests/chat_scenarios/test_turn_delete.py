@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import NEEDS_STOPPING, finished, marker
+from tests.chat_scenarios.checks import finished, marker
 from tests.chat_scenarios.proxy import Fault
 
 pytestmark = [
@@ -47,10 +47,9 @@ async def _gone(rig, room_id: str, session_ids: list[str]) -> None:
     assert await rig.link(room_id) is None
     assert await rig.find("rooms", {"room_id": room_id}) == []
     for session_id in session_ids:
-        assert await rig.find("sessions", {"session_id": session_id}) == []
+        assert await rig.find("core_sessions", {"session_id": session_id}) == []
 
 
-@NEEDS_STOPPING
 async def test_deleting_a_room_with_a_turn_open_deletes_its_turns_and_sessions(rig):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "DeletedOpenAgent", gate=gate)
@@ -63,7 +62,7 @@ async def test_deleting_a_room_with_a_turn_open_deletes_its_turns_and_sessions(r
     try:
         await _until(called)
         turn = await rig.turn(room_id, request_id)
-        assert await rig.find("sessions", {"session_id": turn["session_id"]}) != []
+        assert await rig.find("core_sessions", {"session_id": turn["session_id"]}) != []
         steps_cancelled = rig.proxy.seen("POST", r"/api/v1/sessions/[^/]+/steps/.*")
         status = await rig.delete_room(room_id)
     finally:
@@ -112,13 +111,12 @@ async def test_a_room_with_turns_and_no_link_deletes_its_turns(rig):
     assert rig.proxy.seen("DELETE", SESSION_DELETE) == deletes
 
 
-@NEEDS_STOPPING
 async def test_a_session_delete_not_done_is_finished_by_the_stale_retry(rig):
     room_id, _agent = await _room(rig, "StaleDeleteAgent", reply="done")
     tag = marker("one_call")
     done = await finished(rig, room_id, await _send(rig, room_id, tag), tag)
     session_id = done.turn["session_id"]
-    assert await rig.find("sessions", {"session_id": session_id}) != []
+    assert await rig.find("core_sessions", {"session_id": session_id}) != []
     rig.proxy.add(Fault("DELETE", SESSION_DELETE, status=500))
     try:
         status = await rig.delete_room(room_id)
