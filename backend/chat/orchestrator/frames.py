@@ -199,12 +199,8 @@ class FrameWriter:
         kind: ControlKind,
         interaction_id: str,
         request_ids: list[str],
-        *,
-        round_: int = 0,
     ) -> None:
-        """Write ``run_waiting_input`` or ``run_resumed`` and its status. A
-        later round of a question is another card: its frame id carries the
-        round."""
+        """Write ``run_waiting_input`` or ``run_resumed`` and its status."""
 
         if kind not in ("run_waiting_input", "run_resumed"):
             raise ValueError("unknown control frame kind")
@@ -231,10 +227,7 @@ class FrameWriter:
             parent, last_seq = await self._chain(turn)
             notification = RunEventNotification(
                 conversation_id=turn.room_id,
-                event_id=(
-                    f"public:{turn.turn_id}:{kind}:{interaction_id}"
-                    + (f":round:{round_}" if round_ else "")
-                ),
+                event_id=f"public:{turn.turn_id}:{kind}:{interaction_id}",
                 run_id=turn.turn_id,
                 seq=max(turn.state_version, last_seq + 1),
                 run_event_type=kind,

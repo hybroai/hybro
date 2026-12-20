@@ -6,6 +6,7 @@ A request with no tools (the wrap-up turn) always gets text.
 
 from __future__ import annotations
 
+from chat.orchestrator.contracts.transcript import _HISTORICAL_TASK_LABEL
 from tests.chat_scenarios.scripted_model import (
     ARTIFACTS,
     ATTACHMENTS,
@@ -166,7 +167,7 @@ ASK = "request_user_input"
 
 
 def _surface(index: int, tools: list[str]) -> Step:
-    """A call; then its question passed on to the person; then the answer.
+    """A call; then its question shown to the person; then the answer.
     A follow-up question after the card's answer is dropped by the answer."""
 
     if index == 0 and tools:
@@ -177,12 +178,13 @@ def _surface(index: int, tools: list[str]) -> Step:
 
 
 def _surface_then_reply(index: int, tools: list[str]) -> Step:
-    """A call; its question passed on to the person; after the card's answer,
-    a reply to the follow-up question; then text."""
+    """A call; its question shown to the person; after the card's answer, a
+    reply to the follow-up question; the next question shown again; then
+    text."""
 
     if index == 0 and tools:
         return Step(calls=(Call(0, {"task": "first task"}),))
-    if index == 1 and SURFACE in tools:
+    if index in (1, 3) and SURFACE in tools:
         return Step(calls=(Call(SURFACE, {}),))
     if index == 2 and tools:
         return Step(calls=(Call(0, {"task": "reply 2"}),))
@@ -190,13 +192,30 @@ def _surface_then_reply(index: int, tools: list[str]) -> Step:
 
 
 def _reply(index: int, tools: list[str]) -> Step:
-    """A call; then a reply to its question each turn (five); then text."""
+    """A call; then a reply to its question each turn (five), each with the
+    label a model may copy from its history; then text."""
 
     if index == 0 and tools:
         return Step(calls=(Call(0, {"task": "first task"}),))
     if index <= 5 and tools:
-        return Step(calls=(Call(0, {"task": f"reply {index}"}),))
+        task = f"{_HISTORICAL_TASK_LABEL}\nreply {index}"
+        return Step(calls=(Call(0, {"task": task}),))
     return Step(deltas=("Replied.",))
+
+
+def _each_twice(index: int, tools: list[str]) -> Step:
+    """A call to each agent; then "Paris" to each, which answers an agent that
+    asks and is a new call to the others; then text."""
+
+    agents = [
+        position
+        for position, name in enumerate(tools)
+        if name not in ("request_user_input", "surface_agent_questions")
+    ]
+    if index < 2 and agents:
+        task = "Paris" if index else "first task"
+        return Step(calls=tuple(Call(position, {"task": task}) for position in agents))
+    return Step(deltas=("Answered.",))
 
 
 def _ask_user(index: int, tools: list[str]) -> Step:
@@ -253,6 +272,7 @@ SCRIPTS: dict[str, Script] = {
     "surface": _surface,
     "surface_then_reply": _surface_then_reply,
     "reply": _reply,
+    "each_twice": _each_twice,
     "ask_user": _ask_user,
     "ask_and_call": _ask_and_call,
     "ask_while_presented": _ask_while_presented,

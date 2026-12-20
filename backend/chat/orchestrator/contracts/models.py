@@ -11,7 +11,6 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.dto.base import stored_conversation_id
-from common.dto.hitl import ClientQuestionKind
 from common.run_status import TERMINAL_RUN_STATUSES
 
 
@@ -233,6 +232,8 @@ class ToolInteractionQuestion(ContractModel):
     answer_kind: str
     required: bool = True
     choices: list[str] | None = None
+    # For the question's card; the model does not need it.
+    allow_other: bool = False
 
 
 class ToolInteractionAnswer(ContractModel):
@@ -383,10 +384,6 @@ class ToolBatchEntry(ContractModel):
     # there. Keyed by interaction: reset with ``presented`` on a new round, so a
     # new question is not held until the kernel holds it.
     held_interaction_id: str | None = None
-    # The round of the question this entry holds: the number of client
-    # replies on its call when the Agent asked it. Round 0 is every question
-    # before the first reply.
-    client_question_round: int = Field(default=0, ge=0)
     # On a ``surface_agent_questions`` entry: the round its presentation was
     # shown to the owner in, written only after a successful publish. None
     # when the publication was refused, or for a Run stored before it existed.
@@ -669,10 +666,6 @@ class RunRequestSnapshot(ContractModel):
     user_message_id: str
     quoted_message_id: str | None = None
     attachment_refs: list[str] = Field(default_factory=list)
-    # The kinds this Run holds for its Session's client. The Session reads the
-    # Run's copy, never a recomputed set; a Run stored before this field loads
-    # with none.
-    client_question_kinds: list[ClientQuestionKind] = Field(default_factory=list)
     # The skill a passthrough Step names, chosen from the frozen catalog at
     # dispatch. Left out of the dump when None, so a Run without one stores
     # as before; a Run stored before this field loads with None.

@@ -412,15 +412,15 @@ CHAT_FINAL_STORE_FAILED = define(
 CHAT_STEP_CANCEL_FAILED = define(
     "chat_step_cancel_failed", WARNING, required={"turn_id", "step_id", "error_class"}
 )
-# A call's Step holds a question for the orchestrator's client: the call's
-# entry parked on it (B5 plan 4.3.3).
+# A call's Step waits for the answer to its agent's question: the model sees
+# it, or a card shows it to the person.
 CHAT_STEP_QUESTION_HELD = define(
     "chat_step_question_held", INFO, required={"turn_id", "step_id", "question_id"}
 )
-# A Step waits on someone with no question the orchestrator can read: it was
-# canceled and its call failed with ``agent_question_unsupported`` (Q8).
-CHAT_STEP_QUESTION_UNSUPPORTED = define(
-    "chat_step_question_unsupported", WARNING, required={"turn_id", "step_id"}
+# A Step asks for a permission or a sign-in that is longer than a card shows: it
+# was canceled and its call failed with ``agent_question_too_long``.
+CHAT_STEP_QUESTION_TOO_LONG = define(
+    "chat_step_question_too_long", WARNING, required={"turn_id", "step_id"}
 )
 # The person's answer on a chat card was accepted, refused by the core, or
 # the card canceled (B5 plan 4.8).
@@ -1172,18 +1172,6 @@ SESSION_CLIENT_ANSWER_FAILED = define(
     "session_client_answer_failed",
     WARNING,
     required={"conversation_id", "interaction_id"},
-)
-# A pass on could not be delivered to its Run.
-SESSION_QUESTION_PASS_ON_FAILED = define(
-    "session_question_pass_on_failed",
-    WARNING,
-    required={"conversation_id", "interaction_id"},
-)
-# A client passed a held question on; the owner's Inbox now lists it.
-SESSION_QUESTION_PASSED_ON = define(
-    "session_question_passed_on",
-    INFO,
-    required={"session_id", "question_id", "step_id"},
 )
 SESSION_QUESTION_ANSWER_FAILED = define(
     "session_question_answer_failed",

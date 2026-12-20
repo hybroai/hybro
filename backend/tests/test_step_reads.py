@@ -201,7 +201,6 @@ async def test_the_owner_record_and_steps(make_rig):
         assert record["status"] == "open"
         assert record["state"] == "completed"
         assert record["client_label"] == "tester"
-        assert record["agent_questions"] == "client"
         steps = (await client.get(f"/sessions/{session_id}/steps")).json()
         assert steps["total_steps"] == 4
         assert [s["step_id"] for s in steps["steps"]] == ["s-1", "s-2", "s-3", "s-4"]
@@ -418,3 +417,14 @@ async def test_a_store_failure_in_the_agent_registry_is_503(make_rig, caplog):
     assert response.json()["detail"]["code"] == "step_store_unavailable"
     assert "mongo.internal" not in caplog.text + response.text
     assert rig.stub.send_count == 0
+
+
+def test_the_records_question_reads_only_what_a_question_records():
+    """The removed outcomes and the client's replies are not in the schema."""
+    from typing import get_args
+
+    from approval.models import QuestionStatus
+    from models.session import QuestionOutcome, SessionStepQuestion
+
+    assert set(get_args(QuestionOutcome)) == set(get_args(QuestionStatus))
+    assert "replies" not in SessionStepQuestion.model_fields

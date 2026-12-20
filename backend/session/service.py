@@ -111,8 +111,6 @@ _RECEIPT_MESSAGES: dict[SessionReceiptStatus, str] = {
     "created": "Created.",
     "accepted": "Received.",
 }
-# Accepted and ignored until the orchestrator no longer sends it.
-AGENT_QUESTIONS = "client"
 _STEP_STATES: dict[str, StepState] = {
     "allow": "running",
     "deny": "denied",
@@ -614,7 +612,6 @@ class SessionService:
             session_id=session_id,
             state=state,
             reason=reason,
-            agent_questions=AGENT_QUESTIONS,
             agents=_agents(steps),
             created_at=record.opened_at,
             updated_at=record.last_activity_at,
@@ -833,7 +830,6 @@ class SessionService:
             title=record.title,
             state=state,
             reason=reason,
-            agent_questions=AGENT_QUESTIONS,
             paused_agent_id=_paused_agent(steps),
             waiting_question=question,
             agents=_agents(steps),
@@ -1471,7 +1467,6 @@ class SessionService:
         return SessionOpened(
             session_id=record.session_id,
             client_request_id=request_id,
-            agent_questions=AGENT_QUESTIONS,
             state=state,
             created_at=record.opened_at,
             updated_at=record.last_activity_at,

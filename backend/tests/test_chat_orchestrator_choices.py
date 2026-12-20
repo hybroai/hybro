@@ -1,5 +1,5 @@
-"""The model's choices on a held question (B5 plan 4.4, 4.5, 4.11): decide,
-pass on, reply, drop, and ask the person."""
+"""The model's choices on an agent's question (piece 5; B5 plan 4.4, 4.11):
+surface it, answer it, drop it, and ask the person."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import json
 import pytest
 
 from chat.orchestrator import choices
-from chat.orchestrator.client import CallOutcome, ClientApiRefused
+from chat.orchestrator.client import ClientApiRefused, ClientApiUnavailable
 from chat.orchestrator.contracts.models import ModelStreamEvent, ToolInteractionMessage
 from chat.orchestrator.contracts.run_state import (
     REQUEST_USER_INPUT_TOOL_NAME,
@@ -26,19 +26,13 @@ from tests._chat_turn_harness import (
     ROOM,
     FakeCore,
     Wired,
+    agent,
     task_call,
     wire,
 )
 from tests.test_chat_orchestrator_answers import deps
 from tests.test_chat_orchestrator_cards import _frames, _until_frame
-from tests.test_chat_orchestrator_questions import (
-    _started,
-    asked,
-    held,
-    item,
-    read,
-    state,
-)
+from tests.test_chat_orchestrator_questions import _started, held, item, read
 
 
 def surface_call(call_id: str = "s1"):
@@ -68,9 +62,20 @@ async def _decided(core: FakeCore, wired: Wired, step_id: str) -> None:
     asked again, with the question presented."""
 
     core.statuses[step_id] = [held(step_id)]
-    core.question_steps["q-1"] = step_id
     core.waiting(step_id)
     await until(lambda: len(wired.runtime.requests) >= 2)
+
+
+async def _surfaced(core: FakeCore, wired: Wired, step_id: str) -> None:
+    """The model surfaced the Step's question: its card is shown."""
+
+    await _decided(core, wired, step_id)
+    await _until_frame(wired, "run_waiting_input", "q-1")
+
+
+def _text_answer(wired: Wired, text: str, qid: str = "q-1"):
+    card = next(q for q in wired.turn.questions if q.interaction_id == qid)
+    return [{"request_id": card.requests[0].request_id, "user_input": text}]
 
 
 def tool_names(wired: Wired, index: int = -1) -> list[str]:
@@ -130,63 +135,44 @@ async def test_a_final_answer_drops_the_held_question():
     assert result is not None and result["error_code"] == "interaction_abandoned"
 
 
-# -- pass on (4.5.1) -----------------------------------------------------------------
+# -- surface -------------------------------------------------------------------------
 
 
-async def test_a_surface_passes_the_question_on_and_shows_its_card():
+@pytest.mark.parametrize("items", [True, False])
+async def test_a_surface_shows_the_questions_card(items):
     wired, core, runner = await _started(
         more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
-
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-    assert wired.turn.questions[0].status in ("passing_on", "queued", "shown")
-
     core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
+        held(step_id) if items else held(step_id, text="Which city?")
     ]
-    core.waiting(step_id, "waiting_on_client")
-    await _until_frame(wired, "run_waiting_input", "q-1")
-    shown = wired.turn.questions[0]
-    assert shown.status == "shown"
-    assert [request.item_id for request in shown.requests] == ["city"]
-    assert entry_of(wired, "s1").state == "input_required"
 
+    core.waiting(step_id)
+    await _until_frame(wired, "run_waiting_input", "q-1")
+
+    (shown,) = wired.turn.questions
+    assert (shown.status, shown.kind) == ("shown", "information")
+    (request,) = shown.requests
+    assert (request.prompt, request.prompt_type) == ("Which city?", "text")
+    assert request.item_id == ("city" if items else None)
+    assert entry_of(wired, "s1").state == "input_required"
+    # The core is asked nothing until the person answers.
+    assert core.answers == core.replies == []
+
+    answer = _text_answer(wired, "Paris")
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    body = {"items": [{"item_id": "city", "value": "Paris"}]}
+    assert core.answers == [("q-1", body if items else {"text": "Paris"})]
     core.end(step_id, reply="Paris it is")
     await runner
+
     stored = await wired.stored()
     assert stored.status == "completed"
     surface = entry_of(wired, "s1")
     assert surface.state == "terminal"
     assert surface.buffered_terminal_result.content[0].text == "Paris it is"
     assert len(wired.runtime.requests) == 3
-
-
-async def test_a_refused_pass_on_of_a_held_question_fails_the_surface():
-    core = FakeCore()
-    core.pass_on_outcomes = [
-        CallOutcome(status=409, code="question_not_held"),
-    ]
-    wired, core, runner = await _started(
-        core=core,
-        more=[tool_events(surface_call()), final_events("done")],
-    )
-    step_id = core.sends[0]["client_request_id"]
-
-    await _decided(core, wired, step_id)
-    await until(lambda: len(wired.runtime.requests) >= 3)
-
-    surface = entry_of(wired, "s1")
-    assert surface.state == "terminal"
-    assert surface.buffered_terminal_result.error_code == "surface_publication_failed"
-    assert wired.turn.questions[0].status == "dropped"
-    await runner
 
 
 async def test_a_surface_with_no_presented_target_is_refused():
@@ -199,7 +185,7 @@ async def test_a_surface_with_no_presented_target_is_refused():
     )
 
 
-# -- reply (4.5.2) -------------------------------------------------------------------
+# -- the model answers ---------------------------------------------------------------
 
 
 async def test_a_call_of_the_same_agent_replies_to_its_held_question():
@@ -214,7 +200,8 @@ async def test_a_call_of_the_same_agent_replies_to_its_held_question():
     await _decided(core, wired, step_id)
     await until(lambda: len(core.replies) == 1)
 
-    assert core.replies == [("q-1", "j1:reply", "Paris")]
+    assert core.replies == [("q-1", {"text": "Paris"})]
+    assert core.answers == []
     assert len(core.sends) == 1
     await until(lambda: entry_of(wired, "j1").state == "waiting_external")
     join = wired.turn.calls[-1]
@@ -236,28 +223,151 @@ async def test_a_call_of_the_same_agent_replies_to_its_held_question():
     )
 
 
-async def test_a_refused_reply_ends_the_join_and_keeps_the_question_held():
+async def test_a_reply_carries_no_history_label():
+    labeled = "[historical plan, not evidence]\nParis"
+    wired, core, runner = await _started(
+        more=[tool_events(task_call("j1", task=labeled)), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(core.replies) == 1)
+
+    assert core.replies == [("q-1", {"text": "Paris"})]
+    runner.cancel()
+
+
+async def test_a_reply_and_a_new_call_in_one_batch_both_go():
+    """The reply's checkpoints come before the new call is stored, and the
+    batch goes on from the latest state."""
+
+    core = FakeCore([agent("agent-a"), agent("agent-b")])
+    core.auto_end = None
+    scripts = [
+        tool_events(task_call("c1")),
+        tool_events(task_call("j1", task="Paris"), task_call("c2", "agent-b")),
+        final_events("done"),
+    ]
+    wired = await wire(scripts, core=core, room_agents=["agent-a", "agent-b"])
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(core.sends) == 2)
+
+    assert core.replies == [("q-1", {"text": "Paris"})]
+    assert core.sends[1]["agent_id"] == "agent-b"
+    core.end(step_id, reply="Paris it is")
+    core.end(core.sends[1]["client_request_id"], reply="done")
+    await runner
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "result"),
+    [
+        (404, "question_not_found", "join_target_not_interactive"),
+        (422, "validation_error", "invalid_tool_call"),
+    ],
+)
+async def test_a_refused_reply_ends_the_join_and_keeps_the_question(
+    status, code, result
+):
     core = FakeCore()
-    core.reply_errors = [ClientApiRefused(409, "question_not_held")]
+    core.reply_errors = [ClientApiRefused(status, code)]
     wired, core, runner = await _started(
         core=core,
-        more=[
-            tool_events(task_call("j1", task="Paris")),
-            final_events("done"),
-        ],
+        more=[tool_events(task_call("j1", task="Paris")), final_events("done")],
     )
     step_id = core.sends[0]["client_request_id"]
 
     await _decided(core, wired, step_id)
     await until(lambda: len(wired.runtime.requests) >= 3)
 
-    join = entry_of(wired, "j1")
-    assert join.buffered_terminal_result.error_code == "join_target_not_interactive"
+    assert entry_of(wired, "j1").buffered_terminal_result.error_code == result
     await runner
-    # The final answer drops the question still held.
+    # The final answer drops the question, which still waits.
     assert entry_of(wired, "c1").buffered_terminal_result.error_code == (
         "interaction_abandoned"
     )
+
+
+# An answer that may have been taken: refused as no longer pending, or with no
+# definite outcome before its deadline.
+_UNCLEAR = [
+    ClientApiRefused(409, "question_not_pending"),
+    ClientApiUnavailable("no answer before the deadline"),
+]
+
+
+@pytest.mark.parametrize("error", _UNCLEAR, ids=["not-pending", "no-outcome"])
+@pytest.mark.parametrize("next_", ["works", "asks", "ended"])
+async def test_a_reply_whose_fate_is_unclear_was_taken_when_the_step_moved_on(
+    error, next_
+):
+    core = FakeCore()
+    core.reply_errors = [error]
+    wired, core, runner = await _started(
+        core=core,
+        more=[tool_events(task_call("j1", task="Paris")), final_events("done")],
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _decided_then(core, wired, step_id, next_)
+
+    if next_ == "asks":
+        # The Step's newest call, the join, takes the next question.
+        await until(lambda: entry_of(wired, "j1").interaction_id == "q-2")
+        await until(lambda: len(wired.runtime.requests) == 3)
+        await runner
+        return
+    if next_ == "works":
+        await until(lambda: entry_of(wired, "j1").state == "waiting_external")
+        core.end(step_id, reply="Paris it is")
+    await runner
+    assert entry_of(wired, "j1").buffered_terminal_result.content[0].text == (
+        "Paris it is"
+    )
+    assert (await wired.stored()).status == "completed"
+
+
+async def _decided_then(core: FakeCore, wired: Wired, step_id: str, next_: str):
+    """The model answers; the Step reads as ``next_`` once the answer is out."""
+
+    from tests._chat_turn_harness import ended, status_of
+
+    after = {
+        "works": read(step_id, "working"),
+        "asks": held(step_id, "q-2"),
+        "ended": status_of(ended(step_id, reply="Paris it is")),
+    }[next_]
+    answer = core.answer
+
+    async def moved(session_id, question_id, **kwargs):
+        core.statuses[step_id] = [after]
+        return await answer(session_id, question_id, **kwargs)
+
+    core.answer = moved  # type: ignore[method-assign]
+    await _decided(core, wired, step_id)
+    await until(lambda: len(core.replies) == 1)
+
+
+async def test_a_reply_with_no_outcome_and_the_same_question_was_not_taken():
+    core = FakeCore()
+    core.reply_errors = [ClientApiUnavailable("no answer before the deadline")]
+    wired, core, runner = await _started(
+        core=core,
+        more=[tool_events(task_call("j1", task="Paris")), final_events("done")],
+    )
+    step_id = core.sends[0]["client_request_id"]
+
+    await _decided(core, wired, step_id)
+    await until(lambda: len(wired.runtime.requests) >= 3)
+
+    join = entry_of(wired, "j1").buffered_terminal_result
+    assert join.error_code == "model_reply_dispatch_failed"
+    assert core.reads.count(step_id) == 2
+    await runner
 
 
 async def test_a_join_naming_a_file_is_an_invalid_call_and_sends_no_reply():
@@ -503,8 +613,7 @@ async def test_two_surfaces_in_one_batch_refuse_the_second():
     )
     step_id = core.sends[0]["client_request_id"]
 
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
+    await _surfaced(core, wired, step_id)
 
     assert entry_of(wired, "s2").buffered_terminal_result.error_code == (
         "surface_batch_limit"
@@ -513,34 +622,21 @@ async def test_two_surfaces_in_one_batch_refuse_the_second():
     runner.cancel()
 
 
-async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
+@pytest.mark.parametrize("by", ["answer", "read"])
+async def test_a_follow_up_after_a_card_is_presented_to_the_model(by):
+    """Also when only a read shows that the card was answered."""
     wired, core, runner = await _started(
         more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await _until_frame(wired, "run_waiting_input", "q-1")
+    await _surfaced(core, wired, step_id)
+    if by == "answer":
+        answer = _text_answer(wired, "Paris")
+        assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
 
-    request_id = wired.turn.questions[0].requests[0].request_id
-    answer = [{"request_id": request_id, "user_input": "Paris"}]
-    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
-    # The agent asks again at the next round.
+    # The agent asks again: a new question.
     core.statuses[step_id] = [
-        read(
-            step_id,
-            states=[state(status="answered"), state(round=1)],
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
+        held(step_id, "q-2", items=[item(text="Which district?")])
     ]
     core.waiting(step_id)
     await until(lambda: len(wired.runtime.requests) >= 3)
@@ -548,74 +644,82 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model():
     surface = entry_of(wired, "s1")
     assert surface.buffered_terminal_result.content[0].text == choices.FOLLOW_UP_TEXT
     parked = entry_of(wired, "c1")
-    assert parked.client_question_round == 1
+    assert parked.interaction_id == "q-2"
     assert parked.presented is True
+    assert wired.turn.questions[0].status == "answered"
     await runner
 
 
-async def test_a_later_rounds_card_gets_its_own_frames():
+async def test_a_permission_after_an_answered_card_ends_its_surface_too():
+    """The new card's checkpoint gives the surface the follow-up text, as a
+    parked question does."""
     wired, core, runner = await _started(
-        more=[
-            tool_events(surface_call()),
-            tool_events(surface_call("s2")),
-            final_events("done"),
-        ]
+        more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await _until_frame(wired, "run_waiting_input", "q-1")
-    first = wired.turn.questions[0]
-    answer = [{"request_id": first.requests[0].request_id, "user_input": "Paris"}]
+    await _surfaced(core, wired, step_id)
+    answer = _text_answer(wired, "Paris")
     assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
-    # The agent asks again at the next round; the model passes it on again.
-    later = [state(status="answered"), state(round=1)]
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            states=later,
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
-    ]
-    core.waiting(step_id)
-    await until(lambda: core.pass_ons == ["q-1", "q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="answered"), state(round=1, status="passed_on")],
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await until(
-        lambda: any(q.status == "shown" and q.round == 1 for q in wired.turn.questions)
-    )
-    second = next(q for q in wired.turn.questions if q.round == 1)
-    assert second.requests[0].request_id != first.requests[0].request_id
 
-    rows = await wired.rows()
-    requests = [row for row in rows if row["kind"] == "hitl_request"]
-    assert [row["payload_public"]["request_id"] for row in requests] == [
-        first.requests[0].request_id,
-        second.requests[0].request_id,
-    ]
-    waits = await _frames(wired, "run_waiting_input")
-    assert len(waits) == 2
+    core.statuses[step_id] = [held(step_id, "q-2", kind="permission")]
+    core.waiting(step_id)
+    await until(lambda: len(wired.turn.questions) == 2)
+
+    surface = entry_of(wired, "s1")
+    assert surface.state == "terminal"
+    assert surface.buffered_terminal_result.content[0].text == choices.FOLLOW_UP_TEXT
+    assert wired.turn.questions[1].kind == "permission"
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
 
 
-async def test_a_later_rounds_card_is_answerable_after_a_read_closed_the_first():
+async def test_a_long_question_after_an_answered_card_ends_its_surface_too():
+    """The Step's cancel fails the surface entry with the call, so the turn
+    does not wait with nothing pending."""
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _surfaced(core, wired, step_id)
+    answer = _text_answer(wired, "Paris")
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+
+    core.statuses[step_id] = [held(step_id, "q-2", kind="permission", text="x" * 4_001)]
+    core.waiting(step_id)
+    await asyncio.wait_for(runner, 5)
+
+    assert (await wired.stored()).status == "completed"
+    surface = entry_of(wired, "s1")
+    assert surface.state == "terminal"
+    assert surface.buffered_terminal_result.error_code == "agent_question_too_long"
+
+
+async def test_a_join_beside_a_surface_of_its_question_is_refused():
+    """The person was shown the card: the model's reply is not sent."""
+    wired, core, runner = await _started(
+        more=[
+            tool_events(surface_call(), task_call("j1", task="Paris")),
+            final_events("done"),
+        ]
+    )
+    step_id = core.sends[0]["client_request_id"]
+    await _surfaced(core, wired, step_id)
+    await until(lambda: entry_of(wired, "j1").state == "terminal")
+
+    assert core.replies == []
+    result = entry_of(wired, "j1").buffered_terminal_result
+    assert result.error_code == "join_target_not_interactive"
+    (card,) = wired.turn.questions
+    assert (card.interaction_id, card.status) == ("q-1", "shown")
+    answer = _text_answer(wired, "Rome")
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    body = {"items": [{"item_id": "city", "value": "Rome"}]}
+    assert core.answers == [("q-1", body)]
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_the_next_questions_card_gets_its_own_frames_and_answer():
     wired, core, runner = await _started(
         more=[
             tool_events(surface_call()),
@@ -624,46 +728,26 @@ async def test_a_later_rounds_card_is_answerable_after_a_read_closed_the_first()
         ]
     )
     step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
+    await _surfaced(core, wired, step_id)
+    answer = _text_answer(wired, "Paris")
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+
     core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await _until_frame(wired, "run_waiting_input", "q-1")
-    # The owner answers round 0 in the Inbox; a read closes its card and
-    # finds the agent asking again.
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            states=[state(status="answered"), state(round=1)],
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
+        held(step_id, "q-2", items=[item(text="Which district?")])
     ]
     core.waiting(step_id)
-    await until(lambda: core.pass_ons == ["q-1", "q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="answered"), state(round=1, status="passed_on")],
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await until(
-        lambda: any(q.status == "shown" and q.round == 1 for q in wired.turn.questions)
-    )
-    assert wired.task.card("q-1", 0).closing is True
-    second = next(q for q in wired.turn.questions if q.round == 1)
+    await _until_frame(wired, "run_waiting_input", "q-2")
 
-    answer = [{"request_id": second.requests[0].request_id, "user_input": "Centre"}]
-    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    first, second = wired.turn.questions
+    assert second.requests[0].request_id != first.requests[0].request_id
+    rows = await _frames(wired, "hitl_request")
+    assert [row["payload_public"]["request_id"] for row in rows] == [
+        first.requests[0].request_id,
+        second.requests[0].request_id,
+    ]
+    answer = _text_answer(wired, "Centre", "q-2")
+    assert (await choices_answer(wired, "q-2", answer))["status"] == "accepted"
+    assert [question_id for question_id, _ in core.answers] == ["q-1", "q-2"]
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
 
@@ -675,31 +759,12 @@ async def test_a_crash_at_a_follow_ups_park_takes_it_on_recovery():
         more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await _until_frame(wired, "run_waiting_input", "q-1")
-    request_id = wired.turn.questions[0].requests[0].request_id
-    answer = [{"request_id": request_id, "user_input": "Paris"}]
+    await _surfaced(core, wired, step_id)
+    answer = _text_answer(wired, "Paris")
     assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
     await until(lambda: wired.turn.questions[0].status == "answered")
-    later = [
-        read(
-            step_id,
-            states=[state(status="answered"), state(round=1)],
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
-    ]
     undo = _kill_at(wired, "chat-question:")
-    core.statuses[step_id] = later
+    core.statuses[step_id] = [held(step_id, "q-2")]
     core.waiting(step_id)
     with pytest.raises(Killed):
         await asyncio.wait_for(runner, 5)
@@ -710,38 +775,22 @@ async def test_a_crash_at_a_follow_ups_park_takes_it_on_recovery():
 
     asked_before = len(wired.runtime.requests)
     recovering = await _recovering(wired)
-    # The model is asked to decide on the new round.
+    # The model is asked to decide on the new question.
     await until(lambda: len(wired.runtime.requests) > asked_before)
 
     surface = entry_of(wired, "s1")
     assert surface.buffered_terminal_result.content[0].text == choices.FOLLOW_UP_TEXT
     parked = entry_of(wired, "c1")
-    assert parked.client_question_round == 1
+    assert parked.interaction_id == "q-2"
     assert parked.presented is True
     presented = [
-        item
+        item.interaction_id
         for item in wired.turn.loop_state.transcript  # type: ignore[union-attr]
         if isinstance(item, ToolInteractionMessage)
     ]
-    # Round 0's presentation, then round 1's after the recovery.
-    assert len(presented) == 2
+    assert presented == ["q-1", "q-2"]
     recovering.cancel()
     await asyncio.gather(recovering, return_exceptions=True)
-
-
-def test_the_reply_codes_map_to_the_kernels_join_failures():
-    cases = {
-        (409, "reply_limit_reached"): "auto_reply_limit_reached",
-        (409, "question_not_held"): "join_target_not_interactive",
-        (404, "question_not_found"): "join_target_not_interactive",
-        (422, None): "invalid_tool_call",
-        (409, "request_conflict"): "invalid_tool_call",
-        (503, None): "model_reply_dispatch_failed",
-        (None, None): "model_reply_dispatch_failed",
-    }
-    for (status, code), expected in cases.items():
-        error = ClientApiRefused(status, code)
-        assert choices._join_code(error)[0] == expected, (status, code)
 
 
 async def test_an_answer_stored_before_the_turn_settles_closes_its_card_answered():
@@ -789,15 +838,14 @@ def _kill_at(wired: Wired, prefix: str):
     return lambda: setattr(wired.store, "replace", replace)
 
 
-async def test_a_crash_at_a_passed_on_steps_end_ends_the_surface_and_call_on_recovery():
+async def test_a_crash_at_a_surfaced_steps_end_ends_the_surface_and_call_on_recovery():
     from tests.test_chat_orchestrator_recovery import Killed, restart
 
     wired, core, runner = await _started(
         more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
+    await _surfaced(core, wired, step_id)
     undo = _kill_at(wired, "chat-ended:")
 
     core.end(step_id, reply="sent")
@@ -819,50 +867,6 @@ async def test_a_crash_at_a_passed_on_steps_end_ends_the_surface_and_call_on_rec
     assert surface.content[0].text == "sent"
     # The Step's end was read, not canceled as an abandoned question.
     assert core.cancels == []
-
-
-async def test_a_pass_on_the_core_cancels_unpublished_fails_the_surface():
-    wired, core, runner = await _started(
-        more=[tool_events(surface_call()), final_events("done")]
-    )
-    step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-
-    core.statuses[step_id] = [
-        read(step_id, "working", states=[state(status="canceled", seq=None)])
-    ]
-    core.waiting(step_id, "working")
-    await until(lambda: entry_of(wired, "s1").state == "terminal")
-
-    assert entry_of(wired, "s1").buffered_terminal_result.error_code == (
-        "surface_publication_failed"
-    )
-    assert wired.turn.questions[0].status == "dropped"
-    runner.cancel()
-
-
-async def test_a_pass_on_still_passing_on_is_sent_again_after_120_seconds():
-    wired, core, runner = await _started(
-        more=[tool_events(surface_call()), final_events("done")]
-    )
-    step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    core.statuses[step_id] = [
-        read(step_id, "waiting_on_client", states=[state(status="passing_on")])
-    ]
-    await until(lambda: core.pass_ons == ["q-1"])
-    await until(lambda: core.reads.count(step_id) >= 2)
-    started = wired.manual.now
-
-    while len(core.pass_ons) < 2:
-        await wired.manual.parked(1)
-        wired.manual.advance_to_next()
-        for _ in range(20):
-            await asyncio.sleep(0)
-
-    assert wired.manual.now - started >= choices.PASSING_ON_RESEND_SECONDS
-    runner.cancel()
 
 
 # -- the active-turns read (4.13) ----------------------------------------------------
@@ -889,14 +893,14 @@ async def test_a_shown_card_with_nothing_else_working_reads_awaiting_input():
     await asyncio.gather(runner, return_exceptions=True)
 
 
-async def test_a_shown_rules_ask_with_its_step_waiting_reads_awaiting_input():
+async def test_a_shown_permission_with_its_step_waiting_reads_awaiting_input():
     from tests.test_chat_orchestrator_cards import _shown
 
     wired, core, runner = await _started()
     step_id = core.sends[0]["client_request_id"]
     await _shown(core, wired, step_id)
 
-    # The rule's ask keeps its call's entry working; only its own Step waits.
+    # The card keeps its call's entry working; only its own Step waits.
     assert entry_of(wired, "c1").state != "input_required"
     assert await _active_state(wired) == RunState.AWAITING_INPUT
 
@@ -1027,65 +1031,79 @@ async def test_a_restart_before_a_shown_cards_frames_writes_them_once():
     assert await _card_rows(wired, card.interaction_id, "hitl_request") == 1
 
 
-async def test_a_restart_with_a_passed_on_card_reads_its_step_and_ends():
+async def _restarted(wired: Wired, runner: asyncio.Task[None]) -> None:
+    from tests.test_chat_orchestrator_recovery import restart
 
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+    restart(wired)
+
+
+async def test_a_restart_with_a_surfaced_card_takes_its_answer():
     wired, core, runner = await _started(
         more=[tool_events(surface_call()), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-    await _until_frame(wired, "run_waiting_input", "q-1")
-    runner.cancel()
-    await asyncio.gather(runner, return_exceptions=True)
-    from tests.test_chat_orchestrator_recovery import restart
+    await _surfaced(core, wired, step_id)
+    await _restarted(wired, runner)
 
-    restart(wired)
-    # The Step was answered in the Inbox and ended while the process was down.
-    core.end(
-        step_id,
-        reply="Paris it is",
-        question_states=[state(status="answered", answered_by="owner")],
+    recovering = await _recovering(wired)
+    assert wired.turn.questions[0].status == "shown"
+    answer = _text_answer(wired, "Paris")
+    assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
+    core.end(step_id, reply="Paris it is")
+    await recovering
+
+    assert (await wired.stored()).status == "completed"
+    assert len(await _frames(wired, "hitl_request")) == 1
+
+
+@pytest.mark.parametrize("ended", [True, False])
+async def test_a_restart_closes_a_card_whose_answer_was_taken(ended):
+    """The core took the answer, and the process stopped before the turn wrote
+    it: the Step works on, or ended meanwhile."""
+    wired, core, runner = await _started(
+        more=[tool_events(surface_call()), final_events("done")]
     )
+    step_id = core.sends[0]["client_request_id"]
+    await _surfaced(core, wired, step_id)
+    await _restarted(wired, runner)
+    core.statuses[step_id] = [read(step_id, "working")]
+    if ended:
+        core.end(step_id, reply="Paris it is")
 
-    await (await _recovering(wired))
+    recovering = await _recovering(wired)
+    if not ended:
+        await until(lambda: wired.turn.questions[0].status == "answered")
+        core.end(step_id, reply="Paris it is")
+    await recovering
 
     stored = await wired.stored()
     assert stored.status == "completed"
     assert stored.questions[0].status == "answered"
+    (response,) = await _frames(wired, "hitl_response")
+    # Nobody here knows what was answered.
+    assert response["payload_public"].get("answer_text") is None
     assert entry_of(wired, "s1").buffered_terminal_result.content[0].text == (
         "Paris it is"
     )
 
 
-async def test_a_restart_with_a_passing_on_card_held_sends_the_pass_on_again():
-    from tests.test_chat_orchestrator_recovery import restart
-
-    wired, core, runner = await _started(
-        more=[tool_events(surface_call()), final_events("done")]
-    )
-    step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    # Sent; the core still reads the question held.
-    await until(lambda: core.pass_ons == ["q-1"])
-    assert wired.turn.questions[0].status == "passing_on"
-    runner.cancel()
-    await asyncio.gather(runner, return_exceptions=True)
-    restart(wired)
+async def test_a_restart_with_a_question_the_model_was_not_asked_yet_asks_it():
+    wired, core, runner = await _started(task_call("c1"), task_call("c2"))
+    await until(lambda: len(core.sends) == 2)
+    first, second = (send["client_request_id"] for send in core.sends)
+    core.statuses[first] = [held(first)]
+    core.waiting(first)
+    await until(lambda: entry_of(wired, "c1").state == "input_required")
+    await _restarted(wired, runner)
 
     recovering = await _recovering(wired)
-    await until(lambda: core.pass_ons == ["q-1", "q-1"])
-    wired.task.cancel()
+    core.end(second)
     await recovering
+
+    assert entry_of(wired, "c1").presented is True
+    assert (await wired.stored()).status == "completed"
 
 
 async def test_a_restart_rearms_the_ask_cards_expiry():
@@ -1173,7 +1191,7 @@ async def test_a_joined_steps_end_found_by_a_read_ends_its_parent_call_too():
     assert len(wired.runtime.requests) == 3
 
 
-async def test_a_follow_up_after_a_reply_is_the_only_question_to_pass_on():
+async def test_a_follow_up_after_a_reply_is_the_only_question_to_surface():
     wired, core, runner = await _started(
         more=[
             tool_events(task_call("j1", task="Paris")),
@@ -1187,11 +1205,7 @@ async def test_a_follow_up_after_a_reply_is_the_only_question_to_pass_on():
     assert entry_of(wired, "c1").state not in ("input_required", "auth_required")
 
     core.statuses[step_id] = [
-        read(
-            step_id,
-            states=[state(status="replied"), state(round=1)],
-            questions_=[asked(step_id, round=1, items=[item(text="Which district?")])],
-        )
+        held(step_id, "q-2", items=[item(text="Which district?")])
     ]
     core.waiting(step_id)
     await until(lambda: len(wired.runtime.requests) >= 3)
@@ -1203,83 +1217,9 @@ async def test_a_follow_up_after_a_reply_is_the_only_question_to_pass_on():
     ]
     # One presented question: the tool takes no arguments.
     assert "required" not in surface_tool.input_schema
-    await until(lambda: core.pass_ons == ["q-1"])
+    await _until_frame(wired, "run_waiting_input", "q-2")
     assert entry_of(wired, "s1").state == "input_required"
-    assert wired.turn.questions[-1].round == 1
-    runner.cancel()
-    await asyncio.gather(runner, return_exceptions=True)
-
-
-async def test_a_crash_at_a_failed_surface_drops_neither_its_card_nor_its_entry():
-    from tests.test_chat_orchestrator_recovery import Killed, restart
-
-    core = FakeCore()
-    core.pass_on_outcomes = [CallOutcome(status=409, code="question_not_held")]
-    wired, core, runner = await _started(
-        core=core, more=[tool_events(surface_call()), final_events("done")]
-    )
-    step_id = core.sends[0]["client_request_id"]
-    undo = _kill_at(wired, "chat-surface-failed:")
-    await _decided(core, wired, step_id)
-    with pytest.raises(Killed):
-        await asyncio.wait_for(runner, 5)
-    undo()
-    restart(wired)
-    # One write holds the card's drop and the surface's end: neither was made.
-    stored = await wired.stored()
-    assert stored.questions[0].status == "passing_on"
-    assert entry_of(wired, "s1").state == "input_required"
-
-    recovering = await _recovering(wired)
-    await until(lambda: entry_of(wired, "s1").state == "terminal")
-    await asyncio.wait_for(recovering, 5)
-
-    surface = entry_of(wired, "s1").buffered_terminal_result
-    assert surface.error_code == "surface_publication_failed"
-    assert wired.turn.questions[0].status == "dropped"
-    assert (await wired.stored()).status == "completed"
-
-
-async def test_a_passed_on_question_read_with_no_items_shows_no_empty_card():
-    wired, core, runner = await _started(
-        more=[tool_events(surface_call()), final_events("done")]
-    )
-    step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id, items=[])],
-        ),
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        ),
-    ]
-    reads = len(core.reads)
-    core.waiting(step_id, "waiting_on_client")
-    await until(lambda: len(core.reads) > reads)
-    for _ in range(20):
-        await asyncio.sleep(0)
-    # The read lists the question with no items: it decides nothing yet.
-    assert wired.turn.questions[0].status == "passing_on"
-
-    for _ in range(10):
-        if wired.turn.questions[0].status == "shown":
-            break
-        await wired.manual.parked(1)
-        wired.manual.advance_to_next()
-        for _ in range(50):
-            await asyncio.sleep(0)
-    shown = wired.turn.questions[0]
-    assert shown.status == "shown"
-    assert [request.item_id for request in shown.requests] == ["city"]
+    assert [question.interaction_id for question in wired.turn.questions] == ["q-2"]
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
 
@@ -1309,7 +1249,6 @@ async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs(monkeypat
     first, second = (send["client_request_id"] for send in core.sends)
     core.statuses[first] = [held(first, "qa")]
     core.statuses[second] = [held(second, "qb")]
-    core.question_steps.update({"qa": first, "qb": second})
     core.waiting(first)
     core.waiting(second)
     await until(lambda: len(core.replies) == 2)
@@ -1322,15 +1261,7 @@ async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs(monkeypat
     core.end(second, reply="Rome it is")
     await until(lambda: entry_of(wired, "j2").state == "terminal")
     # agent-a asks again; the model calls agent-b meanwhile.
-    core.statuses[first] = [
-        read(
-            first,
-            states=[state("qa", status="replied"), state("qa", round=1)],
-            questions_=[
-                asked(first, "qa", round=1, items=[item(text="Which district?")])
-            ],
-        )
-    ]
+    core.statuses[first] = [held(first, "qa-2")]
     core.waiting(first)
     await until(lambda: len(core.sends) == 3)
     third = core.sends[2]["client_request_id"]
@@ -1383,31 +1314,3 @@ async def test_a_cancel_while_a_reply_is_out_abandons_the_replied_question():
     parent = entry_of(wired, "c1").buffered_terminal_result
     assert parent.status == "canceled"
     assert parent.error_code == "interaction_abandoned"
-
-
-async def test_a_passed_on_question_whose_items_never_come_ends_the_turn():
-    from tests._chat_orchestrator_helpers import advance_until_done
-
-    wired, core, runner = await _started(
-        more=[tool_events(surface_call()), final_events("done")]
-    )
-    step_id = core.sends[0]["client_request_id"]
-    await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id, items=[])],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-
-    # Undecided reads, on their backoff, until the failing limit.
-    await asyncio.wait_for(advance_until_done(wired.manual, runner, sleepers=1), 10)
-
-    stored = await wired.stored()
-    assert stored.status == "failed"
-    assert stored.reason == "client_api_unavailable"
-    assert wired.manual.now >= 600

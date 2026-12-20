@@ -1401,7 +1401,7 @@
           "session"
         ],
         "summary": "Send Session Message",
-        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. The owner's check rules decide on the call\nbefore it is made: `state` is `working`, `denied` (the agent is not called)\nor `waiting_on_owner` until the owner decides. When the agent asks a question,\nthe step reads `waiting_on_client` until you answer it with\n`POST /sessions/{session_id}/questions/{question_id}/answer`. Retrying with the same `client_request_id`\nreturns the same receipt. At most sixteen send requests are handled at\nonce on this Hybro (a step's run does not count); another is refused\nwith 429, nothing recorded, retry after `Retry-After` seconds.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.\n\n`agent_questions` is accepted and ignored: an agent's question always waits\nfor the client, and responses read `client`.\n\n`files` is not supported in this build: a send with files is\n`request_rejected`.\n\n`skill_id` names the skill of the agent the step calls, as the catalog\nidentifies it: the skill's `id` from the agent's card, or its `name` when\nthe `id` is missing, blank or not a string; compared as written. Left\nout, the step calls the agent's first skill, or the whole agent when its\ncard lists none. A skill the card does not list when the step starts\nfails the step without calling the agent, with `error.code`\n`skill_not_found`. A retry of the same `client_request_id` with another\n`skill_id` is `request_conflict`.\n\n`time_limit_seconds`, a whole number from 1 to 315360000 (422\notherwise), limits the step's call to the agent, whether the agent\nstreams or not. A value above the owner's limit is cut to it; left out,\nthe owner's limit applies. The wait for the answer to an agent's question\ndoes not count. At the limit the step fails with `error.code`\n`time_limit_exceeded`, and the agent is told to stop when it has given a\ntask id. A retry of the same `client_request_id` with another\n`time_limit_seconds` is `request_conflict`.\n\nOn a 503 `step_store_unavailable`, retry with the same\n`client_request_id`: if the send was recorded, the retry returns its\nreceipt.",
+        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. The owner's check rules decide on the call\nbefore it is made: `state` is `working`, `denied` (the agent is not called)\nor `waiting_on_owner` until the owner decides. When the agent asks a question,\nthe step reads `waiting_on_client` until you answer it with\n`POST /sessions/{session_id}/questions/{question_id}/answer`. Retrying with the same `client_request_id`\nreturns the same receipt. At most sixteen send requests are handled at\nonce on this Hybro (a step's run does not count); another is refused\nwith 429, nothing recorded, retry after `Retry-After` seconds.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.\n\n`files` is not supported in this build: a send with files is\n`request_rejected`.\n\n`skill_id` names the skill of the agent the step calls, as the catalog\nidentifies it: the skill's `id` from the agent's card, or its `name` when\nthe `id` is missing, blank or not a string; compared as written. Left\nout, the step calls the agent's first skill, or the whole agent when its\ncard lists none. A skill the card does not list when the step starts\nfails the step without calling the agent, with `error.code`\n`skill_not_found`. A retry of the same `client_request_id` with another\n`skill_id` is `request_conflict`.\n\n`time_limit_seconds`, a whole number from 1 to 315360000 (422\notherwise), limits the step's call to the agent, whether the agent\nstreams or not. A value above the owner's limit is cut to it; left out,\nthe owner's limit applies. The wait for the answer to an agent's question\ndoes not count. At the limit the step fails with `error.code`\n`time_limit_exceeded`, and the agent is told to stop when it has given a\ntask id. A retry of the same `client_request_id` with another\n`time_limit_seconds` is `request_conflict`.\n\nOn a 503 `step_store_unavailable`, retry with the same\n`client_request_id`: if the send was recorded, the retry returns its\nreceipt.",
         "operationId": "send_session_message_api_v1_sessions_messages_post",
         "requestBody": {
           "content": {
@@ -1495,7 +1495,7 @@
           "session"
         ],
         "summary": "Open Session",
-        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. An open's\n`client_request_id` and a message's are separate: the same value may name\nboth.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.\n\n`agent_questions` is accepted and ignored; the response reads `client`.",
+        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. An open's\n`client_request_id` and a message's are separate: the same value may name\nboth.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
         "operationId": "open_session_api_v1_sessions_post",
         "requestBody": {
           "required": true,
@@ -10238,108 +10238,6 @@
         "title": "SessionClientItem",
         "description": "One item of a client question; answer it with ``item_id``."
       },
-      "SessionClientQuestion": {
-        "properties": {
-          "question_id": {
-            "type": "string",
-            "title": "Question Id"
-          },
-          "step_id": {
-            "type": "string",
-            "title": "Step Id"
-          },
-          "client_request_id": {
-            "type": "string",
-            "title": "Client Request Id"
-          },
-          "asked_by": {
-            "type": "string",
-            "enum": [
-              "agent",
-              "system"
-            ],
-            "title": "Asked By"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "information",
-              "permission",
-              "sign_in"
-            ],
-            "title": "Kind"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "held",
-              "passed_on",
-              "with_owner"
-            ],
-            "title": "Status"
-          },
-          "agent_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agent Id"
-          },
-          "agent_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agent Name"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SessionClientItem"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "actions": {
-            "items": {
-              "type": "string",
-              "enum": [
-                "pass_on",
-                "answer",
-                "reply"
-              ]
-            },
-            "type": "array",
-            "title": "Actions"
-          },
-          "round": {
-            "type": "integer",
-            "maximum": 100.0,
-            "minimum": 0.0,
-            "title": "Round",
-            "description": "The question's round: 0 when first asked, one more each time the agent asks it again after a reply.",
-            "default": 0
-          }
-        },
-        "type": "object",
-        "required": [
-          "question_id",
-          "step_id",
-          "client_request_id",
-          "asked_by",
-          "kind",
-          "status"
-        ],
-        "title": "SessionClientQuestion",
-        "description": "One question of an opted-in Session, as its client reads it."
-      },
       "SessionClosed": {
         "properties": {
           "session_id": {
@@ -10727,22 +10625,6 @@
             "minLength": 1,
             "title": "Client Request Id"
           },
-          "agent_questions": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "owner",
-                  "client"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agent Questions",
-            "description": "Only when this message opens the session: whether its agent questions wait for the owner (default) or are held for this client, fixed for the session's life. On a follow-up it must match the session's value."
-          },
           "client_label": {
             "anyOf": [
               {
@@ -10907,16 +10789,6 @@
             "title": "Client Label",
             "description": "The name the client gives itself. Required without a client token; deprecated with a token, where the client's name is used."
           },
-          "agent_questions": {
-            "type": "string",
-            "enum": [
-              "owner",
-              "client"
-            ],
-            "title": "Agent Questions",
-            "description": "Whether this session's agent questions wait for the owner (default) or are held for this client. Fixed for the session's life; a retry with another value is request_conflict.",
-            "default": "owner"
-          },
           "title": {
             "anyOf": [
               {
@@ -10954,15 +10826,6 @@
             "const": "created",
             "title": "Status",
             "default": "created"
-          },
-          "agent_questions": {
-            "type": "string",
-            "enum": [
-              "owner",
-              "client"
-            ],
-            "title": "Agent Questions",
-            "default": "owner"
           },
           "state": {
             "type": "string",
@@ -11057,15 +10920,6 @@
               }
             ],
             "title": "Reason"
-          },
-          "agent_questions": {
-            "type": "string",
-            "enum": [
-              "owner",
-              "client"
-            ],
-            "title": "Agent Questions",
-            "default": "owner"
           },
           "paused_agent_id": {
             "anyOf": [
@@ -11285,18 +11139,6 @@
             ],
             "title": "Answer"
           },
-          "items_answered": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Items Answered"
-          },
           "status": {
             "type": "string",
             "const": "accepted",
@@ -11334,109 +11176,6 @@
         "title": "SessionQuestionItemAnswer",
         "description": "One item's answer; ``value`` is typed by the item's ``answer_kind``."
       },
-      "SessionQuestionState": {
-        "properties": {
-          "question_id": {
-            "type": "string",
-            "title": "Question Id"
-          },
-          "round": {
-            "type": "integer",
-            "maximum": 100.0,
-            "minimum": 0.0,
-            "title": "Round",
-            "description": "The question's round: 0 when first asked, one more each time the agent asks it again after a reply."
-          },
-          "asked_by": {
-            "type": "string",
-            "enum": [
-              "agent",
-              "system"
-            ],
-            "title": "Asked By"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "held",
-              "passing_on",
-              "passed_on",
-              "with_owner",
-              "replied",
-              "answered",
-              "canceled",
-              "expired"
-            ],
-            "title": "Status"
-          },
-          "decision": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "approve",
-                  "reject"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Decision",
-            "description": "Always absent: a client does not see the owner's decision."
-          },
-          "answered_by": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "owner",
-                  "client"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Answered By",
-            "description": "Who answered an `answered` question. Absent otherwise."
-          },
-          "seq": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Seq",
-            "description": "The event log record that set the status; null when the status was read from the Step's Run ahead of the log."
-          },
-          "at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "At",
-            "description": "That record's time; null with `seq`."
-          }
-        },
-        "type": "object",
-        "required": [
-          "question_id",
-          "round",
-          "asked_by",
-          "status"
-        ],
-        "title": "SessionQuestionState",
-        "description": "What became of one question of a Step, at its latest round.\n\nRead from the Step's event log, and from the Step's Run for a pass on\nthe log does not show yet. ``held``: the question waits for its client.\n``passing_on``: the client passed it on and Hybro is publishing it.\n``passed_on``: published to the owner after a pass on; ``with_owner``:\npublished to the owner without being held. ``replied``: the client\nreplied in its own words. ``answered``, ``canceled``, ``expired``: how\nit ended. A status never moves back within a round; a later round starts\nover. An answer's text is never included."
-      },
       "SessionStatus": {
         "properties": {
           "session_id": {
@@ -11468,15 +11207,6 @@
               }
             ],
             "title": "Reason"
-          },
-          "agent_questions": {
-            "type": "string",
-            "enum": [
-              "owner",
-              "client"
-            ],
-            "title": "Agent Questions",
-            "default": "owner"
           },
           "agents": {
             "items": {
@@ -11713,7 +11443,7 @@
           "code"
         ],
         "title": "SessionStepError",
-        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, ``skill_not_found``\nwhen the agent's card has no skill the Step names,\n``agent_question_repeated`` when the agent asked again a question it had\nalready asked in this Step (start a new Step), or another of\nHybro's codes when Hybro could not complete the call. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning.\nOne exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's\nown code in ``code``, with Hybro's fixed message and no ``agent_code``."
+        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, ``skill_not_found``\nwhen the agent's card has no skill the Step names,\n``question_limit_reached`` when the agent asked more Questions than a Step\ntakes, ``agent_question_unusable`` when Hybro could not use the agent's\nquestion, or another of Hybro's codes when Hybro could not complete the\ncall. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning.\nOne exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's\nown code in ``code``, with Hybro's fixed message and no ``agent_code``."
       },
       "SessionStepItem": {
         "properties": {
@@ -11795,12 +11525,7 @@
               "pending",
               "answered",
               "canceled",
-              "expired",
-              "error",
-              "unanswered",
-              "with_client",
-              "dropped",
-              "replied"
+              "expired"
             ],
             "title": "Outcome"
           },
@@ -11822,14 +11547,6 @@
             },
             "type": "array",
             "title": "Answers"
-          },
-          "replies": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Replies",
-            "description": "The client's replies to the question, in order, as sanitized summaries; a sign-in reply is a fixed label."
           },
           "answered_by": {
             "anyOf": [
@@ -11866,7 +11583,7 @@
           "outcome"
         ],
         "title": "SessionStepQuestion",
-        "description": "A Question a Step asked the owner, and how it ended.\n\n``outcome`` is what the event log recorded: ``answered`` (also an answer\nof \"no\" to an approval question), ``canceled``, ``expired`` or ``error``.\n``pending`` waits for an answer. ``unanswered`` is not recorded: the Step\nended before anyone answered, and the Step's ``state`` and ``reason`` say\nwhy. ``replied``: the Step's client replied to the question in its own\nwords, in the question's latest round; ``replies`` lists every reply. A\nlater round of the same question has its own outcome."
+        "description": "A Question of a Step, a check rule's or its agent's, and how it ended.\n\n``outcome`` is the Question's status: ``pending`` waits for an answer;\n``answered`` (also a refusal), ``canceled`` or ``expired``."
       },
       "SessionStepStatus": {
         "properties": {
@@ -11984,28 +11701,6 @@
               }
             ],
             "description": "The agent's question that the Step waits for, while it reads `waiting_on_client`; null otherwise. A check rule's question is never here: the owner answers it in Hybro."
-          },
-          "questions": {
-            "items": {
-              "$ref": "#/components/schemas/SessionClientQuestion"
-            },
-            "type": "array",
-            "title": "Questions",
-            "description": "The Step's questions on an opted-in Session; absent when empty."
-          },
-          "question_states": {
-            "items": {
-              "$ref": "#/components/schemas/SessionQuestionState"
-            },
-            "type": "array",
-            "title": "Question States",
-            "description": "What became of each question of the Step on an opted-in Session, in the order asked; absent when empty. Read the items from `questions` and the fate from here."
-          },
-          "question_states_partial": {
-            "type": "boolean",
-            "title": "Question States Partial",
-            "description": "True when part of `question_states` could not be read; treat what is missing as undecided and read again. Absent when false.",
-            "default": false
           }
         },
         "type": "object",
@@ -12016,7 +11711,7 @@
           "sent_at"
         ],
         "title": "SessionStepStatus",
-        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled.\nOn an opted-in Session, ``question_states`` says what became of each of\nthe Step's questions the client may read: whether one it passed on was\nanswered, and by whom. No answer text is ever included."
+        "description": "The client's view of one Step of its session.\n\n``reason`` is ``canceled:client_canceled`` for a Step its client canceled."
       },
       "SessionSteps": {
         "properties": {

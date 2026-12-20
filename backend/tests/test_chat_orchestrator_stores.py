@@ -986,7 +986,7 @@ def card(**overrides) -> TurnQuestion:
     values = {
         "interaction_id": "inter-1",
         "source": "step",
-        "kind": "rule_ask",
+        "kind": "permission",
         "step_id": "turn_x:0",
         "call_id": "inv_x_0",
         "status": "shown",
@@ -1016,7 +1016,6 @@ def test_a_turn_holds_its_cards_and_a_call_its_join_fields():
                 tool_name="agent_a",
                 step_id="turn_x:0",
                 join_of="inv_x_0",
-                reply_id="inv_x_1:reply",
                 cancel_pending=True,
             )
         ],
@@ -1024,9 +1023,8 @@ def test_a_turn_holds_its_cards_and_a_call_its_join_fields():
     (question,) = record.questions
     assert question.open and question.requests[0].choice_values == ["Approve", "Reject"]
     (call,) = record.calls
-    assert (call.join_of, call.reply_id, call.cancel_pending, call.send_body) == (
+    assert (call.join_of, call.cancel_pending, call.send_body) == (
         "inv_x_0",
-        "inv_x_1:reply",
         True,
         None,
     )

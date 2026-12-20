@@ -137,7 +137,6 @@ async def test_the_owner_reads_the_pending_question(make_rig):
                     "outcome": "pending",
                     "resolved_at": None,
                     "answers": [],
-                    "replies": [],
                     "answered_by": None,
                     "answered_by_client_id": None,
                 }

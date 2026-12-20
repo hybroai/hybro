@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from tests.chat_scenarios.checks import NEEDS_QUESTIONS, marker
+from tests.chat_scenarios.checks import finished, marker, tool_results
 
 pytestmark = [
     pytest.mark.integration,
@@ -63,48 +63,52 @@ async def _held_step(rig, room_id, request_id):
     return await _until(held)
 
 
-@NEEDS_QUESTIONS
-async def test_a_held_question_never_expires(rig):
-    """Characterization (plan 4.9): a question held for the orchestrator's
-    client has no HITL interaction until it is published, so the HITL
-    reconciler's expiry never reaches it and its Step stays held. Only a
-    published question (passed on, or a rule's ask) can expire."""
+async def _expire(rig, session_id, question_id):
+    response = await rig.owner.post(
+        f"{rig.api_url}/test/chat/sessions/{session_id}/questions/{question_id}/expire"
+    )
+    assert response.status_code == 200, response.text
 
+
+async def test_a_held_question_that_expires_fails_its_call(rig):
     agent_id, agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
-    # The model's turn after the question is held: the question stays held.
+    # The model is still deciding when the question expires.
     tag = marker("held_call")
-    request_id, ack = await _send(rig, room_id, f"ask {tag}")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
     turn, step = await _held_step(rig, room_id, request_id)
-    (state,) = step["question_states"]
-    assert (state["status"], state["asked_by"], state["round"]) == ("held", "agent", 0)
-    (question,) = step["questions"]
-    assert question["kind"] == "information"
-    assert question["status"] == "held"
-    try:
-        assert (
-            await rig.find(
-                "hitl_interactions", {"interaction_id": state["question_id"]}
-            )
-            == []
-        )
-        response = await rig.owner.post(
-            f"{rig.api_url}/test/chat/sessions/{turn['session_id']}/questions/"
-            f"{state['question_id']}/expire"
-        )
-        assert response.status_code == 404, response.text
-        response = await rig.owner.post(f"{rig.api_url}/test/chat/hitl/reconcile")
-        assert response.status_code == 200, response.text
+    question = step["question"]
+    assert (question["kind"], question["text"]) == ("information", "Which city?")
+    await rig.held(tag)
 
-        after = await orchestrator_step(
-            rig, turn["session_id"], turn["calls"][0]["step_id"]
-        )
-        assert after["state"] == "waiting_on_client"
-        assert [s["status"] for s in after["question_states"]] == ["held"]
-    finally:
-        await rig.cancel(room_id, ack["message_id"])
-    ended = await rig.ended_turn(room_id, request_id)
-    assert ended["status"] == "canceled"
+    await _expire(rig, turn["session_id"], question["question_id"])
+    rig.release(tag)
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "completed"
+    assert done.turn["questions"] == []
+    (call,) = done.turn["calls"]
+    assert call["step_state"] == "failed"
+    assert call["result"]["error_code"] == "question_expired"
+    assert agent.follow_ups == []
+
+
+async def test_a_question_that_expires_on_its_card_fails_the_turn(rig):
+    agent_id, _agent = await rig.add_agent(asks=[{"question": "Which city?"}])
+    room_id = await rig.create_room([agent_id])
+    tag = marker("surface")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+    turn = await rig.turn(room_id, request_id)
+
+    await _expire(rig, turn["session_id"], card["interaction_id"])
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert done.turn["status"] == "failed"
+    assert done.turn["reason"] == "Human input deadline expired"
+    _request, response_frame = _card_frames(done)
+    assert response_frame["status"] == "expired"
+    assert await _cards(rig, room_id) == []
 
 
 # -- a rule's ask, answered in the Inbox ---------------------------------------------
@@ -180,8 +184,6 @@ async def _asked(rig, room_id, request_id, count=1):
 
 
 async def test_two_rule_asks_in_one_batch_wait_in_the_inbox(rig):
-    from tests.chat_scenarios.checks import finished
-
     agent_id, agent = await rig.add_agent(reply="approved reply")
     rule_id = await _rule(rig, agent_id)
     room_id = await rig.create_room([agent_id])
@@ -210,8 +212,6 @@ async def test_two_rule_asks_in_one_batch_wait_in_the_inbox(rig):
 
 
 async def test_a_rules_ask_that_expires_fails_its_call(rig):
-    from tests.chat_scenarios.checks import finished, tool_results
-
     agent_id, agent = await rig.add_agent()
     rule_id = await _rule(rig, agent_id)
     room_id = await rig.create_room([agent_id])
@@ -220,11 +220,7 @@ async def test_a_rules_ask_that_expires_fails_its_call(rig):
         request_id, _ack = await _send(rig, room_id, f"ask {tag}")
         turn = await _asked(rig, room_id, request_id)
         question = await rig.waiting_question(turn["session_id"])
-        response = await rig.owner.post(
-            f"{rig.api_url}/test/chat/sessions/{turn['session_id']}/questions/"
-            f"{question['question_id']}/expire"
-        )
-        assert response.status_code == 200, response.text
+        await _expire(rig, turn["session_id"], question["question_id"])
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
@@ -238,15 +234,11 @@ async def test_a_rules_ask_that_expires_fails_its_call(rig):
     assert "The owner did not answer in time." in result["content"]
 
 
-# -- #332: a re-ask of an answered question ------------------------------------------
+# -- the same question, asked again ---------------------------------------------------
 
 
-@NEEDS_QUESTIONS
-async def test_a_re_ask_of_an_answered_question_ends_the_turn_s_step(rig):
-    """The agent asks X, then Y, then X again (the same message id and text,
-    so the same interaction and fingerprint). X was moved past when Y came:
-    the Step fails ``agent_question_repeated`` and the turn goes on."""
-    from tests.chat_scenarios.checks import finished, tool_results
+async def test_a_question_asked_again_is_a_new_question(rig):
+    """The agent asks X, then Y, then X again, with the same message id and text."""
 
     x = {"question": "Which city?", "message_id": "ask-x"}
     agent_id, agent = await rig.add_agent(
@@ -255,30 +247,22 @@ async def test_a_re_ask_of_an_answered_question_ends_the_turn_s_step(rig):
     room_id = await rig.create_room([agent_id])
     tag = marker("surface_then_reply")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-    card = await _card(rig, room_id)
-    assert card["prompt"] == "Which city?"
-    response = await _answer(rig, room_id, card, "Paris")
+    first = await _card(rig, room_id)
+    response = await _answer(rig, room_id, first, "Paris")
     assert response.status_code == 200, response.text
-    # One worker interval plus the turn: the rig's turn bound.
+    again = await _card(rig, room_id, other_than=first["interaction_id"])
+    assert again["prompt"] == first["prompt"] == "Which city?"
+    response = await _answer(rig, room_id, again, "Lyon")
+    assert response.status_code == 200, response.text
     done = await finished(rig, room_id, request_id, tag)
 
-    # The card's answer and the reply to Y; nothing after the re-ask.
-    assert agent.follow_ups == ["Paris", "reply 2"]
+    assert agent.follow_ups == ["Paris", "reply 2", "Lyon"]
     assert done.turn["status"] == "completed"
-    # The call and its join (the reply to Y) read the one ended Step.
-    call, join = done.turn["calls"]
-    assert join["join_of"] == call["call_id"]
-    for row in (call, join):
-        assert row["step_state"] == "failed"
-        assert row["result"]["error_code"] == "agent_question_repeated"
-    # The model's last request ends with the failed reply's row.
-    result = tool_results(done.requests[-1])[-1]
-    assert result["is_error"] is True
-    assert "asked again a question" in result["content"]
-    # No second card: X's request and its answer only.
-    frames = _card_frames(done)
-    assert [(f.get("status"), f["interaction_id"]) for f in frames] == [
-        (None, card["interaction_id"]),
-        ("responded", card["interaction_id"]),
+    assert {call["step_state"] for call in done.turn["calls"]} == {"completed"}
+    assert [(f.get("status"), f["interaction_id"]) for f in _card_frames(done)] == [
+        (None, first["interaction_id"]),
+        ("responded", first["interaction_id"]),
+        (None, again["interaction_id"]),
+        ("responded", again["interaction_id"]),
     ]
     assert await _cards(rig, room_id) == []

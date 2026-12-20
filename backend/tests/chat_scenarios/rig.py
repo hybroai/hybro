@@ -97,7 +97,10 @@ class ScenarioAgent(A2A10AgentStub):
     question) and optional ``"metadata"`` (the status message's metadata,
     for Hybro's interaction spec) and optional ``"message_id"`` (the status
     message's id, else a fresh one); ``"sign_in": True`` leaves the task
-    ``auth-required`` (with an ``auth_challenge`` spec in the metadata). Follow-ups' texts are in ``follow_ups``.
+    ``auth-required`` (with an ``auth_challenge`` spec in the metadata).
+    Follow-ups' texts are in ``follow_ups``; ``follow_up_gate``, when given,
+    holds what the agent says to one until it is set. ``cancels`` are the
+    tasks it was told to cancel.
     """
 
     def __init__(
@@ -112,11 +115,13 @@ class ScenarioAgent(A2A10AgentStub):
         shared: Concurrency | None = None,
         files: list[tuple[str, str, bytes]] | None = None,
         asks: list[dict[str, Any]] | None = None,
+        follow_up_gate: asyncio.Event | None = None,
         **stub_options: Any,
     ) -> None:
         super().__init__(**stub_options)
         self.asks = list(asks or [])
         self.follow_ups: list[str] = []
+        self.follow_up_gate = follow_up_gate
         # Each task's latest state, for ``GetTask``.
         self._tasks: dict[str, dict[str, Any]] = {}
         self.reply = reply
@@ -144,6 +149,8 @@ class ScenarioAgent(A2A10AgentStub):
             # A follow-up to a task that asked: an answer or a reply.
             self.requests.append(body)
             self.follow_ups.append(_message_text(body))
+            if self.follow_up_gate is not None:
+                await self.follow_up_gate.wait()
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
             task = self._next(task_of, context_id)
             payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
@@ -205,6 +212,14 @@ class ScenarioAgent(A2A10AgentStub):
             )
             return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         return await super()._rpc(request)
+
+    @property
+    def cancels(self) -> list[str]:
+        return [
+            body["params"]["id"]
+            for body in self.requests
+            if body.get("method") == "CancelTask"
+        ]
 
     def received_files(self, index: int) -> list[tuple[str, str, bytes]]:
         """Request ``index``'s file parts as ``(name, mime, bytes)``."""

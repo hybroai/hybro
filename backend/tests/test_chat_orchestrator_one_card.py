@@ -1,5 +1,6 @@
-"""One card at a time in a batch of several calls: a rule's ask, the model's
-own question and a passed-on Agent question, beside Agents that work."""
+"""One card at a time in a batch of several calls: an Agent's permission, the
+model's own question and an Agent question the model surfaced, beside Agents that
+work. A rule's ask waits in the Inbox, beside any card."""
 
 from __future__ import annotations
 
@@ -15,12 +16,12 @@ from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import until
 from tests._chat_turn_harness import FakeCore, Wired, agent, task_call, tool_name, wire
 from tests.test_chat_orchestrator_cards import (
+    _asks,
     _frames,
     _shown,
     _until_frame,
-    asking,
+    _works,
     card,
-    rule_state,
 )
 from tests.test_chat_orchestrator_choices import (
     _decided,
@@ -30,7 +31,7 @@ from tests.test_chat_orchestrator_choices import (
     entry_of,
     surface_call,
 )
-from tests.test_chat_orchestrator_questions import _started, asked, held, read, state
+from tests.test_chat_orchestrator_questions import _started, held, read
 from tests.test_chat_orchestrator_recovery import crash_at_frame, recover, restart
 
 
@@ -38,25 +39,10 @@ def _steps(core: FakeCore) -> list[str]:
     return [send["client_request_id"] for send in core.sends]
 
 
-def _ask_rule(core: FakeCore, step_id: str, qid: str) -> None:
-    core.statuses[step_id] = [asking(step_id, qid)]
-    core.waiting(step_id, "waiting_on_client")
-
-
-async def _approve(core: FakeCore, wired: Wired, step_id: str, qid: str) -> None:
-    """The owner approves; the Step then works until the test ends it."""
-    answered = [rule_state("answered", qid=qid, decision="approve")]
-    core.statuses[step_id] = [read(step_id, "working", states=answered)]
-    core.waiting(step_id, "working")
+async def _answered(core: FakeCore, wired: Wired, step_id: str, qid: str) -> None:
+    """The card was answered; the Step then works until the test ends it."""
+    _works(core, step_id)
     await until(lambda: card(wired, qid).status == "answered")
-
-
-def _reject(core: FakeCore, step_id: str, qid: str) -> None:
-    core.end(
-        step_id,
-        "rejected",
-        question_states=[rule_state("answered", qid=qid, decision="reject")],
-    )
 
 
 async def _card_is(wired: Wired, qid: str, status: str) -> None:
@@ -113,7 +99,7 @@ async def _stop(runner: asyncio.Task[None]) -> None:
     await asyncio.gather(runner, return_exceptions=True)
 
 
-# -- A rule's ask and its siblings --------------------------------------------------
+# -- A card and its siblings --------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -125,27 +111,27 @@ async def _stop(runner: asyncio.Task[None]) -> None:
     ],
     ids=["ends-while-asked", "denied-while-asked", "ends-while-the-approved-call-runs"],
 )
-async def test_a_siblings_end_is_kept_until_the_ruled_call_ends(
+async def test_a_siblings_end_is_kept_until_the_asking_call_ends(
     approved_first, ends, code
 ):
     wired, core, runner = await _started(task_call("c1"), task_call("c2"))
     await until(lambda: len(core.sends) == 2)
-    ruled, sibling = _steps(core)
-    await _shown(core, wired, ruled, "rule-a")
+    asks, sibling = _steps(core)
+    await _shown(core, wired, asks, "ask-a")
     if approved_first:
-        await _approve(core, wired, ruled, "rule-a")
+        await _answered(core, wired, asks, "ask-a")
 
     core.end(sibling, ends)
     await until(lambda: entry_of(wired, "c2").state == "terminal")
     await _settle_tasks()
 
     assert _result(wired, "c2").error_code == code
-    # The ruled call is still open: the model is not asked yet.
+    # The asking call is still open: the model is not asked yet.
     assert len(wired.runtime.requests) == 1
     if not approved_first:
-        assert card(wired, "rule-a").status == "shown"
-        await _approve(core, wired, ruled, "rule-a")
-    core.end(ruled, reply="sent")
+        assert card(wired, "ask-a").status == "shown"
+        await _answered(core, wired, asks, "ask-a")
+    core.end(asks, reply="sent")
     await runner
 
     assert (await wired.stored()).status == "completed"
@@ -153,55 +139,46 @@ async def test_a_siblings_end_is_kept_until_the_ruled_call_ends(
     assert await wired.folded() == "completed"
 
 
-async def test_a_turn_that_fails_beside_a_shown_rules_ask_closes_its_card():
+async def test_a_turn_that_fails_beside_a_shown_card_closes_it():
     wired, core, runner = await _started(task_call("c1"), task_call("c2"))
     await until(lambda: len(core.sends) == 2)
-    await _shown(core, wired, _steps(core)[0], "rule-a")
+    await _shown(core, wired, _steps(core)[0], "ask-a")
 
     core.push(StreamEndItem(reason="unauthorized"))
     await runner
 
     assert (await wired.stored()).status == "failed"
     assert entry_of(wired, "c1").state == "terminal"
-    assert card(wired, "rule-a").status == "canceled"
-    assert await _one_card_at_a_time(wired) == ["rule-a"]
+    assert card(wired, "ask-a").status == "canceled"
+    assert await _one_card_at_a_time(wired) == ["ask-a"]
     assert await wired.folded() == "failed"
 
 
-@pytest.mark.parametrize("first", ["approve", "reject"])
-async def test_the_next_rules_ask_is_shown_while_a_sibling_still_works(first):
+async def test_the_next_card_is_shown_while_a_sibling_still_works():
     wired, core, runner = await _started(
         task_call("c1"), task_call("c2"), task_call("c3")
     )
     await until(lambda: len(core.sends) == 3)
     one, two, working = _steps(core)
-    await _shown(core, wired, one, "rule-a")
-    _ask_rule(core, two, "rule-b")
-    await _card_is(wired, "rule-b", "queued")
+    await _shown(core, wired, one, "ask-a")
+    await _asks(core, wired, two, "ask-b")
+    await _card_is(wired, "ask-b", "queued")
 
-    if first == "approve":
-        await _approve(core, wired, one, "rule-a")
-    else:
-        _reject(core, one, "rule-a")
-    # Neither c3 nor, once approved, c1 has ended.
-    await _card_is(wired, "rule-b", "shown")
+    await _answered(core, wired, one, "ask-a")
+    # Neither c3 nor c1 has ended.
+    await _card_is(wired, "ask-b", "shown")
 
     assert entry_of(wired, "c3").state != "terminal"
-    await _until_frame(wired, "run_waiting_input", "rule-b")
-    if first == "approve":
-        core.end(one, reply="sent")
-        _reject(core, two, "rule-b")
-    else:
-        await _approve(core, wired, two, "rule-b")
-        core.end(two, reply="sent")
+    await _until_frame(wired, "run_waiting_input", "ask-b")
+    core.end(one, reply="sent")
+    core.end(two, reply="also sent")
     core.end(working, reply="done")
     await runner
 
-    refused, sent = ("c2", "c1") if first == "approve" else ("c1", "c2")
-    assert _result(wired, refused).error_code == AGENT_CALL_REFUSED
-    assert _result(wired, sent).content[0].text == "sent"
+    assert _result(wired, "c1").content[0].text == "sent"
+    assert _result(wired, "c2").content[0].text == "also sent"
     assert sorted(_tool_messages(wired)) == ["c1", "c2", "c3"]
-    assert await _one_card_at_a_time(wired) == ["rule-a", "rule-b"]
+    assert await _one_card_at_a_time(wired) == ["ask-a", "ask-b"]
     assert (await wired.stored()).status == "completed"
     assert await wired.folded() == "completed"
 
@@ -210,7 +187,7 @@ async def test_the_next_rules_ask_is_shown_while_a_sibling_still_works(first):
 
 
 @pytest.mark.parametrize("ask_first", [True, False], ids=["ask-first", "call-first"])
-async def test_a_rules_ask_waits_while_the_models_question_is_shown(ask_first):
+async def test_a_permission_waits_while_the_models_question_is_shown(ask_first):
     batch = [ask_call(), task_call("c1")]
     wired, core, runner = await _started(
         *(batch if ask_first else batch[::-1]), task_call("c2")
@@ -218,27 +195,27 @@ async def test_a_rules_ask_waits_while_the_models_question_is_shown(ask_first):
     await until(lambda: len(core.sends) == 2)
     await until(lambda: any(q.status == "shown" for q in wired.turn.questions))
     ruled, working = _steps(core)
-    _ask_rule(core, ruled, "rule-a")
-    await _card_is(wired, "rule-a", "queued")
+    await _asks(core, wired, ruled, "ask-a")
+    await _card_is(wired, "ask-a", "queued")
 
     question = await _answer_ask(wired)
-    # c2 still works: the rule's ask waits for the card, not for the batch.
-    await _card_is(wired, "rule-a", "shown")
-    await _until_frame(wired, "run_waiting_input", "rule-a")
-    await _approve(core, wired, ruled, "rule-a")
+    # c2 still works: the permission waits for the card, not for the batch.
+    await _card_is(wired, "ask-a", "shown")
+    await _until_frame(wired, "run_waiting_input", "ask-a")
+    await _answered(core, wired, ruled, "ask-a")
     core.end(ruled, reply="sent")
     core.end(working, reply="done")
     await runner
 
     assert _result(wired, "u1").content[0].text == "Rome"
-    assert await _one_card_at_a_time(wired) == [question.interaction_id, "rule-a"]
+    assert await _one_card_at_a_time(wired) == [question.interaction_id, "ask-a"]
     assert sorted(_tool_messages(wired)) == ["c1", "c2", "u1"]
     assert (await wired.stored()).status == "completed"
     assert await wired.folded() == "completed"
 
 
 @pytest.mark.parametrize("restarted", [False, True], ids=["live", "restarted"])
-async def test_two_questions_of_the_model_then_a_rules_ask_show_one_at_a_time(
+async def test_two_questions_of_the_model_then_a_permission_show_one_at_a_time(
     restarted,
 ):
     wired, core, runner = await _started(
@@ -248,8 +225,8 @@ async def test_two_questions_of_the_model_then_a_rules_ask_show_one_at_a_time(
     await until(lambda: wired.turn.questions[0].status == "shown")
     first, second = wired.turn.questions
     assert second.status == "queued"
-    _ask_rule(core, _steps(core)[0], "rule-a")
-    await _card_is(wired, "rule-a", "queued")
+    await _asks(core, wired, _steps(core)[0], "ask-a")
+    await _card_is(wired, "ask-a", "queued")
     await _until_frame(wired, "run_waiting_input", first.interaction_id)
     if restarted:
         await _stop(runner)
@@ -259,12 +236,12 @@ async def test_two_questions_of_the_model_then_a_rules_ask_show_one_at_a_time(
 
     await _answer_ask(wired, "Rome")
     await _card_is(wired, second.interaction_id, "shown")
-    assert card(wired, "rule-a").status == "queued"
+    assert card(wired, "ask-a").status == "queued"
     await _answer_ask(wired, "Monday")
-    await _card_is(wired, "rule-a", "shown")
-    await _until_frame(wired, "run_waiting_input", "rule-a")
+    await _card_is(wired, "ask-a", "shown")
+    await _until_frame(wired, "run_waiting_input", "ask-a")
     ruled = _steps(core)[0]
-    await _approve(core, wired, ruled, "rule-a")
+    await _answered(core, wired, ruled, "ask-a")
     core.end(ruled, reply="sent")
     await runner
 
@@ -273,36 +250,36 @@ async def test_two_questions_of_the_model_then_a_rules_ask_show_one_at_a_time(
     assert await _one_card_at_a_time(wired) == [
         first.interaction_id,
         second.interaction_id,
-        "rule-a",
+        "ask-a",
     ]
     assert len(core.sends) == 1
     assert (await wired.stored()).status == "completed"
     assert await wired.folded() == "completed"
 
 
-async def test_a_restart_with_two_rule_asks_shows_each_card_once():
+async def test_a_restart_with_two_permissions_shows_each_card_once():
     wired, core, runner = await _started(task_call("c1"), task_call("c2"))
     await until(lambda: len(core.sends) == 2)
     one, two = _steps(core)
-    await _shown(core, wired, one, "rule-a")
-    _ask_rule(core, two, "rule-b")
-    await _card_is(wired, "rule-b", "queued")
+    await _shown(core, wired, one, "ask-a")
+    await _asks(core, wired, two, "ask-b")
+    await _card_is(wired, "ask-b", "queued")
     await _stop(runner)
     restart(wired)
 
     runner = await _recovering(wired)
-    assert card(wired, "rule-a").status == "shown"
-    assert card(wired, "rule-b").status == "queued"
-    await _approve(core, wired, one, "rule-a")
-    await _card_is(wired, "rule-b", "shown")
-    await _until_frame(wired, "run_waiting_input", "rule-b")
-    await _approve(core, wired, two, "rule-b")
+    assert card(wired, "ask-a").status == "shown"
+    assert card(wired, "ask-b").status == "queued"
+    await _answered(core, wired, one, "ask-a")
+    await _card_is(wired, "ask-b", "shown")
+    await _until_frame(wired, "run_waiting_input", "ask-b")
+    await _answered(core, wired, two, "ask-b")
     core.end(one, reply="sent")
     core.end(two, reply="sent")
     await runner
 
     assert len(core.sends) == 2
-    assert await _one_card_at_a_time(wired) == ["rule-a", "rule-b"]
+    assert await _one_card_at_a_time(wired) == ["ask-a", "ask-b"]
     assert (await wired.stored()).status == "completed"
     assert await wired.folded() == "completed"
 
@@ -310,8 +287,8 @@ async def test_a_restart_with_two_rule_asks_shows_each_card_once():
 # -- Beside an Agent's question -----------------------------------------------------
 
 
-async def _passed_on_beside_a_call(*, call_first: bool):
-    """The model passes c1's question on and calls another Agent (c2) in one
+async def _surfaced_beside_a_call(*, call_first: bool):
+    """The model surfaces c1's question and calls another Agent (c2) in one
     batch; returns the Steps of c1 and c2 too."""
     core = FakeCore([agent("agent-a"), agent("agent-b")])
     core.auto_end = None
@@ -328,88 +305,72 @@ async def _passed_on_beside_a_call(*, call_first: bool):
     runner = asyncio.create_task(wired.run())
     await until(lambda: len(core.sends) == 1)
     await _decided(core, wired, _steps(core)[0])
-    await until(lambda: core.pass_ons == ["q-1"] and len(core.sends) == 2)
+    await until(lambda: len(core.sends) == 2)
+    await _until_frame(wired, "run_waiting_input", "q-1")
     return wired, core, runner, *_steps(core)
 
 
-def _publish(core: FakeCore, step_id: str) -> None:
-    """The core shows the passed-on question to the owner."""
-    core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_client",
-            states=[state(status="passed_on")],
-            questions_=[asked(step_id)],
-        )
-    ]
-    core.waiting(step_id, "waiting_on_client")
-
-
-@pytest.mark.parametrize(
-    ("published_first", "decision"),
-    [(True, "approve"), (False, "reject")],
-    ids=["shown", "still-passing-on"],
-)
-async def test_a_rules_ask_waits_for_a_question_the_model_passed_on(
-    published_first, decision
-):
-    # The question takes its place when the model passes it on, so a rule's
-    # ask that arrives before the core published it waits too.
-    wired, core, runner, parent, ruled = await _passed_on_beside_a_call(
-        call_first=not published_first
+@pytest.mark.parametrize("call_first", [True, False])
+async def test_a_permission_waits_for_a_question_the_model_surfaced(call_first):
+    wired, core, runner, parent, other = await _surfaced_beside_a_call(
+        call_first=call_first
     )
-    if published_first:
-        _publish(core, parent)
-        await _until_frame(wired, "run_waiting_input", "q-1")
-    _ask_rule(core, ruled, "rule-a")
-    await _card_is(wired, "rule-a", "queued")
-    if not published_first:
-        assert card(wired, "q-1").status == "passing_on"
-        _publish(core, parent)
-        await _until_frame(wired, "run_waiting_input", "q-1")
-        assert card(wired, "rule-a").status == "queued"
+    await _asks(core, wired, other, "ask-a")
+    await _card_is(wired, "ask-a", "queued")
 
-    # The owner answers in the Inbox; the Agent works on, in its own batch.
-    core.statuses[parent] = [
-        read(parent, "working", states=[state(status="answered", answered_by="owner")])
-    ]
-    core.waiting(parent, "working")
-    await _card_is(wired, "rule-a", "shown")
+    # The person answers; the Agent works on, in its own batch.
+    await _answered(core, wired, parent, "q-1")
+    await _card_is(wired, "ask-a", "shown")
 
     assert entry_of(wired, "c1").state != "terminal"
-    await _until_frame(wired, "run_waiting_input", "rule-a")
-    if decision == "approve":
-        await _approve(core, wired, ruled, "rule-a")
-        core.end(ruled, reply="sent")
-    else:
-        _reject(core, ruled, "rule-a")
+    await _until_frame(wired, "run_waiting_input", "ask-a")
+    await _answered(core, wired, other, "ask-a")
+    core.end(other, reply="sent")
     await until(lambda: entry_of(wired, "c2").state == "terminal")
     await _settle_tasks()
     # The first batch's Agent still works: the model waits for it.
     assert len(wired.runtime.requests) == 2
-    core.end(
-        parent,
-        reply="Paris it is",
-        question_states=[state(status="answered", answered_by="owner")],
-    )
+    core.end(parent, reply="Paris it is")
     await runner
 
-    assert await _one_card_at_a_time(wired) == ["q-1", "rule-a"]
+    assert await _one_card_at_a_time(wired) == ["q-1", "ask-a"]
     assert _result(wired, "s1").content[0].text == "Paris it is"
     assert (await wired.stored()).status == "completed"
     assert await wired.folded() == "completed"
 
 
-@pytest.mark.parametrize("decision", ["approve", "reject", "answer"])
-async def test_the_model_decides_on_a_held_question_once_the_owner_decided(decision):
-    """The batch holds an Agent's question and one the owner decides."""
+async def test_a_rules_ask_waits_in_the_inbox_beside_a_card():
+    wired, core, runner = await _started(task_call("c1"), task_call("c2"))
+    await until(lambda: len(core.sends) == 2)
+    ruled, asks = _steps(core)
+    core.statuses[ruled] = [read(ruled, "waiting_on_owner")]
+    core.waiting(ruled, "waiting_on_owner")
+    await until(lambda: entry_of(wired, "c1").owner_wait)
+
+    await _shown(core, wired, asks, "ask-a")
+    assert [q.interaction_id for q in wired.turn.questions] == ["ask-a"]
+    core.end(ruled, "rejected")
+    await until(lambda: entry_of(wired, "c1").state == "terminal")
+    assert card(wired, "ask-a").status == "shown"
+    await _answered(core, wired, asks, "ask-a")
+    core.end(asks, reply="sent")
+    await runner
+
+    assert _result(wired, "c1").error_code == AGENT_CALL_REFUSED
+    assert await _one_card_at_a_time(wired) == ["ask-a"]
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize("decision", ["permission", "answer"])
+async def test_the_model_decides_on_a_question_once_the_person_decided(decision):
+    """The batch holds an Agent's question and one the person decides."""
     owned = ask_call() if decision == "answer" else task_call("c1")
     wired, core, runner = await _started(owned, task_call("c2"))
     await until(lambda: len(core.sends) == (1 if decision == "answer" else 2))
     parked = _steps(core)[-1]
-    ruled = _steps(core)[0]
+    asks = _steps(core)[0]
     if decision != "answer":
-        await _shown(core, wired, ruled, "rule-a")
+        await _shown(core, wired, asks, "ask-a")
     core.statuses[parked] = [held(parked)]
     core.waiting(parked)
     await until(lambda: entry_of(wired, "c2").state == "input_required")
@@ -419,14 +380,12 @@ async def test_the_model_decides_on_a_held_question_once_the_owner_decided(decis
 
     if decision == "answer":
         await _answer_ask(wired)
-    elif decision == "approve":
-        await _approve(core, wired, ruled, "rule-a")
+    else:
+        await _answered(core, wired, asks, "ask-a")
         await _settle_tasks()
         # The approved Agent still works, so the model waits for it.
         assert len(wired.runtime.requests) == 1
-        core.end(ruled, reply="sent")
-    else:
-        _reject(core, ruled, "rule-a")
+        core.end(asks, reply="sent")
     await runner
 
     # Asked once, with the question presented; its final answer dropped it.

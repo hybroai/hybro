@@ -70,10 +70,6 @@ class HITLInteractionKind(StrEnum):
     POLICY_DECISION = "policy_decision"
 
 
-# The interaction kinds a session may hold for its client.
-ClientQuestionKind = Literal["questionnaire", "policy_decision", "auth_challenge"]
-
-
 def held_for_client(member_kinds: Iterable[str], held_kinds: Collection[str]) -> bool:
     """Whether every member of one interaction shares a kind held for a client.
 
@@ -420,23 +416,6 @@ class ClientQuestion(FrozenDTO):
     reply_round: int | None = Field(default=None, ge=0, le=100)
 
 
-class PassOnStage(FrozenDTO):
-    """Where a client's pass on stands in its Run, ahead of the room log.
-
-    ``passing_on``: the Run recorded the pass on and the kernel will publish
-    it. ``canceled``: it was recorded but will never be published (the Run
-    is canceling or ended, the publication was refused, or the call moved
-    on first). No stage: the question reached publication, and the log has
-    its own records.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    interaction_id: _NonBlankId
-    round: int = Field(ge=0, le=100)
-    stage: Literal["passing_on", "canceled"]
-
-
 class HITLRouteSnapshot(_HITLContract):
     """Immutable application target captured when an interaction is created."""
 
@@ -510,7 +489,6 @@ __all__ = [
     "ClientQuestion",
     "ClientAnswerItem",
     "ClientQuestionItem",
-    "ClientQuestionKind",
     "HITLAnswer",
     "HITLAnswerKind",
     "HITLApplicationRoute",
@@ -529,6 +507,5 @@ __all__ = [
     "HITLRouteSnapshot",
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
-    "PassOnStage",
     "held_for_client",
 ]

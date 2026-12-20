@@ -10,7 +10,6 @@ bundled orchestrator's client reads it.
 expires a Step's question, as its timer would.
 ``POST /test/chat/rooms/{room_id}/questions/{interaction_id}/expire-ask`` is
 the expiry trigger of a ``request_user_input`` card.
-``POST /test/chat/hitl/reconcile`` runs one pass of the HITL reconciler.
 Mounted only by ``serve.py``.
 """
 
@@ -102,11 +101,6 @@ async def expire_ask(
     )
     if task is None:
         raise HTTPException(status_code=404, detail="no open card")
-    card = next(
-        card
-        for card in task.turn.questions
-        if card.open and card.interaction_id == interaction_id
-    )
     stored = await orchestrator._turn_deps.decisions.insert(
         QuestionDecision(
             interaction_id=interaction_id,
@@ -116,25 +110,8 @@ async def expire_ask(
             created_at=utcnow(),
         )
     )
-    task.enqueue(
-        AnswerNote(interaction_id=interaction_id, round=card.round, outcome="decided")
-    )
+    task.enqueue(AnswerNote(interaction_id=interaction_id, outcome="decided"))
     return {"kind": stored.kind}
-
-
-@router.post("/test/chat/hitl/reconcile")
-async def reconcile_hitl(
-    user: Annotated[ClerkUser, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """One pass of the HITL reconciler, as its periodic job runs it."""
-
-    return {"counts": await _reconcile()}
-
-
-async def _reconcile() -> dict[str, int]:
-    # The HITL reconciler went with the old step path; the scenarios that
-    # call it are skipped until piece 2.
-    raise HTTPException(status_code=503, detail="no reconciler")
 
 
 def _deadline(seconds: float) -> float:

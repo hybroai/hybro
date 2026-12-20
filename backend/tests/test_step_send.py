@@ -359,24 +359,20 @@ async def test_the_files_route_is_refused_until_piece_6(make_rig):
         assert response.status_code == 400
 
 
-async def test_agent_questions_is_accepted_and_ignored(make_rig):
+async def test_agent_questions_is_an_unknown_field(make_rig):
     rig = await make_rig()
     async with rig.client() as client:
-        opened = (await rig.send(client, "req-1", agent_questions="owner")).json()
-        session_id = opened["session_id"]
-        # Not fingerprinted: a retry with another value returns the receipt.
-        again = await rig.send(client, "req-1", agent_questions="client")
-        assert again.status_code == 200
-        assert again.json()["session_id"] == session_id
-        # Not checked on a follow-up.
-        follow = await rig.send(
-            client, "req-2", session_id=session_id, agent_questions="owner"
+        sent = await rig.send(client, "req-1", agent_questions="client")
+        opened = await client.post(
+            "/sessions",
+            json={
+                "client_request_id": "open-1",
+                "client_label": "tester",
+                "agent_questions": "client",
+            },
         )
-        assert follow.status_code == 200
-        status = (await client.get(f"/sessions/{session_id}")).json()
-        assert status["agent_questions"] == "client"
-    stored = await rig.mongo.collection("core_sessions").find({})
-    assert "agent_questions" not in stored[0]
+        assert (sent.status_code, opened.status_code) == (422, 422)
+    assert await rig.mongo.collection("core_sessions").find({}) == []
 
 
 async def test_open_reads_open_and_a_retry_returns_it(make_rig):
@@ -385,17 +381,13 @@ async def test_open_reads_open_and_a_retry_returns_it(make_rig):
         body = {
             "client_request_id": "open-1",
             "client_label": "tester",
-            "agent_questions": "client",
         }
         first = await client.post("/sessions", json=body)
         assert first.status_code == 200, first.text
         opened = first.json()
         assert opened["state"] == "open"
         assert opened["status"] == "created"
-        assert opened["agent_questions"] == "client"
-        again = await client.post(
-            "/sessions", json={**body, "agent_questions": "owner"}
-        )
+        again = await client.post("/sessions", json=body)
         assert again.json() == opened
         status = (await client.get(f"/sessions/{opened['session_id']}")).json()
         assert status["state"] == "open"

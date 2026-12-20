@@ -175,7 +175,6 @@ ROOM_EVENT_PRODUCER_POLICY: dict[type, dict[str, FieldPolicy]] = {
             "request_ids": "identity",
             "action": "allowlisted_control",
             "client_request_id": "identity",
-            "round": "allowlisted_control",
             "reply_summary": "sanitized_text",
         },
     ),

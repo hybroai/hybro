@@ -1,24 +1,22 @@
-"""The model's choices on a question (B5 plan 4.4, 4.5, 4.11).
+"""The model's choices on an agent's question.
 
-A Step question held for the orchestrator's client is presented to the
-model, which passes it on (``surface_agent_questions``: a card), replies
-(the same agent tool again: a join), drops it (a final answer), or asks the
-person itself (``request_user_input``: a card of its own). The rules are
-those the core's kernel applied while the model loop ran on it, over the
-room's Session.
+The question of a Step is presented to the model, which shows it to the person
+(``surface_agent_questions``: a card), answers it (the same agent tool again: a
+join), drops it (a final answer), or asks the person itself
+(``request_user_input``: a card of its own). A permission or a sign-in is never
+presented: it is a card at once (``steps``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from jsonschema import Draft202012Validator
 
 from chat.orchestrator import questions
-from chat.orchestrator.client import CallOutcome, ClientApiError, ClientApiRefused
+from chat.orchestrator.client import ClientApiError, ClientApiRefused
 from chat.orchestrator.contracts.models import (
     AssistantMessage,
     OrchestratorRunState,
@@ -49,7 +47,7 @@ from chat.orchestrator.contracts.run_state import (
     _tool_error,
     supervisor_answer_observation,
 )
-from chat.orchestrator.stream import FAILING_LIMIT_SECONDS
+from chat.orchestrator.contracts.transcript import strip_history_label
 from chat.orchestrator.turns import QuestionDecision, TurnCall, TurnQuestion
 from common.observability import events as E
 from common.observability import log_id
@@ -65,25 +63,10 @@ logger = get_logger(__name__)
 QUESTION_TOOLS = frozenset(
     {REQUEST_USER_INPUT_TOOL_NAME, SURFACE_AGENT_QUESTIONS_TOOL_NAME}
 )
-# A pass-on that the read shows ``passing_on`` this long is sent again
-# (``execution/orchestrator_routing.py`` ``CLIENT_QUESTION_WAKE_GRACE_SECONDS``).
-PASSING_ON_RESEND_SECONDS = 120.0
-# The wait between pass-on sends while the read shows ``held``, doubling.
-PASS_ON_FIRST_SECONDS = 1.0
-PASS_ON_MAX_SECONDS = 30.0
-# Core codes that refuse a pass-on or a reply outright (4.3.3, 4.5.2).
-_REFUSED = frozenset(
-    {
-        (409, "question_not_held"),
-        (409, "question_not_pending"),
-        (404, "question_not_found"),
-        (409, "questions_not_held"),
-    }
-)
-SURFACE_PUBLICATION_FAILED = "surface_publication_failed"
-_SURFACE_PUBLICATION_FAILED_TEXT = (
-    "The Agent questions could not be published to the user."
-)
+# The answer route refuses a question that another write ended first.
+NOT_PENDING = (409, "question_not_pending")
+# How long a reply is sent again without a definite outcome.
+REPLY_SECONDS = 120.0
 # The kernel's surface result when a published question's Step asks again
 # (``kernel.py`` ``_observe_tool``).
 FOLLOW_UP_TEXT = "The user's answers were applied; the Agent requested follow-up input."
@@ -94,8 +77,7 @@ _AUTO_REPLY_LIMIT_TEXT = (
 _JOIN_NOT_INTERACTIVE_TEXT = "The Agent's question is no longer waiting for a reply."
 _REPLY_FAILED_TEXT = "The reply could not be delivered to the Agent."
 _REPLY_INVALID_TEXT = "The reply could not be sent."
-# The reply route takes text only (``SessionQuestionReply``): a join's files
-# are refused, never dropped.
+# An answer carries text only: a join's files are refused, never dropped.
 JOIN_FILES_TEXT = "A reply to an agent's question carries text only."
 # The ``request_user_input`` card's expiry reason (``approval`` HITL's).
 WORKING_STATES = frozenset({"pending", "accepted", "executing", "waiting_external"})
@@ -181,9 +163,7 @@ def _replaced(host: ChatTurnHost) -> frozenset[str]:
 def visible_input(host: ChatTurnHost) -> bool:
     """Whether any input is visible to the person (4.4, condition 2)."""
 
-    return any(
-        card.status in ("passing_on", "queued", "shown") for card in host.turn.questions
-    )
+    return any(card.status in ("queued", "shown") for card in host.turn.questions)
 
 
 def presentable(run: OrchestratorRunState) -> bool:
@@ -526,7 +506,7 @@ async def _refuse(
     return "rejected"
 
 
-# -- pass on (4.5.1) -----------------------------------------------------------------
+# -- show to the person --------------------------------------------------------------
 
 
 async def surface(  # noqa: C901 - the kernel's checks, in its order
@@ -538,9 +518,8 @@ async def surface(  # noqa: C901 - the kernel's checks, in its order
     assistant: AssistantMessage,
     lifecycle: KernelLifecycle | None,
 ) -> Routed:
-    """Pass a presented question on (``_suspend_for_surface_forward``): the
-    surface entry and a ``passing_on`` card in one checkpoint (I0), then
-    its start frames; the pass-on itself is sent from the turn wait."""
+    """Show a presented question to the person: the surface entry and its
+    queued card in one checkpoint (I0), then its start frames."""
 
     entries = run.tool_batches[batch_index].entries
     if any(
@@ -597,16 +576,14 @@ async def surface(  # noqa: C901 - the kernel's checks, in its order
         )
     parent = _current_call(host, step_id)
     public_id = _opaque_public_call_id(run.run_id, call.call_id)
-    card = TurnQuestion(
-        interaction_id=parked.interaction_id,
-        source="step",
-        kind=_kind_of(parked),
+    card = questions.step_card(
+        parked.interaction_id,
+        "information",
+        parked.interaction_questions,
         step_id=step_id,
         call_id=parent.call_id if parent is not None else None,
-        round=parked.client_question_round or 0,
         message_id=assistant.message_id,
-        status="passing_on",
-        created_at=host.clock.now(),
+        host=host,
     )
     run = await _write_entry(
         host,
@@ -658,15 +635,6 @@ async def surface(  # noqa: C901 - the kernel's checks, in its order
     return "done"
 
 
-def _kind_of(entry: ToolBatchEntry) -> Literal["information", "permission", "sign_in"]:
-    kinds = {question.interaction_kind for question in entry.interaction_questions}
-    if "auth_challenge" in kinds or entry.state == "auth_required":
-        return "sign_in"
-    if kinds == {"policy_decision"}:
-        return "permission"
-    return "information"
-
-
 def _current_call(host: ChatTurnHost, step_id: str) -> TurnCall | None:
     found = [
         call
@@ -674,142 +642,6 @@ def _current_call(host: ChatTurnHost, step_id: str) -> TurnCall | None:
         if call.step_id == step_id and call.result is None
     ]
     return found[-1] if found else None
-
-
-@dataclass
-class _PassOn:
-    started: float
-    next_at: float = 0.0
-    wait: float = PASS_ON_FIRST_SECONDS
-    refused: bool = False
-    passing_since: float | None = None
-
-
-@dataclass
-class PassOns:
-    """The pass-ons the turn sends (4.3.3, "The pass-on"): per card, when
-    the next send is due, and whether the core refused one outright."""
-
-    cards: dict[str, _PassOn] = field(default_factory=dict)
-
-    def wait(self, now: float) -> float | None:
-        due = [item.next_at - now for item in self.cards.values()]
-        return max(0.0, min(due)) if due else None
-
-
-async def send_pass_ons(host: ChatTurnHost, pass_ons: PassOns) -> None:
-    """Send each ``passing_on`` card's pass-on that is due, then mark its
-    Step due for the read that decides (no response code is proof)."""
-
-    now = host.client_clock()
-    open_ids = set()
-    for card in host.turn.questions:
-        if card.status != "passing_on" or card.step_id is None:
-            continue
-        open_ids.add(card.interaction_id)
-        state = pass_ons.cards.get(card.interaction_id)
-        if state is None:
-            state = pass_ons.cards[card.interaction_id] = _PassOn(started=now)
-        if state.next_at > now:
-            continue
-        outcome = await host.client.pass_on(
-            host.session_id,
-            card.interaction_id,
-            waits=host.task,
-            deadline=now + 30.0,
-        )
-        state.refused = state.refused or (outcome.status, outcome.code) in _REFUSED
-        sent_at = host.client_clock()
-        if state.passing_since is not None:
-            # The 120-s resend of a pass-on the core holds as ``passing_on``.
-            state.passing_since = sent_at
-            state.next_at = sent_at + PASSING_ON_RESEND_SECONDS
-        else:
-            delay = state.wait
-            if outcome.status == 429 and outcome.retry_after:
-                delay = max(delay, outcome.retry_after)
-            state.next_at = sent_at + delay
-            state.wait = min(state.wait * 2, PASS_ON_MAX_SECONDS)
-        host.notes.due.add(card.step_id)
-    for interaction_id in list(pass_ons.cards):
-        if interaction_id not in open_ids:
-            del pass_ons.cards[interaction_id]
-
-
-def pass_on_read(
-    host: ChatTurnHost,
-    pass_ons: PassOns,
-    card: TurnQuestion,
-    status: SessionStepStatus,
-) -> Literal["failed", "keep"]:
-    """A ``passing_on`` card's read when its question is ``held`` or
-    ``passing_on`` (4.3.3). Still held: the pass-on is sent again on its
-    backoff, or has failed once the core refused it outright or the
-    failing limit passed. ``passing_on``: it is sent again after 120 s."""
-
-    now = host.client_clock()
-    state = pass_ons.cards.setdefault(card.interaction_id, _PassOn(started=now))
-    current = questions.card_state(card, status.question_states)
-    if current is None or current == "later":
-        return "keep"
-    if current.status == "held":
-        state.passing_since = None
-        if state.refused or now - state.started >= FAILING_LIMIT_SECONDS:
-            return "failed"
-    elif current.status == "passing_on" and state.passing_since is None:
-        state.passing_since = now
-        state.next_at = now + PASSING_ON_RESEND_SECONDS
-    return "keep"
-
-
-async def surface_failed(host: ChatTurnHost, card: TurnQuestion) -> None:
-    """The pass-on was refused or never published: the card is dropped and
-    the surface entry closes with ``surface_publication_failed``, in one
-    checkpoint (a restart between the two would leave the entry waiting on
-    no card); the question stays held and presented. The card was never
-    shown, so it has no frames."""
-
-    run = await host._load(host.turn.turn_id)
-    batches = list(run.tool_batches)
-    surfaces: list[str] = []
-    for batch_index, batch in enumerate(batches):
-        entries = list(batch.entries)
-        for entry_index, entry in enumerate(entries):
-            if (
-                entry.surface_for_call_record_id == card.step_id
-                and entry.interaction_id == card.interaction_id
-                and entry.state != "terminal"
-            ):
-                call = ToolCall(
-                    call_id=entry.call_id, tool_name=entry.tool_name, arguments={}
-                )
-                entries[entry_index] = entry.model_copy(
-                    update={
-                        "state": "terminal",
-                        "buffered_terminal_result": _tool_error(
-                            call,
-                            SURFACE_PUBLICATION_FAILED,
-                            _SURFACE_PUBLICATION_FAILED_TEXT,
-                        ),
-                    }
-                )
-                surfaces.append(entry.call_id)
-        batches[batch_index] = batch.model_copy(update={"entries": entries})
-    failed = ",".join(surfaces) or f"{card.interaction_id}:{card.round}"
-    cards = [
-        item.model_copy(
-            update={"status": "dropped", "cause": "read", "decided_by": None}
-        )
-        if item.open and item.interaction_id == card.interaction_id
-        else item
-        for item in host.turn.questions
-    ]
-    await host._commit(
-        run,
-        updates={"tool_batches": batches},
-        command_id=f"chat-surface-failed:{failed}",
-        turn_changes={"questions": cards},
-    )
 
 
 def surface_ends(
@@ -841,8 +673,8 @@ def surface_ends(
 
 
 def follow_up_result(entry: ToolBatchEntry) -> ToolResult:
-    """A published question's Step asked again: its surface entry's result,
-    the kernel's follow-up text (K:754-800)."""
+    """The Step of a question the person answered asked again: its surface
+    entry's result."""
 
     from chat.orchestrator.contracts.models import TextPart
 
@@ -866,7 +698,7 @@ def end_result(result: ToolResult) -> Callable[[ToolBatchEntry], ToolResult]:
     return result_of
 
 
-# -- reply (4.5.2) -------------------------------------------------------------------
+# -- the model's answer --------------------------------------------------------------
 
 
 def join_target(run: OrchestratorRunState, call: ToolCall) -> str | None:
@@ -917,8 +749,8 @@ async def join(
         )
         return "rejected"
     parent = _current_call(host, step_id)
-    # The newest presented question of the Step: after a reply and a re-ask
-    # it is the last join's, at the next round.
+    # The newest presented question of the Step: after a reply and another
+    # question it is the last join's.
     parked = next(
         (
             entry
@@ -931,6 +763,22 @@ async def join(
         None,
     )
     assert parent is not None and parked is not None
+    if any(
+        card.interaction_id == parked.interaction_id
+        for card in questions.open_cards(host, step_id)
+    ):
+        # The person has the question on a card: the model does not answer it.
+        await host._set_entry(
+            run,
+            batch_index,
+            entry_index,
+            state="terminal",
+            result=_tool_error(
+                call, "join_target_not_interactive", _JOIN_NOT_INTERACTIVE_TEXT
+            ),
+            command=f"join-carded:{call.call_id}",
+        )
+        return "rejected"
     from chat.orchestrator import turns
 
     index = len(host.turn.calls)
@@ -945,7 +793,6 @@ async def join(
         model_call_id=call.call_id,
         assistant_message_id=assistant.message_id,
         join_of=parent.call_id,
-        reply_id=f"{call.call_id}:reply",
     )
     run = await _write_entry(
         host,
@@ -955,10 +802,9 @@ async def join(
         {
             "state": "accepted",
             "opaque_public_call_id": stored.call_id,
-            # The join takes the parent's question: a re-ask moves it on.
+            # The join takes the parent's question: the next one moves it on.
             "suspended_call_record_id": step_id,
             "interaction_id": parked.interaction_id,
-            "client_question_round": parked.client_question_round,
         },
         command=f"chat-join:{call.call_id}",
         turn_changes={"calls": [*host.turn.calls, stored]},
@@ -985,23 +831,19 @@ async def join(
     return "done"
 
 
-def _join_code(outcome: CallOutcome | ClientApiError) -> tuple[str, str]:
-    status = getattr(outcome, "status", None)
-    code = getattr(outcome, "code", None)
-    if (status, code) == (409, "reply_limit_reached"):
-        return "auto_reply_limit_reached", _AUTO_REPLY_LIMIT_TEXT
-    if (status, code) in _REFUSED:
+def _join_code(error: ClientApiError) -> tuple[str, str]:
+    if (error.status, error.code) == (404, "question_not_found"):
         return "join_target_not_interactive", _JOIN_NOT_INTERACTIVE_TEXT
-    if status in (409, 422) and code in ("request_conflict", None) or status == 422:
+    if error.status == 422:
         return "invalid_tool_call", _REPLY_INVALID_TEXT
     return "model_reply_dispatch_failed", _REPLY_FAILED_TEXT
 
 
 async def send_replies(host: ChatTurnHost, open_calls: set[str]) -> None:
-    """Send each join with no receipt: ``POST .../reply`` with its stored
-    ``reply_id`` and text (a retry never sends it twice). A 202 makes its
-    entry ``waiting_external``; a refusal ends the join with the kernel's
-    join failure code, after a read for a failure that may have committed."""
+    """Send each join with no receipt as the answer to its question. Sending it
+    again is safe, since the core takes one answer. Taken, its entry becomes
+    ``waiting_external``; refused, the join ends with a failure code, after a
+    read for an answer whose fate is unclear."""
 
     from chat.orchestrator.client import SessionGone
 
@@ -1012,60 +854,58 @@ async def send_replies(host: ChatTurnHost, open_calls: set[str]) -> None:
             or call.result is not None
         ):
             continue
-        parent_entry = _parent_question(host, call)
-        assert call.reply_id is not None and call.model_call_id is not None
-        if parent_entry is None:
+        question_id = _question_of(host, call)
+        if question_id is None:
             await _end_join(
                 host, call, "join_target_not_interactive", _JOIN_NOT_INTERACTIVE_TEXT
             )
             continue
-        qid, round_ = parent_entry
         try:
-            await host.client.reply(
+            await host.client.answer(
                 host.session_id,
-                qid,
-                reply_id=call.reply_id,
-                text=str(call.arguments.get("task", "")),
+                question_id,
+                body={"text": strip_history_label(call.arguments["task"])},
                 waits=host.task,
-                deadline=host.client_clock() + 120.0,
+                deadline=host.client_clock() + REPLY_SECONDS,
+                retry=True,
             )
         except SessionGone:
             raise
         except ClientApiError as error:
-            code, text = _join_code(error)
-            fields: dict[str, Any] = {}
-            if isinstance(error, ClientApiRefused) and error.code is not None:
-                fields["code"] = log_id(error.code)
-            logger.emit(
-                E.CHAT_TURN_FAILED,
-                turn_id=log_id(host.turn.turn_id),
-                error_class=type(error).__name__,
-                stage="reply",
-                **fields,
-            )
-            if code == "model_reply_dispatch_failed" and await _replied(
-                host, call, qid, round_
-            ):
-                await _replied_external(host, call, open_calls)
-                continue
-            await _end_join(host, call, code, text)
-            continue
+            if (error.status, error.code) != NOT_PENDING:
+                fields: dict[str, Any] = {}
+                if isinstance(error, ClientApiRefused) and error.code is not None:
+                    fields["code"] = log_id(error.code)
+                logger.emit(
+                    E.CHAT_TURN_FAILED,
+                    turn_id=log_id(host.turn.turn_id),
+                    error_class=type(error).__name__,
+                    stage="reply",
+                    **fields,
+                )
+                code, text = _join_code(error)
+                if code != "model_reply_dispatch_failed" or not await _moved_on(
+                    host, call, question_id
+                ):
+                    await _end_join(host, call, code, text)
+                    continue
+            # An earlier attempt was taken, or the Step ended: its read shows it.
+            host.notes.due.add(call.step_id)
         await _replied_external(host, call, open_calls)
 
 
-def _parent_question(host: ChatTurnHost, call: TurnCall) -> tuple[str, int] | None:
+def _question_of(host: ChatTurnHost, call: TurnCall) -> str | None:
     run = host.turn.loop_state
     assert run is not None
     for batch in run.tool_batches:
         for entry in batch.entries:
             if entry.call_id == call.model_call_id and entry.interaction_id:
-                return entry.interaction_id, entry.client_question_round or 0
+                return entry.interaction_id
     return None
 
 
-async def _replied(host: ChatTurnHost, call: TurnCall, qid: str, round_: int) -> bool:
-    """Whether a failed reply was committed: the read shows ``replied`` at
-    the entry's round (``session/facade.py:192-195``)."""
+async def _moved_on(host: ChatTurnHost, call: TurnCall, question_id: str) -> bool:
+    """Whether the Step no longer waits for this question."""
 
     try:
         status = await host.client.read_step(
@@ -1076,7 +916,7 @@ async def _replied(host: ChatTurnHost, call: TurnCall, qid: str, round_: int) ->
         )
     except ClientApiError as error:
         # Unknown: the join ends failed, and the Step's next read shows
-        # whether the reply landed.
+        # whether the answer was taken.
         logger.emit(
             E.CHAT_TURN_FAILED,
             turn_id=log_id(host.turn.turn_id),
@@ -1084,10 +924,7 @@ async def _replied(host: ChatTurnHost, call: TurnCall, qid: str, round_: int) ->
             stage="reply_read",
         )
         return False
-    return any(
-        state.question_id == qid and state.round == round_ and state.status == "replied"
-        for state in status.question_states
-    )
+    return status.question is None or status.question.question_id != question_id
 
 
 async def _replied_external(
@@ -1465,7 +1302,7 @@ async def drop_parked(
     for step_id in sorted(steps):
         for card in questions.open_cards(host, step_id):
             action = "canceled" if card.status == "shown" else "drop"
-            await questions.close_card(host, card, action, None, cause="drop")
+            await questions.close_card(host, card, action, cause="drop")
         ended, cancel_pending = await _cancel_held(host, step_id)
         run = await _close_step_entries(host, step_id, ended, cancel_pending)
     return run
@@ -1584,7 +1421,6 @@ __all__ = [
     "JOIN_FILES_TEXT",
     "QUESTION_TOOLS",
     "SUPERVISOR_HITL",
-    "PassOns",
     "apply_decisions",
     "ask_user",
     "settle_asks",
@@ -1597,13 +1433,10 @@ __all__ = [
     "has_parked",
     "join",
     "join_target",
-    "pass_on_read",
     "publish_ends",
     "route",
-    "send_pass_ons",
     "send_replies",
     "should_decide",
     "surface",
-    "surface_failed",
     "update_payload",
 ]

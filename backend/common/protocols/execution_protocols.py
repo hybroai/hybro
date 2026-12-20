@@ -10,7 +10,7 @@ from common.dto import (
     StepResult,
 )
 from common.dto.execution import OwnerCancelCause
-from common.dto.hitl import ClientAnswerItem, ClientQuestion, PassOnStage
+from common.dto.hitl import ClientAnswerItem, ClientQuestion
 
 
 @runtime_checkable
@@ -99,12 +99,6 @@ class HITLManager(Protocol):
     async def get_run_questions(
         self, conversation_id: str, run_ids: list[str]
     ) -> list[ClientQuestion]: ...
-    async def get_pass_on_stages(
-        self,
-        conversation_id: str,
-        run_id: str,
-        questions: list[tuple[str, int]],
-    ) -> list[PassOnStage]: ...
     async def forward_agent_question(
         self, conversation_id: str, interaction_id: str
     ) -> str: ...

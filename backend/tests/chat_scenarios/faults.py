@@ -16,6 +16,8 @@ Points:
 - ``read_due``: a waiting batch's loop, before its 60-s reads.
 - ``batch_end``: the write that flushes a batch (``chat-batch-end``).
 - ``step_end``: the write of an ended Step's result (``_end_call``).
+- ``answer_taken``: after the core took a card's answer, before the turn
+  writes it.
 - ``file_copied``: after a copy's entry is written to the link's file map
   (``set_file``), before the body's ``chat-files`` checkpoint.
 - ``event_commit``: the commit of a room event's transaction
@@ -72,7 +74,7 @@ def _after(point: str, method: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def install() -> None:
-    from chat.orchestrator import steps
+    from chat.orchestrator import answers, steps
     from chat.orchestrator.frames import FrameWriter
     from chat.orchestrator.host import ChatTurnHost
     from chat.orchestrator.repository.mongo import MongoRoomSessionLinkStore
@@ -101,6 +103,7 @@ def install() -> None:
     FrameWriter.settle = _before("settle", FrameWriter.settle)  # type: ignore[method-assign]
     steps._read_due = _before("read_due", steps._read_due)  # type: ignore[attr-defined]
     steps._end_call = _before("step_end", steps._end_call)  # type: ignore[attr-defined]
+    answers._deliver = _after("answer_taken", answers._deliver)  # type: ignore[attr-defined]
     MongoRoomSessionLinkStore.set_file = _after(  # type: ignore[method-assign]
         "file_copied", MongoRoomSessionLinkStore.set_file
     )

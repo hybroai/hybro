@@ -469,10 +469,5 @@ __all__ = ["EventPublisherImpl"]
 
 
 def _client_question_identity(event: ClientQuestionEvent) -> str:
-    """Interaction, revision and action; the round only above 0.
-
-    Round 0 keeps the keys records were written with before replies had
-    rounds, so a replayed write finds its stored record.
-    """
-    identity = f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
-    return f"{identity}:{event.round}" if event.round > 0 else identity
+    """Interaction, revision and action."""
+    return f"{event.interaction_id}:{event.interaction_revision}:{event.action}"

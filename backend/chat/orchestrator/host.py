@@ -246,10 +246,12 @@ class ChatTurnHost:
         # Set when a card's Step ended in a way that ends the turn (B5 plan
         # 4.9): ``canceled`` or ``expired``.
         self.question_end: questions.StepOutcome | None = None
-        # The pass-ons in flight (B5 4.5.1), and whether the decisions store
-        # may hold a ``request_user_input`` decision not yet applied (4.11).
-        self.pass_ons = choices.PassOns()
+        # Whether the decisions store may hold a ``request_user_input``
+        # decision not yet applied (4.11).
         self.decisions_due = True
+        # The Steps read again at once after a read that showed
+        # ``waiting_on_client`` with no question.
+        self.read_again: set[str] = set()
 
     # -- the turn ------------------------------------------------------------------
 

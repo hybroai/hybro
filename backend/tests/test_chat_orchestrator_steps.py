@@ -301,7 +301,7 @@ def test_the_new_codes_are_listed_once():
         "file_not_found",
         "file_too_large",
         "files_too_large",
-        "agent_question_unsupported",
+        "agent_question_too_long",
     }
 
 

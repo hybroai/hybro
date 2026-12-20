@@ -193,9 +193,6 @@ async def send_session_message(
     belongs to the client that opened it. `client_label` is required to open
     a session without a token, and deprecated with one.
 
-    `agent_questions` is accepted and ignored: an agent's question always waits
-    for the client, and responses read `client`.
-
     `files` is not supported in this build: a send with files is
     `request_rejected`.
 
@@ -271,8 +268,6 @@ async def open_session(
 
     Send the client token as `Authorization: Bearer <token>`. `client_label`
     is required without a token, and deprecated with one.
-
-    `agent_questions` is accepted and ignored; the response reads `client`.
     """
     try:
         return await sessions.open(request)
