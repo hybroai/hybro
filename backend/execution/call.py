@@ -51,6 +51,7 @@ MESSAGES = {
     "interrupted": "Hybro stopped during the Agent call.",
     "client_canceled": "The client canceled the Step.",
     "session_closed": "The Session was closed.",
+    "time_limit_exceeded": "The Step ran over its time limit.",
 }
 
 # What the SDK and httpx raise when a send may have reached the agent.
@@ -84,6 +85,18 @@ def interrupted() -> CallOutcome:
 def canceled(code: Literal["client_canceled", "session_closed"]) -> CallOutcome:
     """The outcome of a call that a cancel or its Session's close ended."""
     return CallOutcome(state="canceled", error=call_error(code))
+
+
+def time_limit_exceeded(progress: step_call.CallProgress) -> CallOutcome:
+    """The outcome of a call that reached its time limit, with what it had
+    reached by then."""
+    return CallOutcome(
+        state="failed",
+        error=call_error("time_limit_exceeded"),
+        mode=progress.mode,
+        task_id=progress.task_id,
+        context_id=progress.context_id,
+    )
 
 
 class CallFailed(Exception):
@@ -160,8 +173,8 @@ async def run_call(
     """Run the call to its outcome, and the exception behind an
     ``agent_call_error``, which the caller logs by class.
 
-    ``CancelledError`` is not caught: the caller knows whether a stop or the
-    shutdown raised it. ``progress`` keeps what the call had reached.
+    ``CancelledError`` is not caught: the caller knows whether a stop, the time
+    limit or the shutdown raised it. ``progress`` keeps what the call had reached.
     """
 
     def ended(
@@ -213,4 +226,5 @@ __all__ = [
     "interrupted",
     "message_id",
     "run_call",
+    "time_limit_exceeded",
 ]

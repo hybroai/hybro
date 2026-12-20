@@ -195,7 +195,7 @@ async def test_chat_route_still_rejects_passthrough_mode():
 def test_passthrough_settings_defaults():
     settings = Settings()
 
-    assert settings.orchestrator_passthrough_deadline_seconds == 300.0
+    assert settings.orchestrator_passthrough_deadline_seconds == 600.0
     assert settings.orchestrator_passthrough_max_transport_retries_per_call == 2
 
 

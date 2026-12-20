@@ -130,6 +130,14 @@ def _fingerprint(request: SessionMessageRequest) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def time_limit(step_seconds: int | None, owner_seconds: float) -> float:
+    """The seconds a Step's call may take: the smaller of the Step's own limit
+    and the owner's, and the owner's when the Step has none."""
+    if step_seconds is None:
+        return owner_seconds
+    return min(step_seconds, owner_seconds)
+
+
 async def _resolve_agent(
     resolver: AgentNetworkTargetResolver, agent_id: str, subnet_id: str | None
 ) -> AgentInfo:
@@ -251,6 +259,7 @@ class SessionService:
         events: EventLog,
         execution: Execution,
         clients: ClientRegistry,
+        time_limit_seconds: float,
         slots: StreamSlots | None = None,
     ) -> None:
         self._sessions = sessions
@@ -258,6 +267,7 @@ class SessionService:
         self._events = events
         self._execution = execution
         self._clients = clients
+        self._time_limit_seconds = time_limit_seconds
         self._slots = slots or StreamSlots()
 
     # -- the client ----------------------------------------------------------
@@ -425,7 +435,11 @@ class SessionService:
         except Exception as exc:
             self._execution.forget(call_id)
             raise self._dropped(session_id, "send", "failed", exc) from None
-        self._execution.start(call, request.text)
+        self._execution.start(
+            call,
+            request.text,
+            time_limit=time_limit(request.time_limit_seconds, self._time_limit_seconds),
+        )
         return self._receipt(record, step)
 
     async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:

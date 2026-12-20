@@ -12,7 +12,7 @@ from a2a_adapter import step_call
 from common.observability import events as E
 from common.observability import get_logger, log_id
 from events import Change
-from execution.call import Sleep, run_call
+from execution.call import Sleep, run_call, time_limit_exceeded
 from execution.models import AgentCall, CallOutcome
 from execution.protocols import AgentCallRepository, CallEnded
 
@@ -35,9 +35,9 @@ class Execution:
     """Owns ``core_agent_calls`` and the tasks that run the calls.
 
     ``create``, ``end`` and ``delete`` are writes inside a commit ``session``
-    opens; ``start`` runs a created call and hands its outcome to
-    ``CallEnded``. ``stop_call`` stops a call whose record a commit ended or
-    deleted. It never decides what follows a result.
+    opens; ``start`` runs a created call, within its time limit, and hands its
+    outcome to ``CallEnded``. ``stop_call`` stops a call whose record a commit
+    ended or deleted. It never decides what follows a result.
 
     The calls of this process are in memory from ``create`` until their
     exchange with the agent ends, which is before the end commit: a stop never
@@ -96,7 +96,8 @@ class Execution:
                 return
             after = page[-1].call_id
 
-    def start(self, call: AgentCall, prompt: str) -> None:
+    def start(self, call: AgentCall, prompt: str, *, time_limit: float) -> None:
+        """Run a created call, for at most ``time_limit`` seconds."""
         if self._ended is None:
             raise RuntimeError("Execution.start before bind")
         running = self._running.get(call.call_id)
@@ -110,7 +111,7 @@ class Execution:
             self._not_started(call, "shutting_down")
             return
         running.task = asyncio.create_task(
-            self._run(call, prompt, running, self._ended)
+            self._run(call, prompt, running, self._ended, time_limit)
         )
         self._tasks.add(running.task)
         running.task.add_done_callback(self._tasks.discard)
@@ -126,17 +127,28 @@ class Execution:
             running.task.cancel()
 
     async def _run(
-        self, call: AgentCall, prompt: str, running: _Running, ended: CallEnded
+        self,
+        call: AgentCall,
+        prompt: str,
+        running: _Running,
+        ended: CallEnded,
+        time_limit: float,
     ) -> None:
         started = time.monotonic()
+        over_limit = False
         try:
-            outcome, exc = await run_call(
-                call,
-                prompt,
-                progress=running.progress,
-                secret_values=self._secret_values,
-                sleep=self._sleep,
-            )
+            async with asyncio.timeout(time_limit):
+                outcome, exc = await run_call(
+                    call,
+                    prompt,
+                    progress=running.progress,
+                    secret_values=self._secret_values,
+                    sleep=self._sleep,
+                )
+        except TimeoutError:
+            # ``run_call`` lets no ``TimeoutError`` through: this is the limit.
+            over_limit = True
+            outcome, exc = time_limit_exceeded(running.progress), None
         except asyncio.CancelledError:
             if not running.stopped:
                 # Shutdown: the record stays ``running``.
@@ -164,6 +176,10 @@ class Execution:
                 change="end",
                 why="failed",
             )
+        if over_limit:
+            # Also when a cancel, a close or a delete committed first: it found
+            # no call to stop.
+            await step_call.cancel_task(running.progress, agent_url=call.agent_url)
 
     @staticmethod
     def _not_started(call: AgentCall, reason: str) -> None:

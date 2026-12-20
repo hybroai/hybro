@@ -109,10 +109,9 @@ class Settings(BaseModel):
     )
     orchestrator_ultimate_tool_execution: str = "parallel"
 
-    # Passthrough: zero model turns and one call to the single mentioned Agent.
-    # The deadline counts active time only; a suspended Run's clock is stopped.
+    # The owner's limit for the Agent call of one Step, streaming or blocking.
     orchestrator_passthrough_deadline_seconds: float = Field(
-        default=300.0, gt=0, le=_MAX_DEADLINE_SECONDS
+        default=600.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
     orchestrator_passthrough_max_transport_retries_per_call: int = Field(
         default=2, gt=0, le=100

@@ -390,6 +390,7 @@ describe('SessionRecordView', () => {
 
   it.each([
     ['provider_error', 'The model provider returned an error.'],
+    ['time_limit_exceeded', 'The step ran over its time limit.'],
     ['agent_timeout', 'The request failed.'],
     ['The agent stopped responding.', 'The agent stopped responding.'],
   ])('shows the failure %s as %s', async (reason, text) => {

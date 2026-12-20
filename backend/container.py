@@ -1027,6 +1027,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     llm_provider, "provider_secret_values", ()
                 ),
             ),
+            time_limit_seconds=(
+                runtime.settings.orchestrator_passthrough_deadline_seconds
+            ),
         )
         await start_step_path(_step_path, mongo=mongo_dal)
 
@@ -1416,8 +1419,10 @@ def create_step_path(
     mongo: MongoDAL,
     clients: ClientRegistry,
     secret_values: Callable[[], Iterable[str]],
+    time_limit_seconds: float,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> StepPath:
+    """``time_limit_seconds`` is the owner's limit for a Step's Agent call."""
     events = MongoEventLog(mongo)
     execution = Execution(
         MongoAgentCallRepository(mongo), secret_values=secret_values, sleep=sleep
@@ -1428,6 +1433,7 @@ def create_step_path(
         events=events,
         execution=execution,
         clients=clients,
+        time_limit_seconds=time_limit_seconds,
     )
     execution.bind(sessions)
     return StepPath(events=events, execution=execution, sessions=sessions)

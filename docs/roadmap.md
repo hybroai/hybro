@@ -688,7 +688,7 @@ An existing client or owner can notice these changes:
   `room_memories` and `conversation_content`. Going back to a 0.4.x release
   makes them again, empty: chat there has no history from before either.
 - A chat agent call is limited by `orchestrator_passthrough_deadline_seconds`,
-  300 s by default.
+  600 s by default.
 - A step that waits for the owner's answer to a check rule has no Run until
   the owner approves. A call an unreleased build held for the owner ends at
   the upgrade, and its question closes.
@@ -834,6 +834,11 @@ against a scripted A2A agent.
 - The Inbox holds a check rule's asks only. Which route the Panel answers
   them through is open (see "Open in this phase").
 - A sign-in request from an agent reaches the client too.
+- The time limit of a step (`orchestrator_passthrough_deadline_seconds`, or the
+  step's shorter `time_limit_seconds`) also ends the call to an agent that does
+  not stream; in v0.4.10 only a 600 s transport timeout did. So that such an
+  agent keeps its time, the setting's default goes from 300 to 600. A value
+  the owner set is kept.
 - In Room chat an agent's question still shows as a card, and the
   orchestrator answers it as the client. A check rule's ask is answered by
   the owner (see [Open questions](design.md#open-questions)).

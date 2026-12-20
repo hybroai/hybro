@@ -274,7 +274,7 @@ Passthrough Runs (session sends, no orchestrator model turns):
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.orchestrator_passthrough_deadline_seconds` | `300` | Active seconds a passthrough Run may take; time spent waiting for the owner or a remote Agent does not count. A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`; a larger one is cut to this value. Must be greater than 0. |
+| `backend.orchestrator_passthrough_deadline_seconds` | `600` | Seconds a step's call to its agent may take, whether the agent streams or not; at the limit the step fails with `time_limit_exceeded`. A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`; a larger one is cut to this value. A call also ends after 600 seconds without data from the agent, however high this is. Must be greater than 0. |
 | `backend.orchestrator_passthrough_max_transport_retries_per_call` | `2` | Transport retries for the single Agent call. Must be greater than 0. |
 
 Sessions:

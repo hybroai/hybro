@@ -127,14 +127,13 @@ class SessionMessageRequest(BaseModel):
     time_limit_seconds: StepTimeLimit | None = Field(
         default=None,
         description=(
-            "Active seconds this step may take, from 1 to 315360000; a value "
-            "above the owner's limit for a step "
-            "(`orchestrator_passthrough_deadline_seconds`, default 300) is cut "
-            "to it. Left out, the owner's limit applies. Time the step waits "
-            "for a person, or for a task the agent acknowledged, does not "
-            "count. The limit stops a streaming call; an agent that does not "
-            "stream answers one blocking request, which only Hybro's transport "
-            "timeout bounds. A retry with another value is `request_conflict`."
+            "Seconds this step's call to the agent may take, from 1 to "
+            "315360000; a value above the owner's limit for a step "
+            "(`orchestrator_passthrough_deadline_seconds`, default 600) is cut "
+            "to it. Left out, the owner's limit applies. It covers the whole "
+            "call, whether the agent streams or not. At the limit the step "
+            "fails with `error.code` `time_limit_exceeded`. A retry with "
+            "another value is `request_conflict`."
         ),
     )
 

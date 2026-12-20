@@ -252,8 +252,9 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "number",
         "Direct call deadline (seconds)",
-        "Active time a Run that calls one mentioned agent may take. A step may "
-        "set a shorter limit.",
+        "How long a step's call to its agent may take, whether the agent "
+        "streams or not. A step may set a shorter limit. A call also ends after "
+        "600 seconds without data from the agent, however high this is.",
     ),
     _spec(
         "backend",

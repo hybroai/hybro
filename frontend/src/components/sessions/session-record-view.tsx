@@ -252,6 +252,7 @@ const FAILURE_TEXT: Record<string, string> = {
   tool_failure: 'An agent call failed.',
   hitl_error: 'A question could not be completed.',
   rejected: 'The request was rejected.',
+  time_limit_exceeded: 'The step ran over its time limit.',
   internal_error: 'The run could not be completed.',
 }
 

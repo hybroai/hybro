@@ -160,16 +160,23 @@ class CommitHold:
 
     ``at="start"`` holds it before its transaction starts, ``at="committed"``
     after it committed and before it returns. ``wait`` returns when the commit is
-    there. Later commits are not held, so they finish first.
+    there. Later commits are not held, so they finish first. ``skip`` lets that
+    many commits pass first.
     """
 
-    def __init__(self, mongo: FakeMongo, *, at: Literal["start", "committed"]) -> None:
+    def __init__(
+        self, mongo: FakeMongo, *, at: Literal["start", "committed"], skip: int = 0
+    ) -> None:
         self._reached = asyncio.Event()
         self.release = asyncio.Event()
         self._at = at
         start_session = mongo.start_session
 
         def held_session() -> Any:
+            nonlocal skip
+            if skip:
+                skip -= 1
+                return start_session()
             mongo.start_session = start_session
             return self._session(start_session())
 
@@ -247,6 +254,7 @@ class StepRig:
         mongo: FakeMongo | None = None,
         secret_values: tuple[str, ...] = (),
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        time_limit: float = 300.0,
     ) -> None:
         from api_gateway.owner_session import get_current_user, get_optional_user
         from container import create_step_path
@@ -274,6 +282,7 @@ class StepRig:
             clients=self.clients,
             secret_values=lambda: secret_values,
             sleep=sleep or no_sleep,
+            time_limit_seconds=time_limit,
         )
         self.app.state.api_gateway_deps = _deps(
             sessions=self.step_path.sessions,
