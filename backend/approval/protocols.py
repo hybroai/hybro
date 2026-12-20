@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from approval.models import Answer, EndStatus, Question
+from approval.models import AnsweredBy, EndStatus, Question
+from common.dto.question import QuestionAnswer
 from events import Change
 
 
 class QuestionExpired(Protocol):
     """Told that a Question reached its limit. It may have ended before."""
 
-    async def question_expired(self, question: Question) -> None: ...
+    async def question_expired(
+        self, *, session_id: str, step_id: str, question_id: str
+    ) -> None: ...
 
 
 class QuestionRepository(Protocol):
@@ -28,8 +31,9 @@ class QuestionRepository(Protocol):
         session_id: str,
         step_id: str,
         status: EndStatus,
-        answer: Answer | None,
         question_id: str | None,
+        answer: QuestionAnswer | None = None,
+        answered_by: AnsweredBy | None = None,
     ) -> Question: ...
 
     async def delete(self, change: Change, session_id: str) -> None: ...
@@ -39,6 +43,14 @@ class QuestionRepository(Protocol):
     async def for_steps(
         self, session_id: str, step_ids: list[str]
     ) -> list[Question]: ...
+
+    async def pending_from_agent(
+        self, session_id: str, step_ids: list[str]
+    ) -> list[Question]: ...
+
+    async def count_from_agent(
+        self, change: Change, session_id: str, step_id: str
+    ) -> int: ...
 
     async def oldest_pending(self, session_id: str) -> Question | None: ...
 

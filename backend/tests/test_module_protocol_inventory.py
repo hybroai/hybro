@@ -76,6 +76,7 @@ EXPECTED_METHODS = {
     "approval.protocols": {
         "QuestionExpired": {"question_expired"},
         "QuestionRepository": {
+            "count_from_agent",
             "create",
             "delete",
             "end",
@@ -84,6 +85,7 @@ EXPECTED_METHODS = {
             "for_steps",
             "get",
             "oldest_pending",
+            "pending_from_agent",
             "waiting_sessions",
         },
     },

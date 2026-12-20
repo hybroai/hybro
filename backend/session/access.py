@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from approval import Answer
 from client.models import ClientIdentity
+from common.dto.question import Decision
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
     SessionClosed,
@@ -91,7 +91,7 @@ class BoundOwnerSessionAccess:
         return await self._service.steps_for_owner(session_id, limit=limit, since=since)
 
     async def answer_question(
-        self, session_id: str, question_id: str, answer: Answer
+        self, session_id: str, question_id: str, answer: Decision
     ) -> SessionQuestionAnswered:
         return await self._service.answer_question(
             session_id, question_id, answer, resolver=self._resolver

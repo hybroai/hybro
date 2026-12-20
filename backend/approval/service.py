@@ -1,13 +1,15 @@
-"""``Approval``: the Questions a Step waits on, and their time limit."""
+"""``Approval``: the Questions a Step waits for, and their time limit."""
 
 from __future__ import annotations
 
 import asyncio
 import secrets
 from datetime import datetime, timedelta
+from typing import Literal
 
-from approval.models import Answer, EndStatus, Question
+from approval.models import Question
 from approval.protocols import QuestionExpired, QuestionRepository
+from common.dto.question import AgentQuestion, QuestionAnswer
 from common.utils.time import utcnow
 from events import Change
 
@@ -20,13 +22,14 @@ TIMER_SECONDS = 60.0
 class Approval:
     """Owns ``core_questions``.
 
-    ``ask``, ``end`` and ``delete`` are writes inside a commit ``session`` opens;
-    ``ask`` and ``end`` write the Question's Event with it. It never decides what
-    follows a decision.
+    ``ask``, ``ask_client``, ``answer``, ``end`` and ``delete`` are writes inside a
+    commit ``session`` opens; all but the delete write the Question's Event with it.
+    It never decides what follows an answer.
 
     A Question with a limit has one timer task from its commit (``watch``) or
     from the start (``start``), which tells ``QuestionExpired`` at the limit. The
-    timer stays when the Question ends before: it then finds nothing to expire.
+    timer holds only the Question's ids, and stays when the Question ends before:
+    it then finds nothing to expire.
     """
 
     def __init__(
@@ -58,18 +61,70 @@ class Approval:
     ) -> Question:
         """Write the pending Question of a rule that says ask; ``watch`` follows
         the commit."""
-        question = Question(
-            question_id=secrets.token_hex(16),
-            session_id=session_id,
-            step_id=step_id,
-            asked_by="rule",
-            text=text,
-            asked_at=at,
-            expires_at=None if self._deadline is None else at + self._deadline,
+        return await self._create(
+            change,
+            Question(
+                question_id=secrets.token_hex(16),
+                session_id=session_id,
+                step_id=step_id,
+                asked_by="rule",
+                text=text,
+                asked_at=at,
+                expires_at=self._expires_at(at),
+            ),
         )
+
+    async def ask_client(
+        self,
+        change: Change,
+        *,
+        session_id: str,
+        step_id: str,
+        question: AgentQuestion,
+        at: datetime,
+    ) -> Question:
+        """Write the pending Question of an agent; ``watch`` follows the commit."""
+        return await self._create(
+            change,
+            Question(
+                question_id=secrets.token_hex(16),
+                session_id=session_id,
+                step_id=step_id,
+                asked_by="agent",
+                text=question.text,
+                asked_at=at,
+                expires_at=self._expires_at(at),
+                kind=question.kind,
+                items=question.items,
+                interaction_id=question.interaction_id,
+                decision_ids=question.decision_ids,
+            ),
+        )
+
+    def _expires_at(self, at: datetime) -> datetime | None:
+        return None if self._deadline is None else at + self._deadline
+
+    async def _create(self, change: Change, question: Question) -> Question:
         await self._questions.create(change, question)
         await self._event(change, question)
         return question
+
+    async def answer(
+        self, change: Change, question: Question, answer: QuestionAnswer
+    ) -> None:
+        """Keep the answer of the one who may give it; ``Lost`` when the Question
+        is no longer pending. Of a sign-in's answer, which may be a password or a
+        code, the record keeps only that it was given."""
+        ended = await self._questions.end(
+            change,
+            session_id=question.session_id,
+            step_id=question.step_id,
+            status="answered",
+            question_id=question.question_id,
+            answer=None if question.kind == "sign_in" else answer,
+            answered_by="owner" if question.asked_by == "rule" else "client",
+        )
+        await self._event(change, ended)
 
     async def end(
         self,
@@ -77,21 +132,19 @@ class Approval:
         *,
         session_id: str,
         step_id: str,
-        status: EndStatus,
-        answer: Answer | None = None,
+        status: Literal["canceled", "expired"],
         question_id: str | None = None,
     ) -> None:
-        """End the Step's pending Question; ``Lost`` when it has none, or when
-        ``question_id`` names another."""
-        question = await self._questions.end(
+        """End the Step's pending Question with no answer; ``Lost`` when it has
+        none, or when ``question_id`` names another."""
+        ended = await self._questions.end(
             change,
             session_id=session_id,
             step_id=step_id,
             status=status,
-            answer=answer,
             question_id=question_id,
         )
-        await self._event(change, question)
+        await self._event(change, ended)
 
     async def delete(self, change: Change, session_id: str) -> None:
         await self._questions.delete(change, session_id)
@@ -108,12 +161,26 @@ class Approval:
             found.setdefault(question.step_id, []).append(question)
         return found
 
+    async def pending_from_agent(
+        self, session_id: str, step_ids: list[str]
+    ) -> dict[str, Question]:
+        """The agent's question each of these Steps waits for, by step id."""
+        pending = await self._questions.pending_from_agent(session_id, step_ids)
+        return {question.step_id: question for question in pending}
+
+    async def count_from_agent(
+        self, change: Change, session_id: str, step_id: str
+    ) -> int:
+        """How many questions the agent has asked in this Step."""
+        return await self._questions.count_from_agent(change, session_id, step_id)
+
     async def oldest_pending(self, session_id: str) -> Question | None:
+        """The check rule's question that waits longest for the owner."""
         return await self._questions.oldest_pending(session_id)
 
     async def waiting_sessions(self, *, limit: int) -> list[str]:
-        """The Sessions of the ``limit`` oldest pending Questions, each once, the
-        one that waits longest first."""
+        """The Sessions of the ``limit`` check rules' questions that wait longest
+        for the owner, each once, the longest wait first."""
         return await self._questions.waiting_sessions(limit=limit)
 
     # -- the time limit --------------------------------------------------------
@@ -137,18 +204,31 @@ class Approval:
             # After a stop the next start watches it.
             return
         timer = asyncio.create_task(
-            self._expire(question, question.expires_at, self._expired)
+            self._expire(
+                self._expired,
+                question.expires_at,
+                session_id=question.session_id,
+                step_id=question.step_id,
+                question_id=question.question_id,
+            )
         )
         self._timers.add(timer)
         timer.add_done_callback(self._timers.discard)
 
     @staticmethod
     async def _expire(
-        question: Question, expires_at: datetime, expired: QuestionExpired
+        expired: QuestionExpired,
+        expires_at: datetime,
+        *,
+        session_id: str,
+        step_id: str,
+        question_id: str,
     ) -> None:
         while (left := (expires_at - utcnow()).total_seconds()) > 0:
             await asyncio.sleep(min(left, TIMER_SECONDS))
-        await expired.question_expired(question)
+        await expired.question_expired(
+            session_id=session_id, step_id=step_id, question_id=question_id
+        )
 
     async def stop(self) -> None:
         """Cancel the timers, and start no other; the Questions stay pending."""

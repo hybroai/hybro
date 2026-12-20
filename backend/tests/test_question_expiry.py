@@ -136,7 +136,11 @@ async def test_an_expiry_and_a_cancel_end_the_step_once(make_rig, first):
         question = await _question(rig)
         writes = {
             "cancel": lambda: client.post(f"/sessions/{session_id}/steps/req-1/cancel"),
-            "expiry": lambda: rig.step_path.sessions.question_expired(question),
+            "expiry": lambda: rig.step_path.sessions.question_expired(
+                session_id=session_id,
+                step_id="req-1",
+                question_id=question.question_id,
+            ),
         }
         second = "expiry" if first == "cancel" else "cancel"
         late = CommitHold(rig.mongo, at="start")

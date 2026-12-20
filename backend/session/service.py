@@ -26,17 +26,11 @@ from typing import Any
 
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from approval import (
-    Answer,
-    Approval,
-    EndStatus,
-    Question,
-    call_question,
-    visible_text,
-)
+from approval import Approval, Question, call_question, visible_text
 from client.models import ClientIdentity
 from client.protocols import ClientRegistry
 from common.dto.agent import AgentInfo
+from common.dto.question import Decision, QuestionAnswer
 from common.errors import AppError
 from common.observability import events as E
 from common.observability import get_logger, log_id
@@ -109,7 +103,7 @@ _STEP_STATES: dict[str, StepState] = {
     "deny": "denied",
     "ask": "waiting_on_owner",
 }
-_ANSWERS: dict[Answer, str] = {"approve": "Approve", "refuse": "Reject"}
+_ANSWERS: dict[Decision, str] = {"approve": "Approve", "refuse": "Reject"}
 _DENIED = CallError("denied_by_rule", "The owner's check rule denied the agent call.")
 _EXPIRED = CallError("question_expired", "The owner did not answer in time.")
 _REFUSED = CallError("refused_by_owner", "The owner refused the agent call.")
@@ -767,7 +761,7 @@ class SessionService:
         self,
         session_id: str,
         question_id: str,
-        answer: Answer,
+        answer: Decision,
         *,
         resolver: AgentNetworkTargetResolver,
     ) -> SessionQuestionAnswered:
@@ -783,12 +777,7 @@ class SessionService:
         if answer == "approve":
             await self._approve(question, step, resolver)
         else:
-            await self._answered(
-                question,
-                lambda change: self._settle(
-                    change, question, "answered", answer, "denied", _REFUSED
-                ),
-            )
+            await self._settle(question, answer, "denied", _REFUSED)
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=answer
         )
@@ -803,24 +792,14 @@ class SessionService:
                 agent = await _resolve_agent(resolver, step.agent_id, step.subnet_id)
         except _AgentRefused as exc:
             error = CallError(exc.code, exc.message)
-            await self._answered(
-                question,
-                lambda change: self._settle(
-                    change, question, "answered", "approve", "failed", error
-                ),
-            )
+            await self._settle(question, "approve", "failed", error)
             return
         call_id = secrets.token_hex(16)
 
         async def write(change: Change) -> tuple[StepRecord, AgentCall]:
             at = _ms(change.at)
-            await self._approval.end(
-                change,
-                session_id=step.session_id,
-                step_id=step.step_id,
-                status="answered",
-                answer="approve",
-                question_id=question.question_id,
+            await self._approval.answer(
+                change, question, QuestionAnswer(decision="approve")
             )
             running = await self._steps.start(
                 change, step.session_id, step.step_id, call_id=call_id
@@ -853,27 +832,33 @@ class SessionService:
             ) from None
 
     async def _settle(
+        self, question: Question, answer: Decision, state: StepState, error: CallError
+    ) -> None:
+        """Commit an answer that ends the Step, with no call."""
+
+        async def write(change: Change) -> None:
+            await self._approval.answer(
+                change, question, QuestionAnswer(decision=answer)
+            )
+            await self._end_uncalled(
+                change, question.session_id, question.step_id, state, error
+            )
+
+        await self._answered(question, write)
+
+    async def _end_uncalled(
         self,
         change: Change,
-        question: Question,
-        status: EndStatus,
-        answer: Answer | None,
+        session_id: str,
+        step_id: str,
         state: StepState,
         error: CallError,
     ) -> None:
-        """End a pending Question and its Step, with no call."""
-        await self._approval.end(
-            change,
-            session_id=question.session_id,
-            step_id=question.step_id,
-            status=status,
-            answer=answer,
-            question_id=question.question_id,
-        )
+        """End a Step whose Question this commit ended, and which has no call."""
         step = await self._steps.end(
             change,
-            question.session_id,
-            question.step_id,
+            session_id,
+            step_id,
             call_id=None,
             state=state,
             result=None,
@@ -904,24 +889,30 @@ class SessionService:
         except Exception as exc:
             self._dropped(call.session_id, "end", "failed", exc, **ids)
 
-    async def question_expired(self, question: Question) -> None:
+    async def question_expired(
+        self, *, session_id: str, step_id: str, question_id: str
+    ) -> None:
         """The end of an unanswered Question and of its Step, in one commit. After
         a failed one the Question stays pending until something else ends it, or
         the next start."""
-        try:
-            await self._events.commit(
-                question.session_id,
-                lambda change: self._settle(
-                    change, question, "expired", None, "failed", _EXPIRED
-                ),
+
+        async def write(change: Change) -> None:
+            await self._approval.end(
+                change,
+                session_id=session_id,
+                step_id=step_id,
+                status="expired",
+                question_id=question_id,
             )
+            await self._end_uncalled(change, session_id, step_id, "failed", _EXPIRED)
+
+        try:
+            await self._events.commit(session_id, write)
         except Lost:
             # Its timer outlives a Question that was answered, canceled or deleted.
             return
         except Exception as exc:
-            self._dropped(
-                question.session_id, "expire", "failed", exc, step_id=question.step_id
-            )
+            self._dropped(session_id, "expire", "failed", exc, step_id=step_id)
 
     async def start_pass(self) -> None:
         """Fail every call left running by the last process ``interrupted``,

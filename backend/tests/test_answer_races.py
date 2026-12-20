@@ -71,7 +71,11 @@ class _Race:
                 self.client, self.session_id, name, self.question.question_id
             )
         if name == "expiry":
-            return await self.rig.step_path.sessions.question_expired(self.question)
+            return await self.rig.step_path.sessions.question_expired(
+                session_id=self.session_id,
+                step_id=self.step_id,
+                question_id=self.question.question_id,
+            )
         if name == "cancel":
             return await self.client.post(f"{path}/steps/{self.step_id}/cancel")
         if name == "close":

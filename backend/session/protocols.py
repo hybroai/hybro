@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from approval import Answer
+from common.dto.question import Decision
 from events import Change
 from models.session import (
     SessionClosed,
@@ -106,7 +106,7 @@ class OwnerSessionAccess(Protocol):
     ) -> SessionSteps: ...
 
     async def answer_question(
-        self, session_id: str, question_id: str, answer: Answer
+        self, session_id: str, question_id: str, answer: Decision
     ) -> SessionQuestionAnswered: ...
 
     async def close(self, session_id: str) -> SessionClosed: ...

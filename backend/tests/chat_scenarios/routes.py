@@ -66,7 +66,9 @@ async def expire_question(
     )
     if question is None:
         raise HTTPException(status_code=404, detail="no question")
-    await state.api_gateway_deps.sessions.question_expired(question)
+    await state.api_gateway_deps.sessions.question_expired(
+        session_id=session_id, step_id=question.step_id, question_id=question_id
+    )
 
 
 @router.post("/test/chat/rooms/{room_id}/questions/{interaction_id}/expire-ask")
