@@ -129,6 +129,10 @@ def test_the_session_access_binds_the_sessions_to_the_caller():
     assert access._service is sessions
     assert access._client == NO_TOKEN
     assert owner_access._service is sessions
+    # An approval looks the agent up again, as the owner.
+    for bound in (access, owner_access):
+        assert bound._resolver._requesting_user_id == "owner"
+        assert bound._resolver._registry is deps.agent_service
 
 
 def test_api_gateway_deps_report_missing_app_state_binding():

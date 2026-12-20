@@ -1,13 +1,16 @@
-"""``SessionService``: open, send, the reads, the stream, a Step's end, cancel,
-close, delete and the start pass, over ``core_sessions`` and ``core_steps``.
+"""``SessionService``: open, send, the reads, the stream, the owner's answer, a
+Step's end, cancel, close, delete and the start pass, over ``core_sessions`` and
+``core_steps``.
 
 Every state change is one ``EventLog.commit``: one conditional write per
 record and one Event per changed record. A request id never runs twice while
 its Session exists: the send commit inserts the Step under the unique
 ``(client_id, step_id)``, and only the commit that inserted it starts its call.
-A cancel, a close, a delete and a result race for one commit: the first wins,
-and the others find their condition ``Lost``. A call is stopped only after the
-commit that ended it.
+The owner's rules are asked once, before that commit: it stores a running Step
+with its call, a denied one, or one that waits with a Question. A Step waits
+exactly while its Question is pending. An answer, a cancel, a close, a delete and
+a result race for one commit: the first wins, and the others find their condition
+``Lost``. A call is stopped only after the commit that ended it.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -23,6 +26,14 @@ from typing import Any
 
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
+from approval import (
+    Answer,
+    Approval,
+    EndStatus,
+    Question,
+    call_question,
+    visible_text,
+)
 from client.models import ClientIdentity
 from client.protocols import ClientRegistry
 from common.dto.agent import AgentInfo
@@ -34,6 +45,7 @@ from common.utils.agent_card_skills import agent_card_skills
 from events import Change, EventLog, Lost
 from execution import (
     AgentCall,
+    CallError,
     CallOutcome,
     Execution,
     canceled,
@@ -54,18 +66,27 @@ from models.session import (
     SessionOpened,
     SessionOpenRequest,
     SessionOwnerRecord,
+    SessionQuestionAnswered,
     SessionReceiptStatus,
     SessionStatus,
     SessionStep,
     SessionStepEnded,
     SessionStepError,
     SessionStepEvent,
+    SessionStepItem,
+    SessionStepQuestion,
     SessionSteps,
     SessionStepStatus,
     SessionSummary,
+    SessionWaitingQuestion,
 )
-from session.models import SessionRecord, StepRecord, StepSummary
-from session.protocols import CallerCheck, SessionRepository, StepRepository
+from session.models import SessionRecord, StepRecord, StepState, StepSummary
+from session.protocols import (
+    CallerCheck,
+    CallRules,
+    SessionRepository,
+    StepRepository,
+)
 from session.state import Released, released_state, session_state
 from session.stream import StepEventStream, StreamSlots
 
@@ -83,12 +104,24 @@ _RECEIPT_MESSAGES: dict[SessionReceiptStatus, str] = {
 }
 # Piece 5 removes the field from the models; until then it is ignored.
 AGENT_QUESTIONS = "client"
+_STEP_STATES: dict[str, StepState] = {
+    "allow": "running",
+    "deny": "denied",
+    "ask": "waiting_on_owner",
+}
+_ANSWERS: dict[Answer, str] = {"approve": "Approve", "refuse": "Reject"}
+_DENIED = CallError("denied_by_rule", "The owner's check rule denied the agent call.")
+_REFUSED = CallError("refused_by_owner", "The owner refused the agent call.")
 _STORE_UNAVAILABLE = "The step store is unavailable; retry."
 _FILES_UNAVAILABLE = "Files are unavailable in this build."
 
 
 def _error(code: str, message: str) -> AppError:
     return AppError(message, code=code)
+
+
+class _AgentRefused(AppError):
+    """The lookup refuses a Step to this agent."""
 
 
 def _ms(at: datetime) -> datetime:
@@ -147,14 +180,15 @@ async def _resolve_agent(
         if exc.code == "NOT_FOUND":
             entity = exc.details.get("entity_type")
             code = "subnet_not_found" if entity == "AgentGroup" else "agent_not_found"
-            raise _error(code, exc.message) from exc
-        if exc.code == "CONFLICT":
-            raise _error("agent_unavailable", exc.message) from exc
-        if exc.code == "VALIDATION":
-            raise _error("invalid_request", exc.message) from exc
-        if exc.code == "FORBIDDEN":
-            raise _error("forbidden", exc.message) from exc
-        raise
+        elif exc.code == "CONFLICT":
+            code = "agent_unavailable"
+        elif exc.code == "VALIDATION":
+            code = "invalid_request"
+        elif exc.code == "FORBIDDEN":
+            code = "forbidden"
+        else:
+            raise
+        raise _AgentRefused(exc.message, code=code) from exc
 
 
 def _skill_name(agent: AgentInfo, skill_id: str | None) -> str | None:
@@ -171,12 +205,12 @@ def _skill_name(agent: AgentInfo, skill_id: str | None) -> str | None:
 
 
 def _released(step: StepRecord | StepSummary) -> Released:
-    return released_state(step.state, step.error_code)
+    return released_state(step.state, step.error_code, step.rule_id)
 
 
 def _step_error(step: StepRecord) -> SessionStepError | None:
-    if step.error is None or step.state == "canceled":
-        # A canceled Step's reason says who canceled it.
+    if step.error is None or step.state in ("canceled", "denied"):
+        # The Step's state and reason say who canceled or denied it.
         return None
     return SessionStepError(
         code=step.error["code"],
@@ -190,7 +224,8 @@ def _replied_at(step: StepRecord) -> datetime | None:
     return step.finished_at if step.state == "done" else None
 
 
-def _working_frame(step: StepRecord) -> dict[str, Any]:
+def _open_frame(step: StepRecord, at: datetime) -> dict[str, Any]:
+    """The frame of a Step that has not ended, as it reads since ``at``."""
     state, reason = _released(step)
     return SessionStepEvent(
         session_id=step.session_id,
@@ -198,7 +233,7 @@ def _working_frame(step: StepRecord) -> dict[str, Any]:
         client_request_id=step.step_id,
         state=state,
         reason=reason,
-        at=step.sent_at,
+        at=at,
     ).model_dump(mode="json")
 
 
@@ -232,6 +267,26 @@ def _agents(steps: Sequence[StepRecord | StepSummary]) -> list[SessionAgent]:
     return list(seen.values())
 
 
+def _paused_agent(steps: Sequence[StepSummary]) -> str | None:
+    """The agent of the oldest Step that waits for the owner."""
+    return next((s.agent_id for s in steps if s.state == "waiting_on_owner"), None)
+
+
+def _owner_question(question: Question) -> SessionStepQuestion:
+    answer = _ANSWERS[question.answer] if question.answer is not None else None
+    return SessionStepQuestion(
+        question_id=question.question_id,
+        asked_by="system",
+        prompt_type="approval",
+        asked_at=question.asked_at,
+        items=[SessionStepItem(text=question.text)],
+        outcome=question.status,
+        resolved_at=question.ended_at,
+        answers=[SessionStepItem(text=answer)] if answer is not None else [],
+        answered_by=question.answered_by,
+    )
+
+
 def _state(
     record: SessionRecord, steps: Sequence[StepRecord | StepSummary]
 ) -> Released:
@@ -258,6 +313,8 @@ class SessionService:
         steps: StepRepository,
         events: EventLog,
         execution: Execution,
+        approval: Approval,
+        rules: CallRules,
         clients: ClientRegistry,
         time_limit_seconds: float,
         slots: StreamSlots | None = None,
@@ -266,6 +323,8 @@ class SessionService:
         self._steps = steps
         self._events = events
         self._execution = execution
+        self._approval = approval
+        self._rules = rules
         self._clients = clients
         self._time_limit_seconds = time_limit_seconds
         self._slots = slots or StreamSlots()
@@ -333,20 +392,21 @@ class SessionService:
         if prior is not None:
             return prior
         new = request.session_id is None
-        label: str | None = None
-        if request.session_id is None:
-            label = _opening_label(request.client_label, client)
-            session_id = secrets.token_hex(16)
-        else:
-            session_id = request.session_id
+        label = _opening_label(request.client_label, client) if new else None
+        session_id = request.session_id or secrets.token_hex(16)
         # The agent registry is in the same store.
         async with _reading(session_id, "agent_resolve"):
             agent = await _resolve_agent(resolver, request.agent_id, request.subnet_id)
+        async with _reading(session_id, "rules"):
+            decision = await self._rules.check_agent_call(agent.agent_id)
+        state = _STEP_STATES[decision.answer]
         skill_name = _skill_name(agent, request.skill_id)
         call_id = secrets.token_hex(16)
         title = _title(request.text)
 
-        async def write(change: Change) -> tuple[SessionRecord, StepRecord, AgentCall]:
+        async def write(
+            change: Change,
+        ) -> tuple[SessionRecord, StepRecord, AgentCall | None]:
             at = _ms(change.at)
             if new:
                 record = SessionRecord(
@@ -383,41 +443,13 @@ class SessionService:
                 skill_name=skill_name,
                 time_limit_seconds=request.time_limit_seconds,
                 fingerprint=fingerprint,
-                state="running",
+                state=state,
                 sent_at=at,
-                call_id=call_id,
+                call_id=call_id if state == "running" else None,
                 seq=0,
+                rule_id=None if state == "running" else decision.rule_id,
             )
-            seq = await change.event(
-                record="step",
-                record_id=step_id,
-                state=step.state,
-                data=_working_frame(step),
-                step_id=step_id,
-                client_request_id=step_id,
-            )
-            step = replace(step, seq=seq)
-            await self._steps.create(change, step)
-            call = AgentCall(
-                call_id=call_id,
-                session_id=session_id,
-                step_id=step_id,
-                agent_id=agent.agent_id,
-                agent_url=agent.url,
-                skill_id=request.skill_id,
-                message_id=message_id(call_id),
-                started_at=at,
-            )
-            await self._execution.create(change, call)
-            await change.event(
-                record="call",
-                record_id=call_id,
-                state="running",
-                data={},
-                step_id=step_id,
-                client_request_id=step_id,
-            )
-            return record, step, call
+            return record, *await self._create_step(change, step, agent)
 
         try:
             record, step, call = await self._events.commit(session_id, write)
@@ -435,11 +467,8 @@ class SessionService:
         except Exception as exc:
             self._execution.forget(call_id)
             raise self._dropped(session_id, "send", "failed", exc) from None
-        self._execution.start(
-            call,
-            request.text,
-            time_limit=time_limit(request.time_limit_seconds, self._time_limit_seconds),
-        )
+        if call is not None:
+            self._execution.start(call, step.prompt, time_limit=self._limit(step))
         return self._receipt(record, step)
 
     async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:
@@ -524,29 +553,37 @@ class SessionService:
     async def cancel_step(
         self, session_id: str, step_id: str, *, client: ClientIdentity
     ) -> SessionStepStatus:
-        """Cancel a running Step, stop its call, and return the Step; an ended
-        Step is returned as it reads."""
+        """Cancel a Step that has not ended, stop its call, and return the Step;
+        an ended Step is returned as it reads."""
         async with _reading(session_id, "cancel"):
             await self._owned(session_id, client)
             step = await self._steps.get(session_id, step_id)
         if step is None:
             raise _error("step_not_found", "Step not found")
-        if step.state == "running":
+        if step.finished_at is None:
             outcome = canceled("client_canceled")
-            ids = {"step_id": step_id, "call_id": step.call_id}
+
+            async def write(change: Change) -> str | None:
+                # Read again: an approval may have started the call since.
+                for _, call_id in await self._steps.unended(
+                    change, session_id, step_id=step_id
+                ):
+                    await self._end(
+                        change, session_id, outcome, step_id=step_id, call_id=call_id
+                    )
+                    return call_id
+                raise Lost
+
             try:
-                await self._events.commit(
-                    session_id,
-                    lambda change: self._end(change, session_id, outcome, **ids),
-                )
+                call_id = await self._events.commit(session_id, write)
             except Lost:
-                self._dropped(session_id, "cancel", "lost", **ids)
+                self._dropped(session_id, "cancel", "lost", step_id=step_id)
             except Exception as exc:
                 raise self._dropped(
-                    session_id, "cancel", "failed", exc, **ids
+                    session_id, "cancel", "failed", exc, step_id=step_id
                 ) from None
             else:
-                self._execution.stop_call(step.call_id)
+                self._stop_calls([call_id])
         return await self.step(session_id, step_id, client=client)
 
     async def close(self, session_id: str, *, client: ClientIdentity) -> SessionClosed:
@@ -561,13 +598,14 @@ class SessionService:
         async with _reading(session_id, "delete"):
             await self._owned(session_id, client)
 
-        async def write(change: Change) -> list[str]:
-            running = await self._steps.running(change, session_id)
+        async def write(change: Change) -> list[str | None]:
+            unended = await self._steps.unended(change, session_id)
             await self._sessions.delete(change, session_id)
             await self._steps.delete(change, session_id)
             await self._execution.delete(change, session_id)
+            await self._approval.delete(change, session_id)
             await change.delete_log()
-            return [call_id for _step_id, call_id in running]
+            return [call_id for _step_id, call_id in unended]
 
         try:
             call_ids = await self._events.commit(session_id, write)
@@ -577,8 +615,7 @@ class SessionService:
             raise _error("session_not_found", "Session not found") from None
         except Exception as exc:
             raise self._dropped(session_id, "delete", "failed", exc) from None
-        for call_id in call_ids:
-            self._execution.stop_call(call_id)
+        self._stop_calls(call_ids)
         return SessionDeleted(session_id=session_id)
 
     # -- the owner -----------------------------------------------------------
@@ -586,7 +623,9 @@ class SessionService:
     async def list_for_owner(
         self, *, client_ids: list[str] | None = None
     ) -> SessionListResponse:
-        """The 100 Sessions of latest activity; ``has_more`` when more match."""
+        """The Sessions that wait for the owner and are not among the newest,
+        from the 100 oldest pending Questions, then the 100 Sessions of latest
+        activity; ``has_more`` when more match than those."""
         async with _reading("all", "owner_list"):
             return await self._list_for_owner(client_ids)
 
@@ -611,7 +650,17 @@ class SessionService:
         if client_ids is not None:
             client_ids = list(dict.fromkeys(client_ids))
         page = await self._sessions.newest(limit=LIST_LIMIT + 1, client_ids=client_ids)
-        records = page[:LIST_LIMIT]
+        newest = page[:LIST_LIMIT]
+        listed = {record.session_id for record in newest}
+        waiting = [
+            session_id
+            for session_id in await self._approval.waiting_sessions(limit=LIST_LIMIT)
+            if session_id not in listed
+        ]
+        records = [
+            *await self._sessions.by_ids(waiting, client_ids=client_ids),
+            *newest,
+        ]
         clients = await self._client_names(records)
         sessions = []
         for record in records:
@@ -625,6 +674,7 @@ class SessionService:
                     title=record.title,
                     agents=_agents(steps),
                     state=state,
+                    paused_agent_id=_paused_agent(steps),
                     conversation_id=None,
                     opened_at=record.opened_at,
                     last_activity_at=record.last_activity_at,
@@ -638,6 +688,7 @@ class SessionService:
         steps = await self._summaries(session_id)
         state, reason = _state(record, steps)
         clients = await self._client_names([record])
+        question = await self._waiting_question(session_id)
         return SessionOwnerRecord(
             session_id=session_id,
             client=clients[record.client_id],
@@ -646,12 +697,30 @@ class SessionService:
             state=state,
             reason=reason,
             agent_questions=AGENT_QUESTIONS,
+            paused_agent_id=_paused_agent(steps),
+            waiting_question=question,
             agents=_agents(steps),
             status=record.status,
             conversation_id=None,
             opened_at=record.opened_at,
             last_activity_at=record.last_activity_at,
             closed_at=record.closed_at,
+        )
+
+    async def _waiting_question(self, session_id: str) -> SessionWaitingQuestion | None:
+        """The Session's oldest pending Question, with its Step's whole prompt."""
+        question = await self._approval.oldest_pending(session_id)
+        if question is None:
+            return None
+        step = await self._steps.get(session_id, question.step_id)
+        if step is None:
+            # A delete came between the two reads.
+            return None
+        return SessionWaitingQuestion(
+            question_id=question.question_id,
+            step_id=question.step_id,
+            asked_at=question.asked_at,
+            text=f"{question.text}\n\n{visible_text(step.prompt)}",
         )
 
     async def _steps_for_owner(
@@ -667,12 +736,147 @@ class SessionService:
             steps = await self._steps.newest(session_id, limit=limit)
         else:
             steps = await self._all_steps(session_id)
-        times = await self._execution.times([step.call_id for step in steps])
+        times = await self._execution.times(
+            [step.call_id for step in steps if step.call_id is not None]
+        )
+        questions = await self._approval.for_steps(
+            session_id, [step.step_id for step in steps]
+        )
         return SessionSteps(
             session_id=session_id,
-            steps=[self._owner_step(step, times.get(step.call_id)) for step in steps],
+            steps=[
+                self._owner_step(
+                    step, times.get(step.call_id), questions.get(step.step_id, [])
+                )
+                for step in steps
+            ],
             total_steps=await self._steps.count(session_id),
         )
+
+    # -- the owner's answer ----------------------------------------------------
+
+    async def answer_question(
+        self,
+        session_id: str,
+        question_id: str,
+        answer: Answer,
+        *,
+        resolver: AgentNetworkTargetResolver,
+    ) -> SessionQuestionAnswered:
+        """Approve or reject the agent call a rule asked about."""
+        async with _reading(session_id, "answer"):
+            await self._any(session_id)
+            question = await self._approval.get(session_id, question_id)
+            if question is None:
+                raise _error("question_not_found", "Question not found")
+            step = await self._steps.get(session_id, question.step_id)
+        if question.status != "pending" or step is None:
+            raise self._not_pending()
+        if answer == "approve":
+            await self._approve(question, step, resolver)
+        else:
+            await self._answered(
+                question,
+                lambda change: self._settle(
+                    change, question, "answered", answer, "denied", _REFUSED
+                ),
+            )
+        return SessionQuestionAnswered(
+            session_id=session_id, question_id=question_id, answer=answer
+        )
+
+    async def _approve(
+        self, question: Question, step: StepRecord, resolver: AgentNetworkTargetResolver
+    ) -> None:
+        """Start the Step's call. The agent is looked up again, since it may have
+        changed; a lookup that refuses fails the Step."""
+        try:
+            async with _reading(step.session_id, "agent_resolve"):
+                agent = await _resolve_agent(resolver, step.agent_id, step.subnet_id)
+        except _AgentRefused as exc:
+            error = CallError(exc.code, exc.message)
+            await self._answered(
+                question,
+                lambda change: self._settle(
+                    change, question, "answered", "approve", "failed", error
+                ),
+            )
+            return
+        call_id = secrets.token_hex(16)
+
+        async def write(change: Change) -> tuple[StepRecord, AgentCall]:
+            at = _ms(change.at)
+            await self._approval.end(
+                change,
+                session_id=step.session_id,
+                step_id=step.step_id,
+                status="answered",
+                answer="approve",
+                question_id=question.question_id,
+            )
+            running = await self._steps.start(
+                change, step.session_id, step.step_id, call_id=call_id
+            )
+            await self._step_event(change, running, at)
+            call = await self._create_call(change, running, call_id, agent)
+            await self._sessions.touch(change, step.session_id, at=at)
+            return running, call
+
+        try:
+            running, call = await self._answered(question, write)
+        except AppError:
+            self._execution.forget(call_id)
+            raise
+        self._execution.start(call, running.prompt, time_limit=self._limit(running))
+
+    async def _answered[T](
+        self, question: Question, write: Callable[[Change], Awaitable[T]]
+    ) -> T:
+        """Commit an answer; 409 when another write ended the Question first."""
+        ids = {"step_id": question.step_id}
+        try:
+            return await self._events.commit(question.session_id, write)
+        except Lost:
+            self._dropped(question.session_id, "answer", "lost", **ids)
+            raise self._not_pending() from None
+        except Exception as exc:
+            raise self._dropped(
+                question.session_id, "answer", "failed", exc, **ids
+            ) from None
+
+    async def _settle(
+        self,
+        change: Change,
+        question: Question,
+        status: EndStatus,
+        answer: Answer | None,
+        state: StepState,
+        error: CallError,
+    ) -> None:
+        """End a pending Question and its Step, with no call."""
+        await self._approval.end(
+            change,
+            session_id=question.session_id,
+            step_id=question.step_id,
+            status=status,
+            answer=answer,
+            question_id=question.question_id,
+        )
+        step = await self._steps.end(
+            change,
+            question.session_id,
+            question.step_id,
+            call_id=None,
+            state=state,
+            result=None,
+            error=error.to_doc(),
+            at=_ms(change.at),
+        )
+        await self._step_ended(change, step)
+
+    @staticmethod
+    def _not_pending() -> AppError:
+        return _error("question_not_pending", "The question is no longer pending")
 
     # -- a Step's end and the start pass ---------------------------------------
 
@@ -727,57 +931,55 @@ class SessionService:
         outcome: CallOutcome,
         *,
         step_id: str,
-        call_id: str,
+        call_id: str | None,
         step_may_have_ended: bool = False,
     ) -> None:
-        """End a running call and its running Step; ``Lost`` when either has
-        ended or is gone."""
-        at = _ms(change.at)
-        await self._execution.end(change, call_id, outcome)
-        await change.event(
-            record="call",
-            record_id=call_id,
-            state=outcome.state,
-            data={},
-            step_id=step_id,
-            client_request_id=step_id,
-        )
+        """End a Step and what it has open: its running call, or, with no call,
+        its pending Question, which is canceled. ``Lost`` when either has ended
+        or is gone."""
+        if call_id is None:
+            await self._approval.end(
+                change, session_id=session_id, step_id=step_id, status="canceled"
+            )
+        else:
+            await self._execution.end(change, call_id, outcome)
+            await change.event(
+                record="call",
+                record_id=call_id,
+                state=outcome.state,
+                data={},
+                step_id=step_id,
+                client_request_id=step_id,
+            )
         try:
             step = await self._steps.end(
                 change,
                 session_id,
                 step_id,
+                call_id=call_id,
                 state=outcome.state,
                 result=outcome.reply,
                 error=outcome.error.to_doc() if outcome.error else None,
-                at=at,
+                at=_ms(change.at),
             )
         except Lost:
             if not step_may_have_ended:
                 raise
             # The start pass still ends a call whose Step another writer ended.
             return
-        await change.event(
-            record="step",
-            record_id=step.step_id,
-            state=step.state,
-            data=_ended_frame(step),
-            step_id=step.step_id,
-            client_request_id=step.step_id,
-        )
-        await self._sessions.touch(change, session_id, at=at)
+        await self._step_ended(change, step)
 
     async def _close(self, record: SessionRecord) -> SessionClosed:
-        """End every running Step and then the Session, then stop the calls. A
-        closed Session answers the same again."""
+        """End every Step that has not ended and then the Session, then stop the
+        calls. A closed Session answers the same again."""
         session_id = record.session_id
         if record.status == "closed":
             return SessionClosed(session_id=session_id, status="closed")
         outcome = canceled("session_closed")
 
-        async def write(change: Change) -> list[str]:
-            running = await self._steps.running(change, session_id)
-            for step_id, call_id in running:
+        async def write(change: Change) -> list[str | None]:
+            unended = await self._steps.unended(change, session_id)
+            for step_id, call_id in unended:
                 await self._end(
                     change, session_id, outcome, step_id=step_id, call_id=call_id
                 )
@@ -790,7 +992,7 @@ class SessionService:
                     session_id=session_id, closed_at=closed.closed_at
                 ).model_dump(mode="json"),
             )
-            return [call_id for _step_id, call_id in running]
+            return [call_id for _step_id, call_id in unended]
 
         try:
             call_ids = await self._events.commit(session_id, write)
@@ -802,11 +1004,85 @@ class SessionService:
             return SessionClosed(session_id=session_id, status=stored.status)
         except Exception as exc:
             raise self._dropped(session_id, "close", "failed", exc) from None
-        for call_id in call_ids:
-            self._execution.stop_call(call_id)
+        self._stop_calls(call_ids)
         return SessionClosed(session_id=session_id, status="closed")
 
     # -- helpers ---------------------------------------------------------------
+
+    def _limit(self, step: StepRecord) -> float:
+        return time_limit(step.time_limit_seconds, self._time_limit_seconds)
+
+    def _stop_calls(self, call_ids: Iterable[str | None]) -> None:
+        for call_id in call_ids:
+            if call_id is not None:
+                self._execution.stop_call(call_id)
+
+    async def _create_step(
+        self, change: Change, step: StepRecord, agent: AgentInfo
+    ) -> tuple[StepRecord, AgentCall | None]:
+        """Write a new Step with its Event and what its state needs: a running
+        one its call, a waiting one its Question, a denied one its end."""
+        at = step.sent_at
+        if step.state == "denied":
+            step = replace(step, error=_DENIED.to_doc(), finished_at=at)
+        step = replace(step, seq=await self._step_event(change, step, at))
+        await self._steps.create(change, step)
+        if step.state == "waiting_on_owner":
+            await self._approval.ask(
+                change,
+                session_id=step.session_id,
+                step_id=step.step_id,
+                text=call_question(
+                    agent.name, agent.agent_id, step.skill_name, step.skill_id
+                ),
+                at=at,
+            )
+        if step.call_id is None:
+            return step, None
+        return step, await self._create_call(change, step, step.call_id, agent)
+
+    async def _create_call(
+        self, change: Change, step: StepRecord, call_id: str, agent: AgentInfo
+    ) -> AgentCall:
+        """Write the running Step's call and its Event."""
+        call = AgentCall(
+            call_id=call_id,
+            session_id=step.session_id,
+            step_id=step.step_id,
+            agent_id=agent.agent_id,
+            agent_url=agent.url,
+            skill_id=step.skill_id,
+            message_id=message_id(call_id),
+            started_at=_ms(change.at),
+        )
+        await self._execution.create(change, call)
+        await change.event(
+            record="call",
+            record_id=call_id,
+            state="running",
+            data={},
+            step_id=step.step_id,
+            client_request_id=step.step_id,
+        )
+        return call
+
+    @staticmethod
+    async def _step_event(change: Change, step: StepRecord, at: datetime) -> int:
+        """The Step's Event: the frame its client's stream sends."""
+        ended = step.finished_at is not None
+        return await change.event(
+            record="step",
+            record_id=step.step_id,
+            state=step.state,
+            data=_ended_frame(step) if ended else _open_frame(step, at),
+            step_id=step.step_id,
+            client_request_id=step.step_id,
+        )
+
+    async def _step_ended(self, change: Change, step: StepRecord) -> None:
+        at = _ms(change.at)
+        await self._step_event(change, step, at)
+        await self._sessions.touch(change, step.session_id, at=at)
 
     def _dropped(
         self,
@@ -942,7 +1218,9 @@ class SessionService:
 
     @staticmethod
     def _owner_step(
-        step: StepRecord, times: tuple[datetime | None, datetime | None] | None
+        step: StepRecord,
+        times: tuple[datetime | None, datetime | None] | None,
+        questions: Sequence[Question],
     ) -> SessionStep:
         state, reason = _released(step)
         started_at, ended_at = times or (None, None)
@@ -965,6 +1243,7 @@ class SessionService:
             started_at=started_at,
             finished_at=step.finished_at,
             duration_ms=duration_ms,
+            questions=[_owner_question(question) for question in questions],
         )
 
     async def _client_names(

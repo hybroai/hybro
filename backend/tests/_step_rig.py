@@ -1,7 +1,8 @@
 """The app with the step path over the fake Mongo and a scripted agent.
 
 ``StepRig`` builds the production app (``main.create_app``) and binds what the
-``/sessions`` routes read: the client registry, the owner account, and the
+``/sessions`` routes read: the client registry, the owner account, the owner's
+check rules (stored in the same fake Mongo and set through ``/rules``), and the
 step path ``container.create_step_path`` composes. The agent is the scripted
 ``A2A10AgentStub`` served as ``bounded_http._network_transport``, so the
 bounded transport, its caps and the destination check stay in the path; the
@@ -257,7 +258,7 @@ class StepRig:
         time_limit: float = 300.0,
     ) -> None:
         from api_gateway.owner_session import get_current_user, get_optional_user
-        from container import create_step_path
+        from container import create_policy_rules
 
         self.stub = stub if stub is not None else streaming_stub()
         self.mongo = mongo or FakeMongo()
@@ -269,6 +270,8 @@ class StepRig:
         )
         self.app.state.client_registry = self.clients
         self.app.state.owner_account = build_service(store=store_with_owner())
+        self.rules = create_policy_rules(mongo=self.mongo)
+        self.app.state.policy_rules = self.rules
         self.registry = FakeRegistry()
         self.registry.add()
         self.groups = FakeGroups()
@@ -277,23 +280,35 @@ class StepRig:
         async def no_sleep(seconds: float) -> None:
             self.sleeps.append(seconds)
 
+        self._options = {
+            "secret_values": lambda: secret_values,
+            "sleep": sleep or no_sleep,
+            "time_limit_seconds": time_limit,
+        }
+        self._build()
+        monkeypatch.setattr(
+            bounded_http,
+            "_network_transport",
+            transport or (lambda: self.stub.transport()),
+        )
+
+    def _build(self) -> None:
+        from container import create_step_path
+
         self.step_path = create_step_path(
-            mongo=self.mongo,
-            clients=self.clients,
-            secret_values=lambda: secret_values,
-            sleep=sleep or no_sleep,
-            time_limit_seconds=time_limit,
+            mongo=self.mongo, clients=self.clients, rules=self.rules, **self._options
         )
         self.app.state.api_gateway_deps = _deps(
             sessions=self.step_path.sessions,
             registry=self.registry,
             groups=self.groups,
         )
-        monkeypatch.setattr(
-            bounded_http,
-            "_network_transport",
-            transport or (lambda: self.stub.transport()),
-        )
+
+    async def restart(self) -> None:
+        """Stop the step path and start a new one over the same store."""
+        await self.stop()
+        self._build()
+        await self.start()
 
     async def start(self) -> StepRig:
         from container import ensure_step_path_indexes, start_step_path
@@ -327,6 +342,37 @@ class StepRig:
         body = {key: value for key, value in body.items() if value is not None}
         return await client.post(
             "/sessions/messages", json={"client_request_id": request_id, **body}
+        )
+
+    async def rule(self, client: httpx.AsyncClient, answer: str, **body: Any) -> str:
+        """Add a check rule as the owner, at the end of the list; its id."""
+        response = await client.post("/rules", json={"answer": answer, **body})
+        assert response.status_code == 201, response.text
+        return response.json()["rule_id"]
+
+    async def record(
+        self, client: httpx.AsyncClient, session_id: str
+    ) -> dict[str, Any]:
+        """The owner's record of the Session."""
+        response = await client.get(f"/sessions/{session_id}/record")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def answer(
+        self,
+        client: httpx.AsyncClient,
+        session_id: str,
+        answer: str = "approve",
+        question_id: str | None = None,
+    ) -> httpx.Response:
+        """Answer as the owner: the Session's waiting Question unless named."""
+        if question_id is None:
+            waiting = (await self.record(client, session_id))["waiting_question"]
+            assert waiting is not None
+            question_id = waiting["question_id"]
+        return await client.post(
+            f"/sessions/{session_id}/record/questions/{question_id}/answer",
+            json={"answer": answer},
         )
 
     async def open(self, client: httpx.AsyncClient, request_id: str = "open") -> str:

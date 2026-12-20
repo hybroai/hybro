@@ -230,16 +230,21 @@ def get_agent_network(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> AgentNetworkAccess:
     """The owner's agent network, for a Client API request."""
+    return _owners_agents(deps, caller.owner.user_id)
+
+
+AgentNetworkDependency = Annotated[AgentNetworkAccess, Depends(get_agent_network)]
+
+
+def _owners_agents(deps: APIGatewayDeps, user_id: str) -> AgentNetworkService:
+    """The owner's agents, where a Step's agent is looked up."""
     return AgentNetworkService(
         deps.agent_service,
         deps.agent_group_store,
         deps.agent_matcher,
         exclusion_reader=deps.agent_exclusion_reader,
-        requesting_user_id=caller.owner.user_id,
+        requesting_user_id=user_id,
     )
-
-
-AgentNetworkDependency = Annotated[AgentNetworkAccess, Depends(get_agent_network)]
 
 
 def get_session_access(
@@ -250,13 +255,7 @@ def get_session_access(
     return BoundSessionAccess(
         deps.sessions,
         client=caller.client,
-        resolver=AgentNetworkService(
-            deps.agent_service,
-            deps.agent_group_store,
-            deps.agent_matcher,
-            exclusion_reader=deps.agent_exclusion_reader,
-            requesting_user_id=caller.owner.user_id,
-        ),
+        resolver=_owners_agents(deps, caller.owner.user_id),
     )
 
 
@@ -268,8 +267,9 @@ def get_owner_session_access(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> OwnerSessionAccess:
     """The Sessions for the signed-in owner, who sees every client's."""
-    del owner
-    return BoundOwnerSessionAccess(deps.sessions)
+    return BoundOwnerSessionAccess(
+        deps.sessions, resolver=_owners_agents(deps, owner.user_id)
+    )
 
 
 OwnerSessionAccessDependency = Annotated[

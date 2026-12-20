@@ -157,7 +157,15 @@ EXPECTED_METHODS = {
     },
     "session.protocols": {
         "CallerCheck": {"__call__"},
-        "OwnerSessionAccess": {"close", "get_record", "get_steps", "list_sessions"},
+        "CallDecision": set(),
+        "CallRules": {"check_agent_call"},
+        "OwnerSessionAccess": {
+            "answer_question",
+            "close",
+            "get_record",
+            "get_steps",
+            "list_sessions",
+        },
         "SessionAccess": {
             "cancel_step",
             "check",
@@ -170,6 +178,7 @@ EXPECTED_METHODS = {
         },
         "SessionEventStream": {"close", "frames"},
         "SessionRepository": {
+            "by_ids",
             "close",
             "create",
             "delete",
@@ -189,8 +198,9 @@ EXPECTED_METHODS = {
             "get_for_client",
             "newest",
             "page",
-            "running",
+            "start",
             "summaries",
+            "unended",
         },
     },
     "policy.protocols": {

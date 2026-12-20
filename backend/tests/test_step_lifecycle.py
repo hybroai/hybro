@@ -14,6 +14,14 @@ from tests.fakes.mongo_collection import FakeMongo
 @pytest.mark.parametrize(
     ("state", "error_code", "expected"),
     [
+        ("waiting_on_owner", None, ("waiting_on_owner", None)),
+        (
+            "denied",
+            "denied_by_rule",
+            ("denied", "The owner's check rule rule_1 denied this agent call."),
+        ),
+        ("denied", "refused_by_owner", ("rejected", None)),
+        ("failed", "question_expired", ("failed", "question_expired")),
         ("running", None, ("working", None)),
         ("done", None, ("completed", None)),
         ("failed", "agent_failed", ("failed", "agent_failed")),
@@ -23,7 +31,7 @@ from tests.fakes.mongo_collection import FakeMongo
     ],
 )
 def test_released_state(state, error_code, expected):
-    assert released_state(state, error_code) == expected
+    assert released_state(state, error_code, "rule_1") == expected
 
 
 def test_session_state_over_its_steps():
@@ -36,12 +44,22 @@ def test_session_state_over_its_steps():
     assert session_state("open", [done, failed]) == ("failed", "agent_failed")
     assert session_state("open", [failed, done]) == ("completed", None)
     assert session_state("closed", [working]) == ("closed", None)
-    canceled = released_state("canceled", "client_canceled")
-    closed = released_state("canceled", "session_closed")
+    canceled = released_state("canceled", "client_canceled", None)
+    closed = released_state("canceled", "session_closed", None)
     assert session_state("open", [done, canceled]) == canceled
     assert session_state("open", [canceled, done]) == done
     assert session_state("open", [working, canceled]) == ("working", None)
     assert session_state("closed", [done, closed]) == ("closed", None)
+    waiting = released_state("waiting_on_owner", None, "rule_1")
+    denied = released_state("denied", "denied_by_rule", "rule_1")
+    rejected = released_state("denied", "refused_by_owner", "rule_1")
+    expired = released_state("failed", "question_expired", "rule_1")
+    assert session_state("open", [waiting, working, done]) == waiting
+    for ended in (denied, rejected, expired):
+        assert session_state("open", [done, ended]) == ended
+        assert session_state("open", [ended, done]) == done
+        assert session_state("open", [waiting, ended]) == waiting
+    assert session_state("closed", [waiting]) == ("closed", None)
 
 
 async def _start_running(monkeypatch, mongo: FakeMongo, step_ids: list[str]):

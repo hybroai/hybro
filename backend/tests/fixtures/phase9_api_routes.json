@@ -2374,6 +2374,33 @@
       "POST"
     ],
     "module": "api_gateway.routes.session_routes",
+    "name": "answer_session_question",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/{session_id}/record/questions/{question_id}/answer",
+    "response_class": null,
+    "response_model": "SessionQuestionAnswered",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
     "name": "close_session_record",
     "openapi_response_codes": [
       "200",

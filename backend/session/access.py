@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from approval import Answer
 from client.models import ClientIdentity
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
@@ -13,6 +14,7 @@ from models.session import (
     SessionOpened,
     SessionOpenRequest,
     SessionOwnerRecord,
+    SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -67,10 +69,13 @@ class BoundSessionAccess:
 
 
 class BoundOwnerSessionAccess:
-    """``OwnerSessionAccess`` for the signed-in owner."""
+    """``OwnerSessionAccess`` for the signed-in owner and their agents."""
 
-    def __init__(self, service: SessionService) -> None:
+    def __init__(
+        self, service: SessionService, *, resolver: AgentNetworkTargetResolver
+    ) -> None:
         self._service = service
+        self._resolver = resolver
 
     async def list_sessions(
         self, *, client_ids: list[str] | None
@@ -84,6 +89,13 @@ class BoundOwnerSessionAccess:
         self, session_id: str, *, limit: int | None, since: str | None
     ) -> SessionSteps:
         return await self._service.steps_for_owner(session_id, limit=limit, since=since)
+
+    async def answer_question(
+        self, session_id: str, question_id: str, answer: Answer
+    ) -> SessionQuestionAnswered:
+        return await self._service.answer_question(
+            session_id, question_id, answer, resolver=self._resolver
+        )
 
     async def close(self, session_id: str) -> SessionClosed:
         return await self._service.close_for_owner(session_id)

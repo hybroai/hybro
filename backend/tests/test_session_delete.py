@@ -12,6 +12,7 @@ CORE = (
     "core_sessions",
     "core_steps",
     "core_agent_calls",
+    "core_questions",
     "core_events",
     "core_event_seq",
 )
@@ -98,6 +99,9 @@ async def test_only_the_sessions_client_deletes_it_and_others_stay(make_rig):
         mine = (await rig.send(client, "a")).json()["session_id"]
         theirs = (await rig.send(other, "b")).json()["session_id"]
         await rig.settle()
+        await rig.rule(client, "ask")
+        await rig.send(client, "waits", session_id=mine)
+        await rig.send(other, "waits", session_id=theirs)
         before = await _rows(rig)
 
         refused = await other.delete(f"/sessions/{mine}")

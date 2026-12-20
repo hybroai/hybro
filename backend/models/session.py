@@ -750,14 +750,42 @@ class SessionSummary(BaseModel):
 
 class SessionListResponse(BaseModel):
     """The owner's session list; ``has_more`` is true when more sessions match
-    than the 100 most recently active listed."""
+    than the 100 most recently active. The sessions that wait for the owner and
+    are not among those come first, the longest wait first."""
 
     sessions: list[SessionSummary] = Field(default_factory=list)
     has_more: bool = False
 
 
+class SessionWaitingQuestion(BaseModel):
+    """The question of a check rule that waits for the owner's answer.
+
+    ``text`` is the question, a blank line, and the Step's whole prompt. A
+    character that would not show appears as "?".
+    """
+
+    question_id: str
+    step_id: str
+    asked_at: datetime
+    text: str
+
+    _utc_times = field_validator("asked_at")(_utc)
+
+
+class OwnerQuestionAnswer(BaseModel):
+    """The owner's answer to a check rule's question."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    answer: SessionAnswer
+
+
 class SessionOwnerRecord(BaseModel):
-    """The owner's view of one session, including the conversation container."""
+    """The owner's view of one session, including the conversation container.
+
+    ``waiting_question`` is the oldest question that waits for the owner, or
+    null; its Step may be older than the Steps a page of them holds.
+    """
 
     session_id: str
     client: SessionClient
@@ -767,6 +795,7 @@ class SessionOwnerRecord(BaseModel):
     reason: str | None = None
     agent_questions: AgentQuestions = "owner"
     paused_agent_id: str | None = None
+    waiting_question: SessionWaitingQuestion | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     status: Literal["open", "closed"]
     conversation_id: str | None = None

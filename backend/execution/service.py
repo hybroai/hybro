@@ -102,7 +102,8 @@ class Execution:
             raise RuntimeError("Execution.start before bind")
         running = self._running.get(call.call_id)
         if running is None:
-            # A cancel, a close or a delete stopped it after the send's commit.
+            # A cancel, a close or a delete stopped it after the commit
+            # that created it.
             self._not_started(call, "stopped")
             return
         if self._shutting_down:

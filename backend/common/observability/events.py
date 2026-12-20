@@ -1274,8 +1274,9 @@ STEP_WRITE_DROPPED = define(
 )
 # A read of the step store failed; the request answered 503.
 STEP_READ_FAILED = define("step_read_failed", WARNING, required={"session_id", "read"})
-# A send's call was not started: ``shutting_down`` (it waits for the next start
-# pass) or ``stopped`` (a cancel, close or delete came before the start).
+# A call that a send or an approval created was not started: ``shutting_down`` (it
+# waits for the next start pass) or ``stopped`` (a cancel, close or delete came
+# before the start).
 STEP_CALL_NOT_STARTED = define(
     "step_call_not_started",
     WARNING,

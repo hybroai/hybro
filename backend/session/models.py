@@ -8,7 +8,9 @@ from typing import Any, Literal
 
 from common.utils.time import ensure_utc
 
-StepState = Literal["running", "done", "failed", "canceled"]
+StepState = Literal[
+    "waiting_on_owner", "running", "done", "failed", "denied", "canceled"
+]
 
 
 def _time(value: Any) -> datetime | None:
@@ -74,8 +76,11 @@ class StepRecord:
     fingerprint: str
     state: StepState
     sent_at: datetime
-    call_id: str
+    # None until there is a call.
+    call_id: str | None
     seq: int
+    # The check rule that denied the call or asked the owner.
+    rule_id: str | None = None
     result: str | None = None
     error: dict[str, Any] | None = None
     finished_at: datetime | None = None
@@ -99,6 +104,7 @@ class StepRecord:
             sent_at=ensure_utc(document["sent_at"]),
             call_id=document["call_id"],
             seq=int(document["seq"]),
+            rule_id=document.get("rule_id"),
             result=document.get("result"),
             error=document.get("error"),
             finished_at=_time(document.get("finished_at")),
@@ -124,6 +130,7 @@ class StepRecord:
             "sent_at": self.sent_at,
             "finished_at": self.finished_at,
             "call_id": self.call_id,
+            "rule_id": self.rule_id,
             "seq": self.seq,
         }
 
@@ -140,6 +147,7 @@ class StepSummary:
     agent_name: str | None
     state: StepState
     error_code: str | None
+    rule_id: str | None
     seq: int
 
     @classmethod
@@ -149,6 +157,7 @@ class StepSummary:
             agent_name=document.get("agent_name"),
             state=document["state"],
             error_code=(document.get("error") or {}).get("code"),
+            rule_id=document.get("rule_id"),
             seq=int(document["seq"]),
         )
 

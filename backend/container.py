@@ -27,7 +27,7 @@ from api_gateway.machine_handoff import (
     machine_token_at_start,
     remove_checkout_handoff,
 )
-from approval import MongoQuestionRepository
+from approval import Approval, MongoQuestionRepository
 from chat import ChatFacade
 from chat.orchestrator.deletion import ChatRoomStateOwner
 from chat.orchestrator.facade import build_chat_orchestrator
@@ -112,6 +112,7 @@ from models.room import UserAttachment
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
 from session import MongoSessionRepository, MongoStepRepository, SessionService
+from session.protocols import CallRules
 
 if TYPE_CHECKING:
     from dal.redis.streams import RedisStreamsImpl
@@ -1022,6 +1023,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         _step_path = create_step_path(
             mongo=mongo_dal,
             clients=app.state.client_registry,
+            rules=app.state.policy_rules,
             secret_values=public_secret_values_getter(
                 runtime.settings,
                 provider_secret_values=getattr(
@@ -1419,6 +1421,7 @@ def create_step_path(
     *,
     mongo: MongoDAL,
     clients: ClientRegistry,
+    rules: CallRules,
     secret_values: Callable[[], Iterable[str]],
     time_limit_seconds: float,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -1433,6 +1436,8 @@ def create_step_path(
         steps=MongoStepRepository(mongo),
         events=events,
         execution=execution,
+        approval=Approval(MongoQuestionRepository(mongo)),
+        rules=rules,
         clients=clients,
         time_limit_seconds=time_limit_seconds,
     )
@@ -1683,8 +1688,8 @@ def create_client_registry(*, settings: Any, mongo: MongoDAL) -> ClientService:
 
 
 def create_policy_rules(*, mongo: MongoDAL) -> PolicyService:
-    """The owner's check rules, over their own collection. The orchestrator
-    runtime asks them before each new Agent call."""
+    """The owner's check rules, over their own collection. ``session`` asks them
+    before it stores a new Step."""
     return PolicyService(MongoRuleRepository(mongo))
 
 

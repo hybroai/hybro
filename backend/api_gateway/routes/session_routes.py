@@ -2,9 +2,10 @@
 
 The Client API routes (open, send, check, read one step, cancel one step,
 close, delete, and the event stream) take a client token; the owner's views (the
-list, the record and the steps) and the owner's close take the owner. The other paths under ``/sessions`` answer 503 from
-``session_unavailable``, included after this router; adding a file answers
-400 until files are supported.
+list, the record and the steps), the owner's answer to a check rule's question
+and the owner's close take the owner. The other paths under ``/sessions`` answer
+503 from ``session_unavailable``, included after this router; adding a file
+answers 400 until files are supported.
 """
 
 import json
@@ -34,6 +35,7 @@ from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     ClientIdFilter,
+    OwnerQuestionAnswer,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
@@ -46,6 +48,7 @@ from models.session import (
     SessionOpened,
     SessionOpenRequest,
     SessionOwnerRecord,
+    SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -189,7 +192,9 @@ async def send_session_message(
     steps of one session run at once, so a client that needs them in order
     waits for each step's state. The receipt carries the session's
     `created_at` and `updated_at`. The agents' responses come from
-    `GET /sessions/{session_id}`. Retrying with the same `client_request_id`
+    `GET /sessions/{session_id}`. The owner's check rules decide on the call
+    before it is made: `state` is `working`, `denied` (the agent is not called)
+    or `waiting_on_owner` until the owner decides. Retrying with the same `client_request_id`
     returns the same receipt. At most sixteen send requests are handled at
     once on this Hybro (a step's run does not count); another is refused
     with 429, nothing recorded, retry after `Retry-After` seconds.
@@ -332,12 +337,13 @@ async def list_sessions(
     sessions: OwnerSessionAccessDependency,
     client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
 ) -> SessionListResponse:
-    """List the owner's 100 most recently active sessions.
+    """List the owner's 100 most recently active sessions. The sessions that wait
+    for the owner and are not among those come first, the longest wait first.
 
     `client_id`, repeatable, 1 to 100 values: only the sessions of these
     clients; `no_token` names the callers without a token. An
     unknown id lists none. `has_more` is true when more sessions match than
-    the 100 listed. A bad `client_id` is 422 `invalid_request`.
+    the 100 most recently active. A bad `client_id` is 422 `invalid_request`.
     """
     try:
         return await sessions.list_sessions(client_ids=client_id)
@@ -375,7 +381,10 @@ async def check_session(
     Each history entry carries `error`, why the call to the agent did not
     succeed; `reason` of a failed entry is its error code. A message whose step
     its client canceled reads `failed` with reason `canceled:client_canceled`,
-    one the session's close canceled reads `closed`; both have no `error`."""
+    one the session's close canceled reads `closed`, one the owner's check rule
+    denied reads `denied`, and one the owner refused reads `rejected`; these
+    have no `error`. While the owner has to allow a call, its message reads
+    `waiting_on_owner`."""
     try:
         return await sessions.check(session_id)
     except AppError as exc:
@@ -398,7 +407,9 @@ async def check_session_step(
     call to the agent did not succeed; `reason` of a failed Step is its error
     code. A Step its client canceled reads `failed` with reason
     `canceled:client_canceled`, one the session's close canceled reads
-    `closed`; both have no `error`."""
+    `closed`, one the owner's check rule denied reads `denied`, and one the
+    owner refused reads `rejected`; these have no `error`. While the owner has
+    to allow the call, the Step reads `waiting_on_owner`."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
@@ -416,10 +427,10 @@ async def cancel_session_step(
 ) -> SessionStepStatus:
     """Cancel one Step of the session and return it.
 
-    A working Step ends at once and reads `failed` with reason
-    `canceled:client_canceled`. Hybro then closes the call and, when the agent
-    has given a task id, tells it once to cancel that task. The agent may
-    ignore it; its result is dropped. A Step that has ended is returned as it
+    A working Step, or one that waits for the owner, ends at once and reads
+    `failed` with reason `canceled:client_canceled`. Hybro then closes the call, if
+    there is one, and, when the agent has given a task id, tells it once to
+    cancel that task. The agent may ignore it; its result is dropped. A Step that has ended is returned as it
     reads; cancel is idempotent. The other Steps of the session keep running.
     After a 503 `step_store_unavailable` a retry is safe.
     """
@@ -627,8 +638,9 @@ async def follow_session_events(
     set to the last one received to get only what came after it; `after=0`
     replays the session from its start. Events:
 
-    - `step_state` (`SessionStepEvent`): a Step is `working`; an ended
-      state (`SessionStepEnded`) adds the text, the agent, the reply and the
+    - `step_state` (`SessionStepEvent`): a Step is `working` or
+      `waiting_on_owner`; an ended state
+      (`SessionStepEnded`) adds the text, the agent, the reply and the
       times, as `GET` of the Step reads.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
       closed. The steps the close canceled come before it, and nothing but
@@ -704,7 +716,10 @@ router.add_api_route(
 async def get_session_record(
     session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
 ) -> SessionOwnerRecord:
-    """Return the owner's view of a session; `conversation_id` is null."""
+    """Return the owner's view of a session; `conversation_id` is null.
+
+    `waiting_question` is the oldest check rule's question that waits for the
+    owner, with the whole prompt, or null."""
     try:
         return await sessions.get_record(session_id)
     except AppError as exc:
@@ -718,7 +733,8 @@ async def get_session_steps(
     since: SessionIdentifier | None = None,
 ) -> SessionSteps:
     """Return the session's Steps, oldest first: each client message with its
-    agent, state, result and timing; `questions` is empty in this build.
+    agent, state, result and timing, and the check rule's question with its
+    outcome.
 
     Without a parameter, every Step. `limit`, 1 to 200: the newest `limit`
     Steps. `since`, a step id: that Step and every later one; a `since` that
@@ -751,6 +767,78 @@ router.add_api_route(
         },
     },
     route_class_override=_OwnerReadRoute,
+)
+
+
+class _AnswerRoute(APIRoute):
+    """The owner's answer, whose 422 names the field at fault, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(
+                    _owner_read_fields(exc) or _body_fields(exc), _ANSWER_FIELD_HINTS
+                )
+
+        return handle
+
+
+_ANSWER_FIELD_HINTS = {
+    "answer": "answer, approve or refuse",
+    "body": "the request body",
+    "session_id": "session_id, 1 to 256 characters",
+    "question_id": "question_id, 1 to 256 characters",
+}
+
+
+async def answer_session_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    request: OwnerQuestionAnswer,
+    sessions: OwnerSessionAccessDependency,
+) -> SessionQuestionAnswered:
+    """Answer a check rule's question as the owner: allow the agent call or not.
+
+    `approve` looks the agent up again and calls it; the step then reads
+    `working`. An agent that a send would now refuse fails the step with that
+    error code. `refuse` ends the step, which reads `rejected`. A question that
+    was answered, canceled or expired is 409 `question_not_pending`, also for a
+    repeated answer. After a 503 `step_store_unavailable` read the record: the
+    question is there while it still waits.
+    """
+    try:
+        return await sessions.answer_question(session_id, question_id, request.answer)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/record/questions/{question_id}/answer",
+    answer_session_question,
+    methods=["POST"],
+    responses={
+        **_ERRORS,
+        **_OWNER_AUTH,
+        404: {
+            "model": SessionErrorResponse,
+            "description": "No such session (session_not_found), or no such "
+            "question in it (question_not_found)",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The question no longer waits (question_not_pending)",
+        },
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "The body is not one `answer`, or a path parameter "
+            "is invalid",
+        },
+    },
+    route_class_override=_AnswerRoute,
 )
 
 

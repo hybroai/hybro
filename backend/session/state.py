@@ -16,7 +16,13 @@ Released = tuple[SessionState, str | None]
 _WAITING = ("waiting_on_owner", "waiting_on_client")
 
 
-def released_state(state: str, error_code: str | None) -> Released:
+def released_state(state: str, error_code: str | None, rule_id: str | None) -> Released:
+    if state == "waiting_on_owner":
+        return "waiting_on_owner", None
+    if state == "denied":
+        if error_code == "refused_by_owner":
+            return "rejected", None
+        return "denied", f"The owner's check rule {rule_id} denied this agent call."
     if state == "done":
         return "completed", None
     if state == "failed":

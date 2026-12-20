@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
+from approval import Answer
 from events import Change
 from models.session import (
     SessionClosed,
@@ -17,6 +18,7 @@ from models.session import (
     SessionOpened,
     SessionOpenRequest,
     SessionOwnerRecord,
+    SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
@@ -31,6 +33,23 @@ class CallerCheck(Protocol):
     """Whether the stream's caller is still current; asked at each keep-alive."""
 
     async def __call__(self) -> bool: ...
+
+
+class CallDecision(Protocol):
+    """What the owner's rules say about one agent call; ``rule_id`` is None when
+    no rule matched."""
+
+    @property
+    def answer(self) -> Literal["allow", "deny", "ask"]: ...
+
+    @property
+    def rule_id(self) -> str | None: ...
+
+
+class CallRules(Protocol):
+    """The owner's check rules, asked once before a Step is stored."""
+
+    async def check_agent_call(self, agent_id: str) -> CallDecision: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +92,8 @@ class SessionAccess(Protocol):
 
 
 class OwnerSessionAccess(Protocol):
-    """The owner's views in the Panel, and the close of any Session."""
+    """The owner's views in the Panel, the answer to a rule's question, and the
+    close of any Session."""
 
     async def list_sessions(
         self, *, client_ids: list[str] | None
@@ -84,6 +104,10 @@ class OwnerSessionAccess(Protocol):
     async def get_steps(
         self, session_id: str, *, limit: int | None, since: str | None
     ) -> SessionSteps: ...
+
+    async def answer_question(
+        self, session_id: str, question_id: str, answer: Answer
+    ) -> SessionQuestionAnswered: ...
 
     async def close(self, session_id: str) -> SessionClosed: ...
 
@@ -121,6 +145,10 @@ class SessionRepository(Protocol):
         self, *, limit: int, client_ids: list[str] | None
     ) -> list[SessionRecord]: ...
 
+    async def by_ids(
+        self, session_ids: list[str], *, client_ids: list[str] | None
+    ) -> list[SessionRecord]: ...
+
 
 class StepRepository(Protocol):
     """``core_steps``; every write is part of a commit."""
@@ -135,15 +163,20 @@ class StepRepository(Protocol):
         session_id: str,
         step_id: str,
         *,
+        call_id: str | None,
         state: str,
         result: str | None,
         error: dict[str, Any] | None,
         at: datetime,
     ) -> StepRecord: ...
 
-    async def running(
-        self, change: Change, session_id: str
-    ) -> list[tuple[str, str]]: ...
+    async def start(
+        self, change: Change, session_id: str, step_id: str, *, call_id: str
+    ) -> StepRecord: ...
+
+    async def unended(
+        self, change: Change, session_id: str, *, step_id: str | None = None
+    ) -> list[tuple[str, str | None]]: ...
 
     async def delete(self, change: Change, session_id: str) -> None: ...
 
@@ -168,6 +201,8 @@ class StepRepository(Protocol):
 
 __all__ = [
     "RETRY_MS",
+    "CallDecision",
+    "CallRules",
     "CallerCheck",
     "ClientFrame",
     "OwnerSessionAccess",

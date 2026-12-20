@@ -1,7 +1,7 @@
 """The owner's check rules; behaviour lives in ``policy``.
 
 Every route takes the owner's sign-in. The rules are stored and listed here;
-Execution asks them when it accepts each new Agent call
+``session`` asks them when a client sends a Step
 (``PolicyService.check_agent_call``).
 """
 

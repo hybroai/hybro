@@ -19,6 +19,7 @@ SUMMARY_PROJECTION = {
     "agent_name": 1,
     "state": 1,
     "error.code": 1,
+    "rule_id": 1,
     "seq": 1,
 }
 
@@ -134,6 +135,26 @@ class MongoSessionRepository:
         )
         return [SessionRecord.from_doc(document) for document in documents]
 
+    async def by_ids(
+        self, session_ids: list[str], *, client_ids: list[str] | None
+    ) -> list[SessionRecord]:
+        """These Sessions, in the order given, without the ones another client
+        than ``client_ids`` opened."""
+        if not session_ids:
+            return []
+        query: dict[str, Any] = {"session_id": {"$in": session_ids}}
+        if client_ids is not None:
+            query["client_id"] = {"$in": client_ids}
+        documents = await self._mongo.collection(SESSIONS_COLLECTION).find(
+            query, limit=len(session_ids)
+        )
+        found = {document["session_id"]: document for document in documents}
+        return [
+            SessionRecord.from_doc(found[session_id])
+            for session_id in session_ids
+            if session_id in found
+        ]
+
 
 class MongoStepRepository:
     def __init__(self, mongo: MongoDAL) -> None:
@@ -164,14 +185,21 @@ class MongoStepRepository:
         session_id: str,
         step_id: str,
         *,
+        call_id: str | None,
         state: str,
         result: str | None,
         error: dict[str, Any] | None,
         at: datetime,
     ) -> StepRecord:
-        """End a running Step; ``Lost`` when it is no longer running."""
+        """End a Step that runs this call, or waits with none; ``Lost`` when it
+        no longer does."""
         document = await change.collection(STEPS_COLLECTION).find_one_and_update(
-            {"session_id": session_id, "step_id": step_id, "state": "running"},
+            {
+                "session_id": session_id,
+                "step_id": step_id,
+                "state": "waiting_on_owner" if call_id is None else "running",
+                "call_id": call_id,
+            },
             {
                 "$set": {
                     "state": state,
@@ -184,10 +212,34 @@ class MongoStepRepository:
         )
         return StepRecord.from_doc(document)
 
-    async def running(self, change: Change, session_id: str) -> list[tuple[str, str]]:
-        """The step id and call id of every running Step, in creation order."""
+    async def start(
+        self, change: Change, session_id: str, step_id: str, *, call_id: str
+    ) -> StepRecord:
+        """Run a waiting Step's call; ``Lost`` when it no longer waits."""
+        document = await change.collection(STEPS_COLLECTION).find_one_and_update(
+            {
+                "session_id": session_id,
+                "step_id": step_id,
+                "state": "waiting_on_owner",
+            },
+            {"$set": {"state": "running", "call_id": call_id}},
+            projection={"_id": 0},
+        )
+        return StepRecord.from_doc(document)
+
+    async def unended(
+        self, change: Change, session_id: str, *, step_id: str | None = None
+    ) -> list[tuple[str, str | None]]:
+        """The step id and call id of every Step that has not ended, in creation
+        order; a waiting one has no call. ``step_id`` reads only that Step."""
+        query: dict[str, Any] = {
+            "session_id": session_id,
+            "state": {"$in": ["waiting_on_owner", "running"]},
+        }
+        if step_id is not None:
+            query["step_id"] = step_id
         documents = await change.collection(STEPS_COLLECTION).find(
-            {"session_id": session_id, "state": "running"},
+            query,
             projection={"_id": 0, "step_id": 1, "call_id": 1},
             sort=[("seq", 1)],
         )
