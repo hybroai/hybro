@@ -5,6 +5,8 @@ from __future__ import annotations
 from client.models import ClientIdentity
 from common.protocols import AgentNetworkTargetResolver
 from models.session import (
+    SessionClosed,
+    SessionDeleted,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -54,6 +56,15 @@ class BoundSessionAccess:
             session_id, client=self._client, after=after, still_current=still_current
         )
 
+    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        return await self._service.cancel_step(session_id, step_id, client=self._client)
+
+    async def close(self, session_id: str) -> SessionClosed:
+        return await self._service.close(session_id, client=self._client)
+
+    async def delete(self, session_id: str) -> SessionDeleted:
+        return await self._service.delete(session_id, client=self._client)
+
 
 class BoundOwnerSessionAccess:
     """``OwnerSessionAccess`` for the signed-in owner."""
@@ -73,6 +84,9 @@ class BoundOwnerSessionAccess:
         self, session_id: str, *, limit: int | None, since: str | None
     ) -> SessionSteps:
         return await self._service.steps_for_owner(session_id, limit=limit, since=since)
+
+    async def close(self, session_id: str) -> SessionClosed:
+        return await self._service.close_for_owner(session_id)
 
 
 __all__ = ["BoundOwnerSessionAccess", "BoundSessionAccess"]

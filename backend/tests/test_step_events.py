@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from tests._step_rig import open_stream, streaming_stub
+from tests._step_rig import HeldAgent, open_stream, streaming_stub
 
 
 @pytest.fixture(autouse=True)
@@ -269,6 +269,7 @@ async def test_a_closed_stream_releases_its_waiter_at_once(make_rig):
         session_id=session_id,
         client_id="no_token",
         after=0,
+        session_closed=False,
         still_current=lambda: _true(),
     )
     frames = stream.frames()
@@ -288,3 +289,163 @@ def test_a_page_of_events_is_small():
     from session import stream as stream_module
 
     assert stream_module.READ_PAGE <= 20
+
+
+# -- how a closed and a deleted Session's streams end ------------------------------
+
+
+def _end(reason: str) -> dict:
+    return {"event": "stream_end", "data": {"reason": reason}}
+
+
+async def _rest(reader) -> list[dict]:
+    """Every event until the body ends."""
+    events = []
+    async with asyncio.timeout(5):
+        while (event := await reader.event()) is not None:
+            events.append(event)
+    return events
+
+
+async def test_a_close_ends_the_stream_after_the_steps_frames(make_rig):
+    agent = HeldAgent()
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
+    async with rig.client() as client:
+        session_id = (await rig.send(client, "a")).json()["session_id"]
+        await rig.send(client, "b", session_id=session_id)
+        reader = await open_stream(rig, session_id)
+        working = [await reader.event() for _ in range(2)]
+        await client.post(f"/sessions/{session_id}/close")
+        *steps, closed, end = await _rest(reader)
+        assert [(e["event"], e["data"]["step_id"]) for e in steps] == [
+            ("step_state", "a"),
+            ("step_state", "b"),
+        ]
+        assert {e["data"]["state"] for e in steps} == {"closed"}
+        ids = [e["id"] for e in working + steps]
+        assert ids == sorted(set(ids))
+        record = (await client.get(f"/sessions/{session_id}/record")).json()
+        assert closed == {
+            "event": "session_closed",
+            "data": {"session_id": session_id, "closed_at": record["closed_at"]},
+        }
+        assert end == _end("closed")
+        await reader.close()
+
+
+async def test_a_stream_of_a_closed_session_replays_and_ends(make_rig, monkeypatch):
+    from session import stream
+
+    monkeypatch.setattr(stream, "READ_PAGE", 2)
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = (await rig.send(client, "s-0")).json()["session_id"]
+        for n in range(1, 4):
+            await rig.send(client, f"s-{n}", session_id=session_id)
+        await rig.settle()
+        await client.post(f"/sessions/{session_id}/close")
+
+        full = await _rest(await open_stream(rig, session_id))
+        assert [e["event"] for e in full] == [
+            *["step_state"] * 8,
+            "session_closed",
+            "stream_end",
+        ]
+        assert full[-1] == _end("closed")
+
+        cursor = full[2]["id"]
+        resumed = await open_stream(
+            rig, session_id, headers={"Last-Event-ID": str(cursor)}
+        )
+        assert await _rest(resumed) == full[3:]
+
+        # From the last id the client received, and from the log's end.
+        last = await open_stream(rig, session_id, query=f"after={full[7]['id']}")
+        assert await _rest(last) == full[8:]
+        counter = await rig.mongo.collection("core_event_seq").find_one({})
+        past = await open_stream(rig, session_id, query=f"after={counter['seq']}")
+        assert await _rest(past) == [_end("closed")]
+
+
+async def test_a_close_between_the_two_reads_of_a_follow_ends_the_stream(make_rig):
+    """The client gets the ``closed`` Event, and the stream ends after it."""
+    rig = await make_rig()
+    events = rig.step_path.events
+    last_seq = events.last_seq
+    async with rig.client() as client:
+        session_id = await rig.open(client)
+
+        async def then_closed(read_id: str) -> int:
+            events.last_seq = last_seq
+            seq = await last_seq(read_id)
+            assert (await client.post(f"/sessions/{session_id}/close")).is_success
+            return seq
+
+        events.last_seq = then_closed
+        reader = await open_stream(rig, session_id)
+        ended = await _rest(reader)
+        assert [e["event"] for e in ended] == ["session_closed", "stream_end"]
+        assert ended[-1] == _end("closed")
+
+
+async def test_a_follow_reads_the_last_seq_before_the_session(make_rig):
+    """The other order would miss a close between them, for a cursor at the
+    log's end."""
+    rig = await make_rig()
+    order: list[str] = []
+    events = rig.step_path.events
+    sessions = rig.step_path.sessions._sessions
+    last_seq, get = events.last_seq, sessions.get
+
+    async def reading_seq(session_id):
+        order.append("last_seq")
+        return await last_seq(session_id)
+
+    async def reading_session(session_id):
+        order.append("session")
+        return await get(session_id)
+
+    async with rig.client() as client:
+        session_id = await rig.open(client)
+        events.last_seq, sessions.get = reading_seq, reading_session
+        reader = await open_stream(rig, session_id)
+        assert order[:2] == ["last_seq", "session"]
+        await reader.close()
+
+
+async def test_a_delete_ends_the_stream_and_frees_its_slot(make_rig):
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = (await rig.send(client, "a")).json()["session_id"]
+        await rig.settle()
+        reader = await open_stream(rig, session_id)
+        await _events_until_ended(reader, {"a"})
+        slots = rig.step_path.sessions._slots
+        assert slots._open == 1
+        assert (await client.delete(f"/sessions/{session_id}")).is_success
+        assert await _rest(reader) == [_end("deleted")]
+        await reader.close()
+        assert slots._open == 0
+
+
+async def test_a_session_deleted_before_the_streams_first_read_ends_it(make_rig):
+    from session import stream as stream_module
+
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = await rig.open(client)
+        stream = stream_module.StepEventStream(
+            events=rig.step_path.events,
+            slots=stream_module.StreamSlots(),
+            session_id=session_id,
+            client_id="no_token",
+            after=0,
+            session_closed=False,
+            still_current=lambda: _true(),
+        )
+        assert (await client.delete(f"/sessions/{session_id}")).is_success
+    async with asyncio.timeout(5):
+        frames = [frame async for frame in stream.frames()]
+    assert [(f.event, f.data) for f in frames] == [
+        ("stream_end", {"reason": "deleted"})
+    ]

@@ -2312,6 +2312,114 @@
     "streaming_response": null
   },
   {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "DELETE"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "delete_session",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}",
+    "response_class": null,
+    "response_model": "SessionDeleted",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "close_session",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/close",
+    "response_class": null,
+    "response_model": "SessionClosed",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "close_session_record",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/{session_id}/record/close",
+    "response_class": null,
+    "response_model": "SessionClosed",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "cancel_session_step",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}/cancel",
+    "response_class": null,
+    "response_model": "SessionStepStatus",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
     "auth_dependencies": [
       "get_current_user"
     ],

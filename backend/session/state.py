@@ -1,4 +1,4 @@
-"""Piece 2's one decision function: the state a client reads.
+"""The one decision function: the state a client reads.
 
 A Step's stored state maps to the released ``state`` and ``reason``; a
 Session reads ``closed``, else a waiting Step's state, else ``working`` while
@@ -21,6 +21,11 @@ def released_state(state: str, error_code: str | None) -> Released:
         return "completed", None
     if state == "failed":
         return "failed", error_code
+    if state == "canceled":
+        # The error code is who canceled it.
+        if error_code == "session_closed":
+            return "closed", None
+        return "failed", f"canceled:{error_code}"
     return "working", None
 
 

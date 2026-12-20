@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-CallState = Literal["running", "done", "failed"]
+CallState = Literal["running", "done", "failed", "canceled"]
 CallMode = Literal["stream", "send"]
 
 
@@ -45,12 +45,13 @@ class AgentCall:
 
 @dataclass(frozen=True, slots=True)
 class CallOutcome:
-    """How a call ended: ``done`` with the reply, or ``failed`` with its error.
+    """How a call ended: ``done`` with the reply, ``failed`` with its error, or
+    ``canceled`` with who canceled it.
 
     ``mode`` is None when the call ended before it chose one.
     """
 
-    state: Literal["done", "failed"]
+    state: Literal["done", "failed", "canceled"]
     reply: str | None = None
     error: CallError | None = None
     mode: CallMode | None = None

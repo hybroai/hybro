@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from common.utils.time import ensure_utc
 
-StepState = Literal["running", "done", "failed"]
+StepState = Literal["running", "done", "failed", "canceled"]
 
 
 def _time(value: Any) -> datetime | None:

@@ -7,6 +7,10 @@ step path ``container.create_step_path`` composes. The agent is the scripted
 bounded transport, its caps and the destination check stay in the path; the
 autouse fake DNS answers ``agent.test``.
 
+``HeldAgent`` holds its stream open in the middle, which the stub cannot: httpx's
+``ASGITransport`` buffers a whole body. ``CommitHold`` orders a race by holding
+one commit.
+
 ``StreamReader`` calls the ASGI app directly for ``GET .../events``: httpx's
 ``ASGITransport`` returns only when the app finishes, and a stream does not.
 """
@@ -15,8 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -28,7 +33,11 @@ from client import ClientService
 from common.dto.agent import AgentInfo
 from tests.conftest import LOCAL_TEST_USER
 from tests.fakes.a2a_v1 import make_agent_card
-from tests.fakes.a2a_v1_agent import A2A10AgentStub, completed_task_payload
+from tests.fakes.a2a_v1_agent import (
+    A2A10AgentStub,
+    completed_task_payload,
+    text_status_update,
+)
 from tests.fakes.account import build_service, store_with_owner
 from tests.fakes.client import store_with_requirement
 from tests.fakes.mongo_collection import FakeMongo
@@ -59,6 +68,131 @@ def blocking_stub(**kwargs: Any) -> A2A10AgentStub:
     kwargs.setdefault("send_result", {"task": completed_task_payload(text=text)})
     kwargs.setdefault("card", card(capabilities={"streaming": False}))
     return A2A10AgentStub(**kwargs)
+
+
+async def until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
+    """Wait until ``condition`` holds."""
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
+class HeldAgent:
+    """A streaming agent that holds each send's stream open in the middle.
+
+    A send's stream sends one working frame with the task id ``task-<n>`` (none
+    with ``sends_task=False``), then waits for ``release`` and completes with
+    ``done``. ``held`` counts the streams that reached the wait. ``log`` has a
+    line for each stream that was closed and each ``CancelTask``, in order.
+    ``cancel_gate``, when cleared, holds the answer to a ``CancelTask``, and
+    ``cancel_failure`` is raised in its place.
+    """
+
+    def __init__(self, *, sends_task: bool = True) -> None:
+        self.stub = streaming_stub(
+            task_payload={
+                "id": "task-1",
+                "contextId": "ctx-1",
+                "status": {"state": "TASK_STATE_CANCELED"},
+            }
+        )
+        self.sends_task = sends_task
+        self.release = asyncio.Event()
+        self.held = 0
+        self.log: list[str] = []
+        self.cancel_gate = asyncio.Event()
+        self.cancel_gate.set()
+        self.cancel_failure: Exception | None = None
+
+    def transport(self) -> httpx.AsyncBaseTransport:
+        return _HeldAgentTransport(self)
+
+
+class _HeldStream(httpx.AsyncByteStream):
+    def __init__(self, agent: HeldAgent, task_id: str) -> None:
+        self._agent = agent
+        self._task_id = task_id
+
+    @staticmethod
+    def _frame(frame: dict[str, Any]) -> bytes:
+        payload = {"jsonrpc": "2.0", "id": 1, "result": frame}
+        return f"data: {json.dumps(payload)}\n\n".encode()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        if self._agent.sends_task:
+            yield self._frame(
+                {"statusUpdate": text_status_update(task_id=self._task_id)}
+            )
+        self._agent.held += 1
+        await self._agent.release.wait()
+        yield self._frame({"task": completed_task_payload(task_id=self._task_id)})
+
+    async def aclose(self) -> None:
+        self._agent.log.append("stream_closed")
+
+
+class _HeldAgentTransport(httpx.AsyncBaseTransport):
+    def __init__(self, agent: HeldAgent) -> None:
+        self._agent = agent
+        self._stub = agent.stub.transport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        agent = self._agent
+        if request.method == "POST":
+            body = json.loads(await request.aread())
+            if body["method"] == "SendStreamingMessage":
+                agent.stub.send_count += 1
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=_HeldStream(agent, f"task-{agent.stub.send_count}"),
+                )
+            if body["method"] == "CancelTask":
+                agent.log.append(f"CancelTask {body['params']['id']}")
+                await agent.cancel_gate.wait()
+                if agent.cancel_failure is not None:
+                    raise agent.cancel_failure
+        return await self._stub.handle_async_request(request)
+
+
+class CommitHold:
+    """Holds the next commit of ``mongo`` until ``release`` is set.
+
+    ``at="start"`` holds it before its transaction starts, ``at="committed"``
+    after it committed and before it returns. ``wait`` returns when the commit is
+    there. Later commits are not held, so they finish first.
+    """
+
+    def __init__(self, mongo: FakeMongo, *, at: Literal["start", "committed"]) -> None:
+        self._reached = asyncio.Event()
+        self.release = asyncio.Event()
+        self._at = at
+        start_session = mongo.start_session
+
+        def held_session() -> Any:
+            mongo.start_session = start_session
+            return self._session(start_session())
+
+        mongo.start_session = held_session
+
+    @asynccontextmanager
+    async def _session(self, inner: Any) -> AsyncIterator[CommitHold]:
+        async with inner as self._inner:
+            yield self
+
+    async def wait(self) -> None:
+        await asyncio.wait_for(self._reached.wait(), 5)
+
+    async def _hold(self, at: str) -> None:
+        if at == self._at:
+            self._reached.set()
+            await self.release.wait()
+
+    async def with_transaction(self, callback: Callable[[Any], Awaitable[Any]]) -> Any:
+        await self._hold("start")
+        result = await self._inner.with_transaction(callback)
+        await self._hold("committed")
+        return result
 
 
 class FakeRegistry:
@@ -112,6 +246,7 @@ class StepRig:
         token_required: bool = False,
         mongo: FakeMongo | None = None,
         secret_values: tuple[str, ...] = (),
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         from api_gateway.owner_session import get_current_user, get_optional_user
         from container import create_step_path
@@ -138,7 +273,7 @@ class StepRig:
             mongo=self.mongo,
             clients=self.clients,
             secret_values=lambda: secret_values,
-            sleep=no_sleep,
+            sleep=sleep or no_sleep,
         )
         self.app.state.api_gateway_deps = _deps(
             sessions=self.step_path.sessions,
@@ -185,6 +320,31 @@ class StepRig:
             "/sessions/messages", json={"client_request_id": request_id, **body}
         )
 
+    async def open(self, client: httpx.AsyncClient, request_id: str = "open") -> str:
+        """Open a Session without a Step; its id."""
+        response = await client.post(
+            "/sessions", json={"client_request_id": request_id, "client_label": "t"}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["session_id"]
+
+    async def frames(
+        self, session_id: str, *, token: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Every ``step_state`` frame of the Session so far, as its stream
+        sends them."""
+        logged = await self.mongo.collection("core_events").find(
+            {"session_id": session_id, "record": "step"}
+        )
+        reader = await open_stream(self, session_id, token=token)
+        frames = []
+        for _ in logged:
+            event = await reader.event()
+            assert event is not None and event["event"] == "step_state", event
+            frames.append(event["data"])
+        await reader.close()
+        return frames
+
     async def step(
         self, client: httpx.AsyncClient, session_id: str, step_id: str
     ) -> dict[str, Any]:
@@ -211,7 +371,8 @@ class StepRig:
 
     async def settle(self) -> None:
         """Wait until no Agent call of this rig is still running."""
-        await self.step_path.execution.wait_idle()
+        async with asyncio.timeout(5):
+            await self.step_path.execution.wait_idle()
 
 
 def _deps(*, sessions: Any, registry: FakeRegistry, groups: FakeGroups):

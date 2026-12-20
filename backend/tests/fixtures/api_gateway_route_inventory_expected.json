@@ -1542,9 +1542,45 @@
   {
     "path": "/api/v1/sessions/{session_id}",
     "methods": [
+      "DELETE"
+    ],
+    "name": "delete_session",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}",
+    "methods": [
       "GET"
     ],
     "name": "check_session",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/close",
+    "methods": [
+      "POST"
+    ],
+    "name": "close_session",
     "endpoint_module": "api_gateway.routes.session_routes",
     "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
@@ -1615,6 +1651,24 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/sessions/{session_id}/record/close",
+    "methods": [
+      "POST"
+    ],
+    "name": "close_session_record",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/sessions/{session_id}/steps",
     "methods": [
       "GET"
@@ -1638,6 +1692,24 @@
       "GET"
     ],
     "name": "check_session_step",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}/cancel",
+    "methods": [
+      "POST"
+    ],
+    "name": "cancel_session_step",
     "endpoint_module": "api_gateway.routes.session_routes",
     "declared_owner": "api_gateway.routes.session_routes",
     "tags": [

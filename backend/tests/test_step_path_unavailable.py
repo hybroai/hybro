@@ -1,9 +1,9 @@
-"""The ``/sessions`` routes piece 2 does not serve answer 503.
+"""The ``/sessions`` routes this build does not serve answer 503.
 
-Close, delete, cancel and the question answers come back in later pieces;
-until then ``session_unavailable`` answers them, and every other path under
-``/sessions``, with 503. The app is the real one with its middleware. The kept middleware still
-answers first: 413 over the body limits and, with a client token required,
+The question answers come back in a later piece; until then
+``session_unavailable`` answers them, and every other path under ``/sessions``,
+with 503. The app is the real one with its middleware. The kept middleware
+still answers first: 413 over the body limits and, with a client token required,
 401 without a valid one. The rooms' ``/hitl`` routes serve only the chat
 orchestrator's cards; an id it does not hold is 404.
 """
@@ -43,6 +43,7 @@ PATHS = [
     "/sessions",
     "/sessions/messages",
     "/sessions/sess-1",
+    "/sessions/sess-1/close",
     "/sessions/sess-1/record",
     "/sessions/sess-1/record/close",
     "/sessions/sess-1/steps",
@@ -59,11 +60,16 @@ SERVED = {
     ("GET", "/sessions"),
     ("POST", "/sessions"),
     ("POST", "/sessions/messages"),
-    # ``GET /sessions/{session_id}`` and the Step read, whose id may hold "/".
+    # ``/sessions/{session_id}`` and the Step read, whose id may hold "/".
     ("GET", "/sessions/messages"),
+    ("DELETE", "/sessions/messages"),
     ("GET", "/sessions/sess-1"),
+    ("DELETE", "/sessions/sess-1"),
+    ("POST", "/sessions/sess-1/close"),
     ("GET", "/sessions/sess-1/steps/step-1/cancel"),
+    ("POST", "/sessions/sess-1/steps/step-1/cancel"),
     ("GET", "/sessions/sess-1/record"),
+    ("POST", "/sessions/sess-1/record/close"),
     ("GET", "/sessions/sess-1/steps"),
     ("GET", "/sessions/sess-1/events"),
     ("POST", "/sessions/sess-1/files"),
@@ -142,11 +148,12 @@ async def test_the_503_needs_no_sign_in_and_reads_no_service():
     """Signed out, with no service bound on ``app.state``."""
     app, _ = make_app()
     async with client_for(app) as client:
-        owner_close = await client.post(f"{API}/sessions/sess-1/record/close")
-        delete = await client.delete(f"{API}/sessions/sess-1")
+        question = f"{API}/sessions/sess-1/questions/q-1"
+        answer = await client.post(f"{question}/answer")
+        reply = await client.post(f"{question}/reply")
 
-    assert owner_close.status_code == delete.status_code == 503
-    assert owner_close.json() == delete.json() == UNAVAILABLE
+    assert answer.status_code == reply.status_code == 503
+    assert answer.json() == reply.json() == UNAVAILABLE
 
 
 def test_the_catch_all_routes_are_not_in_the_schema():
@@ -158,12 +165,19 @@ def test_the_catch_all_routes_are_not_in_the_schema():
         f"{API}/sessions",
         f"{API}/sessions/messages",
         f"{API}/sessions/{{session_id}}",
+        f"{API}/sessions/{{session_id}}/close",
         f"{API}/sessions/{{session_id}}/record",
+        f"{API}/sessions/{{session_id}}/record/close",
         f"{API}/sessions/{{session_id}}/steps",
         f"{API}/sessions/{{session_id}}/steps/{{step_id}}",
+        f"{API}/sessions/{{session_id}}/steps/{{step_id}}/cancel",
         f"{API}/sessions/{{session_id}}/events",
     }
-    assert {method for path in sessions for method in paths[path]} <= {"get", "post"}
+    assert {method for path in sessions for method in paths[path]} == {
+        "delete",
+        "get",
+        "post",
+    }
 
 
 @pytest.mark.parametrize(

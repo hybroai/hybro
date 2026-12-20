@@ -4,7 +4,8 @@ It fetches the live card, sends one message (a stream when the card says so,
 else one blocking send) and returns what the agent answered: the final task,
 its reply text and ids, or the agent's error answer. It decides nothing about
 the Step: ``execution`` maps each answer, and each exception this module lets
-through, to the call's outcome. Nothing here retries a send.
+through, to the call's outcome. Nothing here retries a send. ``cancel_task``
+tells the agent once that a call was stopped.
 """
 
 from __future__ import annotations
@@ -19,7 +20,12 @@ from common.types import Message, Task
 
 from .address_policy import AddressRefusedError, DestinationPolicy
 from .card_data import agent_card_dict, build_agent_card
-from .client_facade import fetch_dispatch_card, send_message, stream_message
+from .client_facade import (
+    cancel_remote_task,
+    fetch_dispatch_card,
+    send_message,
+    stream_message,
+)
 from .task_text import (
     QUESTION_STATES,
     TERMINAL_STATES,
@@ -57,8 +63,11 @@ class StepCard:
 
 @dataclass(slots=True)
 class CallProgress:
-    """The task ids the call has seen, kept when the call then raises."""
+    """What the call has reached, kept when the call then raises or is stopped:
+    its card, how it sent, and the task ids it has seen."""
 
+    card: StepCard | None = None
+    mode: Literal["stream", "send"] | None = None
     task_id: str | None = None
     context_id: str | None = None
 
@@ -211,6 +220,22 @@ async def stream(
     return AgentReply(kind="task", state="working", task=last)
 
 
+async def cancel_task(progress: CallProgress, *, agent_url: str) -> None:
+    """Send the agent one ``tasks/cancel`` for the call's task, with the call's
+    own card and destination policy; nothing when the agent gave no task id.
+
+    The facade logs the answer, a refusal or a failure; none is retried.
+    """
+    if progress.card is None or progress.task_id is None:
+        return
+    await cancel_remote_task(
+        progress.card.card,
+        progress.task_id,
+        registered_url=agent_url,
+        policy=progress.card.policy,
+    )
+
+
 __all__ = [
     "ACCEPTED_OUTPUT_MODES",
     "AddressRefusedError",
@@ -220,6 +245,7 @@ __all__ = [
     "CardUnavailable",
     "StepCard",
     "build_message",
+    "cancel_task",
     "fetch_card",
     "send",
     "stream",

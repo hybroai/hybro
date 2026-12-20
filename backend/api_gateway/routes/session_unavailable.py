@@ -1,8 +1,8 @@
 """The Client API's ``/sessions`` paths that are unavailable in this build.
 
 Included after ``session_routes``: every method and path under ``/sessions``
-that it does not serve (close, delete, cancel, and the question answers)
-answers 503 with the Client API's error body. The route reads nothing and checks no client token or
+that it does not serve (such as the question answers) answers 503 with the
+Client API's error body. The route reads nothing and checks no client token or
 sign-in. The middleware in ``main.py`` still answers first: 413 over a body
 limit and, on the send, pass-on, reply and files paths, 401 for a missing or
 bad client token and 429 at the concurrency limit.

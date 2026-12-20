@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable, Iterable
+from typing import Literal
 
 import httpx
 from a2a.client.errors import A2AClientError
@@ -19,7 +20,7 @@ from a2a_adapter.address_policy import AddressRefusedError
 from a2a_adapter.task_text import agent_error
 from common.public_text import public_agent_error_text, sanitize_public_text
 from common.utils.agent_card_skills import agent_card_skills
-from execution.models import AgentCall, CallError, CallMode, CallOutcome
+from execution.models import AgentCall, CallError, CallOutcome
 
 CARD_ATTEMPTS = 3
 CARD_RETRY_SECONDS = (1, 2)
@@ -48,6 +49,8 @@ MESSAGES = {
     "agent_reply_too_large": "The agent's reply is over 1,000,000 characters.",
     "agent_call_error": "The Agent call failed.",
     "interrupted": "Hybro stopped during the Agent call.",
+    "client_canceled": "The client canceled the Step.",
+    "session_closed": "The Session was closed.",
 }
 
 # What the SDK and httpx raise when a send may have reached the agent.
@@ -76,6 +79,11 @@ def message_id(call_id: str) -> str:
 def interrupted() -> CallOutcome:
     """The outcome the start pass gives a call the process stopped during."""
     return CallOutcome(state="failed", error=call_error("interrupted"))
+
+
+def canceled(code: Literal["client_canceled", "session_closed"]) -> CallOutcome:
+    """The outcome of a call that a cancel or its Session's close ended."""
+    return CallOutcome(state="canceled", error=call_error(code))
 
 
 class CallFailed(Exception):
@@ -145,17 +153,16 @@ async def run_call(
     call: AgentCall,
     prompt: str,
     *,
+    progress: step_call.CallProgress,
     secret_values: SecretValues,
     sleep: Sleep = asyncio.sleep,
 ) -> tuple[CallOutcome, BaseException | None]:
     """Run the call to its outcome, and the exception behind an
     ``agent_call_error``, which the caller logs by class.
 
-    ``CancelledError`` is not caught: a call stopped by shutdown stays
-    running for the start pass.
+    ``CancelledError`` is not caught: the caller knows whether a stop or the
+    shutdown raised it. ``progress`` keeps what the call had reached.
     """
-    progress = step_call.CallProgress()
-    mode: CallMode | None = None
 
     def ended(
         reply: str | None, error: CallError | None
@@ -165,7 +172,7 @@ async def run_call(
                 state="failed" if error is not None else "done",
                 reply=reply,
                 error=error,
-                mode=mode,
+                mode=progress.mode,
                 task_id=progress.task_id,
                 context_id=progress.context_id,
             ),
@@ -174,6 +181,7 @@ async def run_call(
 
     try:
         card = await _card(call.agent_url, sleep)
+        progress.card = card
         skill_id = _skill(card, call)
         message = step_call.build_message(
             message_id=call.message_id,
@@ -181,8 +189,8 @@ async def run_call(
             agent_id=call.agent_id,
             skill_id=skill_id,
         )
-        mode = "stream" if card.streaming else "send"
-        run = step_call.stream if mode == "stream" else step_call.send
+        progress.mode = "stream" if card.streaming else "send"
+        run = step_call.stream if card.streaming else step_call.send
         reply = await run(
             card, agent_url=call.agent_url, message=message, progress=progress
         )
@@ -198,4 +206,11 @@ async def run_call(
         return outcome, exc
 
 
-__all__ = ["MESSAGES", "call_error", "interrupted", "message_id", "run_call"]
+__all__ = [
+    "MESSAGES",
+    "call_error",
+    "canceled",
+    "interrupted",
+    "message_id",
+    "run_call",
+]

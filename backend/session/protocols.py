@@ -9,6 +9,8 @@ from typing import Any, Protocol
 
 from events import Change
 from models.session import (
+    SessionClosed,
+    SessionDeleted,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -63,9 +65,15 @@ class SessionAccess(Protocol):
         self, session_id: str, *, after: int, still_current: CallerCheck
     ) -> SessionEventStream: ...
 
+    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
+
+    async def close(self, session_id: str) -> SessionClosed: ...
+
+    async def delete(self, session_id: str) -> SessionDeleted: ...
+
 
 class OwnerSessionAccess(Protocol):
-    """The owner's views in the Panel."""
+    """The owner's views in the Panel, and the close of any Session."""
 
     async def list_sessions(
         self, *, client_ids: list[str] | None
@@ -76,6 +84,8 @@ class OwnerSessionAccess(Protocol):
     async def get_steps(
         self, session_id: str, *, limit: int | None, since: str | None
     ) -> SessionSteps: ...
+
+    async def close(self, session_id: str) -> SessionClosed: ...
 
 
 class SessionRepository(Protocol):
@@ -94,6 +104,12 @@ class SessionRepository(Protocol):
         require_open: bool = False,
         title: str | None = None,
     ) -> SessionRecord: ...
+
+    async def close(
+        self, change: Change, session_id: str, *, at: datetime
+    ) -> SessionRecord: ...
+
+    async def delete(self, change: Change, session_id: str) -> None: ...
 
     async def get(self, session_id: str) -> SessionRecord | None: ...
 
@@ -124,6 +140,12 @@ class StepRepository(Protocol):
         error: dict[str, Any] | None,
         at: datetime,
     ) -> StepRecord: ...
+
+    async def running(
+        self, change: Change, session_id: str
+    ) -> list[tuple[str, str]]: ...
+
+    async def delete(self, change: Change, session_id: str) -> None: ...
 
     async def get(self, session_id: str, step_id: str) -> StepRecord | None: ...
 

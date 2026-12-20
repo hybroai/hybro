@@ -346,20 +346,27 @@ async def cancel_remote_task(
     policy: DestinationPolicy | None = None,
     timeout: float = 5.0,
 ) -> bool:
+    """Ask the agent once to cancel ``task_id``; whether it accepted.
+
+    ``timeout`` bounds the whole request. A refusal, a failure and the timeout
+    are logged and return False.
+    """
     started_at = time.perf_counter()
     card: AgentCard | None = None
     try:
-        card = _build_card(agent_card_data)
-        policy = policy or DestinationPolicy(registered_url)
-        await ensure_card_destinations_allowed(card, policy=policy)
-        async with bounded_client(timeout=timeout, policy=policy) as client:
-            config = _client_config(client=client, streaming=False)
-            await with_docker_host_fallback(
-                card,
-                lambda candidate: _create_client(candidate, config).cancel_task(
-                    build_cancel_task_request(task_id)
-                ),
-            )
+        # httpx timeouts bound each read; this bounds the whole request.
+        async with asyncio.timeout(timeout):
+            card = _build_card(agent_card_data)
+            policy = policy or DestinationPolicy(registered_url)
+            await ensure_card_destinations_allowed(card, policy=policy)
+            async with bounded_client(timeout=timeout, policy=policy) as client:
+                config = _client_config(client=client, streaming=False)
+                await with_docker_host_fallback(
+                    card,
+                    lambda candidate: _create_client(candidate, config).cancel_task(
+                        build_cancel_task_request(task_id)
+                    ),
+                )
         _log_a2a_completed(
             card=card,
             operation="task_cancel",

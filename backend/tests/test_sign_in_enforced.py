@@ -127,6 +127,15 @@ async def test_owner_routes_refuse_a_request_without_the_cookie(path):
     assert catalog.calls == []
 
 
+async def test_the_owners_close_refuses_a_request_without_the_cookie():
+    app, _, _ = await make_app()
+    async with client_for(app) as client:
+        response = await client.post(f"{API}/sessions/session-1/record/close")
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "not_signed_in"
+
+
 async def test_a_bearer_token_opens_no_owner_route():
     app, _, catalog = await make_app()
     async with client_for(app) as client:

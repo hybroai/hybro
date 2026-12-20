@@ -1,11 +1,15 @@
 """A client's stream of its Session's Step Events, from a cursor on.
 
 The stream registers its wait, then reads the log after its cursor in pages,
-and reads again at each wake-up and each keep-alive. Only Step Events are
-sent; their ``data`` is the frame, so a replay is the live run. Each
-keep-alive asks ``still_current`` again: three failed checks in a row, or a
-``False``, end the stream ``unauthorized``. ``EventLog.close()`` ends it
-``restart``. At most ``MAX_STREAMS`` streams are open in one process.
+and reads again at each wake-up and each keep-alive. Only Step Events and the
+Session's ``closed`` Event are sent; their ``data`` is the frame, so a replay is
+the live run. The ``closed`` Event is the Session's last: the stream ends
+``closed`` after it, or after the cursor's rest when the Session was closed
+before the stream opened. A deleted Session has no counter: the read that finds
+no Event and no counter ends the stream ``deleted``. Each keep-alive asks
+``still_current`` again: three failed checks in a row, or a ``False``, end the
+stream ``unauthorized``. ``EventLog.close()`` ends it ``restart``. At most
+``MAX_STREAMS`` streams are open in one process.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from session.protocols import CallerCheck, ClientFrame
 logger = get_logger(__name__)
 
 STEP_STATE = "step_state"
+SESSION_CLOSED = "session_closed"
 STREAM_END = "stream_end"
 KEEP_ALIVE_SECONDS = 15.0
 # Events per read. An ended Step's Event carries its reply (up to 1,000,000
@@ -64,6 +69,7 @@ class StepEventStream:
         session_id: str,
         client_id: str,
         after: int,
+        session_closed: bool,
         still_current: CallerCheck,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -73,6 +79,7 @@ class StepEventStream:
         self.client_id = client_id
         self.cursor = after
         self._after = after
+        self._session_closed = session_closed
         self._still_current = still_current
         self._clock = clock
         self._failed_checks = 0
@@ -129,9 +136,16 @@ class StepEventStream:
                 if waiter.closed:
                     yield _end("restart")
                     return
+                cursor = self.cursor
                 async with aclosing(self._read()) as page:
                     async for frame in page:
                         yield frame
+                if self._session_closed:
+                    yield _end("closed")
+                    return
+                if self.cursor == cursor and await self._deleted():
+                    yield _end("deleted")
+                    return
                 await waiter.wait(max(next_keep_alive - self._clock(), 0.0))
                 if waiter.closed:
                     continue
@@ -151,8 +165,15 @@ class StepEventStream:
                 self.cursor = event.seq
                 if event.record == "step":
                     yield ClientFrame(STEP_STATE, event.data, event.seq)
+                elif event.record == "session" and event.state == "closed":
+                    self._session_closed = True
+                    yield ClientFrame(SESSION_CLOSED, event.data)
             if len(page) < READ_PAGE:
                 return
+
+    async def _deleted(self) -> bool:
+        """Every Session has a counter from the commit that opened it."""
+        return await self._events.last_seq(self.session_id) == 0
 
     async def _caller_current(self) -> bool:
         """The caller check; a store outage is tolerated twice in a row."""

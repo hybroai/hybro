@@ -228,14 +228,14 @@ bundled orchestrator has no private path.
 | Follow events | Reads what happened to the session's steps, live. A question an agent asked arrives here. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
 | Answer a question | Answers a question an agent asked: in the client's own words, item by item when the agent sent a questionnaire, or with approve or refuse when the agent asked for approval. | `POST /sessions/{session_id}/questions/{question_id}/answer`. Today's code also has `POST .../pass-on`, `POST .../reply` and the `agent_questions` opt-in on a Session, and sends an agent's questions to the owner without the opt-in; phase 5 removes these. |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
-| Delete a session | Removes the session and all its data, permanently. | `DELETE /sessions/{session_id}` closes the session, then deletes it. |
+| Delete a session | Removes the session and all its data, permanently. | `DELETE /sessions/{session_id}` deletes it in one change and tells the agents of its running steps to stop. |
 
 What a step carries:
 
 | Part | Required | Meaning |
 |---|---|---|
 | The prompt | Yes | What the agent should do. It is stored and sent as written. |
-| A request id | Yes | Makes a retry safe: the same id never runs twice. |
+| A request id | Yes | Makes a retry safe: the same id never runs twice while its session exists. |
 | The agent | No | When given, it is always used. When left out, routing finds one. |
 | Skill | No | Which skill of the agent to call. Left out, the agent's first skill, or the whole agent when it has none. |
 | Time limit | No | Active seconds the step may take, at most the owner's limit; waits for a person or for a task the agent acknowledged do not count. Left out, the owner's limit. |
@@ -651,7 +651,7 @@ code against this list.
 2. A state change is one conditional write on its record: it succeeds only if
    the record is still in the state the writer read. Its Event is written in
    the same transaction.
-3. A request id never runs twice.
+3. A request id never runs twice while its Session exists.
 4. An answer is sent to the agent at most once. If its delivery cannot be
    confirmed, the Step fails.
 5. When a cancel and a result race, the first write wins. The other is dropped

@@ -94,6 +94,12 @@ class MongoAgentCallRepository:
             projection={"_id": 0, "call_id": 1},
         )
 
+    async def delete(self, change: Change, session_id: str) -> None:
+        """Delete the Session's calls."""
+        await change.collection(AGENT_CALLS_COLLECTION).delete_many(
+            {"session_id": session_id}
+        )
+
     async def times(
         self, call_ids: list[str]
     ) -> dict[str, tuple[datetime | None, datetime | None]]:

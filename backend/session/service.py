@@ -1,10 +1,13 @@
-"""``SessionService``: open, send, the reads, the stream, a Step's end and the
-start pass, over ``core_sessions`` and ``core_steps``.
+"""``SessionService``: open, send, the reads, the stream, a Step's end, cancel,
+close, delete and the start pass, over ``core_sessions`` and ``core_steps``.
 
 Every state change is one ``EventLog.commit``: one conditional write per
-record and one Event per changed record. A request id never runs twice: the
-send commit inserts the Step under the unique ``(client_id, step_id)``, and
-only the commit that inserted it starts its call.
+record and one Event per changed record. A request id never runs twice while
+its Session exists: the send commit inserts the Step under the unique
+``(client_id, step_id)``, and only the commit that inserted it starts its call.
+A cancel, a close, a delete and a result race for one commit: the first wins,
+and the others find their condition ``Lost``. A call is stopped only after the
+commit that ended it.
 """
 
 from __future__ import annotations
@@ -29,11 +32,21 @@ from common.observability import get_logger, log_id
 from common.protocols import AgentNetworkTargetResolver
 from common.utils.agent_card_skills import agent_card_skills
 from events import Change, EventLog, Lost
-from execution import AgentCall, CallOutcome, Execution, interrupted, message_id
+from execution import (
+    AgentCall,
+    CallOutcome,
+    Execution,
+    canceled,
+    interrupted,
+    message_id,
+)
 from models.session import (
     RECEIPT_TIP,
     SessionAgent,
     SessionClient,
+    SessionClosed,
+    SessionClosedEvent,
+    SessionDeleted,
     SessionHistoryEntry,
     SessionListResponse,
     SessionMessageRequest,
@@ -154,7 +167,8 @@ def _released(step: StepRecord | StepSummary) -> Released:
 
 
 def _step_error(step: StepRecord) -> SessionStepError | None:
-    if step.error is None:
+    if step.error is None or step.state == "canceled":
+        # A canceled Step's reason says who canceled it.
         return None
     return SessionStepError(
         code=step.error["code"],
@@ -398,6 +412,7 @@ class SessionService:
         try:
             record, step, call = await self._events.commit(session_id, write)
         except DuplicateKeyError:
+            self._execution.forget(call_id)
             # A send with this request id committed first.
             async with _reading(session_id, "send"):
                 stored = await self._steps.get_for_client(client.client_id, step_id)
@@ -405,8 +420,10 @@ class SessionService:
                     return await self._retried(stored, fingerprint)
             raise self._dropped(session_id, "send", "failed") from None
         except Lost:
+            self._execution.forget(call_id)
             raise _error("session_closed", "The session is closed") from None
         except Exception as exc:
+            self._execution.forget(call_id)
             raise self._dropped(session_id, "send", "failed", exc) from None
         self._execution.start(call, request.text)
         return self._receipt(record, step)
@@ -466,8 +483,9 @@ class SessionService:
         still_current: CallerCheck,
     ) -> StepEventStream:
         async with _reading(session_id, "follow"):
-            await self._owned(session_id, client)
+            # In this order a close between the two reads is in the second.
             last_seq = await self._events.last_seq(session_id)
+            record = await self._owned(session_id, client)
         if after > last_seq:
             raise _error(
                 "cursor_ahead", "The cursor is past the end of this session's events"
@@ -485,8 +503,69 @@ class SessionService:
             session_id=session_id,
             client_id=client.client_id,
             after=after,
+            session_closed=record.status == "closed",
             still_current=still_current,
         )
+
+    async def cancel_step(
+        self, session_id: str, step_id: str, *, client: ClientIdentity
+    ) -> SessionStepStatus:
+        """Cancel a running Step, stop its call, and return the Step; an ended
+        Step is returned as it reads."""
+        async with _reading(session_id, "cancel"):
+            await self._owned(session_id, client)
+            step = await self._steps.get(session_id, step_id)
+        if step is None:
+            raise _error("step_not_found", "Step not found")
+        if step.state == "running":
+            outcome = canceled("client_canceled")
+            ids = {"step_id": step_id, "call_id": step.call_id}
+            try:
+                await self._events.commit(
+                    session_id,
+                    lambda change: self._end(change, session_id, outcome, **ids),
+                )
+            except Lost:
+                self._dropped(session_id, "cancel", "lost", **ids)
+            except Exception as exc:
+                raise self._dropped(
+                    session_id, "cancel", "failed", exc, **ids
+                ) from None
+            else:
+                self._execution.stop_call(step.call_id)
+        return await self.step(session_id, step_id, client=client)
+
+    async def close(self, session_id: str, *, client: ClientIdentity) -> SessionClosed:
+        async with _reading(session_id, "close"):
+            record = await self._owned(session_id, client)
+        return await self._close(record)
+
+    async def delete(
+        self, session_id: str, *, client: ClientIdentity
+    ) -> SessionDeleted:
+        """Delete the Session and every record of it, then stop its calls."""
+        async with _reading(session_id, "delete"):
+            await self._owned(session_id, client)
+
+        async def write(change: Change) -> list[str]:
+            running = await self._steps.running(change, session_id)
+            await self._sessions.delete(change, session_id)
+            await self._steps.delete(change, session_id)
+            await self._execution.delete(change, session_id)
+            await change.delete_log()
+            return [call_id for _step_id, call_id in running]
+
+        try:
+            call_ids = await self._events.commit(session_id, write)
+        except Lost:
+            # Another delete committed first.
+            self._dropped(session_id, "delete", "lost")
+            raise _error("session_not_found", "Session not found") from None
+        except Exception as exc:
+            raise self._dropped(session_id, "delete", "failed", exc) from None
+        for call_id in call_ids:
+            self._execution.stop_call(call_id)
+        return SessionDeleted(session_id=session_id)
 
     # -- the owner -----------------------------------------------------------
 
@@ -506,6 +585,11 @@ class SessionService:
     ) -> SessionSteps:
         async with _reading(session_id, "owner_steps"):
             return await self._steps_for_owner(session_id, limit, since)
+
+    async def close_for_owner(self, session_id: str) -> SessionClosed:
+        async with _reading(session_id, "owner_close"):
+            record = await self._any(session_id)
+        return await self._close(record)
 
     async def _list_for_owner(
         self, client_ids: list[str] | None
@@ -579,17 +663,20 @@ class SessionService:
     # -- a Step's end and the start pass ---------------------------------------
 
     async def call_ended(self, call: AgentCall, outcome: CallOutcome) -> None:
-        """The call's end and its Step's, in one commit. A lost condition or a
-        failed commit is dropped and logged: the records stay running until
-        the next start pass."""
+        """The call's end and its Step's, in one commit; one that does not succeed
+        is dropped and logged. A lost condition means that a cancel, a close or a
+        delete came first. After a failed commit the records stay running until
+        one of those, or the next start pass."""
+        ids = {"step_id": call.step_id, "call_id": call.call_id}
         try:
             await self._events.commit(
-                call.session_id, lambda change: self._end(change, call, outcome)
+                call.session_id,
+                lambda change: self._end(change, call.session_id, outcome, **ids),
             )
         except Lost:
-            self._dropped(call.session_id, "end", "lost", call=call)
+            self._dropped(call.session_id, "end", "lost", **ids)
         except Exception as exc:
-            self._dropped(call.session_id, "end", "failed", exc, call=call)
+            self._dropped(call.session_id, "end", "failed", exc, **ids)
 
     async def start_pass(self) -> None:
         """Fail every call left running by the last process ``interrupted``,
@@ -597,19 +684,24 @@ class SessionService:
         count = 0
         async for call in self._execution.unended():
             outcome = interrupted()
+            ids = {"step_id": call.step_id, "call_id": call.call_id}
             try:
                 await self._events.commit(
                     call.session_id,
-                    lambda change, call=call, outcome=outcome: self._end(
-                        change, call, outcome, step_may_have_ended=True
+                    lambda change, call=call, outcome=outcome, ids=ids: self._end(
+                        change,
+                        call.session_id,
+                        outcome,
+                        **ids,
+                        step_may_have_ended=True,
                     ),
                 )
             except Lost:
-                self._dropped(call.session_id, "start_pass", "lost", call=call)
+                self._dropped(call.session_id, "start_pass", "lost", **ids)
                 continue
             except Exception as exc:
                 # The start stops; the call stays running for the next one.
-                self._dropped(call.session_id, "start_pass", "failed", exc, call=call)
+                self._dropped(call.session_id, "start_pass", "failed", exc, **ids)
                 raise
             count += 1
         logger.emit(E.STEP_START_PASS_FINISHED, interrupted=count)
@@ -617,26 +709,30 @@ class SessionService:
     async def _end(
         self,
         change: Change,
-        call: AgentCall,
+        session_id: str,
         outcome: CallOutcome,
         *,
+        step_id: str,
+        call_id: str,
         step_may_have_ended: bool = False,
     ) -> None:
+        """End a running call and its running Step; ``Lost`` when either has
+        ended or is gone."""
         at = _ms(change.at)
-        await self._execution.end(change, call.call_id, outcome)
+        await self._execution.end(change, call_id, outcome)
         await change.event(
             record="call",
-            record_id=call.call_id,
+            record_id=call_id,
             state=outcome.state,
             data={},
-            step_id=call.step_id,
-            client_request_id=call.step_id,
+            step_id=step_id,
+            client_request_id=step_id,
         )
         try:
             step = await self._steps.end(
                 change,
-                call.session_id,
-                call.step_id,
+                session_id,
+                step_id,
                 state=outcome.state,
                 result=outcome.reply,
                 error=outcome.error.to_doc() if outcome.error else None,
@@ -655,7 +751,46 @@ class SessionService:
             step_id=step.step_id,
             client_request_id=step.step_id,
         )
-        await self._sessions.touch(change, call.session_id, at=at)
+        await self._sessions.touch(change, session_id, at=at)
+
+    async def _close(self, record: SessionRecord) -> SessionClosed:
+        """End every running Step and then the Session, then stop the calls. A
+        closed Session answers the same again."""
+        session_id = record.session_id
+        if record.status == "closed":
+            return SessionClosed(session_id=session_id, status="closed")
+        outcome = canceled("session_closed")
+
+        async def write(change: Change) -> list[str]:
+            running = await self._steps.running(change, session_id)
+            for step_id, call_id in running:
+                await self._end(
+                    change, session_id, outcome, step_id=step_id, call_id=call_id
+                )
+            closed = await self._sessions.close(change, session_id, at=_ms(change.at))
+            await change.event(
+                record="session",
+                record_id=session_id,
+                state="closed",
+                data=SessionClosedEvent(
+                    session_id=session_id, closed_at=closed.closed_at
+                ).model_dump(mode="json"),
+            )
+            return [call_id for _step_id, call_id in running]
+
+        try:
+            call_ids = await self._events.commit(session_id, write)
+        except Lost:
+            # Another close or a delete committed first.
+            self._dropped(session_id, "close", "lost")
+            async with _reading(session_id, "close"):
+                stored = await self._any(session_id)
+            return SessionClosed(session_id=session_id, status=stored.status)
+        except Exception as exc:
+            raise self._dropped(session_id, "close", "failed", exc) from None
+        for call_id in call_ids:
+            self._execution.stop_call(call_id)
+        return SessionClosed(session_id=session_id, status="closed")
 
     # -- helpers ---------------------------------------------------------------
 
@@ -665,19 +800,17 @@ class SessionService:
         change: str,
         why: str,
         exc: BaseException | None = None,
-        *,
-        call: AgentCall | None = None,
+        **ids: str,
     ) -> AppError:
-        ids = {}
-        if call is not None:
-            ids = {"step_id": log_id(call.step_id), "call_id": log_id(call.call_id)}
+        """Log a write that was not applied; the 503 for a failed one. ``ids``
+        are the ``step_id`` and ``call_id`` of a write on one Step."""
         logger.emit(
             E.STEP_WRITE_DROPPED,
             exc=exc,
             session_id=log_id(session_id),
             change=change,
             why=why,
-            **ids,
+            **{name: log_id(value) for name, value in ids.items()},
         )
         return _error("step_store_unavailable", _STORE_UNAVAILABLE)
 

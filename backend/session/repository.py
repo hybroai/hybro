@@ -7,7 +7,7 @@ from typing import Any
 
 from common.protocols import MongoDAL
 from common.utils.mongo_indexes import create_index
-from events import Change
+from events import Change, Lost
 from session.models import SessionRecord, StepRecord, StepSummary
 
 SESSIONS_COLLECTION = "core_sessions"
@@ -83,6 +83,28 @@ class MongoSessionRepository:
             query, update, projection={"_id": 0}
         )
         return SessionRecord.from_doc(document)
+
+    async def close(
+        self, change: Change, session_id: str, *, at: datetime
+    ) -> SessionRecord:
+        """Close an open Session; ``Lost`` when it is closed or gone."""
+        document = await change.collection(SESSIONS_COLLECTION).find_one_and_update(
+            {"session_id": session_id, "status": "open"},
+            {
+                "$set": {"status": "closed", "closed_at": at},
+                "$max": {"last_activity_at": at},
+            },
+            projection={"_id": 0},
+        )
+        return SessionRecord.from_doc(document)
+
+    async def delete(self, change: Change, session_id: str) -> None:
+        """Delete the Session's record; ``Lost`` when it is gone."""
+        deleted = await change.collection(SESSIONS_COLLECTION).delete_many(
+            {"session_id": session_id}
+        )
+        if not deleted:
+            raise Lost
 
     async def get(self, session_id: str) -> SessionRecord | None:
         document = await self._mongo.collection(SESSIONS_COLLECTION).find_one(
@@ -161,6 +183,21 @@ class MongoStepRepository:
             projection={"_id": 0},
         )
         return StepRecord.from_doc(document)
+
+    async def running(self, change: Change, session_id: str) -> list[tuple[str, str]]:
+        """The step id and call id of every running Step, in creation order."""
+        documents = await change.collection(STEPS_COLLECTION).find(
+            {"session_id": session_id, "state": "running"},
+            projection={"_id": 0, "step_id": 1, "call_id": 1},
+            sort=[("seq", 1)],
+        )
+        return [(document["step_id"], document["call_id"]) for document in documents]
+
+    async def delete(self, change: Change, session_id: str) -> None:
+        """Delete the Session's Steps."""
+        await change.collection(STEPS_COLLECTION).delete_many(
+            {"session_id": session_id}
+        )
 
     async def get(self, session_id: str, step_id: str) -> StepRecord | None:
         document = await self._mongo.collection(STEPS_COLLECTION).find_one(

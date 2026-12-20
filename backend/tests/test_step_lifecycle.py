@@ -18,6 +18,8 @@ from tests.fakes.mongo_collection import FakeMongo
         ("done", None, ("completed", None)),
         ("failed", "agent_failed", ("failed", "agent_failed")),
         ("failed", "interrupted", ("failed", "interrupted")),
+        ("canceled", "client_canceled", ("failed", "canceled:client_canceled")),
+        ("canceled", "session_closed", ("closed", None)),
     ],
 )
 def test_released_state(state, error_code, expected):
@@ -34,6 +36,12 @@ def test_session_state_over_its_steps():
     assert session_state("open", [done, failed]) == ("failed", "agent_failed")
     assert session_state("open", [failed, done]) == ("completed", None)
     assert session_state("closed", [working]) == ("closed", None)
+    canceled = released_state("canceled", "client_canceled")
+    closed = released_state("canceled", "session_closed")
+    assert session_state("open", [done, canceled]) == canceled
+    assert session_state("open", [canceled, done]) == done
+    assert session_state("open", [working, canceled]) == ("working", None)
+    assert session_state("closed", [done, closed]) == ("closed", None)
 
 
 async def _start_running(monkeypatch, mongo: FakeMongo, step_ids: list[str]):

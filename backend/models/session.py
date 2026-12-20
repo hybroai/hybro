@@ -594,8 +594,8 @@ class SessionStepEnded(SessionStepEvent):
 
 
 class SessionClosedEvent(BaseModel):
-    """A ``session_closed`` event: the Session was closed. Its open Steps end
-    after it, each with its own ``step_state``."""
+    """A ``session_closed`` event: the Session was closed. The Steps the close
+    canceled come before it, each with its own ``step_state``."""
 
     session_id: str
     closed_at: datetime | None = None

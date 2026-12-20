@@ -184,6 +184,15 @@ class A2A10AgentStub:
 
     # -- helpers -----------------------------------------------------------
 
+    @property
+    def canceled_task_ids(self) -> list[str]:
+        """The task of each ``CancelTask`` the agent received, in order."""
+        return [
+            body["params"]["id"]
+            for body in self.requests
+            if body.get("method") == _CANCEL_TASK
+        ]
+
     def last_message(self) -> dict[str, Any]:
         assert self.requests, "no request reached the agent"
         return self.requests[-1]["params"]["message"]

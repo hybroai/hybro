@@ -1,4 +1,5 @@
-"""Sessions and their Steps: open, send, the reads, the stream, a Step's end.
+"""Sessions and their Steps: open, send, the reads, the stream, a Step's end,
+cancel, close and delete.
 
 ``session`` owns ``core_sessions`` and ``core_steps``. Every state change is
 one ``events`` commit; the Agent call of a Step is ``execution``'s.

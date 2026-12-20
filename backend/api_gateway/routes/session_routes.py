@@ -1,8 +1,8 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (open, send, check, read one step, and the event
-stream) take a client token; the owner's views (the list, the record and the
-steps) take the owner. The other paths under ``/sessions`` answer 503 from
+The Client API routes (open, send, check, read one step, cancel one step,
+close, delete, and the event stream) take a client token; the owner's views (the
+list, the record and the steps) and the owner's close take the owner. The other paths under ``/sessions`` answer 503 from
 ``session_unavailable``, included after this router; adding a file answers
 400 until files are supported.
 """
@@ -34,6 +34,8 @@ from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     ClientIdFilter,
+    SessionClosed,
+    SessionDeleted,
     SessionErrorDetail,
     SessionErrorResponse,
     SessionIdentifier,
@@ -84,9 +86,7 @@ _ERROR_STATUS = {
     "pass_on_pending": 503,
     "pass_on_unavailable": 503,
     "reply_unavailable": 503,
-    "session_delete_incomplete": 503,
     "file_store_unavailable": 503,
-    "results_unavailable": 503,
     "step_store_unavailable": 503,
 }
 _ERRORS = {
@@ -370,7 +370,9 @@ async def check_session(
     first, and the agents' final replies.
 
     Each history entry carries `error`, why the call to the agent did not
-    succeed; `reason` of a failed entry is its error code."""
+    succeed; `reason` of a failed entry is its error code. A message whose step
+    its client canceled reads `failed` with reason `canceled:client_canceled`,
+    one the session's close canceled reads `closed`; both have no `error`."""
     try:
         return await sessions.check(session_id)
     except AppError as exc:
@@ -391,11 +393,76 @@ async def check_session_step(
 
     `step_id` is the message's `client_request_id`. `error` says why the
     call to the agent did not succeed; `reason` of a failed Step is its error
-    code."""
+    code. A Step its client canceled reads `failed` with reason
+    `canceled:client_canceled`, one the session's close canceled reads
+    `closed`; both have no `error`."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/steps/{step_id:path}/cancel",
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
+)
+async def cancel_session_step(
+    session_id: SessionIdentifier,
+    step_id: SessionIdentifier,
+    sessions: SessionAccessDependency,
+) -> SessionStepStatus:
+    """Cancel one Step of the session and return it.
+
+    A working Step ends at once and reads `failed` with reason
+    `canceled:client_canceled`. Hybro then closes the call and, when the agent
+    has given a task id, tells it once to cancel that task. The agent may
+    ignore it; its result is dropped. A Step that has ended is returned as it
+    reads; cancel is idempotent. The other Steps of the session keep running.
+    After a 503 `step_store_unavailable` a retry is safe.
+    """
+    try:
+        return await sessions.cancel_step(session_id, step_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
+
+
+@router.post("/sessions/{session_id}/close", responses={**_ERRORS, **_CLIENT_AUTH})
+async def close_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionClosed:
+    """Close the session and cancel every step that has not ended.
+
+    Both happen at once: the canceled steps read `closed`. Hybro then stops
+    each step's call as a cancel does. A closed session takes no further
+    message (`session_closed`) and can still be read. Closing it again
+    changes nothing. After a 503 `step_store_unavailable` a retry is safe.
+    """
+    try:
+        return await sessions.close(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
+)
+async def delete_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionDeleted:
+    """Delete the session and all its data, permanently.
+
+    Its steps, replies and events are deleted at once, or nothing is. Hybro
+    then stops the call of each step that had not ended, as a cancel does. The
+    session reads as not found, and a second delete is `session_not_found`.
+    Hybro also forgets the session's request ids: a repeated send that opened
+    the session opens a new one and calls the agent again. After a 503
+    `step_store_unavailable` a retry is safe.
+    """
+    try:
+        return await sessions.delete(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
 
 
 @router.post("/sessions/{session_id}/files", include_in_schema=False)
@@ -560,9 +627,14 @@ async def follow_session_events(
     - `step_state` (`SessionStepEvent`): a Step is `working`; an ended
       state (`SessionStepEnded`) adds the text, the agent, the reply and the
       times, as `GET` of the Step reads.
+    - `session_closed` (`SessionClosedEvent`), without an id: the session is
+      closed. The steps the close canceled come before it, and nothing but
+      `stream_end` after it.
     - `stream_end` (`SessionStreamEnd`), without an id, the last event:
-      `unauthorized` when the client's token is no longer current, or
-      `restart` when Hybro stops; reconnect with `Last-Event-ID`.
+      `closed` when the session is closed and everything was sent, `deleted`
+      when the session is gone, `unauthorized` when the client's token is no
+      longer current, or `restart` when Hybro stops; reconnect with
+      `Last-Event-ID`.
 
     Only what the other Client API routes show is sent. A comment line keeps
     the connection open every 15 s. At most 256 streams are open on this
@@ -677,6 +749,21 @@ router.add_api_route(
     },
     route_class_override=_OwnerReadRoute,
 )
+
+
+@router.post(
+    "/sessions/{session_id}/record/close",
+    responses={**_ERRORS, **_OWNER_AUTH},
+)
+async def close_session_record(
+    session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
+) -> SessionClosed:
+    """Close any client's session as the owner, and cancel every step that has
+    not ended."""
+    try:
+        return await sessions.close(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
 
 
 mark_declared_owner(router, __name__)

@@ -1648,7 +1648,7 @@
           "session"
         ],
         "summary": "Check Session",
-        "description": "Return the session state and its history: each client message, oldest\nfirst, and the agents' final replies.\n\nEach history entry carries `error`, why the call to the agent did not\nsucceed; `reason` of a failed entry is its error code.",
+        "description": "Return the session state and its history: each client message, oldest\nfirst, and the agents' final replies.\n\nEach history entry carries `error`, why the call to the agent did not\nsucceed; `reason` of a failed entry is its error code. A message whose step\nits client canceled reads `failed` with reason `canceled:client_canceled`,\none the session's close canceled reads `closed`; both have no `error`.",
         "operationId": "check_session_api_v1_sessions__session_id__get",
         "parameters": [
           {
@@ -1738,6 +1738,102 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Delete Session",
+        "description": "Delete the session and all its data, permanently.\n\nIts steps, replies and events are deleted at once, or nothing is. Hybro\nthen stops the call of each step that had not ended, as a cancel does. The\nsession reads as not found, and a second delete is `session_not_found`.\nHybro also forgets the session's request ids: a repeated send that opened\nthe session opens a new one and calls the agent again. After a 503\n`step_store_unavailable` a retry is safe.",
+        "operationId": "delete_session_api_v1_sessions__session_id__delete",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable, or the step store is (step_store_unavailable); retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/sessions/{session_id}/steps/{step_id}": {
@@ -1746,7 +1842,7 @@
           "session"
         ],
         "summary": "Check Session Step",
-        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. `error` says why the\ncall to the agent did not succeed; `reason` of a failed Step is its error\ncode.",
+        "description": "Return one Step of the session: its message, agent, state and reply.\n\n`step_id` is the message's `client_request_id`. `error` says why the\ncall to the agent did not succeed; `reason` of a failed Step is its error\ncode. A Step its client canceled reads `failed` with reason\n`canceled:client_canceled`, one the session's close canceled reads\n`closed`; both have no `error`.",
         "operationId": "check_session_step_api_v1_sessions__session_id__steps__step_id__get",
         "parameters": [
           {
@@ -1849,13 +1945,213 @@
         }
       }
     },
+    "/api/v1/sessions/{session_id}/steps/{step_id}/cancel": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Cancel Session Step",
+        "description": "Cancel one Step of the session and return it.\n\nA working Step ends at once and reads `failed` with reason\n`canceled:client_canceled`. Hybro then closes the call and, when the agent\nhas given a task id, tells it once to cancel that task. The agent may\nignore it; its result is dropped. A Step that has ended is returned as it\nreads; cancel is idempotent. The other Steps of the session keep running.\nAfter a 503 `step_store_unavailable` a retry is safe.",
+        "operationId": "cancel_session_step_api_v1_sessions__session_id__steps__step_id__cancel_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "step_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Step Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStepStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable, or the step store is (step_store_unavailable); retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{session_id}/close": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Close Session",
+        "description": "Close the session and cancel every step that has not ended.\n\nBoth happen at once: the canceled steps read `closed`. Hybro then stops\neach step's call as a cancel does. A closed session takes no further\nmessage (`session_closed`) and can still be read. Closing it again\nchanges nothing. After a 503 `step_store_unavailable` a retry is safe.",
+        "operationId": "close_session_api_v1_sessions__session_id__close_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionClosed"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable, or the step store is (step_store_unavailable); retry"
+          }
+        }
+      }
+    },
     "/api/v1/sessions/{session_id}/events": {
       "get": {
         "tags": [
           "session"
         ],
         "summary": "Follow Session Events",
-        "description": "Follow the session's events: each Step's state as it changes.\n\nA stream of server-sent events. Each Step event carries an `id`, its\nplace in the session's log: reconnect with `Last-Event-ID` (or `after`)\nset to the last one received to get only what came after it; `after=0`\nreplays the session from its start. Events:\n\n- `step_state` (`SessionStepEvent`): a Step is `working`; an ended\n  state (`SessionStepEnded`) adds the text, the agent, the reply and the\n  times, as `GET` of the Step reads.\n- `stream_end` (`SessionStreamEnd`), without an id, the last event:\n  `unauthorized` when the client's token is no longer current, or\n  `restart` when Hybro stops; reconnect with `Last-Event-ID`.\n\nOnly what the other Client API routes show is sent. A comment line keeps\nthe connection open every 15 s. At most 256 streams are open on this\nHybro; another is refused with 429 `stream_limit`.",
+        "description": "Follow the session's events: each Step's state as it changes.\n\nA stream of server-sent events. Each Step event carries an `id`, its\nplace in the session's log: reconnect with `Last-Event-ID` (or `after`)\nset to the last one received to get only what came after it; `after=0`\nreplays the session from its start. Events:\n\n- `step_state` (`SessionStepEvent`): a Step is `working`; an ended\n  state (`SessionStepEnded`) adds the text, the agent, the reply and the\n  times, as `GET` of the Step reads.\n- `session_closed` (`SessionClosedEvent`), without an id: the session is\n  closed. The steps the close canceled come before it, and nothing but\n  `stream_end` after it.\n- `stream_end` (`SessionStreamEnd`), without an id, the last event:\n  `closed` when the session is closed and everything was sent, `deleted`\n  when the session is gone, `unauthorized` when the client's token is no\n  longer current, or `restart` when Hybro stops; reconnect with\n  `Last-Event-ID`.\n\nOnly what the other Client API routes show is sent. A comment line keeps\nthe connection open every 15 s. At most 256 streams are open on this\nHybro; another is refused with 429 `stream_limit`.",
         "operationId": "follow_session_events_api_v1_sessions__session_id__events_get",
         "parameters": [
           {
@@ -2191,6 +2487,97 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "503": {
+            "description": "The owner is not known yet, or the step store is unavailable (step_store_unavailable); retry"
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{session_id}/record/close": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Close Session Record",
+        "description": "Close any client's session as the owner, and cancel every step that has\nnot ended.",
+        "operationId": "close_session_record_api_v1_sessions__session_id__record_close_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionClosed"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
           },
           "401": {
             "description": "Authentication required"
@@ -9788,6 +10175,47 @@
         ],
         "title": "SessionClientQuestion",
         "description": "One question of an opted-in Session, as its client reads it."
+      },
+      "SessionClosed": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "status"
+        ],
+        "title": "SessionClosed"
+      },
+      "SessionDeleted": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "deleted",
+            "title": "Status",
+            "default": "deleted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionDeleted"
       },
       "SessionErrorDetail": {
         "properties": {
