@@ -60,7 +60,7 @@ flowchart TD
 | Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, and the start pass that fails calls a stopped process left running. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
-| Core | `approval` | Human-in-the-loop requests, interactions, answers, cancellation, and reconciliation. |
+| Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens. It never decides what follows an answer. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
 | Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; deleting a Session's log; waking readers. `session` commits every state change through it. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
@@ -1878,6 +1878,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `core_sessions` | `session.repository.MongoSessionRepository` (inside a commit) |
 | `core_steps` | `session.repository.MongoStepRepository` (inside a commit) |
 | `core_agent_calls` | `execution.repository.MongoAgentCallRepository` (inside a commit) |
+| `core_questions` | `approval.repository.MongoQuestionRepository` (inside a commit) |
 | `sessions`, `session_steps` | none in this build; v0.4.10's records, which piece 8 of phase 5 copies |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
@@ -2048,6 +2049,7 @@ port, or facade port, update the exact method inventory in
 | `EventLog` | `events.protocols` | `events.log.MongoEventLog` | crosses to `session` |
 | `EventWaiter` | `events.protocols` | `events.log._Waiter` | crosses to `session` |
 | `AgentCallRepository` | `execution.protocols` | `execution.repository.MongoAgentCallRepository` | internal to `execution` |
+| `QuestionRepository` | `approval.protocols` | `approval.repository.MongoQuestionRepository` | internal to `approval` |
 | `CallEnded` | `execution.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `LeaderGate` | `jobs.cleanup_orphaned_uploads` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |

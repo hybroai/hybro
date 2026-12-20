@@ -73,6 +73,18 @@ EXPECTED_METHODS = {
         "AgentNetworkAccess": {"discover", "get_profile", "list_groups", "search"},
         "AgentSuggestionService": {"suggest_agents"},
     },
+    "approval.protocols": {
+        "QuestionRepository": {
+            "create",
+            "delete",
+            "end",
+            "ensure_indexes",
+            "for_steps",
+            "get",
+            "oldest_pending",
+            "waiting_sessions",
+        },
+    },
     "local_agents.protocols": {
         "LocalAgentDiscovery": {"request_discovery"},
         "LocalAgentWriter": {

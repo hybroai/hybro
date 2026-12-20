@@ -22,6 +22,7 @@ DOMAIN_MODULES = frozenset(
     {
         "account",
         "agent",
+        "approval",
         "chat",
         "conversation",
         "delivery",
@@ -126,7 +127,7 @@ def test_common_and_models_import_no_domain_module():
 
 
 # The core's step path keeps out of the room store, Room chat and the routes.
-CORE_STEP_MODULES = ("session", "execution", "events")
+CORE_STEP_MODULES = ("session", "execution", "approval", "events")
 OUTSIDE_THE_CORE = frozenset(
     {"conversation", "delivery", "chat", "api_gateway", "room_files"}
 )

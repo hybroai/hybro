@@ -45,6 +45,7 @@ def _owners():
     from agent.repository.capability_issue_mongo import (
         AgentCapabilityIssueMongoRepository,
     )
+    from approval import MongoQuestionRepository
     from chat.orchestrator.repository import (
         MongoChatTurnStore,
         MongoQuestionDecisionStore,
@@ -78,6 +79,7 @@ def _owners():
         MongoQuestionDecisionStore,
         MongoEventLog,
         MongoAgentCallRepository,
+        MongoQuestionRepository,
         MongoSessionRepository,
         MongoStepRepository,
     )
@@ -117,6 +119,7 @@ def test_the_step_path_indexes_call_their_owners():
     for owner in (
         "MongoEventLog",
         "MongoAgentCallRepository",
+        "MongoQuestionRepository",
         "MongoSessionRepository",
         "MongoStepRepository",
     ):

@@ -27,6 +27,7 @@ from api_gateway.machine_handoff import (
     machine_token_at_start,
     remove_checkout_handoff,
 )
+from approval import MongoQuestionRepository
 from chat import ChatFacade
 from chat.orchestrator.deletion import ChatRoomStateOwner
 from chat.orchestrator.facade import build_chat_orchestrator
@@ -1442,6 +1443,7 @@ def create_step_path(
 async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
     await MongoEventLog(mongo).ensure_indexes()
     await MongoAgentCallRepository(mongo).ensure_indexes()
+    await MongoQuestionRepository(mongo).ensure_indexes()
     await MongoSessionRepository(mongo).ensure_indexes()
     await MongoStepRepository(mongo).ensure_indexes()
 
