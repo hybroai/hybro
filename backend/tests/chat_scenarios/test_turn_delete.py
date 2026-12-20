@@ -10,13 +10,12 @@ from typing import Any
 
 import pytest
 
-from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker
+from tests.chat_scenarios.checks import NEEDS_STOPPING, finished, marker
 from tests.chat_scenarios.proxy import Fault
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="module"),
-    NEEDS_STEP,
 ]
 
 SESSIONS = "/api/v1/sessions"
@@ -51,6 +50,7 @@ async def _gone(rig, room_id: str, session_ids: list[str]) -> None:
         assert await rig.find("sessions", {"session_id": session_id}) == []
 
 
+@NEEDS_STOPPING
 async def test_deleting_a_room_with_a_turn_open_deletes_its_turns_and_sessions(rig):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "DeletedOpenAgent", gate=gate)
@@ -112,6 +112,7 @@ async def test_a_room_with_turns_and_no_link_deletes_its_turns(rig):
     assert rig.proxy.seen("DELETE", SESSION_DELETE) == deletes
 
 
+@NEEDS_STOPPING
 async def test_a_session_delete_not_done_is_finished_by_the_stale_retry(rig):
     room_id, _agent = await _room(rig, "StaleDeleteAgent", reply="done")
     tag = marker("one_call")

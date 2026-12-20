@@ -52,6 +52,7 @@ from chat.orchestrator.contracts.run_state import (
     _tool_schema_validation_message,
 )
 from chat.orchestrator.contracts.tools import validate_tool_result_correlation
+from chat.orchestrator.contracts.transcript import strip_history_label
 from chat.orchestrator.files import (
     FILE_NOT_FOUND,
     FileFailure,
@@ -397,6 +398,23 @@ async def _execute(  # noqa: C901
                 cast(Any, call.arguments)
             )
         )
+        if not errors and not strip_history_label(call.arguments["task"]).strip():
+            # The task was only a history label copied from the transcript.
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(
+                    call,
+                    "invalid_tool_call",
+                    "task is empty after removing the history label",
+                ),
+                command=f"invalid-tool:{call.call_id}",
+            )
+            rejected_at = _first(rejected_at, position)
+            recoverable_declaration_failed = True
+            continue
         if errors:
             run = await host._set_entry(
                 run,

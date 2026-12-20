@@ -15,7 +15,9 @@ import pytest
 
 from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
-    NEEDS_STEP,
+    NEEDS_RULES,
+    NEEDS_SESSION_ROOM,
+    NEEDS_SLOW_AGENTS,
     finished,
     marker,
     tool_results,
@@ -27,7 +29,6 @@ from tests.chat_scenarios.rig import Concurrency
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="module"),
-    NEEDS_STEP,
 ]
 
 # The profiles' limits (execution/orchestrator/profiles.py): ``fast`` runs at
@@ -258,6 +259,7 @@ async def _rule(rig, agent_id, answer):
     return response.json()["rule_id"]
 
 
+@NEEDS_RULES
 async def test_an_owner_ask_rule_waits_until_the_owner_answers(rig):
     agent_id, agent = await rig.add_agent(reply="approved reply")
     rule_id = await _rule(rig, agent_id, "ask")
@@ -310,6 +312,7 @@ async def test_an_owner_ask_rule_waits_until_the_owner_answers(rig):
     assert done.turn["calls"][0]["step_state"] == "completed"
 
 
+@NEEDS_RULES
 async def test_a_deny_rule_fails_the_call_with_no_retry(rig):
     agent_id, agent = await rig.add_agent()
     rule_id = await _rule(rig, agent_id, "deny")
@@ -525,6 +528,7 @@ async def test_a_scope_with_no_listed_agent_runs_the_model_with_no_tools(rig):
     assert done.turn["tool_targets"] == []
 
 
+@NEEDS_SESSION_ROOM
 async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
     agent_id, _agent = await rig.add_agent()
     room_id = await rig.create_room([agent_id])
@@ -634,6 +638,7 @@ async def test_quotes_of_an_agent_card_and_a_message_are_accepted(rig):
 # -- an acknowledging agent ----------------------------------------------------------
 
 
+@NEEDS_SLOW_AGENTS
 async def test_an_acknowledged_step_holds_its_slot_with_the_clock_stopped(rig):
     gate = asyncio.Event()
     agent_id, agent = await rig.add_agent(acknowledge=True, gate=gate, reply="late")

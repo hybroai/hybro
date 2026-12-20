@@ -21,6 +21,7 @@ from chat.orchestrator.contracts.transcript import (
     TranscriptCorruptionError,
     agent_messages_to_model,
     resolved_user_answers,
+    strip_history_label,
     unresolved_call_ids,
 )
 from tests._chat_model_helpers import user_message
@@ -480,3 +481,43 @@ def test_resolved_user_answers_cover_agent_questions_and_ask_user():
         ("Who signs the emails?", "Morgan Reyes"),
         ("Which call length?", "20 minutes"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        ("[historical plan, not evidence]\nPlan a trip", "Plan a trip"),
+        (
+            "[historical plan, not evidence; middle omitted]\nhead\n…\ntail",
+            "head\n…\ntail",
+        ),
+        # Copied twice, with leading space: every leading label goes.
+        (
+            "  [historical plan, not evidence]\n[historical plan, not evidence]\nGo",
+            "Go",
+        ),
+        ("Plan a trip", "Plan a trip"),
+        # Only a leading label is the transcript's; one inside the text stays.
+        (
+            "Quote: [historical plan, not evidence]\nx",
+            "Quote: [historical plan, not evidence]\nx",
+        ),
+        ("[historical plan, not evidence]", ""),
+    ],
+)
+def test_a_copied_history_label_is_stripped(task, expected):
+    assert strip_history_label(task) == expected
+
+
+def test_the_label_the_transcript_adds_is_the_one_stripped():
+    planned = assistant().model_copy(
+        update={
+            "tool_calls": [
+                ToolCall(call_id="call-1", tool_name="echo", arguments={"task": "Go"})
+            ]
+        }
+    )
+    converted = agent_messages_to_model(
+        [planned, result()], prepare_orchestration_context=True
+    )
+    assert strip_history_label(converted[0].content[1].arguments["task"]) == "Go"

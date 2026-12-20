@@ -12,12 +12,16 @@ import time
 
 import pytest
 
-from tests.chat_scenarios.checks import NEEDS_STEP, marker, with_message
+from tests.chat_scenarios.checks import (
+    NEEDS_QUESTIONS,
+    NEEDS_RULES,
+    marker,
+    with_message,
+)
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="module"),
-    NEEDS_STEP,
 ]
 
 
@@ -64,6 +68,7 @@ async def _held_step(rig, room_id, request_id):
     return await _until(held)
 
 
+@NEEDS_QUESTIONS
 async def test_a_held_question_never_expires(rig):
     """Characterization (plan 4.9): a question held for the orchestrator's
     client has no HITL interaction until it is published, so the HITL
@@ -166,6 +171,7 @@ def _order(done) -> list[str]:
 @pytest.mark.parametrize(
     ("text", "outcome"), [("Approve", "sent"), ("Reject", "refused")]
 )
+@NEEDS_RULES
 async def test_a_rules_ask_is_answered_on_the_card(rig, text, outcome):
     from tests.chat_scenarios.checks import finished
 
@@ -208,6 +214,7 @@ async def test_a_rules_ask_is_answered_on_the_card(rig, text, outcome):
     assert await _cards(rig, room_id) == []
 
 
+@NEEDS_RULES
 async def test_a_rules_ask_answered_in_the_inbox_first_shows_its_decision(rig):
     from tests.chat_scenarios.checks import finished
 
@@ -254,6 +261,7 @@ async def test_a_rules_ask_answered_in_the_inbox_first_shows_its_decision(rig):
     assert order.index("run_resumed") < order.index("run_settled")
 
 
+@NEEDS_RULES
 async def test_a_card_canceled_cancels_the_turn(rig):
     from tests.chat_scenarios.checks import finished
 
@@ -289,6 +297,7 @@ async def test_a_card_canceled_cancels_the_turn(rig):
     assert "run_resumed" not in order
 
 
+@NEEDS_RULES
 async def test_two_rule_asks_in_one_batch_show_one_card_at_a_time(rig):
     from tests.chat_scenarios.checks import finished
 
@@ -331,6 +340,7 @@ async def test_two_rule_asks_in_one_batch_show_one_card_at_a_time(rig):
     ]
 
 
+@NEEDS_RULES
 async def test_a_rules_ask_that_expires_fails_the_turn(rig):
     from tests.chat_scenarios.checks import finished
 
@@ -359,6 +369,7 @@ async def test_a_rules_ask_that_expires_fails_the_turn(rig):
     assert order.index("hitl_response") < order.index("run_settled")
 
 
+@NEEDS_RULES
 async def test_an_inbox_cancel_of_a_shown_rules_ask_is_a_reject(rig):
     from tests.chat_scenarios.checks import finished
 
@@ -405,6 +416,7 @@ async def test_an_inbox_cancel_of_a_shown_rules_ask_is_a_reject(rig):
 # -- #332: a re-ask of an answered question ------------------------------------------
 
 
+@NEEDS_QUESTIONS
 async def test_a_re_ask_of_an_answered_question_ends_the_turn_s_step(rig):
     """The agent asks X, then Y, then X again (the same message id and text,
     so the same interaction and fingerprint). X was moved past when Y came:

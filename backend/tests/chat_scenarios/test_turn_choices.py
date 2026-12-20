@@ -13,7 +13,13 @@ import pytest
 from chat.orchestrator.repository.mongo import CHAT_QUESTION_DECISIONS_COLLECTION
 from common.a2a_constants import HYBRO_A2A_INTERACTION_METADATA_KEY
 from common.utils.time import utcnow
-from tests.chat_scenarios.checks import NEEDS_STEP, finished, marker, with_message
+from tests.chat_scenarios.checks import (
+    NEEDS_QUESTIONS,
+    NEEDS_RULES,
+    finished,
+    marker,
+    with_message,
+)
 from tests.chat_scenarios.test_turn_questions import (
     _answer,
     _card,
@@ -28,7 +34,6 @@ from tests.chat_scenarios.test_turn_questions import (
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="module"),
-    NEEDS_STEP,
 ]
 
 
@@ -43,6 +48,7 @@ async def _decisions(done, decision):
 # -- 2, 3, 15: pass on --------------------------------------------------------------
 
 
+@NEEDS_QUESTIONS
 async def test_a_question_passed_on_is_answered_on_the_card(rig):
     agent_id, agent = await rig.add_agent(
         reply="Paris it is", asks=[{"question": "Which city?"}]
@@ -74,6 +80,7 @@ async def test_a_question_passed_on_is_answered_on_the_card(rig):
     assert await _cards(rig, room_id) == []
 
 
+@NEEDS_QUESTIONS
 async def test_a_passed_on_question_answered_in_the_inbox_shows_no_text(rig):
     agent_id, agent = await rig.add_agent(
         reply="Paris it is", asks=[{"question": "Which city?"}]
@@ -109,6 +116,7 @@ async def test_a_passed_on_question_answered_in_the_inbox_shows_no_text(rig):
     assert not response_frame.get("answer_text")
 
 
+@NEEDS_QUESTIONS
 async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
     agent_id, agent = await rig.add_agent(
         asks=[{"question": "Which city?"}, {"question": "Which district?"}]
@@ -131,6 +139,7 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
 # -- 5: reply -----------------------------------------------------------------------
 
 
+@NEEDS_QUESTIONS
 async def test_replies_to_an_agent_stop_at_the_cores_and_the_hosts_limits(rig):
     agent_id, agent = await rig.add_agent(
         reply="finally",
@@ -159,6 +168,7 @@ async def test_replies_to_an_agent_stop_at_the_cores_and_the_hosts_limits(rig):
 # -- 8: a rule's ask with a passed-on question --------------------------------------
 
 
+@NEEDS_QUESTIONS
 async def test_a_rules_ask_and_a_passed_on_question_show_one_card_at_a_time(rig):
     asking_id, _asking = await rig.add_agent(
         name="Asking", reply="Paris it is", asks=[{"question": "Which city?"}]
@@ -187,6 +197,7 @@ async def test_a_rules_ask_and_a_passed_on_question_show_one_card_at_a_time(rig)
 # -- 9, 10, 11: request_user_input ---------------------------------------------------
 
 
+@NEEDS_QUESTIONS
 async def test_request_user_input_while_a_question_is_presented_is_refused(rig):
     agent_id, _agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
@@ -264,6 +275,7 @@ async def test_request_user_input_expired_fails_the_turn(rig):
     assert response_frame["status"] == "expired"
 
 
+@NEEDS_RULES
 async def test_request_user_input_shows_before_a_rules_ask_of_its_batch(rig):
     agent_id, agent = await rig.add_agent(reply="sent")
     rule_id = await _rule(rig, agent_id)
@@ -298,6 +310,7 @@ async def test_request_user_input_shows_before_a_rules_ask_of_its_batch(rig):
 # -- 14: drop -----------------------------------------------------------------------
 
 
+@NEEDS_QUESTIONS
 async def test_a_final_answer_with_a_held_question_cancels_its_step(rig):
     agent_id, _agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
@@ -327,6 +340,7 @@ async def _inbox(rig, room_id, request_id):
     return hitl, pending
 
 
+@NEEDS_QUESTIONS
 async def test_an_inbox_cancel_of_a_passed_on_question_cancels_the_turn(rig):
     agent_id, _agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
@@ -354,6 +368,7 @@ async def test_an_inbox_cancel_of_a_passed_on_question_cancels_the_turn(rig):
     assert "run_resumed" not in order
 
 
+@NEEDS_QUESTIONS
 async def test_a_sign_in_passed_on_cannot_be_answered_on_the_card(rig):
     spec = {
         "schema_version": 1,

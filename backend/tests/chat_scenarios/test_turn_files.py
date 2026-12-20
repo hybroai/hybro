@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.chat_scenarios.checks import (
-    NEEDS_STEP,
+    NEEDS_FILES,
     Finished,
     finished,
     marker,
@@ -26,7 +26,6 @@ from tests.chat_scenarios.proxy import Fault, coded
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="module"),
-    NEEDS_STEP,
 ]
 
 MESSAGES = "/api/v1/sessions/messages"
@@ -108,6 +107,7 @@ def _ref(file_id: str) -> str:
 # -- 1, 2: files in ------------------------------------------------------------------
 
 
+@NEEDS_FILES
 async def test_files_in_reach_the_agent_as_copies_with_the_persons_text(rig):
     room_id, agent = await _room(rig, "FilesInAgent")
     contents = [b"alpha text", b"beta text"]
@@ -154,6 +154,7 @@ async def test_an_agent_that_takes_no_files_gets_text_only(rig):
 # -- 3, 4, 5: files out and earlier files --------------------------------------------
 
 
+@NEEDS_FILES
 async def test_a_returned_file_reaches_the_model_the_detail_and_a_later_call(rig):
     room_id, agent = await _room(rig, "FilesOutAgent", files=[OUT_CSV])
 
@@ -188,6 +189,7 @@ async def test_a_returned_file_reaches_the_model_the_detail_and_a_later_call(rig
     assert _copies(await rig.session_files(done.turn["session_id"])) == []
 
 
+@NEEDS_FILES
 async def test_the_next_turn_offers_the_earlier_files_and_reuses_the_copy(rig):
     room_id, agent = await _room(rig, "EarlierFilesAgent", files=[OUT_CSV])
     ids = await _uploads(rig, room_id, b"first", b"second")
@@ -211,6 +213,7 @@ async def test_the_next_turn_offers_the_earlier_files_and_reuses_the_copy(rig):
     assert len(_copies(await rig.session_files(done.turn["session_id"]))) == 2
 
 
+@NEEDS_FILES
 async def test_after_more_than_ten_turns_the_first_turns_files_are_offered(rig):
     room_id, agent = await _room(rig, "ManyTurnsAgent")
     ids = await _uploads(rig, room_id, b"kept")
@@ -238,6 +241,7 @@ async def test_after_more_than_ten_turns_the_first_turns_files_are_offered(rig):
 # -- 6, 7: the cuts ------------------------------------------------------------------
 
 
+@NEEDS_FILES
 async def test_eleven_refs_are_refused_and_ten_are_sent(rig):
     room_id, agent = await _room(rig, "TenFilesAgent", files=[OUT_CSV])
     ids = await _uploads(rig, room_id, *(f"file {n}".encode() for n in range(10)))
@@ -283,6 +287,7 @@ async def test_a_steps_text_is_cut_at_ten_thousand_characters(rig):
 # -- 8, 9: refusals of a copy --------------------------------------------------------
 
 
+@NEEDS_FILES
 async def test_a_swept_copy_is_copied_again_once(rig):
     room_id, agent = await _room(rig, "SweptCopyAgent")
     contents = [b"one", b"two"]
@@ -338,6 +343,7 @@ async def test_a_413_on_a_copy_ends_the_call_file_too_large(rig):
 # -- 10, 11, 14: Session switches ----------------------------------------------------
 
 
+@NEEDS_FILES
 async def test_a_session_closed_between_turns_moves_the_files_to_session_two(rig):
     room_id, agent = await _room(rig, "ClosedBetweenAgent", files=[OUT_CSV])
     ids = await _uploads(rig, room_id, b"carried")
@@ -373,6 +379,7 @@ async def test_a_session_closed_between_turns_moves_the_files_to_session_two(rig
     assert _ref(returned["file_id"]) not in _enum(third.requests[0], "artifact_refs")
 
 
+@NEEDS_FILES
 async def test_a_switch_after_the_files_were_resolved_resolves_them_again(rig):
     room_id, agent = await _room(rig, "ResolvedSwitchAgent")
     ids = await _uploads(rig, room_id, b"moved")
@@ -397,6 +404,7 @@ async def test_a_switch_after_the_files_were_resolved_resolves_them_again(rig):
 # -- 12: a restart between the copy and the body -------------------------------------
 
 
+@NEEDS_FILES
 async def test_a_restart_after_the_copy_sends_the_maps_copy(rig):
     room_id, agent = await _room(rig, "RestartCopyAgent")
     ids = await _uploads(rig, room_id, b"kept over a restart")
@@ -428,6 +436,7 @@ async def test_a_restart_after_the_copy_sends_the_maps_copy(rig):
 # -- 13, 15 --------------------------------------------------------------------------
 
 
+@NEEDS_FILES
 async def test_files_over_25_mib_end_the_call_before_any_copy(rig):
     room_id, agent = await _room(rig, "OverLimitAgent")
     ids = await _uploads(

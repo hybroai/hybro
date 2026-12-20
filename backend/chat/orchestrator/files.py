@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from chat.orchestrator.client import PayloadTooLarge
+from chat.orchestrator.contracts.transcript import strip_history_label
 from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.turns import TurnCall, TurnFile
 from room_files import FileTooLargeError
@@ -60,9 +61,11 @@ FILES_TOO_LARGE = FileFailure(
 
 def step_text(task: str, person_text: str, accepts_text: bool) -> str:
     """The Step's text (D17): the task, then the person's message under
-    ``LABEL`` when the agent takes text and room is left. Lengths in code
+    ``LABEL`` when the agent takes text and room is left. A history label
+    the model copied from the transcript is dropped first. Lengths in code
     points, as the limit counts them."""
 
+    task = strip_history_label(task)
     if not accepts_text or not person_text.strip():
         return task
     room = STEP_TEXT_LIMIT - len(task) - len(_SEPARATOR)

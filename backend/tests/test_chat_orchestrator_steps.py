@@ -432,7 +432,16 @@ async def test_unknown_tool_and_later_call_are_rejected_without_a_send():
     assert (await wired.stored()).status == "completed"
 
 
-@pytest.mark.parametrize("arguments", [{}, {"task": "   "}, {"task": 3}])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"task": "   "},
+        {"task": 3},
+        # Nothing is left once the copied history label is dropped.
+        {"task": "[historical plan, not evidence]\n  "},
+    ],
+)
 async def test_a_schema_error_is_rejected_before_any_send(arguments):
     wired = await wire(
         [

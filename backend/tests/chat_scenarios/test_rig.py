@@ -11,7 +11,7 @@ import time
 import pytest
 
 from chat.orchestrator.client import ClientApi, DirectWaits
-from tests.chat_scenarios.checks import NEEDS_STEP
+from tests.chat_scenarios.checks import NEEDS_FILES
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
@@ -30,7 +30,6 @@ async def test_startup_makes_no_request_to_its_own_port(rig):
     ]
 
 
-@NEEDS_STEP
 async def test_a_retried_open_returns_the_same_session_with_no_step(rig):
     agent_id, _agent = await rig.add_agent()
     assert agent_id
@@ -71,7 +70,6 @@ async def _send(rig, room_id, tag):
     return request_id
 
 
-@NEEDS_STEP
 async def test_the_app_reaches_its_own_port_through_the_proxy(rig):
     from tests.chat_scenarios.checks import finished, marker
 
@@ -87,7 +85,6 @@ async def test_the_app_reaches_its_own_port_through_the_proxy(rig):
     assert rig.proxy.seen("POST", "/api/v1/sessions") >= 1
 
 
-@NEEDS_STEP
 async def test_a_fault_answers_the_chosen_route_and_the_rest_pass(rig):
     from tests.chat_scenarios.checks import finished, marker
     from tests.chat_scenarios.proxy import Fault, coded
@@ -121,7 +118,6 @@ async def test_the_proxy_counts_only_the_apps_own_requests():
     assert proxy.own_requests() == [("GET", "/health"), ("POST", "/api/v1/sessions")]
 
 
-@NEEDS_STEP
 async def test_the_model_holds_until_the_test_releases_it(rig):
     from tests.chat_scenarios.checks import finished, marker
 
@@ -140,7 +136,6 @@ async def test_the_model_holds_until_the_test_releases_it(rig):
     assert done.answer()["message_content"]["message_text"] == "Held then done."
 
 
-@NEEDS_STEP
 async def test_the_proxy_refuses_while_the_app_is_down_and_a_restart_keeps_the_rig(
     rig,
 ):
@@ -191,7 +186,7 @@ async def _step_end(api, session_id, step_id, *, seconds=30.0):
         await asyncio.sleep(0.2)
 
 
-@NEEDS_STEP
+@NEEDS_FILES
 async def test_a_step_with_files_reaches_the_agent_and_returns_reply_files(rig):
     # The stub's file artifact and the core's decode, before any
     # orchestrator code depends on them (B6 plan, commit 1).
@@ -254,7 +249,6 @@ async def test_a_step_with_files_reaches_the_agent_and_returns_reply_files(rig):
     }
 
 
-@NEEDS_STEP
 async def test_a_send_with_attachments_stores_them_on_the_message(rig):
     from tests.chat_scenarios.checks import finished, marker
 

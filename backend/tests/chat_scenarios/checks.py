@@ -22,12 +22,29 @@ import pytest
 
 FINAL_AGENT_ID = "system:hybro"
 
-# Every chat turn opens its room's Session and runs its Steps through the
-# Client API, whose /sessions routes answer 503 until piece 2 of the step path
-# replacement brings the new step path.
-NEEDS_STEP = pytest.mark.skip(
-    reason="needs the Client API's /sessions routes, which answer 503 until "
-    "piece 2 of the step path replacement"
+
+def needs(piece: int, what: str) -> pytest.MarkDecorator:
+    """Skip a scenario until the piece of the step path replacement that
+    brings what it needs."""
+
+    return pytest.mark.skip(
+        reason=f"needs {what}: piece {piece} of the step path replacement"
+    )
+
+
+NEEDS_STOPPING = needs(3, "cancel, close and delete")
+NEEDS_RULES = needs(4, "the rule check's deny and ask")
+NEEDS_QUESTIONS = needs(5, "the agent's question")
+NEEDS_FILES = needs(6, "files")
+NEEDS_SLOW_AGENTS = needs(7, "polling a task the agent acknowledged")
+# Today's start pass ends a call the restart cut ``interrupted``, so the turn
+# may end before a later request reaches it.
+NEEDS_RESTART = needs(7, "a restart in the middle of a call")
+# The new records give a Session no room of its own (conversation_id null),
+# so this scenario's premise is gone for good; piece 9 removes or rewrites it.
+NEEDS_SESSION_ROOM = pytest.mark.skip(
+    reason="a Session has no room of its own on the new records; piece 9 of "
+    "the step path replacement removes or rewrites this test"
 )
 
 

@@ -56,6 +56,16 @@ def test_step_text_is_the_task_alone(person_text, accepts):
     assert step_text("task", person_text, accepts) == "task"
 
 
+def test_step_text_drops_a_copied_history_label():
+    """A model that copies an earlier call's task copies its transcript label;
+    the agent gets the task without it."""
+    task = "[historical plan, not evidence]\nPlan a trip"
+    assert step_text(task, "hello", True) == (
+        "Plan a trip\n\n[The user's original message]\nhello"
+    )
+    assert step_text(task, "hello", False) == "Plan a trip"
+
+
 def test_step_text_with_no_room_left_is_the_task_alone():
     task = "t" * (10_000 - len(SEPARATOR))
     assert step_text(task, "hello", True) == task
