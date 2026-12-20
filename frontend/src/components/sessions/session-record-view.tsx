@@ -570,7 +570,9 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       }
       return { ...response, mode }
     },
-    enabled: Boolean(conversationId),
+    // Once the record is read: a Session the client opened has no
+    // conversation, and its Steps load all the same.
+    enabled: record.data !== undefined,
     refetchInterval: pollMs,
     // Leaving the ticket drops its Steps: a new mount starts from the newest.
     gcTime: 0,

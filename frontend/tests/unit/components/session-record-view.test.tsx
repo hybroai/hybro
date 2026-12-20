@@ -505,6 +505,19 @@ describe('SessionRecordView', () => {
     expect(screen.getByText('Open')).toBeInTheDocument()
   })
 
+  it('loads and shows the Steps of a record with no conversation', async () => {
+    api.record = { ...api.record, conversation_id: null, state: 'working', paused_agent_id: null }
+    api.pending = []
+    api.steps = [settledAt({ state: 'completed', result: 'Here is your plan', questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(within(record).getByText('Here is your plan')).toBeInTheDocument()
+    expect(api.getSessionSteps).toHaveBeenCalledWith('sess-1', expect.anything(), expect.anything(), expect.anything())
+    // No conversation: no question cards to read.
+    expect(api.fetchPendingHitlRequests).not.toHaveBeenCalled()
+  })
+
   it('shows a request that never started', async () => {
     api.pending = []
     api.steps = [step({ state: 'failed', reason: 'run_not_started', started_at: null, questions: [] })]
