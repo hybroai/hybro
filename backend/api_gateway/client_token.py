@@ -18,7 +18,7 @@ The owner's routes never take this dependency, and a client token opens
 nothing else.
 
 The token part (``check_client_token``) also runs, as
-``client_token_refusal``, before a send, pass-on or add-file request takes a
+``client_token_refusal``, before a send, answer or add-file request takes a
 slot in its concurrency pool, so a request it refuses never holds one.
 """
 

@@ -47,20 +47,21 @@ class _RoutedTransport(httpx.AsyncBaseTransport):
     """Serve the stub app, optionally failing for one host.
 
     Used to exercise the Docker host fallback: a request to the failing host
-    raises a connection error, and the retried request to the fallback host is
-    served normally.
+    raises ``error``, and the retried request to the fallback host is served
+    normally.
     """
 
     def __init__(self, app: Any, *, fail_hosts: set[str] | None = None) -> None:
         self._inner = httpx.ASGITransport(app=app)
         self._fail_hosts = fail_hosts or set()
+        self.error: Exception = httpx.ConnectError("All connection attempts failed")
         self.hosts: list[str] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.host
         self.hosts.append(host)
         if host in self._fail_hosts:
-            raise httpx.ConnectError("All connection attempts failed")
+            raise self.error
         return await self._inner.handle_async_request(request)
 
 
@@ -275,6 +276,47 @@ async def test_send_message_retries_docker_host_for_loopback_card(monkeypatch, c
     assert result["kind"] == "task"
     assert transport.hosts == ["127.0.0.1", "host.docker.internal"]
     assert "a2a_docker_host_fallback_selected" in caplog.text
+
+
+@pytest.mark.parametrize("streams", [False, True])
+@pytest.mark.parametrize(
+    ("error", "tried"),
+    [
+        (httpx.ConnectError("refused"), ["127.0.0.1", "host.docker.internal"]),
+        (httpx.ConnectTimeout("slow"), ["127.0.0.1", "host.docker.internal"]),
+        # It may have the message.
+        (httpx.ReadError("reset"), ["127.0.0.1"]),
+        (httpx.WriteError("reset"), ["127.0.0.1"]),
+        (httpx.RemoteProtocolError("closed"), ["127.0.0.1"]),
+        (httpx.ReadTimeout("slow"), ["127.0.0.1"]),
+    ],
+)
+async def test_only_a_connection_never_made_tries_the_docker_host(
+    monkeypatch, streams, error, tried
+):
+    stub = A2A10AgentStub(
+        send_result={"task": completed_task_payload()},
+        frames=[{"task": completed_task_payload()}],
+    )
+    transport = _agent_client(monkeypatch, stub.app, fail_hosts={"127.0.0.1"})
+    transport.error = error
+    card = make_agent_card(
+        url="http://127.0.0.1:9060/", capabilities={"streaming": streams}
+    )
+    kwargs = {"timeout": 1, "registered_url": "http://127.0.0.1:9060"}
+
+    async def send():
+        if not streams:
+            return await client_facade.send_message(card, _user_message(), **kwargs)
+        stream = client_facade.stream_message(card, _user_message(), **kwargs)
+        return [frame async for frame in stream][-1]
+
+    if len(tried) == 2:
+        assert (await send())["kind"] == "task"
+    else:
+        with pytest.raises(Exception):  # noqa: B017
+            await send()
+    assert transport.hosts == tried
 
 
 # ---------------------------------------------------------------------------

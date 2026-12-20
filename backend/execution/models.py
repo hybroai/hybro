@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-CallState = Literal["running", "done", "failed", "canceled"]
+from common.dto.question import AgentQuestion
+
+CallState = Literal["running", "waiting", "done", "failed", "canceled"]
 CallMode = Literal["stream", "send"]
 
 
@@ -31,7 +34,8 @@ class CallError:
 
 @dataclass(frozen=True, slots=True)
 class AgentCall:
-    """One call of a Step to its agent, as the send commit stores it."""
+    """One call of a Step to its agent. ``task_id`` and ``context_id`` are the
+    agent's, kept from its first question on."""
 
     call_id: str
     session_id: str
@@ -41,22 +45,41 @@ class AgentCall:
     skill_id: str | None
     message_id: str
     started_at: datetime
+    task_id: str | None = None
+    context_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class CallOutcome:
     """How a call ended: ``done`` with the reply, ``failed`` with its error, or
-    ``canceled`` with who canceled it.
+    ``canceled`` with who canceled it. Or it did not end: ``waiting`` with the
+    agent's question, and the task ids its answer needs.
 
     ``mode`` is None when the call ended before it chose one.
     """
 
-    state: Literal["done", "failed", "canceled"]
+    state: Literal["waiting", "done", "failed", "canceled"]
     reply: str | None = None
     error: CallError | None = None
+    question: AgentQuestion | None = None
+    # The agent asked, also when Hybro cannot use the question: its task waits.
+    asked: bool = False
     mode: CallMode | None = None
     task_id: str | None = None
     context_id: str | None = None
 
 
-__all__ = ["AgentCall", "CallError", "CallMode", "CallOutcome", "CallState"]
+def message_id(sent: str) -> str:
+    """The A2A id of a message: a digest of the id of the call it opens, or of
+    the question it answers."""
+    return hashlib.sha256(sent.encode()).hexdigest()[:32]
+
+
+__all__ = [
+    "AgentCall",
+    "CallError",
+    "CallMode",
+    "CallOutcome",
+    "CallState",
+    "message_id",
+]

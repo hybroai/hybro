@@ -1,10 +1,10 @@
-"""The ``/sessions`` routes this build does not serve answer 503.
+"""The files paths under ``/sessions`` that this build does not serve answer 503.
 
-The question answers come back in a later piece; until then
-``session_unavailable`` answers them, and every other path under ``/sessions``,
-with 503. The app is the real one with its middleware. The kept middleware
-still answers first: 413 over the body limits and, with a client token required,
-401 without a valid one. The rooms' ``/hitl`` routes serve only the chat
+Files come back in a later piece; until then ``session_unavailable`` answers
+every method and path under ``/sessions/{session_id}/files`` that
+``session_routes`` does not. The app is the real one with its middleware. The kept
+middleware still answers first: 413 over the body limits and, with a client token
+required, 401 without a valid one. The rooms' ``/hitl`` routes serve only the chat
 orchestrator's cards; an id it does not hold is 404.
 """
 
@@ -24,7 +24,6 @@ from main import (
     SESSION_ANSWER_MAX_BYTES,
     SESSION_FILE_MAX_BODY_BYTES,
     SESSION_MESSAGE_MAX_BYTES,
-    SESSION_REPLY_MAX_BYTES,
 )
 from tests.conftest import FakeChatOrchestrator
 from tests.fakes.account import build_service, store_with_owner
@@ -39,69 +38,28 @@ UNAVAILABLE = {
     }
 }
 METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-PATHS = [
-    "/sessions",
-    "/sessions/messages",
-    "/sessions/sess-1",
-    "/sessions/sess-1/close",
-    "/sessions/sess-1/record",
-    "/sessions/sess-1/record/close",
-    "/sessions/sess-1/record/questions/q-1/answer",
-    "/sessions/sess-1/steps",
-    "/sessions/sess-1/steps/step-1/cancel",
-    "/sessions/sess-1/events",
-    "/sessions/sess-1/files",
-    "/sessions/sess-1/questions/q-1/answer",
-    "/sessions/sess-1/questions/q-1/pass-on",
-    "/sessions/sess-1/questions/q-1/reply",
-    "/sessions/a/b/c/d/e/f",
-]
-# What ``session_routes`` serves; every other method and path is the 503.
-SERVED = {
-    ("GET", "/sessions"),
-    ("POST", "/sessions"),
-    ("POST", "/sessions/messages"),
-    # ``/sessions/{session_id}`` and the Step read, whose id may hold "/".
-    ("GET", "/sessions/messages"),
-    ("DELETE", "/sessions/messages"),
-    ("GET", "/sessions/sess-1"),
-    ("DELETE", "/sessions/sess-1"),
-    ("POST", "/sessions/sess-1/close"),
-    ("GET", "/sessions/sess-1/steps/step-1/cancel"),
-    ("POST", "/sessions/sess-1/steps/step-1/cancel"),
-    ("GET", "/sessions/sess-1/record"),
-    ("POST", "/sessions/sess-1/record/close"),
-    ("POST", "/sessions/sess-1/record/questions/q-1/answer"),
-    ("GET", "/sessions/sess-1/steps"),
-    ("GET", "/sessions/sess-1/events"),
-    ("POST", "/sessions/sess-1/files"),
-}
+FILES = "/sessions/sess-1/files"
+PATHS = [FILES, f"{FILES}/file-1", f"{FILES}/file-1/content", f"{FILES}/a/b/c/d"]
 UNSERVED = [
     (method, path)
     for method in METHODS
     for path in PATHS
-    if (method, path) not in SERVED
+    if (method, path) != ("POST", FILES)
 ]
-SERVED_POSTS = {path for method, path in SERVED if method == "POST"}
 
 
-def assert_admitted(response, path: str) -> None:
-    """Past the middleware: the served route answers, else the 503."""
-    if path in SERVED_POSTS:
-        # The step path is not bound in this app; the route still answered.
-        assert response.status_code not in (401, 413, 429), response.text
-        assert "step_path_unavailable" not in response.text
-    else:
-        assert response.status_code == 503
-        assert response.json() == UNAVAILABLE
+def assert_admitted(response) -> None:
+    """Past the middleware: the served route answers. The step path is not bound
+    in this app."""
+    assert response.status_code not in (401, 404, 405, 413, 429), response.text
+    assert "step_path_unavailable" not in response.text
 
 
 # The paths a client-token pool guards, and the method it guards.
 TOKEN_PATHS = [
     "/sessions/messages",
     "/sessions/sess-1/files",
-    "/sessions/sess-1/questions/q-1/pass-on",
-    "/sessions/sess-1/questions/q-1/reply",
+    "/sessions/sess-1/questions/q-1/answer",
 ]
 
 
@@ -125,7 +83,7 @@ def client_for(app) -> httpx.AsyncClient:
 
 
 @pytest.mark.parametrize(("method", "path"), UNSERVED)
-async def test_every_unserved_sessions_route_answers_503(method, path):
+async def test_every_unserved_files_route_answers_503(method, path):
     app, _ = make_app()
     async with client_for(app) as client:
         response = await client.request(method, f"{API}{path}", json={"a": 1})
@@ -134,7 +92,7 @@ async def test_every_unserved_sessions_route_answers_503(method, path):
     assert response.json() == UNAVAILABLE
 
 
-@pytest.mark.parametrize("path", ["/sessions", "/sessions/sess-1/steps"])
+@pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
 async def test_head_and_options_answer_503_too(method, path):
     app, _ = make_app()
@@ -150,12 +108,28 @@ async def test_the_503_needs_no_sign_in_and_reads_no_service():
     """Signed out, with no service bound on ``app.state``."""
     app, _ = make_app()
     async with client_for(app) as client:
-        question = f"{API}/sessions/sess-1/questions/q-1"
-        answer = await client.post(f"{question}/answer")
-        reply = await client.post(f"{question}/reply")
+        response = await client.get(f"{API}{FILES}/file-1")
 
-    assert answer.status_code == reply.status_code == 503
-    assert answer.json() == reply.json() == UNAVAILABLE
+    assert response.status_code == 503
+    assert response.json() == UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/sessions/sess-1/questions/q-1/pass-on",
+        "/sessions/sess-1/questions/q-1/reply",
+        "/sessions/sess-1/questions/q-1",
+        "/sessions/a/b/c/d/e/f",
+    ],
+)
+async def test_a_path_that_no_route_has_is_404(path):
+    """The pass-on and the reply routes are gone."""
+    app, _ = make_app()
+    async with client_for(app) as client:
+        response = await client.post(f"{API}{path}", json={"text": "hi"})
+
+    assert response.status_code == 404, response.text
 
 
 def test_the_catch_all_routes_are_not_in_the_schema():
@@ -175,6 +149,7 @@ def test_the_catch_all_routes_are_not_in_the_schema():
         f"{API}/sessions/{{session_id}}/steps/{{step_id}}",
         f"{API}/sessions/{{session_id}}/steps/{{step_id}}/cancel",
         f"{API}/sessions/{{session_id}}/events",
+        f"{API}/sessions/{{session_id}}/questions/{{question_id}}/answer",
     }
     assert {method for path in sessions for method in paths[path]} == {
         "delete",
@@ -188,9 +163,7 @@ def test_the_catch_all_routes_are_not_in_the_schema():
     [
         ("/sessions/messages", SESSION_MESSAGE_MAX_BYTES),
         ("/sessions", SESSION_MESSAGE_MAX_BYTES),
-        ("/sessions/sess-1/questions/q-1/pass-on", SESSION_MESSAGE_MAX_BYTES),
         ("/sessions/sess-1/questions/q-1/answer", SESSION_ANSWER_MAX_BYTES),
-        ("/sessions/sess-1/questions/q-1/reply", SESSION_REPLY_MAX_BYTES),
         ("/sessions/sess-1/files", SESSION_FILE_MAX_BODY_BYTES),
     ],
 )
@@ -205,7 +178,7 @@ async def test_the_body_limits_still_answer_413(path, limit):
         )
 
     assert over.status_code == 413
-    assert_admitted(within, path)
+    assert_admitted(within)
 
 
 @pytest.mark.parametrize("path", TOKEN_PATHS)
@@ -224,7 +197,7 @@ async def test_a_required_token_is_still_checked_first(path):
     assert tokenless.status_code == bogus.status_code == 401
     assert tokenless.json()["detail"]["code"] == "client_token_required"
     assert bogus.json()["detail"]["code"] == "unknown_client_token"
-    assert_admitted(valid, path)
+    assert_admitted(valid)
 
 
 # -- The rooms' HITL routes ------------------------------------------------------

@@ -8,19 +8,20 @@ agent ends ``delivery_uncertain``.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from a2a.client.errors import A2AClientError
 
 from a2a_adapter import step_call
 from a2a_adapter.address_policy import AddressRefusedError
-from a2a_adapter.task_text import agent_error
+from a2a_adapter.task_text import QUESTION_STATES, agent_error
+from common.dto.question import AgentQuestion
 from common.public_text import public_agent_error_text, sanitize_public_text
 from common.utils.agent_card_skills import agent_card_skills
 from execution.models import AgentCall, CallError, CallOutcome
+from execution.question import AnswerMessage, read_question
 
 CARD_ATTEMPTS = 3
 CARD_RETRY_SECONDS = (1, 2)
@@ -37,8 +38,8 @@ MESSAGES = {
     "agent_rejected": "The agent rejected the task.",
     "agent_canceled": "The agent canceled the task.",
     "agent_expired": "The agent's task expired.",
-    "agent_question_unsupported": (
-        "The agent asked a question, and Steps cannot answer agent questions yet."
+    "agent_question_unusable": (
+        "The agent asked a question that Hybro cannot pass on."
     ),
     "agent_task_unfinished": "The agent did not finish the task.",
     "delivery_uncertain": (
@@ -70,11 +71,6 @@ def call_error(
         agent_code=agent_code,
         agent_message=agent_message,
     )
-
-
-def message_id(call_id: str) -> str:
-    """The call's A2A message id, a digest of its call id."""
-    return hashlib.sha256(call_id.encode()).hexdigest()[:32]
 
 
 def interrupted() -> CallOutcome:
@@ -139,7 +135,8 @@ def _skill(card: step_call.StepCard, call: AgentCall) -> str | None:
 def _outcome(
     reply: step_call.AgentReply, secret_values: SecretValues
 ) -> tuple[str | None, CallError | None]:
-    """The reply text, or the error, of what the agent answered."""
+    """The reply text, or the error, of what the agent answered; a question is
+    read before."""
     if reply.kind != "task":
         return None, call_error("agent_error_response")
     if reply.task is None:
@@ -157,21 +154,62 @@ def _outcome(
         return None, call_error(
             f"agent_{reply.state}", agent_code=agent_code, agent_message=agent_message
         )
-    if reply.state in ("input-required", "auth-required"):
-        return None, call_error("agent_question_unsupported")
     return None, call_error("agent_task_unfinished")
+
+
+def _asked(
+    reply: step_call.AgentReply,
+    progress: step_call.CallProgress,
+    secret_values: SecretValues,
+) -> CallOutcome:
+    """The agent asks: the call waits for the answer, or fails when Hybro cannot
+    use the question, also when there is no task id to answer to."""
+    question: AgentQuestion | None = None
+    if reply.task is not None and reply.state and progress.task_id is not None:
+        question = read_question(reply.task, reply.state, secret_values=secret_values())
+    return CallOutcome(
+        state="failed" if question is None else "waiting",
+        error=call_error("agent_question_unusable") if question is None else None,
+        question=question,
+        asked=True,
+        mode=progress.mode,
+        task_id=progress.task_id,
+        context_id=progress.context_id,
+    )
+
+
+def _message(
+    call: AgentCall, card: step_call.StepCard, send: str | AnswerMessage
+) -> dict[str, Any]:
+    """The Step's prompt, which opens the call, or an answer, the next message
+    of the call's task. An answer names no skill again."""
+    if isinstance(send, AnswerMessage):
+        return step_call.build_message(
+            message_id=send.message_id,
+            prompt=send.text,
+            agent_id=call.agent_id,
+            task_id=call.task_id,
+            context_id=call.context_id,
+            answer=send.metadata,
+        )
+    return step_call.build_message(
+        message_id=call.message_id,
+        prompt=send,
+        agent_id=call.agent_id,
+        skill_id=_skill(card, call),
+    )
 
 
 async def run_call(
     call: AgentCall,
-    prompt: str,
+    send: str | AnswerMessage,
     *,
     progress: step_call.CallProgress,
     secret_values: SecretValues,
     sleep: Sleep = asyncio.sleep,
 ) -> tuple[CallOutcome, BaseException | None]:
-    """Run the call to its outcome, and the exception behind an
-    ``agent_call_error``, which the caller logs by class.
+    """Send the prompt, or an answer, and run the call to its outcome; also the
+    exception behind an ``agent_call_error``, which the caller logs by class.
 
     ``CancelledError`` is not caught: the caller knows whether a stop, the time
     limit or the shutdown raised it. ``progress`` keeps what the call had reached.
@@ -195,18 +233,14 @@ async def run_call(
     try:
         card = await _card(call.agent_url, sleep)
         progress.card = card
-        skill_id = _skill(card, call)
-        message = step_call.build_message(
-            message_id=call.message_id,
-            prompt=prompt,
-            agent_id=call.agent_id,
-            skill_id=skill_id,
-        )
+        message = _message(call, card, send)
         progress.mode = "stream" if card.streaming else "send"
         run = step_call.stream if card.streaming else step_call.send
         reply = await run(
             card, agent_url=call.agent_url, message=message, progress=progress
         )
+        if reply.kind == "task" and reply.state in QUESTION_STATES:
+            return _asked(reply, progress, secret_values), None
         return ended(*_outcome(reply, secret_values))
     except CallFailed as failed:
         return ended(None, failed.error)
@@ -224,7 +258,6 @@ __all__ = [
     "call_error",
     "canceled",
     "interrupted",
-    "message_id",
     "run_call",
     "time_limit_exceeded",
 ]

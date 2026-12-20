@@ -39,7 +39,7 @@ def build_api_gateway_router() -> APIRouter:
     gateway_router.include_router(room_routes.router, tags=["room"])
     gateway_router.include_router(hitl_routes.router, tags=["hitl"])
     gateway_router.include_router(session_routes.router, tags=["session"])
-    # After the served routes: the other paths under /sessions answer 503.
+    # After the served routes: the other files paths of a session answer 503.
     gateway_router.include_router(session_unavailable.router, tags=["session"])
     gateway_router.include_router(sse_routes.router, tags=["sse"])
     gateway_router.include_router(agent_group_routes.router, tags=["agent_group"])

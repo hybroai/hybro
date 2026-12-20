@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from a2a_adapter import step_call
 from common.observability import events as E
@@ -15,6 +16,7 @@ from events import Change
 from execution.call import Sleep, run_call, time_limit_exceeded
 from execution.models import AgentCall, CallOutcome
 from execution.protocols import AgentCallRepository, CallEnded
+from execution.question import AnswerMessage
 
 logger = get_logger(__name__)
 
@@ -23,25 +25,40 @@ UNENDED_PAGE = 100
 
 @dataclass(slots=True)
 class _Running:
-    """A call of this process: created, and its exchange with the agent not
-    ended. ``task`` is None until ``start``."""
+    """A call of this process: created or resumed, and its exchange with the
+    agent not ended. ``task`` is None until ``start``, and ``begun`` is set when it
+    runs: a task canceled before that never does.
 
-    progress: step_call.CallProgress = field(default_factory=step_call.CallProgress)
+    Two answers to one question resume the same call id, so an entry belongs to
+    the attempt that made its ``call`` object, and no other touches it.
+    """
+
+    call: AgentCall
+    progress: step_call.CallProgress = field(init=False)
     task: asyncio.Task[None] | None = None
+    begun: bool = False
     stopped: bool = False
+
+    def __post_init__(self) -> None:
+        self.progress = _progress(self.call)
+
+
+def _progress(call: AgentCall) -> step_call.CallProgress:
+    return step_call.CallProgress(task_id=call.task_id, context_id=call.context_id)
 
 
 class Execution:
     """Owns ``core_agent_calls`` and the tasks that run the calls.
 
-    ``create``, ``end`` and ``delete`` are writes inside a commit ``session``
-    opens; ``start`` runs a created call, within its time limit, and hands its
-    outcome to ``CallEnded``. ``stop_call`` stops a call whose record a commit
-    ended or deleted. It never decides what follows a result.
+    ``create``, ``pause``, ``resume``, ``end`` and ``delete`` are writes inside a
+    commit ``session`` opens; ``start`` runs a created or resumed call, within its
+    time limit, and hands its outcome to ``CallEnded``. ``stop_call`` stops a call
+    whose record a commit ended or deleted, and ``cancel_remote`` tells the agent
+    of a call that waited. It never decides what follows a result.
 
-    The calls of this process are in memory from ``create`` until their
-    exchange with the agent ends, which is before the end commit: a stop never
-    interrupts an end commit.
+    The calls of this process are in memory from ``create`` or ``resume`` until
+    their exchange with the agent ends, which is before the end commit: a stop
+    never interrupts an end commit.
     """
 
     def __init__(
@@ -68,17 +85,37 @@ class Execution:
     async def create(self, change: Change, call: AgentCall) -> None:
         """Write the call; ``start`` follows the commit, else ``forget``."""
         await self._calls.create(change, call)
-        self._running[call.call_id] = _Running()
+        self._running[call.call_id] = _Running(call)
 
-    def forget(self, call_id: str) -> None:
-        """Drop a created call whose commit did not succeed."""
-        self._running.pop(call_id, None)
+    async def pause(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
+        """Let the call wait for the answer to its agent's question."""
+        await self._calls.pause(change, call_id, outcome)
 
-    async def end(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
-        await self._calls.end(change, call_id, outcome)
+    async def resume(self, change: Change, call_id: str) -> AgentCall:
+        """Run a waiting call again; ``start`` follows the commit, else
+        ``forget``."""
+        call = await self._calls.resume(change, call_id)
+        self._running[call_id] = _Running(call)
+        return call
 
-    async def delete(self, change: Change, session_id: str) -> None:
-        await self._calls.delete(change, session_id)
+    def forget(self, call: AgentCall) -> None:
+        """Drop a created or resumed call whose commit did not succeed."""
+        if self._holds(call):
+            del self._running[call.call_id]
+
+    def _holds(self, call: AgentCall) -> bool:
+        running = self._running.get(call.call_id)
+        return running is not None and running.call is call
+
+    async def end(
+        self, change: Change, call_id: str, outcome: CallOutcome
+    ) -> AgentCall:
+        """End a running or a waiting call."""
+        return await self._calls.end(change, call_id, outcome)
+
+    async def delete(self, change: Change, session_id: str) -> list[AgentCall]:
+        """Delete the Session's calls; the ones that were waiting."""
+        return await self._calls.delete(change, session_id)
 
     async def times(
         self, call_ids: list[str]
@@ -96,52 +133,93 @@ class Execution:
                 return
             after = page[-1].call_id
 
-    def start(self, call: AgentCall, prompt: str, *, time_limit: float) -> None:
-        """Run a created call, for at most ``time_limit`` seconds."""
+    def start(
+        self, call: AgentCall, send: str | AnswerMessage, *, time_limit: float
+    ) -> None:
+        """Send a created call's prompt, or a resumed one's answer, and run the
+        call for at most ``time_limit`` seconds."""
         if self._ended is None:
             raise RuntimeError("Execution.start before bind")
-        running = self._running.get(call.call_id)
-        if running is None:
+        if not self._holds(call):
             # A cancel, a close or a delete stopped it after the commit
-            # that created it.
+            # that created or resumed it.
             self._not_started(call, "stopped")
             return
         if self._shutting_down:
             # The call stays ``running`` for the next start pass.
-            self.forget(call.call_id)
+            self.forget(call)
             self._not_started(call, "shutting_down")
             return
-        running.task = asyncio.create_task(
-            self._run(call, prompt, running, self._ended, time_limit)
+        running = self._running[call.call_id]
+        running.task = self._spawn(
+            self._run(call, send, running, self._ended, time_limit)
         )
-        self._tasks.add(running.task)
-        running.task.add_done_callback(self._tasks.discard)
+
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     def stop_call(self, call_id: str) -> None:
-        """Stop a call whose record is already ended or deleted. Its task closes
-        the exchange with the agent, then tells the agent once."""
+        """Stop a running call whose record is already ended or deleted. Its task
+        closes the exchange with the agent, then tells the agent once."""
         running = self._running.pop(call_id, None)
         if running is None:
             return
         running.stopped = True
         if running.task is not None:
             running.task.cancel()
+        if not running.begun:
+            # It has sent nothing; the agent of a resumed call waits.
+            self.cancel_remote(running.call)
+
+    def cancel_remote(self, call: AgentCall) -> None:
+        """Tell the agent of a call that no task runs that its task is canceled,
+        in the background; nothing when the agent gave no task id."""
+        if call.task_id is not None and not self._shutting_down:
+            self._spawn(self._tell_agent(call, _progress(call)))
+
+    async def _tell_agent(
+        self, call: AgentCall, progress: step_call.CallProgress
+    ) -> None:
+        """Send one ``tasks/cancel``, with the card fetched now when the call has
+        none yet. A failure is logged, and nothing is retried."""
+        if progress.task_id is None:
+            return
+        if progress.card is None:
+            try:
+                progress.card = await step_call.fetch_card(call.agent_url)
+            except Exception as exc:
+                logger.emit(
+                    E.STEP_AGENT_NOT_TOLD,
+                    session_id=log_id(call.session_id),
+                    step_id=log_id(call.step_id),
+                    call_id=log_id(call.call_id),
+                    error_class=type(exc).__name__,
+                )
+                return
+        await step_call.cancel_task(progress, agent_url=call.agent_url)
 
     async def _run(
         self,
         call: AgentCall,
-        prompt: str,
+        send: str | AnswerMessage,
         running: _Running,
         ended: CallEnded,
         time_limit: float,
     ) -> None:
+        running.begun = True
         started = time.monotonic()
         over_limit = False
         try:
+            if time_limit <= 0:
+                # The agent used the whole limit before it asked.
+                raise TimeoutError
             async with asyncio.timeout(time_limit):
                 outcome, exc = await run_call(
                     call,
-                    prompt,
+                    send,
                     progress=running.progress,
                     secret_values=self._secret_values,
                     sleep=self._sleep,
@@ -157,10 +235,10 @@ class Execution:
             # The stop is handled here; the task goes on to tell the agent.
             asyncio.current_task().uncancel()
             self._log_ended(call, "canceled", None, started)
-            await step_call.cancel_task(running.progress, agent_url=call.agent_url)
+            await self._tell_agent(call, running.progress)
             return
         finally:
-            self.forget(call.call_id)
+            self.forget(call)
         fields = {}
         if exc is not None:
             fields["error_class"] = type(exc).__name__
@@ -180,7 +258,7 @@ class Execution:
         if over_limit:
             # Also when a cancel, a close or a delete committed first: it found
             # no call to stop.
-            await step_call.cancel_task(running.progress, agent_url=call.agent_url)
+            await self._tell_agent(call, running.progress)
 
     @staticmethod
     def _not_started(call: AgentCall, reason: str) -> None:

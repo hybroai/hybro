@@ -17,8 +17,8 @@ _WAITING = ("waiting_on_owner", "waiting_on_client")
 
 
 def released_state(state: str, error_code: str | None, rule_id: str | None) -> Released:
-    if state == "waiting_on_owner":
-        return "waiting_on_owner", None
+    if state in _WAITING:
+        return state, None
     if state == "denied":
         if error_code == "refused_by_owner":
             return "rejected", None

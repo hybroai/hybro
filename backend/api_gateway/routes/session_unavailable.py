@@ -1,11 +1,8 @@
-"""The Client API's ``/sessions`` paths that are unavailable in this build.
+"""The Client API's files paths that are unavailable in this build.
 
-Included after ``session_routes``: every method and path under ``/sessions``
-that it does not serve (such as the question answers) answers 503 with the
-Client API's error body. The route reads nothing and checks no client token or
-sign-in. The middleware in ``main.py`` still answers first: 413 over a body
-limit and, on the send, pass-on, reply and files paths, 401 for a missing or
-bad client token and 429 at the concurrency limit.
+Included after ``session_routes``, which answers the add of a file: every other
+method and path under ``/sessions/{session_id}/files`` answers 503 with the Client
+API's error body. The route reads nothing and checks no client token or sign-in.
 """
 
 from fastapi import APIRouter
@@ -27,7 +24,10 @@ async def steps_unavailable() -> JSONResponse:
     )
 
 
-for _path in ("/sessions", "/sessions/{rest:path}"):
+for _path in (
+    "/sessions/{session_id}/files",
+    "/sessions/{session_id}/files/{rest:path}",
+):
     router.add_api_route(
         _path, steps_unavailable, methods=_METHODS, include_in_schema=False
     )

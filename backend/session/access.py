@@ -14,6 +14,7 @@ from models.session import (
     SessionOpened,
     SessionOpenRequest,
     SessionOwnerRecord,
+    SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
@@ -56,6 +57,13 @@ class BoundSessionAccess:
     ) -> SessionEventStream:
         return await self._service.follow(
             session_id, client=self._client, after=after, still_current=still_current
+        )
+
+    async def answer(
+        self, session_id: str, question_id: str, answer: SessionQuestionAnswer
+    ) -> SessionQuestionAnswered:
+        return await self._service.answer(
+            session_id, question_id, answer, client=self._client
         )
 
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:

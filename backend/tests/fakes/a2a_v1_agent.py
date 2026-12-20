@@ -44,7 +44,14 @@ class A2A10AgentStub:
     bytes. ``card_failures`` fails that many card fetches first, each with an
     HTTP status or, for ``"transport"``, a connection error (only through
     ``transport()``). ``gate``, when set, holds every send's answer until the
-    test sets it. ``send_count`` counts the sends that reached the agent.
+    test sets it, and ``card_gate`` every card. ``send_count`` counts the sends
+    that reached the agent.
+
+    ``script`` has one entry for each send, in order, before ``frames`` and
+    ``send_result`` apply again: the frames of a stream, whose last one answers a
+    blocking send; a JSON-RPC ``{"error": ...}``; or an exception, which breaks
+    the connection after the agent took the message. ``messages`` is every message
+    the agent got.
     """
 
     def __init__(
@@ -61,6 +68,7 @@ class A2A10AgentStub:
         task_payload: dict[str, Any] | None = None,
         cancel_error: dict[str, Any] | None = None,
         gate: asyncio.Event | None = None,
+        script: list[list[dict[str, Any]] | dict[str, Any] | Exception] | None = None,
     ) -> None:
         self.frames = frames or []
         self.send_result = send_result
@@ -73,6 +81,8 @@ class A2A10AgentStub:
         self.task_payload = task_payload
         self.cancel_error = cancel_error
         self.gate = gate
+        self.card_gate: asyncio.Event | None = None
+        self.script = list(script or [])
         self.send_count = 0
 
         self.requests: list[dict[str, Any]] = []
@@ -96,6 +106,8 @@ class A2A10AgentStub:
 
     async def _card(self, request: Request) -> Any:
         self.card_requests.append(request.url.path)
+        if self.card_gate is not None:
+            await self.card_gate.wait()
         if self.card_failures and isinstance(self.card_failures[0], int):
             return JSONResponse(
                 {"error": "unavailable"}, status_code=self.card_failures.pop(0)
@@ -145,18 +157,26 @@ class A2A10AgentStub:
         if self.gate is not None:
             await self.gate.wait()
         error = self.stream_error if method == _STREAM else self.send_error
+        frames, result = self.frames, self.send_result
+        if self.script:
+            entry = self.script.pop(0)
+            if isinstance(entry, Exception):
+                raise entry
+            if isinstance(entry, dict):
+                error = entry["error"]
+            else:
+                frames, result = entry, entry[-1]
         if error is not None:
             return JSONResponse({"jsonrpc": "2.0", "id": request_id, "error": error})
         if method == _STREAM:
             return StreamingResponse(
-                self._sse(request_id), media_type="text/event-stream"
+                self._sse(request_id, frames), media_type="text/event-stream"
             )
-        return JSONResponse(
-            {"jsonrpc": "2.0", "id": request_id, "result": self.send_result}
-        )
+        return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
 
-    async def _sse(self, request_id: Any):
-        for frame in self.frames:
+    @staticmethod
+    async def _sse(request_id: Any, frames: list[dict[str, Any]]):
+        for frame in frames:
             payload = {"jsonrpc": "2.0", "id": request_id, "result": frame}
             yield f"data: {json.dumps(payload)}\n\n"
 
@@ -191,6 +211,14 @@ class A2A10AgentStub:
             body["params"]["id"]
             for body in self.requests
             if body.get("method") == _CANCEL_TASK
+        ]
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        return [
+            body["params"]["message"]
+            for body in self.requests
+            if body.get("method") in (_SEND, _STREAM)
         ]
 
     def last_message(self) -> dict[str, Any]:
@@ -253,6 +281,7 @@ def input_required_task_payload(
     context_id: str = "ctx-1",
     question: str = "Which city?",
     metadata: dict[str, Any] | None = None,
+    state: str = "TASK_STATE_INPUT_REQUIRED",
 ) -> dict[str, Any]:
     """A 1.0 task frame paused for human input, carrying HITL metadata."""
     message: dict[str, Any] = {
@@ -265,7 +294,7 @@ def input_required_task_payload(
     return {
         "id": task_id,
         "contextId": context_id,
-        "status": {"state": "TASK_STATE_INPUT_REQUIRED", "message": message},
+        "status": {"state": state, "message": message},
     }
 
 

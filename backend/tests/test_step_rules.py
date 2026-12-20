@@ -171,8 +171,9 @@ async def test_a_repeated_request_id_does_not_read_the_rules_again(make_rig, fir
     assert rig.stub.card_requests == []
 
 
-def test_only_the_send_and_the_approval_start_a_call():
-    """Every Agent call starts where the rules were asked, or the owner was."""
+def test_only_the_send_the_approval_and_the_answer_start_a_call():
+    """Every Agent call starts where the rules were asked, or the owner was. The
+    client's answer goes on with a call that one of them started."""
     callers = set()
     for path in BACKEND.rglob("*.py"):
         relative = path.relative_to(BACKEND)
@@ -191,4 +192,5 @@ def test_only_the_send_and_the_approval_start_a_call():
     assert callers == {
         ("session/service.py", "send"),
         ("session/service.py", "_approve"),
+        ("session/service.py", "answer"),
     }

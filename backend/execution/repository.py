@@ -12,6 +12,7 @@ from events import Change
 from execution.models import AgentCall, CallOutcome
 
 AGENT_CALLS_COLLECTION = "core_agent_calls"
+UNENDED = ["running", "waiting"]
 
 
 def _call(document: dict[str, Any]) -> AgentCall:
@@ -24,7 +25,21 @@ def _call(document: dict[str, Any]) -> AgentCall:
         skill_id=document.get("skill_id"),
         message_id=document["message_id"],
         started_at=ensure_utc(document["started_at"]),
+        task_id=document.get("task_id"),
+        context_id=document.get("context_id"),
     )
+
+
+def _reached(outcome: CallOutcome, state: str) -> dict[str, Any]:
+    """The fields of a call in ``state``. What the outcome does not know keeps its
+    stored value: a cancel knows no ids, and a call that resumed and then found
+    no card has chosen no mode."""
+    reached = {
+        "mode": outcome.mode,
+        "task_id": outcome.task_id,
+        "context_id": outcome.context_id,
+    }
+    return {"state": state} | {k: v for k, v in reached.items() if v is not None}
 
 
 class MongoAgentCallRepository:
@@ -77,28 +92,42 @@ class MongoAgentCallRepository:
             }
         )
 
-    async def end(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
-        """End a running call; ``Lost`` when it is no longer running."""
-        await change.collection(AGENT_CALLS_COLLECTION).find_one_and_update(
-            {"call_id": call_id, "state": "running"},
-            {
-                "$set": {
-                    "state": outcome.state,
-                    "mode": outcome.mode,
-                    "task_id": outcome.task_id,
-                    "context_id": outcome.context_id,
-                    "error": outcome.error.to_doc() if outcome.error else None,
-                    "ended_at": change.at,
-                }
-            },
-            projection={"_id": 0, "call_id": 1},
-        )
+    async def pause(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
+        """Let a running call wait for its client; ``Lost`` when it no longer
+        runs."""
+        await self._move(change, call_id, ["running"], _reached(outcome, "waiting"))
 
-    async def delete(self, change: Change, session_id: str) -> None:
-        """Delete the Session's calls."""
-        await change.collection(AGENT_CALLS_COLLECTION).delete_many(
-            {"session_id": session_id}
+    async def resume(self, change: Change, call_id: str) -> AgentCall:
+        """Run a waiting call again; ``Lost`` when it no longer waits."""
+        return await self._move(change, call_id, ["waiting"], {"state": "running"})
+
+    async def end(
+        self, change: Change, call_id: str, outcome: CallOutcome
+    ) -> AgentCall:
+        """End a call; ``Lost`` when it has ended or is gone."""
+        ended = _reached(outcome, outcome.state) | {
+            "error": outcome.error.to_doc() if outcome.error else None,
+            "ended_at": change.at,
+        }
+        return await self._move(change, call_id, UNENDED, ended)
+
+    @staticmethod
+    async def _move(
+        change: Change, call_id: str, states: list[str], fields: dict[str, Any]
+    ) -> AgentCall:
+        document = await change.collection(AGENT_CALLS_COLLECTION).find_one_and_update(
+            {"call_id": call_id, "state": {"$in": states}},
+            {"$set": fields},
+            projection={"_id": 0},
         )
+        return _call(document)
+
+    async def delete(self, change: Change, session_id: str) -> list[AgentCall]:
+        """Delete the Session's calls; the ones that were waiting."""
+        collection = change.collection(AGENT_CALLS_COLLECTION)
+        waiting = await collection.find({"session_id": session_id, "state": "waiting"})
+        await collection.delete_many({"session_id": session_id})
+        return [_call(document) for document in waiting]
 
     async def times(
         self, call_ids: list[str]

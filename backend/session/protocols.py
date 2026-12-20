@@ -18,12 +18,19 @@ from models.session import (
     SessionOpened,
     SessionOpenRequest,
     SessionOwnerRecord,
+    SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
 )
-from session.models import SessionRecord, StepRecord, StepSummary
+from session.models import (
+    OpenStep,
+    SessionRecord,
+    StepRecord,
+    StepState,
+    StepSummary,
+)
 
 # The SSE ``retry`` the stream sends first, in milliseconds.
 RETRY_MS = 3000
@@ -83,6 +90,10 @@ class SessionAccess(Protocol):
     async def follow(
         self, session_id: str, *, after: int, still_current: CallerCheck
     ) -> SessionEventStream: ...
+
+    async def answer(
+        self, session_id: str, question_id: str, answer: SessionQuestionAnswer
+    ) -> SessionQuestionAnswered: ...
 
     async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus: ...
 
@@ -161,10 +172,9 @@ class StepRepository(Protocol):
         self,
         change: Change,
         session_id: str,
-        step_id: str,
+        step: OpenStep,
         *,
-        call_id: str | None,
-        state: str,
+        state: StepState,
         result: str | None,
         error: dict[str, Any] | None,
         at: datetime,
@@ -174,9 +184,13 @@ class StepRepository(Protocol):
         self, change: Change, session_id: str, step_id: str, *, call_id: str
     ) -> StepRecord: ...
 
+    async def pause(
+        self, change: Change, session_id: str, step_id: str, *, call_id: str
+    ) -> StepRecord: ...
+
     async def unended(
         self, change: Change, session_id: str, *, step_id: str | None = None
-    ) -> list[tuple[str, str | None]]: ...
+    ) -> list[OpenStep]: ...
 
     async def delete(self, change: Change, session_id: str) -> None: ...
 

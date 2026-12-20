@@ -15,7 +15,10 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import uuid4
 
-from common.a2a_constants import HYBRO_A2A_SELECTED_SKILL_METADATA_KEY
+from common.a2a_constants import (
+    HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY,
+    HYBRO_A2A_SELECTED_SKILL_METADATA_KEY,
+)
 from common.types import Message, Task
 
 from .address_policy import AddressRefusedError, DestinationPolicy
@@ -112,21 +115,36 @@ async def fetch_card(agent_url: str) -> StepCard:
 
 
 def build_message(
-    *, message_id: str, prompt: str, agent_id: str, skill_id: str | None
+    *,
+    message_id: str,
+    prompt: str,
+    agent_id: str,
+    skill_id: str | None = None,
+    task_id: str | None = None,
+    context_id: str | None = None,
+    answer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One text part, the prompt as written, and the routing metadata."""
+    """One text part, the prompt as written, and the routing metadata; for the
+    next message of a task also its ids, and the typed ``answer`` if it has one."""
     metadata: dict[str, Any] = {"agent_id": agent_id}
     if skill_id is not None:
         metadata[HYBRO_A2A_SELECTED_SKILL_METADATA_KEY] = {
             "schema_version": 1,
             "skill_id": skill_id,
         }
-    return {
+    if answer is not None:
+        metadata[HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY] = answer
+    message: dict[str, Any] = {
         "role": "user",
         "message_id": message_id,
         "parts": [{"kind": "text", "text": prompt}],
         "metadata": metadata,
     }
+    if task_id is not None:
+        message["task_id"] = task_id
+    if context_id is not None:
+        message["context_id"] = context_id
+    return message
 
 
 def _seen(

@@ -49,18 +49,13 @@ SESSION_MESSAGE_MAX_CONCURRENT = 16
 SESSION_FILE_MAX_BODY_BYTES = 6 * 1024 * 1024
 # Each add reads up to 5 MiB into memory, so adds keep a smaller pool.
 SESSION_FILE_MAX_CONCURRENT = 4
-# A pass on holds its request for a pass; it gets its own pool so a send is
-# never refused because of it.
-SESSION_PASS_ON_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
 # The answer route's largest valid body: 100 items of 100 choice ids of up to
 # 256 characters plus 1,000 characters of Other, at 12 bytes per character,
 # plus framing.
 SESSION_ANSWER_MAX_BYTES = 32 * 1024 * 1024
-# The reply route's largest valid body: 10,000 characters at up to 12 bytes
-# each, plus framing. A reply holds its slot only for the gate and the commit;
-# it gets its own pool so a send or a pass on is never refused because of it.
-SESSION_REPLY_MAX_BYTES = 128 * 1024
-SESSION_REPLY_MAX_CONCURRENT = 16
+# An answer holds its slot while its body arrives and for its commit. It gets its own
+# pool, so that a send is never refused because of it.
+SESSION_ANSWER_MAX_CONCURRENT = 16
 # Remote Agents post A2A push notifications without a user session; admission
 # bounds how many bodies one worker reads at once.
 A2A_PUSH_MAX_CONCURRENT = 8
@@ -201,35 +196,15 @@ def create_app(
         method="POST",
         max_bytes=SESSION_MESSAGE_MAX_BYTES,
     )
-    app.add_middleware(
-        RequestBodyLimitMiddleware,
-        path=f"{settings.api_prefix}/sessions",
-        path_pattern=(
-            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
-            r"[^/]+/pass-on$"
-        ),
-        method="POST",
-        max_bytes=SESSION_MESSAGE_MAX_BYTES,
+    session_answer = (
+        rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/[^/]+/answer$"
     )
     app.add_middleware(
         RequestBodyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions",
-        path_pattern=(
-            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
-            r"[^/]+/answer$"
-        ),
+        path_pattern=session_answer,
         method="POST",
         max_bytes=SESSION_ANSWER_MAX_BYTES,
-    )
-    session_reply = (
-        rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/[^/]+/reply$"
-    )
-    app.add_middleware(
-        RequestBodyLimitMiddleware,
-        path=f"{settings.api_prefix}/sessions",
-        path_pattern=session_reply,
-        method="POST",
-        max_bytes=SESSION_REPLY_MAX_BYTES,
     )
     session_files = rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/files$"
     app.add_middleware(
@@ -251,18 +226,8 @@ def create_app(
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions",
-        path_pattern=(
-            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
-            r"[^/]+/pass-on$"
-        ),
-        max_concurrent=SESSION_PASS_ON_MAX_CONCURRENT,
-        check=client_token_refusal,
-    )
-    app.add_middleware(
-        RequestConcurrencyLimitMiddleware,
-        path=f"{settings.api_prefix}/sessions",
-        path_pattern=session_reply,
-        max_concurrent=SESSION_REPLY_MAX_CONCURRENT,
+        path_pattern=session_answer,
+        max_concurrent=SESSION_ANSWER_MAX_CONCURRENT,
         check=client_token_refusal,
     )
     app.add_middleware(

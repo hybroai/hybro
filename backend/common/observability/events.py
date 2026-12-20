@@ -1267,13 +1267,20 @@ STEP_WRITE_DROPPED = define(
 )
 # A read of the step store failed; the request answered 503.
 STEP_READ_FAILED = define("step_read_failed", WARNING, required={"session_id", "read"})
-# A call that a send or an approval created was not started: ``shutting_down`` (it
-# waits for the next start pass) or ``stopped`` (a cancel, close or delete came
-# before the start).
+# A call that a send or an approval created, or an answer resumed, was not started:
+# ``shutting_down`` (it waits for the next start pass) or ``stopped`` (a cancel,
+# close or delete came before the start).
 STEP_CALL_NOT_STARTED = define(
     "step_call_not_started",
     WARNING,
     required={"session_id", "step_id", "call_id", "reason"},
+)
+# The agent of a Step that ended while it waited could not be told: its card could
+# not be fetched. Nothing is retried.
+STEP_AGENT_NOT_TOLD = define(
+    "step_agent_not_told",
+    WARNING,
+    required={"session_id", "step_id", "call_id", "error_class"},
 )
 STEP_START_PASS_FINISHED = define(
     "step_start_pass_finished", INFO, required={"interrupted"}

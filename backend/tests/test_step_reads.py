@@ -272,20 +272,6 @@ async def test_last_activity_never_moves_back(make_rig):
         assert second["opened_at"] == first["opened_at"]
 
 
-async def test_the_question_routes_still_answer_503(make_rig):
-    rig = await make_rig()
-    async with rig.client() as client:
-        session_id = (await rig.send(client, "a")).json()["session_id"]
-        for method, path in (
-            ("POST", f"/sessions/{session_id}/questions/q/answer"),
-            ("POST", f"/sessions/{session_id}/questions/q/pass-on"),
-            ("POST", f"/sessions/{session_id}/questions/q/reply"),
-        ):
-            response = await client.request(method, path, json={})
-            assert response.status_code == 503, (method, path)
-            assert response.json()["detail"]["code"] == "step_path_unavailable"
-
-
 async def test_the_owner_list_and_record_read_no_prompt_or_reply(make_rig):
     """A Session's state and agents come from a projection of its Steps."""
     rig = await make_rig(stub=streaming_stub(text="the long reply"))

@@ -9,7 +9,13 @@ from typing import Any, Literal
 from common.utils.time import ensure_utc
 
 StepState = Literal[
-    "waiting_on_owner", "running", "done", "failed", "denied", "canceled"
+    "waiting_on_owner",
+    "waiting_on_client",
+    "running",
+    "done",
+    "failed",
+    "denied",
+    "canceled",
 ]
 
 
@@ -162,4 +168,14 @@ class StepSummary:
         )
 
 
-__all__ = ["SessionRecord", "StepRecord", "StepState", "StepSummary"]
+@dataclass(frozen=True, slots=True)
+class OpenStep:
+    """A Step that has not ended, as a commit that ends it reads it. One that
+    waits for the owner has no call yet."""
+
+    step_id: str
+    call_id: str | None
+    state: StepState
+
+
+__all__ = ["OpenStep", "SessionRecord", "StepRecord", "StepState", "StepSummary"]

@@ -95,10 +95,12 @@ async def test_an_ask_waits_and_the_client_sees_only_that(make_rig):
         (frame,) = frames
         assert _reads(frame) == WAITING
         waiting = (await rig.record(client, session_id))["waiting_question"]
+        # The client's ``question`` is only an agent's.
+        assert step.json()["question"] is frame["question"] is None
+        assert session.json()["history"][0]["question"] is None
         for read in (receipt.text, step.text, session.text, json.dumps(frames)):
             assert "Allow this call" not in read
             assert waiting["question_id"] not in read
-            assert "question" not in read.replace("agent_questions", "")
     assert _untouched(rig)
     assert await rig.mongo.collection("core_agent_calls").find({}) == []
     (stored,) = await rig.mongo.collection("core_steps").find({})

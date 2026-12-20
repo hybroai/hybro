@@ -322,8 +322,8 @@ def test_phase9_route_inventory_matches_live_app_routes():
 
     # The two 503 catch-alls and the files route stay out of the schema.
     assert unlisted == {
-        ("/api/v1/sessions", "steps_unavailable"),
-        ("/api/v1/sessions/{rest:path}", "steps_unavailable"),
+        ("/api/v1/sessions/{session_id}/files", "steps_unavailable"),
+        ("/api/v1/sessions/{session_id}/files/{rest:path}", "steps_unavailable"),
         ("/api/v1/sessions/{session_id}/files", "add_session_file"),
     }
     assert set(recorded) == set(live)

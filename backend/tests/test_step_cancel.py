@@ -7,7 +7,7 @@ import logging
 
 import httpx
 import pytest
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from a2a_adapter import client_facade
 from events import Lost
@@ -440,6 +440,19 @@ async def test_no_call_stays_in_memory_after_it_ended_or_was_not_sent(make_rig):
         failed = await rig.send(client, "failed", session_id=session_id)
         assert failed.status_code == 503
         assert not calls
+
+
+async def test_a_call_whose_event_fails_does_not_stay_in_memory(make_rig, monkeypatch):
+    rig = await make_rig()
+
+    async def fails(*args, **kwargs):
+        raise PyMongoError("store down")
+
+    monkeypatch.setattr(rig.step_path.sessions, "_call_event", fails)
+    async with rig.client() as client:
+        assert (await rig.send(client, "a")).status_code == 503
+    assert not rig.step_path.execution._running
+    assert rig.stub.card_requests == []
 
 
 @pytest.mark.parametrize(

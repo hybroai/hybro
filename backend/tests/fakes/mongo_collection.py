@@ -439,8 +439,9 @@ class FakeClientSession:
         self, callback: Callable[[FakeClientSession], Awaitable[Any]]
     ) -> Any:
         mongo = self._mongo
-        async with mongo._commit_lock:
-            while True:
+        while True:
+            # Another commit may come between two attempts, as on the server.
+            async with mongo._commit_lock:
                 self._undo = {}
                 mongo._active = self
                 try:

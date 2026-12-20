@@ -8,6 +8,10 @@ alternate host when the first attempt fails for a network reason.
 A2A 1.0 cards carry their endpoints in ``supported_interfaces`` rather than a
 top-level ``url``, so the rewritten card replaces the host on every advertised
 interface instead of a single field.
+
+An operation on a card may send a message, so it is tried at the alternate host
+only when no connection was made: after any other failure the agent may have the
+message already. A bare URL is only read, so any network error retries it.
 """
 
 from __future__ import annotations
@@ -90,8 +94,8 @@ def _fallback_card(card: Any, exc: Exception) -> Any | None:
     original_url = _card_primary_url(card)
     if not original_url:
         return None
-    fallback_url = docker_host_fallback_url_for_error(original_url, exc)
-    if fallback_url is None:
+    fallback_url = docker_host_fallback_url(original_url)
+    if fallback_url is None or not _never_connected(exc):
         return None
     logger.emit(
         E.A2A_DOCKER_HOST_FALLBACK_SELECTED,
@@ -140,6 +144,17 @@ def docker_host_fallback_url(url: str) -> str | None:
             parsed.fragment,
         )
     )
+
+
+def _never_connected(exc: BaseException) -> bool:
+    """Whether the request failed before it had a connection. The SDK wraps the
+    error and keeps it as the cause."""
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return True
+        current = current.__cause__
+    return False
 
 
 def _is_network_connection_error(exc: Exception) -> bool:

@@ -10,7 +10,8 @@ from execution.models import AgentCall, CallOutcome
 
 
 class CallEnded(Protocol):
-    """Told the outcome of each call ``Execution.start`` ran to its end."""
+    """Told the outcome of each call ``Execution.start`` ran to its end, or to
+    its agent's question."""
 
     async def call_ended(self, call: AgentCall, outcome: CallOutcome) -> None: ...
 
@@ -22,9 +23,17 @@ class AgentCallRepository(Protocol):
 
     async def create(self, change: Change, call: AgentCall) -> None: ...
 
-    async def end(self, change: Change, call_id: str, outcome: CallOutcome) -> None: ...
+    async def pause(
+        self, change: Change, call_id: str, outcome: CallOutcome
+    ) -> None: ...
 
-    async def delete(self, change: Change, session_id: str) -> None: ...
+    async def resume(self, change: Change, call_id: str) -> AgentCall: ...
+
+    async def end(
+        self, change: Change, call_id: str, outcome: CallOutcome
+    ) -> AgentCall: ...
+
+    async def delete(self, change: Change, session_id: str) -> list[AgentCall]: ...
 
     async def times(
         self, call_ids: list[str]

@@ -16,7 +16,6 @@ from common.a2a_constants import (
 from tests._step_rig import AGENT_ID, blocking_stub, card, streaming_stub
 from tests.fakes.a2a_v1_agent import (
     completed_task_payload,
-    input_required_task_payload,
     text_artifact_update,
     text_status_update,
 )
@@ -198,17 +197,6 @@ async def test_a_secret_in_the_reply_is_redacted(make_rig):
     reply = (await _run(rig))["reply"]
     assert "sk-live-123" not in reply
     assert reply.startswith("the key is ")
-
-
-@pytest.mark.parametrize(
-    "state", ["TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"]
-)
-async def test_an_agents_question_is_unsupported_until_piece_5(make_rig, state):
-    task = input_required_task_payload()
-    task["status"]["state"] = state
-    rig = await make_rig(stub=streaming_stub(frames=[{"task": task}]))
-    step = await _run(rig)
-    assert step["error"]["code"] == "agent_question_unsupported"
 
 
 async def test_a_working_blocking_reply_is_unfinished(make_rig):

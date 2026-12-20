@@ -1,9 +1,10 @@
-"""An answer against everything else that can end its Question.
+"""An answer against everything else that can end its Question: the owner's, to a
+check rule's, and then the client's, to its agent's.
 
 Each test runs on the fake Mongo and on a real replica set
 (``tests/_core_mongo.py``). ``CommitHold`` orders two writes: the one that is
-held has read the Question as pending, and finds it ended. The last test holds
-nothing, so MongoDB itself orders the two.
+held has read the Question as pending, and finds it ended. The ``at_once`` tests
+hold nothing, so MongoDB itself orders the two.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from typing import Any
 import pytest
 
 from tests._core_mongo import MONGO_KINDS, core_mongo
-from tests._step_rig import CommitHold, HeldAgent, until
+from tests._step_rig import CommitHold, HeldAgent, streaming_stub, until
+from tests.fakes.a2a_v1_agent import input_required_task_payload
 
 WAITING = ("waiting_on_owner", None)
 WORKING = ("working", None)
@@ -290,25 +292,31 @@ async def _after(seconds: float, write):
     return await write
 
 
-async def _ended_once(
-    race: _Race, names: list[str], responses: list, sends: int
-) -> None:
-    """One write won, the other was refused or found the Step ended, and nothing
-    is left open."""
-    rig = race.rig
-    answered = []
+def _taken(names: list[str], responses: list, answers: list[str]) -> list[str]:
+    """The answer that was taken, if one was; the others were refused."""
+    taken = []
     for name, response in zip(names, responses, strict=True):
-        if name not in ANSWERS:
+        if name not in answers:
             assert response is None or response.status_code == 200, response.text
         elif response.status_code == 200:
-            answered.append(name)
+            taken.append(name)
         elif "delete" in names and response.status_code == 404:
             # The delete may commit between the answer's two reads.
             code = response.json()["detail"]["code"]
             assert code in ("session_not_found", "question_not_found")
         else:
             assert _is_refused(response), response.text
-    assert len(answered) <= 1
+    assert len(taken) <= 1
+    return taken
+
+
+async def _ended_once(
+    race: _Race, names: list[str], responses: list, sends: int
+) -> None:
+    """One write won, the other was refused or found the Step ended, and nothing
+    is left open."""
+    rig = race.rig
+    answered = _taken(names, responses, ANSWERS)
     stop = next((name for name in names if name not in ANSWERS), None)
     approved = answered == ["approve"]
     sent = rig.stub.send_count - sends
@@ -346,3 +354,275 @@ async def _stopped(race: _Race, stop: str, response: Any, end: tuple) -> None:
         assert response.json()["status"] == "closed"
         (session,) = await race.rows("core_sessions")
         assert session["status"] == "closed"
+
+
+# -- the client's answer to its agent's question -------------------------------
+
+ASKED = ("waiting_on_client", None)
+REPLIES = ["Oslo", "Rome"]
+REPLY_PAIRS = [tuple(REPLIES), *[("Oslo", stop) for stop in STOPS]]
+PAUSE_STOPS = ["cancel", "close", "delete"]
+CANCELED_TASK = {
+    "id": "task-1",
+    "contextId": "ctx-1",
+    "status": {"state": "TASK_STATE_CANCELED"},
+}
+
+
+class _Asked(_Race):
+    """A Step that waits for its client, and what can end its Question."""
+
+    async def write(self, name: str):
+        if name in REPLIES:
+            return await self.rig.reply(
+                self.client, self.session_id, self.question.question_id, text=name
+            )
+        return await super().write(name)
+
+
+@pytest.fixture
+async def make_asking(mongo, make_rig):
+    """A rig over ``mongo`` whose agent asks."""
+
+    async def make(agent: HeldAgent | None = None):
+        if agent is None:
+            stub = streaming_stub(task_payload=CANCELED_TASK)
+            options: dict[str, Any] = {"stub": stub}
+        else:
+            options = {"stub": agent.stub, "transport": agent.transport}
+        return await make_rig(mongo=mongo, ask_deadline_hours=1.0, **options)
+
+    return make
+
+
+async def _asked(rig, client, request_id: str = "req-1") -> _Asked:
+    session_id, shown = await rig.asked(client, request_id)
+    question = await rig.step_path.approval.get(session_id, shown["question_id"])
+    return _Asked(rig, client, session_id, request_id, question)
+
+
+def _asks(rig) -> None:
+    """Let the next send ask."""
+    rig.stub.script.append([{"task": input_required_task_payload()}])
+
+
+async def test_of_two_client_answers_the_first_commits(make_asking, caplog):
+    agent = HeldAgent(asks=1)
+    rig = await make_asking(agent)
+    async with rig.client() as client:
+        race = await _asked(rig, client)
+        late = CommitHold(rig.mongo, at="start")
+        losing = asyncio.create_task(race.write("Rome"))
+        await late.wait()
+        assert (await race.write("Oslo")).status_code == 200
+        late.release.set()
+        assert _is_refused(await losing)
+        # A repeated answer is refused too, also the one that won.
+        for answer in REPLIES:
+            assert _is_refused(await race.write(answer))
+        await until(lambda: agent.held == 1)
+        agent.release.set()
+        await rig.settle()
+        assert await race.reads() == COMPLETED
+        assert await race.frames() == [WORKING, ASKED, WORKING, COMPLETED]
+        (question,) = await race.rows("core_questions")
+        assert (question["status"], question["answer_text"]) == ("answered", "Oslo")
+    assert _dropped(caplog) == [("answer", "lost")]
+    assert [m["parts"][0]["text"] for m in agent.messages] == ["hello", "Oslo"]
+    assert not rig.step_path.execution._running
+
+
+@pytest.mark.parametrize("stop", STOPS)
+async def test_a_stop_that_commits_before_the_clients_answer_wins(
+    make_asking, caplog, stop
+):
+    rig = await make_asking()
+    _asks(rig)
+    async with rig.client() as client:
+        race = await _asked(rig, client)
+        late = CommitHold(rig.mongo, at="start")
+        answering = asyncio.create_task(race.write("Oslo"))
+        await late.wait()
+        response = await race.write(stop)
+        assert response is None or response.status_code == 200
+        late.release.set()
+        assert _is_refused(await answering)
+        assert _dropped(caplog) == [("answer", "lost")]
+        assert not rig.step_path.execution._running
+        await rig.settle()
+        if stop == "delete":
+            assert await race.is_gone()
+        else:
+            assert await race.reads() == ENDS[stop]
+            assert await race.frames() == [WORKING, ASKED, ENDS[stop]]
+            (question,) = await race.rows("core_questions")
+            ended = "expired" if stop == "expiry" else "canceled"
+            assert (question["status"], question["answer_text"]) == (ended, None)
+            (call,) = await race.rows("core_agent_calls")
+            assert call["state"] == ("failed" if stop == "expiry" else "canceled")
+    assert rig.stub.send_count == 1
+    assert rig.stub.canceled_task_ids == ["task-1"]
+
+
+@pytest.mark.parametrize("stop", STOPS)
+async def test_an_answer_that_commits_before_a_stop_is_stopped(
+    make_asking, caplog, stop
+):
+    """The stop read a waiting Step; the answer then resumed its call."""
+    agent = HeldAgent(asks=1)
+    rig = await make_asking(agent)
+    async with rig.client() as client:
+        race = await _asked(rig, client)
+        late = CommitHold(rig.mongo, at="start")
+        stopping = asyncio.create_task(race.write(stop))
+        await late.wait()
+        assert (await race.write("Oslo")).status_code == 200
+        await until(lambda: agent.held == 1)
+        late.release.set()
+        response = await stopping
+        assert response is None or response.status_code == 200
+        agent.release.set()
+        await rig.settle()
+        if stop == "delete":
+            assert await race.is_gone()
+        else:
+            end = COMPLETED if stop == "expiry" else ENDS[stop]
+            assert await race.reads() == end
+            assert await race.frames() == [WORKING, ASKED, WORKING, end]
+            (question,) = await race.rows("core_questions")
+            assert question["status"] == "answered"
+    told = [] if stop == "expiry" else ["CancelTask task-1"]
+    assert agent.log == ["stream_closed", "stream_closed", *told]
+    assert len(agent.messages) == 2
+    assert _dropped(caplog) == []
+
+
+@pytest.mark.parametrize("first", ["pause", "stop"])
+@pytest.mark.parametrize("stop", PAUSE_STOPS)
+async def test_a_pause_against_a_stop(make_asking, caplog, stop, first):
+    rig = await make_asking()
+    _asks(rig)
+    async with rig.client() as client:
+        pause = CommitHold(rig.mongo, at="start", skip=1)
+        session_id = (await rig.send(client)).json()["session_id"]
+        race = _Asked(rig, client, session_id, "req-1", None)
+        await pause.wait()
+        if first == "pause":
+            late = CommitHold(rig.mongo, at="start")
+            stopping = asyncio.create_task(race.write(stop))
+            await late.wait()
+            pause.release.set()
+            await rig.settle()
+            assert await race.reads() == ASKED
+            late.release.set()
+            response = await stopping
+        else:
+            response = await race.write(stop)
+            pause.release.set()
+        assert response.status_code == 200
+        await rig.settle()
+        if stop == "delete":
+            assert await race.is_gone()
+        else:
+            assert await race.reads() == ENDS[stop]
+            asked = [ASKED] if first == "pause" else []
+            assert await race.frames() == [WORKING, *asked, ENDS[stop]]
+            questions = await race.rows("core_questions")
+            assert [q["status"] for q in questions] == ["canceled"] * len(asked)
+            (call,) = await race.rows("core_agent_calls")
+            assert call["state"] == "canceled"
+    assert _dropped(caplog) == ([] if first == "pause" else [("pause", "lost")])
+    assert rig.stub.canceled_task_ids == ["task-1"]
+    assert rig.stub.send_count == 1
+
+
+@pytest.mark.parametrize(("one", "other"), REPLY_PAIRS)
+async def test_two_writes_at_once_end_the_agents_question_once(
+    make_asking, caplog, one, other
+):
+    rig = await make_asking()
+    async with rig.client() as client:
+        for number in range(ROUNDS):
+            _asks(rig)
+            race = await _asked(rig, client, f"req-{number}")
+            before = rig.stub.send_count, len(rig.stub.canceled_task_ids)
+            names = [one, other] if number % 2 else [other, one]
+            responses = await asyncio.gather(
+                race.write(names[0]), _after(number * 0.0005, race.write(names[1]))
+            )
+            await rig.settle()
+            await _replied_once(race, names, responses, *before)
+    assert not rig.step_path.execution._running
+    assert "failed" not in [why for _change, why in _dropped(caplog)]
+
+
+async def _replied_once(
+    race: _Asked, names: list[str], responses: list, sends: int, cancels: int
+) -> None:
+    """As ``_ended_once``, for an agent's question: at most one answer got to the
+    agent, and an agent left waiting was told."""
+    rig = race.rig
+    answered = _taken(names, responses, REPLIES)
+    stop = next((name for name in names if name not in REPLIES), None)
+    sent = rig.stub.send_count - sends
+    told = len(rig.stub.canceled_task_ids) - cancels
+    if not answered:
+        assert (sent, told) == (0, 1)
+    elif stop in (None, "expiry"):
+        assert (sent, told) == (1, 0)
+    else:
+        # The stop came before the message, during the exchange, or after it.
+        assert sent <= 1 and told <= 1 and sent + told >= 1
+    if stop == "delete":
+        assert await race.is_gone()
+        return
+    (question,) = await race.rows("core_questions")
+    if answered:
+        assert question["status"] == "answered"
+        assert question["answer_text"] == answered[0]
+    else:
+        assert question["status"] == ("expired" if stop == "expiry" else "canceled")
+    (call,) = await race.rows("core_agent_calls")
+    assert call["state"] not in ("running", "waiting")
+    end = await race.reads()
+    if not answered:
+        assert end == ENDS[stop]
+    elif stop in (None, "expiry"):
+        assert end == COMPLETED
+    else:
+        assert end in (COMPLETED, ENDS[stop])
+    again = [WORKING] if answered else []
+    assert await race.frames() == [WORKING, ASKED, *again, end]
+    if stop is not None:
+        await _stopped(race, stop, responses[names.index(stop)], end)
+
+
+@pytest.mark.parametrize("stop", PAUSE_STOPS)
+async def test_a_pause_and_a_stop_at_once(make_asking, caplog, stop):
+    rig = await make_asking()
+    async with rig.client() as client:
+        for number in range(ROUNDS):
+            rig.stub.script.clear()
+            _asks(rig)
+            told = len(rig.stub.canceled_task_ids)
+            response = await rig.send(client, f"req-{number}")
+            session_id = response.json()["session_id"]
+            race = _Asked(rig, client, session_id, f"req-{number}", None)
+            await _after(number * 0.001, race.write(stop))
+            await rig.settle()
+            told = len(rig.stub.canceled_task_ids) - told
+            assert told <= 1
+            if stop == "delete":
+                assert await race.is_gone()
+                continue
+            assert await race.reads() == ENDS[stop]
+            questions = await race.rows("core_questions")
+            (call,) = await race.rows("core_agent_calls")
+            assert call["state"] == "canceled"
+            asked = [ASKED] * len(questions)
+            assert await race.frames() == [WORKING, *asked, ENDS[stop]]
+            if questions:
+                assert [q["status"] for q in questions] == ["canceled"]
+                assert told == 1
+    assert not rig.step_path.execution._running
+    assert "failed" not in [why for _change, why in _dropped(caplog)]

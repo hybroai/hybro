@@ -6,9 +6,10 @@ outcome to the ``CallEnded`` port that ``session`` implements; it never
 decides what follows a result.
 """
 
-from execution.call import canceled, interrupted, message_id
-from execution.models import AgentCall, CallError, CallOutcome
+from execution.call import canceled, interrupted
+from execution.models import AgentCall, CallError, CallOutcome, message_id
 from execution.protocols import AgentCallRepository, CallEnded
+from execution.question import AnswerMessage, answer_message
 from execution.repository import AGENT_CALLS_COLLECTION, MongoAgentCallRepository
 from execution.service import Execution
 
@@ -16,11 +17,13 @@ __all__ = [
     "AGENT_CALLS_COLLECTION",
     "AgentCall",
     "AgentCallRepository",
+    "AnswerMessage",
     "CallEnded",
     "CallError",
     "CallOutcome",
     "Execution",
     "MongoAgentCallRepository",
+    "answer_message",
     "canceled",
     "interrupted",
     "message_id",

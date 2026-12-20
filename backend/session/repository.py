@@ -8,7 +8,13 @@ from typing import Any
 from common.protocols import MongoDAL
 from common.utils.mongo_indexes import create_index
 from events import Change, Lost
-from session.models import SessionRecord, StepRecord, StepSummary
+from session.models import (
+    OpenStep,
+    SessionRecord,
+    StepRecord,
+    StepState,
+    StepSummary,
+)
 
 SESSIONS_COLLECTION = "core_sessions"
 STEPS_COLLECTION = "core_steps"
@@ -183,67 +189,81 @@ class MongoStepRepository:
         self,
         change: Change,
         session_id: str,
-        step_id: str,
+        step: OpenStep,
         *,
-        call_id: str | None,
-        state: str,
+        state: StepState,
         result: str | None,
         error: dict[str, Any] | None,
         at: datetime,
     ) -> StepRecord:
-        """End a Step that runs this call, or waits with none; ``Lost`` when it
-        no longer does."""
-        document = await change.collection(STEPS_COLLECTION).find_one_and_update(
-            {
-                "session_id": session_id,
-                "step_id": step_id,
-                "state": "waiting_on_owner" if call_id is None else "running",
-                "call_id": call_id,
-            },
-            {
-                "$set": {
-                    "state": state,
-                    "result": result,
-                    "error": error,
-                    "finished_at": at,
-                }
-            },
-            projection={"_id": 0},
-        )
-        return StepRecord.from_doc(document)
+        """End a Step; ``Lost`` when it is no longer as ``step`` read it."""
+        ended = {"state": state, "result": result, "error": error, "finished_at": at}
+        current = {
+            "session_id": session_id,
+            "step_id": step.step_id,
+            "state": step.state,
+            "call_id": step.call_id,
+        }
+        return await self._move(change, current, ended)
 
     async def start(
         self, change: Change, session_id: str, step_id: str, *, call_id: str
     ) -> StepRecord:
-        """Run a waiting Step's call; ``Lost`` when it no longer waits."""
-        document = await change.collection(STEPS_COLLECTION).find_one_and_update(
+        """Run a waiting Step's call: its first, or the one whose agent asked;
+        ``Lost`` when it no longer waits."""
+        return await self._move(
+            change,
             {
                 "session_id": session_id,
                 "step_id": step_id,
-                "state": "waiting_on_owner",
+                "state": {"$in": ["waiting_on_owner", "waiting_on_client"]},
+                "call_id": {"$in": [None, call_id]},
             },
-            {"$set": {"state": "running", "call_id": call_id}},
-            projection={"_id": 0},
+            {"state": "running", "call_id": call_id},
+        )
+
+    async def pause(
+        self, change: Change, session_id: str, step_id: str, *, call_id: str
+    ) -> StepRecord:
+        """Let a Step that runs this call wait for its client; ``Lost`` when it no
+        longer runs it."""
+        return await self._move(
+            change,
+            {
+                "session_id": session_id,
+                "step_id": step_id,
+                "state": "running",
+                "call_id": call_id,
+            },
+            {"state": "waiting_on_client"},
+        )
+
+    @staticmethod
+    async def _move(
+        change: Change, query: dict[str, Any], fields: dict[str, Any]
+    ) -> StepRecord:
+        document = await change.collection(STEPS_COLLECTION).find_one_and_update(
+            query, {"$set": fields}, projection={"_id": 0}
         )
         return StepRecord.from_doc(document)
 
     async def unended(
         self, change: Change, session_id: str, *, step_id: str | None = None
-    ) -> list[tuple[str, str | None]]:
-        """The step id and call id of every Step that has not ended, in creation
-        order; a waiting one has no call. ``step_id`` reads only that Step."""
+    ) -> list[OpenStep]:
+        """Every Step that has not ended, in creation order. ``step_id`` reads only
+        that Step."""
         query: dict[str, Any] = {
             "session_id": session_id,
-            "state": {"$in": ["waiting_on_owner", "running"]},
+            "state": {"$in": ["waiting_on_owner", "waiting_on_client", "running"]},
         }
         if step_id is not None:
             query["step_id"] = step_id
         documents = await change.collection(STEPS_COLLECTION).find(
             query,
-            projection={"_id": 0, "step_id": 1, "call_id": 1},
+            projection={"_id": 0, "step_id": 1, "call_id": 1, "state": 1},
             sort=[("seq", 1)],
         )
-        return [(document["step_id"], document["call_id"]) for document in documents]
+        return [OpenStep(**document) for document in documents]
 
     async def delete(self, change: Change, session_id: str) -> None:
         """Delete the Session's Steps."""

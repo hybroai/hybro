@@ -37,6 +37,7 @@ from tests.fakes.a2a_v1 import make_agent_card
 from tests.fakes.a2a_v1_agent import (
     A2A10AgentStub,
     completed_task_payload,
+    input_required_task_payload,
     text_status_update,
 )
 from tests.fakes.account import build_service, store_with_owner
@@ -83,13 +84,16 @@ class HeldAgent:
 
     A send's stream sends one working frame with the task id ``task-<n>`` (none
     with ``sends_task=False``), then waits for ``release`` and completes with
-    ``done``. ``held`` counts the streams that reached the wait. ``log`` has a
-    line for each stream that was closed and each ``CancelTask``, in order.
+    ``done``. With ``asks``, the first that many sends ask "Which city?" at once
+    instead, and the answer's stream is the one that is held. A message of a task
+    keeps its task id. ``held`` counts the streams that reached the wait, and
+    ``messages`` has each message the agent got. ``log`` has a line for each stream
+    that was closed and each ``CancelTask``, in order.
     ``cancel_gate``, when cleared, holds the answer to a ``CancelTask``, and
     ``cancel_failure`` is raised in its place.
     """
 
-    def __init__(self, *, sends_task: bool = True) -> None:
+    def __init__(self, *, sends_task: bool = True, asks: int = 0) -> None:
         self.stub = streaming_stub(
             task_payload={
                 "id": "task-1",
@@ -98,6 +102,8 @@ class HeldAgent:
             }
         )
         self.sends_task = sends_task
+        self.asks = asks
+        self.messages: list[dict[str, Any]] = []
         self.release = asyncio.Event()
         self.held = 0
         self.log: list[str] = []
@@ -110,9 +116,10 @@ class HeldAgent:
 
 
 class _HeldStream(httpx.AsyncByteStream):
-    def __init__(self, agent: HeldAgent, task_id: str) -> None:
+    def __init__(self, agent: HeldAgent, task_id: str, *, asks: bool) -> None:
         self._agent = agent
         self._task_id = task_id
+        self._asks = asks
 
     @staticmethod
     def _frame(frame: dict[str, Any]) -> bytes:
@@ -120,6 +127,11 @@ class _HeldStream(httpx.AsyncByteStream):
         return f"data: {json.dumps(payload)}\n\n".encode()
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
+        if self._asks:
+            yield self._frame(
+                {"task": input_required_task_payload(task_id=self._task_id)}
+            )
+            return
         if self._agent.sends_task:
             yield self._frame(
                 {"statusUpdate": text_status_update(task_id=self._task_id)}
@@ -143,10 +155,15 @@ class _HeldAgentTransport(httpx.AsyncBaseTransport):
             body = json.loads(await request.aread())
             if body["method"] == "SendStreamingMessage":
                 agent.stub.send_count += 1
+                message = body["params"]["message"]
+                agent.messages.append(message)
+                task_id = message.get("taskId") or f"task-{agent.stub.send_count}"
+                asks = agent.asks > 0
+                agent.asks -= asks
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/event-stream"},
-                    stream=_HeldStream(agent, f"task-{agent.stub.send_count}"),
+                    stream=_HeldStream(agent, task_id, asks=asks),
                 )
             if body["method"] == "CancelTask":
                 agent.log.append(f"CancelTask {body['params']['id']}")
@@ -376,6 +393,26 @@ class StepRig:
             f"/sessions/{session_id}/record/questions/{question_id}/answer",
             json={"answer": answer},
         )
+
+    async def reply(
+        self, client: httpx.AsyncClient, session_id: str, question_id: str, **body: Any
+    ) -> httpx.Response:
+        """Answer an agent's question as the client."""
+        return await client.post(
+            f"/sessions/{session_id}/questions/{question_id}/answer", json=body
+        )
+
+    async def asked(
+        self, client: httpx.AsyncClient, request_id: str = "req-1", **body: Any
+    ) -> tuple[str, dict[str, Any]]:
+        """Send a Step whose agent asks; its Session and the question."""
+        response = await self.send(client, request_id, **body)
+        assert response.status_code == 200, response.text
+        session_id = response.json()["session_id"]
+        step = await self.ended(client, session_id, request_id)
+        assert step["state"] == "waiting_on_client", step
+        await self.settle()
+        return session_id, step["question"]
 
     async def open(self, client: httpx.AsyncClient, request_id: str = "open") -> str:
         """Open a Session without a Step; its id."""

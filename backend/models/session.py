@@ -8,8 +8,9 @@ conversation container id or the approval question.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -21,7 +22,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic.json_schema import SkipJsonSchema
 
 from common.idempotency import MAX_CLIENT_REQUEST_ID_LENGTH
 from common.utils.time import ensure_utc
@@ -317,32 +317,17 @@ class SessionHistoryEntry(BaseModel):
         default=None,
         description="Why the Step's call to its agent did not succeed; null otherwise.",
     )
+    question: SessionQuestion | None = Field(
+        default=None,
+        description="The agent's question that the Step waits for, while it reads "
+        "`waiting_on_client`; null otherwise. A check rule's question is never "
+        "here: the owner answers it in Hybro.",
+    )
 
     _utc_times = field_validator("sent_at", "replied_at")(_utc)
 
 
 SessionAnswer = Literal["approve", "refuse"]
-
-
-def _answers() -> list[SessionAnswer]:
-    return ["approve", "refuse"]
-
-
-class SessionQuestion(BaseModel):
-    """An Agent's own approval question that the client may answer.
-
-    A check rule's question is the owner's alone and is never shown here.
-    """
-
-    question_id: str = Field(description="Answer it with this id.")
-    kind: Literal["permission"] = "permission"
-    text: str = Field(
-        description="The question; several questions of one ask are separated "
-        "by a blank line, and one answer applies to all of them."
-    )
-    agent_id: str | None = Field(default=None, description="The agent it concerns.")
-    agent_name: str | None = None
-    answers: list[SessionAnswer] = Field(default_factory=_answers)
 
 
 class SessionClientChoice(BaseModel):
@@ -363,6 +348,28 @@ class SessionClientItem(BaseModel):
     choices: list[SessionClientChoice] = Field(default_factory=list)
     allow_other: bool = False
     required: bool = True
+
+
+class SessionQuestion(BaseModel):
+    """The agent's question that a Step waits for, until its client answers it.
+
+    ``kind``: ``information``, ``permission`` (``answer`` approves or refuses it)
+    or ``sign_in`` (the answer is not stored). Only ``information`` may have
+    ``items``. Every kind takes ``text``.
+    """
+
+    question_id: str = Field(description="Answer it with this id.")
+    kind: Literal["information", "permission", "sign_in"]
+    text: str = Field(description="The agent's own words; empty when only items ask.")
+    items: list[SessionClientItem] = Field(default_factory=list)
+    asked_at: datetime
+    expires_at: datetime | None = Field(
+        default=None,
+        description="Without an answer by then the Step fails with "
+        "`question_expired`; null is never.",
+    )
+
+    _utc_times = field_validator("asked_at", "expires_at")(_utc)
 
 
 SessionClientQuestionStatus = Literal["held", "passed_on", "with_owner"]
@@ -458,18 +465,6 @@ class SessionStatus(BaseModel):
     created_at: datetime
     updated_at: datetime
     history: list[SessionHistoryEntry] = Field(default_factory=list)
-    question: SessionQuestion | None = Field(
-        default=None,
-        description="The agent's approval question that this client may answer; "
-        "absent otherwise. A check rule's question is never here: the owner "
-        "answers it in Hybro.",
-        exclude_if=lambda value: value is None,
-    )
-    questions: list[SessionClientQuestion] = Field(
-        default_factory=list,
-        description="The Step questions of an opted-in Session; absent when empty.",
-        exclude_if=lambda value: not value,
-    )
 
     _utc_times = field_validator("created_at", "updated_at")(_utc)
 
@@ -502,10 +497,9 @@ class SessionStepStatus(BaseModel):
     )
     question: SessionQuestion | None = Field(
         default=None,
-        description="The agent's approval question that this client may answer; "
-        "absent otherwise. A check rule's question is never here: the owner "
-        "answers it in Hybro.",
-        exclude_if=lambda value: value is None,
+        description="The agent's question that the Step waits for, while it reads "
+        "`waiting_on_client`; null otherwise. A check rule's question is never "
+        "here: the owner answers it in Hybro.",
     )
     questions: list[SessionClientQuestion] = Field(
         default_factory=list,
@@ -533,7 +527,7 @@ class SessionStepEvent(BaseModel):
     """A ``step_state`` event of the client event stream: one Step's state.
 
     ``at`` is when the event log recorded it. ``reason`` is null while the
-    Step works or waits on the owner. Its SSE ``id`` is the record's place in
+    Step works or waits. Its SSE ``id`` is the record's place in
     the Session's event log.
     """
 
@@ -543,6 +537,12 @@ class SessionStepEvent(BaseModel):
     state: SessionState
     reason: str | None = None
     at: datetime | None = None
+    question: SessionQuestion | None = Field(
+        default=None,
+        description="The agent's question that the Step waits for, while it reads "
+        "`waiting_on_client`; null otherwise. A check rule's question is never "
+        "here: the owner answers it in Hybro.",
+    )
 
     _utc_times = field_validator("at")(_utc)
 
@@ -625,56 +625,48 @@ class SessionQuestionItemAnswer(BaseModel):
     )
 
 
+# An answer in the client's own words, sent to the agent unchanged.
+ANSWER_TEXT_MAX_CHARS = 10_000
+
+
 class SessionQuestionAnswer(BaseModel):
-    """A client's answer to a question of its session.
-
-    Either ``answer`` (approve or refuse) or ``items``, one entry per question
-    item.
-    """
+    """A client's answer to its agent's question: exactly one of ``text``,
+    ``items`` and ``answer``. It may be a secret, so no ``repr`` shows it."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    answer: SessionAnswer | None = None
-    # The typed list is the valid shape; the raw JSON alternative lets the
-    # Session decide the 422 for a Session that did not opt in.
-    items: (
-        Annotated[list[SessionQuestionItemAnswer], Field(max_length=100)]
-        | SkipJsonSchema[JsonValue]
+    text: (
+        Annotated[
+            str, StringConstraints(min_length=1, max_length=ANSWER_TEXT_MAX_CHARS)
+        ]
         | None
-    ) = None
-
-    @model_validator(mode="after")
-    def _one_body(self) -> Self:
-        if (self.answer is None) == (self.items is None):
-            raise ValueError("send exactly one of answer or items")
-        return self
-
-
-# A reply is sent to the agent unchanged, up to this many characters.
-SESSION_REPLY_MAX_CHARS = 10_000
-
-
-class SessionQuestionReply(BaseModel):
-    """A client's reply to a held question, in its own words.
-
-    The text is sent to the agent unchanged. ``reply_id`` is the client's
-    idempotency key, unique within the Step: a retry with the same id and
-    text gets the same receipt and sends nothing again.
-    """
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    reply_id: SessionIdentifier
-    text: Annotated[
-        str, StringConstraints(min_length=1, max_length=SESSION_REPLY_MAX_CHARS)
-    ]
+    ) = Field(default=None, description="For every question.")
+    items: Annotated[list[SessionQuestionItemAnswer], Field(max_length=100)] | None = (
+        Field(
+            default=None,
+            description="For a question with items: one entry for each item answered.",
+        )
+    )
+    answer: SessionAnswer | None = Field(
+        default=None, description="For a `permission` question."
+    )
 
     @field_validator("text")
     @classmethod
-    def _not_blank(cls, value: str) -> str:
-        if not value.strip():
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("text is blank")
         return value
+
+    @model_validator(mode="after")
+    def _one_form(self) -> Self:
+        given = [f for f in (self.text, self.items, self.answer) if f is not None]
+        if len(given) != 1:
+            raise ValueError("send exactly one of text, items or answer")
+        return self
+
+    def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
+        return [(name, ...) for name in sorted(self.model_fields_set)]
 
 
 class SessionQuestionReplied(BaseModel):
@@ -699,11 +691,8 @@ class SessionQuestionPassedOn(BaseModel):
 
 
 class SessionQuestionAnswered(BaseModel):
-    """The answer was accepted; the session's state shows what follows.
-
-    ``answer`` is set for an approve/refuse body; ``items_answered`` for an
-    item-by-item body.
-    """
+    """The answer was accepted; the Step shows what follows. ``answer`` is there
+    for an approval or a refusal."""
 
     session_id: str
     question_id: str
@@ -951,7 +940,6 @@ __all__ = [
     "SessionQuestionItemAnswer",
     "SessionQuestionPassedOn",
     "SessionQuestionReplied",
-    "SessionQuestionReply",
     "SessionReceiptStatus",
     "QuestionOutcome",
     "SessionStep",
