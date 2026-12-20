@@ -177,7 +177,7 @@ The states of each record:
 | Session | open, closed |
 | Step | waiting for an answer, running, done, failed, denied, canceled |
 | Agent call | queued, running, waiting for input, done, failed, canceled |
-| Question | pending, answered, canceled, expired, error |
+| Question | pending, answered, canceled, expired |
 | Event | never changes once written |
 | Score | pass, fail |
 | Agent | active, inactive |
@@ -220,7 +220,7 @@ bundled orchestrator has no private path.
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
 | Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. |
 | Follow events | Reads what happened to the session's steps, live. A question an agent asked arrives here. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
-| Answer a question | Answers a question an agent asked: in the client's own words, item by item when the agent sent a questionnaire, or with approve or refuse when the agent asked for approval. | `POST /sessions/{session_id}/questions/{question_id}/answer`. Today's code also has `POST .../pass-on`, `POST .../reply` and the `agent_questions` opt-in on a Session, and sends an agent's questions to the owner without the opt-in; phase 5 removes these. |
+| Answer a question | Answers a question an agent asked: in the client's own words, item by item when the agent sent a questionnaire, or with approve or refuse when the agent asked for approval. | `POST /sessions/{session_id}/questions/{question_id}/answer` |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
 | Delete a session | Removes the session and all its data, permanently. | `DELETE /sessions/{session_id}` deletes it in one change and tells the agents of its running steps to stop. |
 
@@ -572,6 +572,8 @@ How a client answers an agent's question:
   answer for each item, when the agent sent a questionnaire; or approve or
   refuse, when the agent asked for approval.
 - The answer goes to the agent unchanged, as the next message of its task.
+  It goes to the same call even when the owner removed the agent or made it
+  inactive while the question waited, as a running call goes on.
 - The answer returns at once. It is sent to the agent at most once, and the
   Step fails if its delivery cannot be confirmed.
 
@@ -582,11 +584,13 @@ What holds for every Question:
 - An answer lets the step continue from where it stopped. A refusal of a
   check rule's ask ends the step as denied, and the client is told why.
 - A Question takes one answer. A second one is refused.
-- Each ask is one Question. An agent that asks again creates a new one, and
-  one fixed limit on the Questions of a Step stops a client and an agent from
-  asking and answering without end.
+- Each ask is one Question. An agent that asks again creates a new one. An
+  agent may ask 20 Questions in one Step; at the 21st the Step fails, so a
+  client and an agent cannot ask and answer without end.
 - A Question that is never answered expires, after 7 days unless the owner sets
-  another limit or none. The Step then fails, with that reason.
+  another limit or none. The Step then fails, with that reason. The wait does
+  not count against the Step's time limit: after an answer the call has what
+  was left of it.
 - Every answer is recorded with who gave it: the owner or the client. The text
   of an answer to a sign-in request is not stored.
 - The owner sees every Question of a Session on the Sessions page, with its
@@ -654,11 +658,16 @@ code against this list.
    the same transaction.
 3. A request id never runs twice while its Session exists.
 4. An answer is sent to the agent at most once. If its delivery cannot be
-   confirmed, the Step fails.
+   confirmed, the Step fails. One exception: when MongoDB stores the answer
+   but its reply to Hybro is lost, also after the driver's retry, nothing is
+   sent and the Step reads as running until it is canceled or Hybro restarts.
 5. When a cancel and a result race, the first write wins. The other is dropped
    and logged.
 6. After a restart, one recovery pass settles every Agent call that has not
-   ended: it reads the task from the agent, or fails the call.
+   ended: it reads the task from the agent, or fails the call. A call that
+   waits for an answer goes on waiting, and its answer is sent after the
+   restart. An agent that kept its task only in memory, as the bundled agents
+   do, has lost it: its answer then fails the Step.
 
 A review finding is answered by naming the guarantee that covers the case, or
 by saying that none does, so the core does not promise it. It is not answered
@@ -831,9 +840,6 @@ complete.
 
 ## Open questions
 
-- **The `error` status of a Question.** The states above list it. Phase 5
-  decides whether a Question still needs it once an answer whose delivery
-  fails ends the Step.
 - **Room chat's attachments.** Today they and a Session's files share one
   store. Phase 5 decides how the bundled orchestrator keeps its own.
 

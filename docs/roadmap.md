@@ -752,7 +752,7 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 4 are done. The decisions below were
+**Status.** In progress; pieces 0 to 5 are done. The decisions below were
 settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
@@ -831,7 +831,7 @@ against a scripted A2A agent.
 - An agent's question goes to the client that sent the Step. In v0.4.10 it
   went to the owner's Inbox for every `/sessions` client. A client that does
   not answer leaves the Question to expire, and its Step then fails. The
-  release notes say so.
+  release notes say so. While it waits, the Step reads `waiting_on_client`.
 - The Inbox holds a check rule's asks only. The Panel answers them through
   `POST /sessions/{session_id}/record/questions/{question_id}/answer`.
 - A question nobody answers ends after 7 days: the default of
@@ -859,9 +859,15 @@ and what its client reads carries no question.
 
 - `POST .../questions/{question_id}/pass-on` and `POST .../reply`
 - the `agent_questions` field of a Session, and the question fields `round`,
-  `actions`, `question_states`, `question_states_partial` and the separate
-  `question`
-- the error `answer_unconfirmed`, and the limit of two replies to a question
+  `actions`, `question_states`, `question_states_partial` and `questions`; a
+  Step's `question` keeps its name and now holds the one pending Question
+- on the owner's record, a question's `replies` and the outcomes `error`,
+  `unanswered`, `with_client`, `dropped` and `replied`: an outcome is the
+  Question's status
+- the error codes `answer_unconfirmed` and `agent_question_unsupported`, and
+  the limit of two replies to a question; an agent's question that Hybro cannot
+  use now fails its call `agent_question_unusable`, and the 21st Question of a
+  Step fails it `question_limit_reached`
 - the grant that lets a client answer permission questions, and the person
   mark on an answer (`by_person`)
 - what the MCP tool `answer_question` does: it keeps its name and answers an
@@ -910,8 +916,8 @@ Step runs; else its latest Step's state; *`open`* with none.
   once there is no Run.
 - **Sessions that an unreleased build wrote.** The rename in phase 3 did not
   move such data. Piece 8 decides whether the migration does.
-- The two open questions of `design.md`: piece 5 decides the `error`
-  status, and piece 6 Room chat's attachments.
+- The open question of `design.md`: piece 6 decides Room chat's
+  attachments. Piece 5 settled the `error` status: a Question has none.
 
 **The main risk.** The agent call runtime that piece 1 deletes holds what
 Hybro learned about A2A agents: streaming, push notifications, tasks that are

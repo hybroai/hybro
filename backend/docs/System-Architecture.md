@@ -180,25 +180,31 @@ reactivating write is conditional (`agent_status=inactive`, no
 ### `approval`
 
 Owns the Questions a Step waits on, one `Question` record for each ask, and
-their time limit. Today only a check rule asks. `Approval`, its records and the
+their time limit: a check rule's ask, which the owner answers, and the agent's
+question, which the Step's client answers. `Approval`, its records and the
 text of a question (`approval/text.py`) live here.
 
 - Writes: `core_questions`, always inside a commit `session` opens:
-  `question_id`, `session_id`, `step_id`, `asked_by` (`rule`), `text`, `status`
-  (`pending`, `answered`, `canceled`, `expired`), `answer` (`approve` or
-  `refuse`), `answered_by` (`owner`), `asked_at`, `expires_at` (null is no
-  limit) and `ended_at`. An end is conditional on `pending`, so a Question has
+  `question_id`, `session_id`, `step_id`, `asked_by` (`rule` or `agent`),
+  `text`, `status` (`pending`, `answered`, `canceled`, `expired`), `answer`
+  (`approve` or `refuse`), `answered_by` (`owner` or `client`), `asked_at`,
+  `expires_at` (null is no limit) and `ended_at`; an agent's question adds
+  `kind` (`information`, `permission` or `sign_in`), its `items`, the agent's
+  `interaction_id` and `decision_ids`, and the answer's `answer_text` or
+  `answer_items`, never for a sign-in. An end is conditional on `pending`, so a Question has
   one end. Each write has its Event (record `question`). Indexes:
   `core_question_id_unique`, `core_question_step`, and `core_question_pending`,
   partial on the pending ones.
-- Exposes: `Approval` to `session` (`ask`, `end`, `delete`, the reads, `watch`)
+- Exposes: `Approval` to `session` (`ask`, `ask_client`, `answer`,
+  `count_from_agent`, `end`, `delete`, the reads, `watch`)
   and to the composition root (`bind`, `start`, `stop`); declares
   `QuestionRepository` (implemented by `MongoQuestionRepository`) and
   `QuestionExpired` (implemented by `SessionService`).
 - Consumes: `events.Change` and the `approval_deadline_hours` setting.
 
 It never decides what follows an answer; see
-[Waiting for the owner](#waiting-for-the-owner). Room chat's own question cards
+[Waiting for the owner](#waiting-for-the-owner) and
+[Waiting for the client](#waiting-for-the-client). Room chat's own question cards
 are not Questions: `chat.orchestrator` keeps them, and the
 `/rooms/{conversation_id}/hitl/...` routes serve only those.
 
@@ -339,8 +345,8 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the fifteen Client API routes, and
-`client_token_refusal`, the token check the send, pass-on and add-file pools
+`get_request_client`, the dependency of the fourteen Client API routes, and
+`client_token_refusal`, the token check the send, answer and add-file pools
 run before admission (see [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
 dependency that resolves it (401 `not_signed_in` without a valid cookie), and
@@ -475,14 +481,17 @@ answer, `run_resumed`). A `waiting` turn not run by this
 process resumes its batch (`ChatTurnHost.resume_batch`: the stored calls'
 Steps are read, unsent ones sent, and the loop goes on; a
 `request_user_input` card's stored decision is applied and its expiry
-timer runs again, a card's Step is read and the card reconciled with it, and
-a `passing_on` card whose Step still reads the question `held` has its
-pass-on sent again); a decided
+timer runs again, and a card's Step is read and the card reconciled with it); a decided
 termination is finished as decided; any other open turn, or one marked
 `left_open_at`, settles `failed` `interrupted`, or `canceled` when a cancel
 was requested (a `waiting` one has its open Steps read first). A failed
 closure leaves the turn open for the next recovery. A turn
 whose recovery failed six times over at least 600 s gets the frameless end.
+The stored records refuse unknown fields, so an open turn that a checkout from
+before piece 5 stored no longer loads: until the recovery cap ends it, the
+room list shows no room as active (`GET /rooms` reads the open turns of all
+the user's rooms at once, and logs `active_turns_lookup_failed`), and that
+room's active-turn read, pending cards and delete fail.
 A room being deleted is left to its owner.
 `validate_runtime_bindings` requires `app.state.chat_orchestrator`. Its
 parts so far:
@@ -555,12 +564,11 @@ parts so far:
   `session_closed` and `stream_end`, and skips comments, `question` and the
   `retry:` block. A refusal raises its error (429 `StreamLimited` with its
   `Retry-After`), a failed or silent connection `StreamDropped`; the caller
-  reconnects. For a held question it passes the question on
-  (`POST /sessions/{id}/questions/{question_id}/pass-on`), replies to it
-  (`.../reply`, with a `reply_id`) and answers it (`.../answer`, the body as
-  the card mapped it): one attempt each, every outcome returned to the
-  caller. `read_step` and the ended Step note carry the core's
-  `question_states`.
+  reconnects. `answer` answers the agent's question
+  (`POST /sessions/{id}/questions/{question_id}/answer`, the body as the card
+  or the join made it): one attempt with every outcome returned to the
+  caller, or, with `retry`, sent again as a send is until a definite
+  outcome.
 - `turns`: the stored `ChatTurn` (`chat_turns`, one open turn per room by a
   partial unique index) and `RoomSessionLink` (`chat_room_sessions`, one per
   room), and the deterministic Step and tool call ids; `repository.mongo`
@@ -571,8 +579,8 @@ parts so far:
   settlement got, `left_open_at` (its own task left it open) and
   `cancel_requested` (a stored cancel's cause, which a checkout older than
   the field cannot read); each call records the model's call id, its assistant
-  message and when the core's receipt arrived, and a join (a reply to a
-  held question) its parent call (`join_of`) and `reply_id`. For files
+  message and when the core's receipt arrived, and a join (the model's
+  answer to the agent's question) its parent call (`join_of`). For files
   (B6), a turn holds `files` (the files it offers at its start, oldest
   first: the earlier files, then its own attachments, so a later turn's
   newest-first selection evicts the oldest past 20; each with its kind,
@@ -587,9 +595,9 @@ parts so far:
   version bump, only on the open link of that Session, so every
   read-then-replace writer of the link loses its check instead of writing
   back a stale map. `questions` holds the turn's cards (`TurnQuestion`:
-  source `step`, `rule` or `user_input`, kind, Step, round, requests,
-  status `passing_on`, `queued`, `shown`, `answered`, `canceled`,
-  `expired` or `dropped`, the version the room's answer and cancel check,
+  source `step` or `user_input`, kind (`information`, `permission`,
+  `sign_in` or `user_input`), Step, requests, status `queued`, `shown`,
+  `answered`, `canceled`, `expired` or `dropped`, the version the room's answer and cancel check,
   and the applied answer text). A `request_user_input` card's decision is
   stored apart (`QuestionDecision`, `chat_question_decisions`, unique per
   card: the first insert of an answer, cancel or expiry wins), so the port
@@ -686,49 +694,63 @@ parts so far:
   model turn. The core gives a Step `closed` only
   when its Session's close ended it, and sends the Step states before the
   `session_closed` item: a batch whose calls all ended with one `closed`
-  goes to the close handler, as that item does. A Step whose read shows a
-  question `held` for this client parks its entry (`input_required`, or
-  `auth_required` for a sign-in) with the question; a Step past the
-  question is read again. A rejected or failed end whose question states
-  are partial, on the stream or in a read, decides nothing: the Step is
-  read again with the undecided backoff (a cancel's reads leave it, and
-  the turn's close ends its entry). The batch waits on every open
+  goes to the close handler, as that item does. A Step whose read shows
+  `waiting_on_client` has the agent's one `question`; a read that shows it
+  with no `question` is a moment old, so the Step is read again, at once the
+  first time and after that when something wakes the turn. The batch waits on every open
   Step of the turn, in any batch.
-- `questions` and `choices`: what the turn does with a held question. When
-  nothing else works and no card is visible, the held questions are
-  presented to the model (`ToolInteractionMessage`, `model_decision`
-  `interaction_received`) and it decides in the same internal turn: it
-  passes them on with `surface_agent_questions` (the core's pass-on is sent
-  from the wait with backoff, 1 s doubling to 30 s, again after 120 s while
-  the read still shows `passing_on`; a refusal or 600 s of the question
-  still `held` fails the surface with `surface_publication_failed`); it
-  replies by calling the same agent again (a join: a reply through the
-  core, refused as `auto_reply_limit_reached` at the core's limit or the
-  fifth join in a row, `join_target_not_interactive` when the question
-  moved on, and `invalid_tool_call` when it names files, since a reply
-  carries text only; once the reply is sent, the questions it answered
-  wait with it, so only the join takes the agent's next question, and the
-  Step's end ends the join and its parent in one write); it answers without the question (the held Step is canceled and
-  its entry closed `interaction_abandoned`); or it asks the person with
-  `request_user_input` (refused while a question is presented). As in the
-  kernel, a refused `request_user_input` or a reply naming files skips the
-  calls the model placed after it (`skipped_due_to_prior_rejection`); a
-  refused surface skips none. A model retry closes a presented question as
-  a final answer does. Cards come
-  from the Step read's question states: a passed-on question and a
-  `request_user_input` call each make one card, queued and shown one at a
-  time (`hitl_request` per request, then `run_waiting_input`). A later
-  round of the same question is another card: its request ids and control
-  frame ids carry the round, so its frames are not taken for the earlier
-  card's, and its in-memory answer state (answers in flight, closing
-  flag, pinned attempt) is its own. The card's answer goes to the core
-  (`answer_question`, mapped from the card's text; a `request_user_input`
-  card stores its decision and the turn applies it). The port writes an
-  accepted answer's frames; if that write fails, the turn writes the
-  missing ones when it applies the answer. The read decides the close: `hitl_response` and `run_resumed`
-  for an answer, `hitl_response` alone for a cancel or an expiry, which end
-  the turn `canceled` or `failed` with the core's expiry reason. A card
-  cancel cancels the turn. Every open card is closed before
+- `questions` and `choices`: what the turn does with the agent's question.
+  The orchestrator is its Session's client, so it alone answers. A read of
+  the Step (`questions.entry_change`) first closes as answered an open card
+  or a parked entry whose question is not the Step's current one. Then a new
+  `information` question parks the call's entry (`input_required`) for the
+  model, and a new `permission` or `sign_in` question queues a card at once,
+  without the model. Each ask has its own id, also when the agent asks the
+  same thing again. When nothing else works and no card is visible, the
+  parked questions are presented to the model (`ToolInteractionMessage`,
+  `model_decision` `interaction_received`), and it decides in the same
+  internal turn:
+  - it answers by calling the same agent and skill again (a join). The text,
+    without the history label, goes to the answer route as `text`, sent again
+    on no response, a 5xx or a 429 until its deadline, since the core takes
+    one answer; a 409 means it was taken, and past the deadline one read
+    decides (`model_reply_dispatch_failed` when the question still waits).
+    The fifth join in a row is refused `auto_reply_limit_reached`, a join
+    whose question moved on or has an open card `join_target_not_interactive`,
+    and one that names files `invalid_tool_call`, since an answer carries
+    text only;
+  - it shows the person the question with `surface_agent_questions`, which
+    queues a card from the parked entry, with no request to the core;
+  - it answers without the question: the Step is canceled, the agent told,
+    and its entry closed `interaction_abandoned`;
+  - or it asks the person with `request_user_input` (refused while a
+    question is presented).
+
+  As in the kernel, a refused `request_user_input` or a join naming files
+  skips the calls the model placed after it (`skipped_due_to_prior_rejection`);
+  a refused surface skips none. A model retry closes a presented question as
+  a final answer does. Cards are queued and shown one at a time (`hitl_request`
+  per request, then `run_waiting_input`), with statuses `queued`, `shown`,
+  `answered`, `canceled`, `expired` and `dropped`. A permission is one card,
+  Approve or Reject, sent as `answer`. A sign-in card has the two choices
+  "Authentication complete" and "Unable to authenticate", sent as `text`;
+  any other answer is refused without an echo, and the turn's record, the
+  card's closing frame and the model's note say only that it was answered.
+  A card shows 4,000 characters, so for a longer permission or sign-in chat
+  cancels the Step and the call fails `agent_question_too_long`. An
+  information card's answer is sent as the question's items, or as `text`
+  for a question with no items. The port sends a card's answer
+  (`answers._deliver`): a 429 means nothing was done; after no response or a
+  5xx one read decides, and the card keeps the attempt's pin until its
+  outcome is definite, so after "try again" only the same answer is taken.
+  The port writes an accepted answer's frames; if that write fails, the
+  turn writes the missing ones when it applies the answer. A
+  `request_user_input` card stores its decision and the turn applies it. The
+  Step's end decides the rest: an open card closes `expired` after
+  `question_expired`, which fails the turn ("Human input deadline expired"),
+  `canceled` after a cancel or a close, which cancels the turn, else
+  `answered`. With no card open, an expired question fails only its call. A
+  card cancel cancels the turn. Every open card is closed before
   `run_settled`. A `request_user_input` card expires after
   `approval_deadline_hours` (seven days by default; `null` is no limit).
 - `stream.StreamReader`: reads the Session's event stream for one batch,
@@ -1487,13 +1509,13 @@ A Session is a conversation that a client of the instance owner opens with the
 owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess`,
 `SessionWaiter`, the projection helpers, the Step view
 (`session/steps.py`),
-`PermissionQuestions` (`session/questions.py`), `ClientQuestions`
-(`session/client_questions.py`) and `MongoSessionRepository` live here.
+`PermissionQuestions` (`session/questions.py`) and `MongoSessionRepository`
+live here.
 
 - Writes: `sessions` and `session_steps`; containers are created through
   Conversation.
-- Exposes: `SessionAccess` (the client's send, check, close, answer, pass
-  on and add a file),
+- Exposes: `SessionAccess` (the client's send, check, close, answer and
+  add a file),
   `OwnerSessionAccess` (the owner's list, record, Steps and close) and
   `SessionService` to `api_gateway`; declares `RoomRegistry`,
   `RoomManagement`, `RoomMessageStore` (implemented by `ConversationFacade`),
@@ -1583,15 +1605,14 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the fifteen Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the fourteen Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
 `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
 `POST /sessions/{session_id}/files`,
-`POST /sessions/{session_id}/questions/{question_id}/answer`,
-`POST /sessions/{session_id}/questions/{question_id}/pass-on` and
+`POST /sessions/{session_id}/questions/{question_id}/answer` and
 `GET /sessions/{session_id}/events`. `ClientCaller` keeps the token's SHA-256
 digest, never the token; `get_caller_check` turns it into the event stream's
 re-check (`ClientRegistry.is_current`, or for "No token" the switch).
@@ -1608,7 +1629,7 @@ re-check (`ClientRegistry.is_current`, or for "No token" the switch).
   owner's id and name). 503 `no_account` while no owner account exists; 503
   `clients_unavailable` before startup binds the registry.
 
-On send, pass-on and add-file the token part of this check
+On send, answer and add-file the token part of this check
 (`check_client_token`, every refusal above but `no_account`) also runs before
 the request takes a slot in the route's concurrency pool
 (`client_token_refusal`, the pools' `check`). A request it refuses gets the
@@ -1666,9 +1687,9 @@ Steps. `allow` starts the call, `ask` makes the Step wait for the owner, and
 [Waiting for the owner](#waiting-for-the-owner). With no rules, or none that
 matches, the answer is allow.
 
-- A rule gates the start of a call only. A repeated send, a client's reply to
-  an agent's question, an answer, and a recovered or re-dispatched call are
-  never checked again, also when a rule was added or changed meanwhile.
+- A rule gates the start of a call only. A repeated send, the client's
+  answer to an agent's question, the owner's answer, and a recovered or
+  re-dispatched call are never checked again, also when a rule was added or changed meanwhile.
 - A failure to read the rules is not an allow: the send is 503
   `step_store_unavailable`, and no Step is stored.
 - In room chat a denied or refused call is a Step that ends `denied` or
@@ -3071,18 +3092,21 @@ the backend receipt with a `next_action`; a `failed` receipt is a tool error and
 `include_raw` adds the backend response. A retry must reuse the
 `client_request_id`; the adapter never retries. `check_session` returns the
 client view with a `next_action` per state; when the view carries an agent's
-`question`, the `next_action` says to decide
-with the user and call `answer_question`. `answer_question` takes
-`session_id`, `question_id` and `answer` (`approve` or `refuse`, nothing else)
-and returns the backend's answer with a `next_action`; its refusals
-(`question_not_pending`, `answer_unconfirmed`, `answer_failed`) each get a hint keyed on the code, and
-its `session_not_found` and `session_closed` hints (`ANSWER_NEXT_ACTIONS`)
-point to `check_session` or the user, never to a new session.
+`question`, the `next_action` says to answer it
+with `answer_question`. `answer_question` takes
+`session_id`, `question_id` and exactly one of `text`, `items` and `answer`
+(`approve` or `refuse`), and returns the backend's answer with a
+`next_action`. Its hints (`ANSWER_NEXT_ACTIONS`) come first: the next step for
+`session_not_found`, `question_not_found`, `question_not_pending` and
+`invalid_request`, that nothing was sent for a 429, and that a 5xx or a lost
+response means reading the session before answering again. The next-action
+texts say to answer from what the client knows or to ask the user, and always
+to ask the user for a permission or a sign-in.
 `close_session` returns `session_id` and `status`. Every tool publishes an output schema; HTTP and
 transport failures become tool errors that keep the backend body, with a
 hint keyed on the backend error code when the adapter knows it
 (`HTTP_NEXT_ACTIONS`: for example `session_closed`, `request_conflict`,
-`no_account`, `unknown_host`, `cross_site_request` and the answer codes), else
+`no_account`, `unknown_host` and `cross_site_request`), else
 on the HTTP status; a `401` hint asks for a current client token.
 
 The adapter has no MCP authentication of its own, user
@@ -4737,17 +4761,15 @@ sees the sessions that clients opened; another signed-in user is 403.
 
 | Method | Path | Returns |
 |---|---|---|
-| POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`, `agent_questions` (`owner` default, or `client`); returns `session_id`, `client_request_id`, `status` (`created`), `agent_questions`, `state`, `created_at`, `updated_at` |
+| POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets the Step's active time limit (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
-| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agent_questions`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files` and `error`, below), and `questions` on an opted-in Session while it is `working`, `waiting_on_owner` or `waiting_on_client` (below); never `conversation_id`, internal message ids, or owner decisions |
-| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and on an opted-in Session `questions` and `question_states` with `question_states_partial` (below) |
+| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and `question` while it waits for the client (below) |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
 | DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
-| POST | `/sessions/{session_id}/questions/{question_id}/answer` | body either `{"answer": "approve" \| "refuse"}` or `{"items": [{"item_id", "value"}]}`; returns `session_id`, `question_id`, `answer` or `items_answered` (0 for an empty items list), `status` (`accepted`) |
-| POST | `/sessions/{session_id}/questions/{question_id}/pass-on` | releases a question an opted-in Session holds for its client to the owner; returns `session_id`, `step_id`, `question_id`, `client_request_id`, `status` (`passed_on`) |
-| POST | `/sessions/{session_id}/questions/{question_id}/reply` | body `{"reply_id", "text"}` (text 1 to 10,000 characters): replies in the client's own words to a question its opted-in Session holds; 202 with `session_id`, `step_id`, `question_id`, `reply_id`, `client_request_id`, `status` (`replied`) |
+| POST | `/sessions/{session_id}/questions/{question_id}/answer` | the client's answer to its agent's question, body exactly one of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}` and `{"answer": "approve" \| "refuse"}` (a permission question); returns `session_id`, `question_id`, `answer` (for an approval or a refusal), `status` (`accepted`) (see [Waiting for the client](#waiting-for-the-client)) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: first the sessions that wait for the owner and are not among the 100 most recently active (from the 100 oldest pending Questions), then those 100, and `has_more` (true when more sessions match than the 100). Optional query `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`: only those clients' sessions, and only their waiting sessions are added; an unknown id lists none. The filter reads the `core_session_client_activity` index. A bad `client_id` is 422 `invalid_request` with `fields: ["client_id"]` and fixed text, never the input |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at`, and `waiting_question` (`question_id`, `step_id`, `asked_at`, `text`), the oldest Question that waits for the owner, or null |
@@ -4775,27 +4797,12 @@ and `step_id`. The add-file route's errors carry `session_id` and add
 `file_too_large` 413 and `file_store_unavailable` 503; a send adds
 `file_not_found` 404. `GET /sessions/{session_id}`, the step read and the
 step cancel add `results_unavailable` 503 (a Step's result could not be read,
-below). The answer route accepts up to 32 MiB and holds no concurrency
-limit; the pass-on route accepts up to 64 KiB and has its own pool of sixteen
-concurrent requests (429 as for a send), so a send is never refused because
-of it; a pass-on without a valid client token is refused before it takes a
-slot. Pass on errors
-add `question_busy` 409, `questions_not_held`/`question_not_held` 409,
-`pass_on_pending` 503, `pass_on_unavailable` 503, `clients_unavailable` 503 and
-`pass_on_failed` 502. The reply route accepts up to 128 KiB and has its own
-pool of sixteen, with the same token check before admission; its errors add
-`request_conflict` 409 (a `reply_id` used for other text),
-`question_not_pending`/`question_busy`/`reply_limit_reached` 409,
-`clients_unavailable` 503 and `reply_unavailable` 503,
-and its 422 names `session_id`, `question_id`, `reply_id`, `text` or `body`
-without echoing the text. An answer on a held question has the same pass-on errors;
-a transient store failure before dispatch is 503 `pass_on_unavailable`, any
-other failure before dispatch is 502 `answer_failed`, and a transient error
-after dispatch is 503 `answer_unconfirmed`. A 503 does not say whether the
-answer reached the agent; check the Session or Step before retrying. A retry
-never applies an answer twice and returns the same receipt or 409.
-`question_busy` right after a `question` event is expected while the first
-driver still holds the Run's lease; the client retries shortly.
+below). The answer route accepts up to 32 MiB and has its own pool of
+sixteen concurrent requests (429 as for a send, nothing done), with the same
+token check before admission, so a send is never refused because of it. Its
+errors add `question_not_found` 404, `question_not_pending` 409 and
+`step_store_unavailable` 503, and its 422 names the field at fault (`text`,
+`items`, `answer`, `body`, `session_id` or `question_id`), never the input.
 
 Files (`SessionFacade.add_file`, `send`). A client adds a file to its open
 session with `POST /sessions/{session_id}/files`, then points a later Step at
@@ -4941,6 +4948,50 @@ A Session's delete deletes its Questions.
   (`approval/text.py`).
 - Restart. A waiting Step keeps waiting.
 
+#### Waiting for the client
+
+An agent that asks a question during its call ends the call's stream with
+`input-required` or `auth-required`. `execution` reads it (`execution/question.py`)
+into the question it carries: its `kind` (`information`, `permission` or
+`sign_in`; Hybro's interaction metadata, else the A2A state), its text and,
+for a questionnaire, its items. A sign-in's name is matched in the raw metadata
+too, so metadata that is not valid still makes a sign-in. A question Hybro
+cannot use fails the call `agent_question_unusable`. `SessionService.call_ended`
+then commits, in one change, the call `waiting` (its record keeps the agent's `task_id` and
+`context_id`), the
+Step `waiting_on_client`, one pending Question with `asked_by` `agent`, and
+the Step's Event, whose frame carries the question. The 21st Question of a Step
+fails it `question_limit_reached` instead. The client reads the question as the
+Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
+`step_state` frame; the owner's Inbox never lists it.
+
+| Change | The Question | The Step |
+|---|---|---|
+| The client's answer | `answered` (`answered_by` `client`) | `running`; the call goes on with the answer as the next message of its task |
+| Expiry | `expired` | `failed`, `question_expired` ("The client did not answer in time.") |
+| The client's cancel, the Session's close | `canceled` | `canceled`; the agent is asked to cancel its task |
+
+- Answer. `POST /sessions/{session_id}/questions/{question_id}/answer` takes
+  exactly one of `text`, `items` (checked against the question's items) and
+  `answer` (`approve` or `refuse`, only for a permission question). One commit
+  answers the Question, resumes the call and sets the Step `running`; only
+  after it is the answer sent, once, by `execution`. The response comes after
+  the commit. A second answer, also the same one, is 409 `question_not_pending`;
+  a commit that loses its condition is the same. The answer to a sign-in is
+  sent and not stored: the Question keeps no `answer_text`. The call has what
+  is left of the Step's time limit: the waits for its Questions do not count.
+  The answer still goes to the same call when the owner removed the agent or
+  made it inactive while the question waited.
+- Expiry. As for the owner's: `expires_at` is the ask plus
+  `approval_deadline_hours`, with the same timers.
+- Restart. A waiting Step keeps waiting, and its answer is sent after the
+  restart. An agent that kept its task only in memory, as the bundled agents
+  do, has lost it, so the answer fails the Step `agent_error_response`.
+- A lost database reply. When MongoDB stores the answer but its reply to Hybro
+  is lost, also after the driver's retry, nothing is sent and the Step reads
+  `working` until it is canceled or Hybro restarts. This is the one exception
+  to guarantee 4 in `docs/design.md`.
+
 `ExecutionFacade.step_results` reads the Run store bound at composition
 (`bind_run_store`, the orchestrator's `MongoOrchestratorRunStore`), one
 `OrchestratorRunStore.load_step_results` aggregate per 500 distinct run ids.
@@ -4961,10 +5012,12 @@ does not parse is left out and logs `step_result_parse_failed` (`run_id`).
   `file_not_accepted`, `message` "The agent does not accept one of the step's
   files."; for one that ended `passthrough_skill_not_found`: `code`
   `skill_not_found`, `message` "The agent has no skill with this id."
-- `error`, for a Run that ended `agent_question_repeated` or a dispatch result
-  with that `error_code`: `code` `agent_question_repeated`, `message` "The
-  agent asked again a question it had already asked in this step, so the step
-  cannot go on. Start a new step."
+- `error`, for a Step whose agent asked a question Hybro cannot use: `code`
+  `agent_question_unusable`, `message` "The agent asked a question that Hybro
+  cannot pass on."; for the agent's 21st question of a Step: `code`
+  `question_limit_reached`, `message` "The agent asked more than 20 questions
+  in one Step."; for an agent's question the client did not answer in time:
+  `code` `question_expired`, `message` "The client did not answer in time."
 - `error`, for a dispatch result whose status is `failed`, `rejected`,
   `expired` or `canceled`: `code` is the result's `error_code` (Hybro's code),
   with the fixed `message` "Hybro could not complete the call to the agent."
@@ -4989,19 +5042,11 @@ server holds no frames for it.
 - Events. `step_state` (`SessionStepEvent`: `session_id`, `step_id`,
   `client_request_id`, `state`, `reason`, `at`) has `id: <room_seq>`.
   `run_started` and `run_resumed` give `working`, `run_waiting_input` gives
-  `waiting_on_owner`. On an opted-in Session a `client_question` `held`
-  record gives a `question` event, only when the record's round equals the
-  question list's `round`, and then `waiting_on_client`. The reader keeps,
-  per Step and in log order, the (question, round) pair held last; a
-  `replied` record that names that pair gives one `working` event (no
-  question read) and clears it; a `passed_on` record of the pair, a
-  `run_waiting_input` or the Step's end clears it, so a late `replied`
-  record after a newer hold or after the Step ended gives nothing. `run_settled`, or a terminal `processing_status` of a
+  `waiting_on_owner`. `run_settled`, or a terminal `processing_status` of a
   Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
   adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`,
-  `reply_files`, `error`, and on an opted-in Session `question_states` and
-  `question_states_partial`; other `step_state` and `question` events do
-  not carry them): the
+  `reply_files` and `error`; other `step_state` events do not carry
+  them): the
   Step read of `GET /sessions/{session_id}/steps/{step_id}`, its scan bounded
   at the record that ended it (`SessionWaiter.scan(until=)`), with the record
   re-read so a close's cancels read `closed`. `session_closed`
@@ -5058,169 +5103,6 @@ server holds no frames for it.
   `canceled:user_requested` here and `canceled:client_canceled` in `GET`; a
   Step that never started is reported when the log records it, up to ten
   minutes after `GET` reads it `failed`.
-
-Agent questions on an opted-in Session (`session/client_questions.py`). The
-Session stores `agent_questions` (`owner` default, fixed for its life) and each
-Step's Run carries the kind it holds: `questionnaire`. The passthrough kernel holds a matching interaction instead of
-publishing it, writes a `client_question` `held` record and leaves the Step
-`waiting_on_client`; the owner's Inbox does not list it. The client reads it in
-`questions`: `question_id`, `step_id`, `client_request_id`, `asked_by`
-(`agent` or `system`), `kind` (`information`, `permission`, `sign_in`),
-`status` (`held`, `passed_on`, `with_owner`), the agent, `items` (each
-`item_id`, `label`, `text`, `answer_kind`, choices with labels and
-descriptions, `allow_other`, `required`) and `actions`. A held information
-question lists `pass_on`, `answer` and `reply`. `round` counts the
-replies already sent on the question's call; a question the agent asked again
-after a reply lists only once the Run holds that round. A passed-on information question lists `answer`; every
-other question lists none. A mixed-kind interaction surfaces to the owner as before.
-
-An item answer is `{"items": [{"item_id", "value"}]}`;
-`value` is typed by the item: text a string, `single_choice` `{"choice"}` or,
-when `allow_other`, `{"other"}`, `multi_choice` `{"choices": [...], "other"?}`
-and `confirmation` a boolean. Execution's one
-`HITLManager.answer_client_question` validates against the stored spec (not the
-owner's cut read). A choice beyond the owner's first 20 is accepted, and a bad choice,
-a missing required item, an unknown item or a wrong value shape is 422 with
-nothing published. A held question is
-passed on and then answered in the same request (D5); the pass on reuses the
-pass-on identity, so a pass on and an answer can never pass one question on
-twice. The answer then waits on the Agent's continuation as the owner's does,
-up to the transport timeout; past it the route is 503 `answer_unconfirmed`;
-the text says to check the Session or Step before retrying.
-The pass and the answer run shielded in `ExecutionFacade._inflight`, so a
-disconnect does not stop them and shutdown cancels them.
-
-`POST .../pass-on` releases a held question: Execution delivers a
-`ClientQuestionAction` observation to the Run through the run-addressed sink,
-the passthrough step writes a `client_question` `passed_on` record and
-publishes the interaction, and the Step reads `waiting_on_owner`. The route is
-idempotent per question (`pass_on:<interaction>:<revision>`); a repeat returns
-the same receipt. The pass runs inline, shielded from the request's
-cancellation and tracked in `ExecutionFacade._inflight`, so a disconnect
-cannot stop it and shutdown cancels it. A pass on recorded but not published
-answers 503 `pass_on_pending`; after twice the lifecycle settlement timeout
-times the surface sequence's two awaits it writes a due-now recovery wake,
-and a wake that meets a running pass converges through the Run's version
-fence. The first park's inbox row stays due after the executor path parks the
-call, so the observations phase delivers the same question again. For an
-entry whose `held_interaction_id` is that interaction, with the same
-fingerprint and questions and the entry already in that state, the kernel
-records the observation id and changes nothing else, so the Run stays
-`waiting_external` and a pass on is accepted. The hold's wait checkpoint id,
-`passthrough-wait-client:{call}:{interaction}:{state_version}`, carries the
-Run's state version, so a Run left `running` without a lease reaches
-`waiting_external` on its next drive. The owner may not answer or cancel an
-interaction of a Run with held kinds until it is published (409), and the
-Inbox lists it only then. A client drops a held or passed-on question by
-canceling its Step; the Question then reads `dropped`. A closed Session or a
-Run that ended another way reads `unanswered`.
-
-Question states (`QuestionTrack` in `session/waiter.py`,
-`ClientQuestions.states` in `session/client_questions.py`,
-`HITLManager.get_pass_on_stages`). On an opted-in Session a Step read, the
-cancel route's body and an ended `step_state` event (its read bounded at the
-record that ended the Step) list `question_states`:
-each of the Step's questions with `question_id`, `round`, `asked_by`,
-`status`, `answered_by`, `seq` and `at`. They come from the same
-log scan as the Step's `state`, with nothing new written. A `client_question`
-record gives `held`, `passing_on` (`passed_on` record) or `replied`; a higher
-round starts the question over and an earlier round's record is ignored. A
-`hitl_request` gives the kinds (`approval` permission, `authentication`
-sign-in, else information) and `asked_by`. The question's
-`run_waiting_input` turns `passing_on` into `passed_on`, or a question with
-no status yet into `with_owner`; it follows every item's `hitl_request`. The
-first `hitl_response` of a round ends it: `responded` is `answered` (with
-`answered_by`), `canceled` and `error` are `canceled`, `expired` is
-`expired`. Within a round a status only moves forward, so replays and late
-records change nothing. `hitl_request` and `hitl_response` carry no round
-and count for the round the question is at in the log.
-
-A held or passing-on question also reads its Run, by id whatever its status
-(the scan's run, else the `client_question` record's): the Run's recorded
-pass-on ids for the question's revision (`pass_on_rounds`) give
-`passing_on` before the kernel writes `passed_on`, while the call entry
-still waits on the question in that round (`input_required` or
-`auth_required`; an ended call keeps the question's id) or a surface entry
-for it is not terminal;
-and `canceled` when that pass on will never be published: the Run is
-`canceling` or ended and the question never reached publication (neither the
-HITL store's published flag nor a surface entry with a public call id), the
-newest surface entry for it was refused, or the call entry moved on first. A
-question that reached publication gets nothing from the Run. The stage
-counts only at the question's own round and only forward; a status read
-from the Run has `seq` and `at` null. A failed Run read, a missing Run or
-another room's Run, or a question with no run id or revision, sets
-`question_states_partial` and logs `session_questions_read_failed`; the
-read itself does not fail.
-
-Only a held question is listed; a check rule's ask never is. So a client reads
-what became of a question it passed on; no answer text is ever included.
-
-Replies (`SessionFacade.reply`, `HITLManager.reply_client_question`,
-`execution/orchestrator_routing.py`, `a2a_runtime/hitl.py`, `ReplyKick` in
-`a2a_runtime/follow_up.py`). `POST .../reply` checks the Session (open, this
-client's, opted in), refuses a rule's ask with `question_not_held`, finds the
-Step whose `held` record names the question, and calls Execution:
-
-1. A binding with the same `reply_id` on the question's call is a replay
-   (same question and text digest: the same receipt, and a missing `replied`
-   record is written) or `request_conflict`. This is checked first, so a
-   retry after the agent moved on still gets its receipt.
-2. The question must be held now: an ended Run or a call no longer parked is
-   `question_not_pending`; a recorded pass on in this round, or an entry that
-   does not hold the question, is `question_not_held`; a Run not
-   `waiting_external`, or one whose entry fails the round gate, is
-   `question_busy`. The round gate: the entry's interaction fingerprint
-   equals the call's, and its `client_question_round` equals the number of
-   reply bindings on the call.
-3. Two replies per interaction and fingerprint, or 100 per call:
-   `reply_limit_reached`.
-4. The commit (`A2AHitlCoordinator.commit_reply`) takes the call's claim,
-   re-checks the gate on the Run read under it, and writes in one CAS on the
-   call ledger a reply continuation command and an `A2AClientReplyBinding`
-   (`reply_id`, interaction, fingerprint, round, text digest, summary). Then
-   a `client_question` `replied` record (round and summary) is written; if
-   it fails the route returns 503 `reply_unavailable`, the kick still starts,
-   and a retry writes the record.
-
-The route returns 202 once the reply is committed; when the call cannot be
-read back after the commit, it returns 503 `reply_unavailable` and the kick
-still starts. `ReplyKick` starts one task per call and command (at most 256
-waiting, 16 sending). Once it has a sending slot it sends only while the call
-still holds its command, unsent; a reply continuation recovery already sent
-is left to recovery, and the kick only wakes the Run. It sends through
-`recover_call` under the call's claim, sets the binding's `acknowledged_at`
-on a confirmed delivery, wakes the Run (also while it is parked), and starts
-the follow-up probes when the agent only acknowledged the task. The reply is
-sent at most once: a delivery that cannot be confirmed fails the Step.
-Without the kick (crash, or the pool full) continuation recovery sends it
-within one cycle. Continuation recovery never resends an answer older than
-the call's latest park on a call with replies. The agent's response is read
-from the reply's command id: a result ends the call, a new question or the
-same question asked again parks it, and the kernel holds it as a new round
-(`ToolSuspension.reply_round`, `ToolBatchEntry.client_question_round`).
-A question that already reached the owner in an earlier round and is asked
-again after a reply ends the Step `failed` with `agent_question_repeated`:
-nothing is sent to the agent, and the re-ask is neither held nor published.
-The surface entry records the round its question was shown in
-(`ToolBatchEntry.surfaced_round`), written only after the publication
-succeeds, so a refused publication keeps its wait. A card published for the
-re-ask itself keeps its wait too: its observation moves `surfaced_round` to
-its own round.
-The lag: a result in the reply's response arrives with the kick's wake; an
-acknowledged task is found by the follow-up probes up to 15 s, else by
-inspection in 30 to 90 s. Logs (`reply_committed`, `reply_kick_failed`,
-`reply_kick_skipped`, `session_question_reply_failed`) carry ids through
-`log_id` and never the text.
-
-A pass on takes the call's claim after its pre-check, checks the round gate
-under it, and records its observation in its own round: ids
-`pass_on:<interaction>:<revision>` in round 0 and
-`pass_on:<interaction>:<revision>:<round>` above it. Its receipt reads
-`recorded`, `superseded` (a later round, or a reply in this one:
-`question_not_pending`) or nothing. A reply or a pass on re-checks the call
-as claimed, and releases the claim when it is done or fails, at the call's
-current version and only while the call carries the lease it set.
 
 `SessionFacade` invariants:
 
@@ -5409,9 +5291,9 @@ reports `failed` `run_not_started` at once, without the grace or the pending
 check; a run event that follows replaces it, so the Step then reads its Run.
 `closed` takes precedence.
 Each Step resolves on its own: the grace runs from its `sent_at`. The
-session's state is `closed` when it is closed; otherwise `waiting_on_client`
-while a question is held for its client, else `waiting_on_owner`
-when any resolved Step waits on the owner, `working` when any is working, else
+session's state is `closed` when it is closed; otherwise `waiting_on_owner`
+when any resolved Step waits on the owner, else `waiting_on_client` when any
+waits for its client's answer, `working` when any is working, else
 the latest Step's state and reason. A session the open route opened reads
 `open` until its first Step; any other session without a Step (its first send
 failed) reads `failed`, `run_not_started`. The Steps resolved are the latest, those whose
@@ -5503,21 +5385,13 @@ no message or question read. `total_steps` counts the session's Steps, read
 after the page; the Steps a response leaves out are older than the ones it
 holds. For a check rule's ask, `questions` holds the stored Question: `asked_by`
 `system`, `prompt_type` `approval`, its status as `outcome`, and the answer
-`Approve` or `Reject`. An agent's question is one interaction of the
-request: `hitl_request` and `hitl_response` records whose `client_request_id`
-is the Step's, grouped by `interaction_id`. It carries `question_id` (the
-interaction id), `asked_by` (`agent`), `prompt_type`, `asked_at`, `items` (each member's
-`header` and `prompt`, in `question_index` order), `outcome`, `resolved_at`,
-`answers` (each `responded` member's public `answer_text`, with its header),
-`answered_by` and `answered_by_client_id` (the first
-response's, on an answered question; `answered_by` is null when the event
-predates the field).
-`outcome` is the first response's status (`responded` is `answered`, also for
-a Reject; `canceled`, `expired`, `error`; any other status is `error` and logs
-`session_question_status_unknown`); with no response it is
-`pending` while the Step is `working` or `waiting_on_owner`, and `unanswered`
-once the Step ended: an Agent call that ends by itself while its question is
-open writes no `hitl_response`.
+`Approve` or `Reject`. An agent's question is its stored Question too:
+`asked_by` `agent`, `prompt_type` its `kind` (`information`, `permission` or
+`sign_in`), `items` its text and then each item's header and prompt, its
+status as `outcome`, `ended_at` as `resolved_at`, and `answers`: `Approve` or
+`Reject`, the text, or each item's answer under its header. A sign-in's
+answer is not stored, so an answered sign-in has no `answers`. `answered_by`
+is `client`, and `answered_by_client_id` the Step's client.
 
 Chat guard: chat writes refuse session containers with 409 (`require_chat_room`
 in `api_gateway/errors.py`): message sends, room rename/pin, pinned order, room
@@ -5527,9 +5401,10 @@ session page uses none of them: it reads the Session's record and Steps, and
 answers through `POST /sessions/{session_id}/record/questions/{question_id}/answer`.
 
 External agent contract: publish a standard Agent Card and be registered; return
-`input-required` with typed `hybro.ai/a2a/interaction` metadata to ask the owner
-(an untyped `input-required` with status text is asked as one free-text
-question); on `failed` or `rejected`, optionally put
+`input-required` with typed `hybro.ai/a2a/interaction` metadata, or
+`auth-required` for a sign-in, to ask the Step's client (see
+[Waiting for the client](#waiting-for-the-client); an untyped
+`input-required` with status text is asked as one free-text question); on `failed` or `rejected`, optionally put
 `{"code": "<identifier>", "message": "<short reason>"}` under
 `hybro.ai/a2a/error` in `status.message.metadata` (code
 `[A-Za-z][A-Za-z0-9_.:-]{0,63}`, message capped at 500 characters); support

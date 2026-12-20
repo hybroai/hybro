@@ -193,15 +193,16 @@ hash of a token and its last four characters. A client Hybro creates for
 itself is listed with `managed: true`; these routes refuse to rename, rotate
 or revoke it with 409 `client_managed`.
 
-The Client API is the eleven routes a client calls: `GET /agents/discovery`,
+The Client API is the fourteen routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
-`POST /sessions/messages`, `POST /sessions/{session_id}/files`,
-`GET /sessions/{session_id}`,
+`POST /sessions`, `POST /sessions/messages`,
+`POST /sessions/{session_id}/files`, `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
-`POST /sessions/{session_id}/close`,
-`POST /sessions/{session_id}/questions/{question_id}/answer`,
-`POST .../pass-on` and `POST .../reply`. Each takes an optional
+`POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
+`POST /sessions/{session_id}/questions/{question_id}/answer` and
+`GET /sessions/{session_id}/events`. Each takes an
+optional
 `Authorization: Bearer <client token>` header:
 
 - A current token names the client on its sessions.
@@ -298,11 +299,12 @@ The steps of one session run at once. The agents' responses come from
 `GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with
 its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
-`reason`, the agent's final `reply` and `replied_at`, `reply_files` and
-`error`. The owner's decisions are never included.
-`GET /sessions/{session_id}/steps/{step_id}` reads one step the same way,
-with its own `question`, and the event stream's `step_state` event of an
-ended step carries the same fields.
+`reason`, the agent's final `reply` and `replied_at`, `reply_files`,
+`error`, and, while it reads `waiting_on_client`, the agent's `question`. The
+owner's decisions are never included.
+`GET /sessions/{session_id}/steps/{step_id}` reads one step with the same
+fields, and the event stream's `step_state` event of an ended step carries
+them too.
 
 `reply_files` lists the files the step's agent returned (`file_id`, `name`,
 `mime_type`, `size_bytes`), in order; a later step points at one by its
@@ -314,45 +316,35 @@ characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call (with no `message`), `file_not_accepted` when the
 agent does not take one of the step's files, `skill_not_found` when the
-agent's card has no skill the step names, `agent_question_repeated` when
-the agent asked again a question it had already asked in the step (start a
-new step), or another of Hybro's codes
+agent's card has no skill the step names, `question_limit_reached` when the
+agent asked more than 20 questions in the step, `agent_question_unusable`
+when Hybro could not use the agent's question, or another of Hybro's codes
 with the message "Hybro could not complete the call to the agent." The list
 may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
 Hybro's message and no `agent_code`. When the results cannot be read,
 `GET /sessions/{session_id}`, the step read and the step cancel return
-`503 step_store_unavailable`; a retry is safe, also after a cancel. A Session opened with
-`agent_questions: "client"` instead carries `questions`: each agent question
-it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
-choices and the actions it may take. Pass one on with
-`POST /sessions/{session_id}/questions/{question_id}/pass-on`; a repeat
-returns the same receipt. A question whose actions include `reply` takes a
-reply in the client's own words with
-`POST /sessions/{session_id}/questions/{question_id}/reply` and
-`{"reply_id", "text"}` (1 to 10,000 characters). It returns 202 once the reply
-is committed; the text goes to the agent unchanged and is sent at most once,
-and a retry with the same `reply_id` returns the same receipt. The agent's
-next answer, or the same question again (a new `round`), arrives on the Step;
-a question takes at most two replies in all, however often the agent asks it
-again (`reply_limit_reached`).
-Canceling the Step drops a question its work leaves open.
+`503 step_store_unavailable`; a retry is safe, also after a cancel.
 `POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
 waiting step and returns it: it reads `failed` with reason
 `canceled:client_canceled`. A step that has ended is returned unchanged. An
 unknown step is `step_not_found` (404). A waiting request shows
 `waiting_on_owner`, or `waiting_on_client` while it holds a question for its
 client. A check rule's question is the owner's alone: no client reads or
-answers it. On an opted-in Session an agent's information question is answered
-with `POST /sessions/{session_id}/questions/{question_id}/answer`
-item by item, `{"items": [{"item_id", "value"}]}`, with
-`value` typed by the item (text, a choice, choices plus other, or a boolean);
-answering a held question passes it on first, then answers, in the same
-request. An answer waits for the agent as the owner's does;
-past the transport timeout the route is 503 `answer_unconfirmed`; the answer
-may or may not have reached the agent. Check the Session or Step before
-retrying; a retry never applies an answer twice and returns the same receipt
-or 409. A request a check rule denied reads `denied`; one the owner
+answers it. An agent's question, which the step shows as `question`, is the
+client's: it answers once with
+`POST /sessions/{session_id}/questions/{question_id}/answer` and exactly one
+of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}`
+with `value` typed by the item (text, `{"choice"}` or `{"other"}`,
+`{"choices", "other"}`, or a boolean), or `{"answer"}`, `approve` or `refuse`,
+for a permission question. It returns once the answer is committed; the
+answer goes to the agent unchanged and is sent at most once, and the step
+fails if its delivery cannot be confirmed. A second answer is
+`question_not_pending` (409). After a lost response or a 503, read the step
+before answering again. The answer to a sign-in request is never stored. The
+agent may ask again: each ask is a new question, up to 20 in a step. An
+unanswered question expires after `backend.approval_deadline_hours`, and the
+step fails `question_expired`. A request a check rule denied reads `denied`; one the owner
 refused at a check rule's ask reads `rejected`. A request with no run event within
 `backend.session_run_start_grace_seconds` (10) of its send reports `failed`
 with `run_not_started`, unless the backend is still running the task that starts
@@ -447,10 +439,14 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
   steps keep running. A canceled step reads `failed` with reason
   `canceled:client_canceled`.
-- `answer_question(session_id, question_id, answer)`: approves or refuses an
-  agent's question that `check_session` shows, through
-  `POST /sessions/{session_id}/questions/{question_id}/answer`; `answer` is
-  `approve` or `refuse`. It never answers a check rule's question.
+- `answer_question(session_id, question_id, text | items | answer)`: answers
+  the agent's question that `check_session` shows, through
+  `POST /sessions/{session_id}/questions/{question_id}/answer`, with exactly
+  one of `text`, `items` (each `item_id` and `value`) or `answer` (`approve`
+  or `refuse`, for a permission question). Its hints say to answer from what
+  the client knows or to ask the user, always to ask the user for a permission
+  or a sign-in, and to read the session first after a lost response. It never
+  answers a check rule's question.
 
 For example, after `find_agents`, call `send_message` with:
 
@@ -482,7 +478,8 @@ Each message is a step, named by `step_id` (its `client_request_id`). The
 steps of one session run at once: a client that needs one step's result
 before the next waits until `check_session` shows the first step ended.
 `check_session` returns `state` (`completed`, `working`,
-`waiting_on_owner` while the owner decides, `rejected`,
+`waiting_on_owner` while the owner decides, `waiting_on_client` while an
+agent's question waits for the client, `rejected`,
 `denied`, `failed`, or `closed`) and `history`; the latest reply is the last
 entry's `reply`. A `failed` receipt sets `isError`. The client view never
 contains the owner's answer. `include_raw: true` adds the backend response as
@@ -502,11 +499,11 @@ when the adapter knows it, else the HTTP status:
 - By code: `session_closed` and `session_not_found` say to start a new
   session; `request_conflict` to use a new `client_request_id`; `no_account`
   to create the owner account; `unknown_host` to set `frontend.server_url`;
-  `cross_site_request` to send a client token; and `question_not_pending`,
-  `answer_unconfirmed` and `answer_failed` each have their own hint.
-- `answer_question` reads its own hints first: its `session_not_found` points
-  to `check_session` and its `session_closed` to the user, never to a new
-  session.
+  and `cross_site_request` to send a client token.
+- `answer_question` reads its own hints first: its `session_not_found`,
+  `question_not_found`, `question_not_pending` and `invalid_request` each
+  name the next step, a `429` says nothing was sent, and a `5xx` or a lost
+  response says to read the session before answering again.
 - `cancel_step` reads its own hints first: `session_not_found` and
   `step_not_found` say there is nothing to cancel and where the ids come
   from.

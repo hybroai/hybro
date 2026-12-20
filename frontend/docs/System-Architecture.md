@@ -1142,8 +1142,8 @@ segment.
   (named as the session's client when `answered_by_client_id` matches
   the Step's `client_id`, otherwise "A client"), or "Someone" with "Who
   answered was not recorded." for an answer recorded before the field;
-  a Question that ended without an answer says so (`canceled`, `expired`,
-  `error`, or `unanswered` when the Step ended first),
+  a Question that ended without an answer says so (`canceled` or
+  `expired`), and the answer to an agent's sign-in reads "Not stored",
   the agent replied after its duration (long replies fold behind Show full
   reply), or couldn't finish (a known failure code as a sentence, the run's
   own summary as it is, and "The request failed." for an unknown code), or
@@ -1157,11 +1157,11 @@ segment.
   because the request was canceled. In a closed
   session, a Step the close ended reads as the agent stopped because the
   session was closed; it has no reply. A Step that settled before the close
-  keeps its reply or outcome. A question its client held reads as the agent
-  asking the client; each of the client's replies (`replies`, a short
-  summary each, or a fixed label for a sign-in reply) follows as the client
-  having replied, and a question whose outcome is `replied` stays so whatever
-  follows. The record's `waiting_question`, the oldest check rule's question
+  keeps its reply or outcome. An agent's question reads as the agent asking
+  the client, with its items; while it is pending it reads "Waiting for the
+  client", with no control, since only the client answers it, and once
+  answered it shows the client's answer. An agent's question that expired
+  fails its Step with "The client did not answer in time." The record's `waiting_question`, the oldest check rule's question
   that waits for the owner, appears at the end of the record in the same
   `HitlResponseBar` card the chat composer uses: the question and the Step's
   whole prompt, which scrolls inside the card when long. Approve and Reject call

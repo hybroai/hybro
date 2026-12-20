@@ -1,10 +1,10 @@
 """Session functional tests against the live stack and the bundled Travel Planner.
 
 A client opens a session through ``POST /sessions/messages``; the agent asks
-the owner through a typed interaction; the owner answers (or rejects) through
-the existing HITL routes on the session's conversation; ``GET /sessions/{id}``
-reports the outcome. Chat history excludes the session container and chat
-write routes refuse it, while chat read routes still serve it.
+the client a question, which the Step shows as ``waiting_on_client`` with its
+``question``; the client answers it through
+``POST /sessions/{id}/questions/{question_id}/answer`` (or cancels the Step);
+``GET /sessions/{id}`` reports the outcome. A Session has no room.
 """
 
 from __future__ import annotations
@@ -35,20 +35,6 @@ async def _send(client: httpx.AsyncClient, agent_id: str, **values) -> dict:
     return response.json()
 
 
-async def _conversation_id(client: httpx.AsyncClient, session_id: str) -> str:
-    response = await client.get(f"/sessions/{session_id}/record")
-    assert response.status_code == 200, response.text
-    conversation_id = response.json()["conversation_id"]
-    assert conversation_id
-    return conversation_id
-
-
-async def _pending(client: httpx.AsyncClient, conversation_id: str) -> list[dict]:
-    response = await client.get(f"/rooms/{conversation_id}/hitl/pending")
-    assert response.status_code == 200, response.text
-    return response.json().get("requests", [])
-
-
 async def _wait_for_state(
     client: httpx.AsyncClient,
     session_id: str,
@@ -68,72 +54,91 @@ async def _wait_for_state(
     raise AssertionError(f"session did not reach {states}: {status}")
 
 
-async def _wait_for_pending(
-    client: httpx.AsyncClient, conversation_id: str
-) -> list[dict]:
-    deadline = time.monotonic() + 30.0
-    while time.monotonic() < deadline:
-        pending = await _pending(client, conversation_id)
-        if pending:
-            return pending
-        await asyncio.sleep(0.5)
-    raise AssertionError("no pending approval appeared")
+ANSWER = (
+    "Kyoto, Japan, 3 days starting next Monday, budget $1500, "
+    "mid-range hotels, interested in temples and food"
+)
+
+
+def _value(item: dict):
+    """The prepared text where the item takes it, else its first choice."""
+    kind = item["answer_kind"]
+    if kind == "confirmation":
+        return True
+    if kind == "single_choice":
+        if item["allow_other"]:
+            return {"other": ANSWER}
+        return {"choice": item["choices"][0]["value"]}
+    if kind == "multi_choice":
+        if item["allow_other"]:
+            return {"choices": [], "other": ANSWER}
+        return {"choices": [item["choices"][0]["value"]]}
+    return ANSWER
+
+
+async def _answer(
+    client: httpx.AsyncClient, session_id: str, question: dict, *, text: bool = False
+) -> dict:
+    """Answer the agent's question, with its items or, also for a question
+    that has items, with text; returns the body sent."""
+    items = question["items"]
+    if items and not text:
+        body = {
+            "items": [
+                {"item_id": item["item_id"], "value": _value(item)} for item in items
+            ]
+        }
+    else:
+        body = {"text": ANSWER}
+    response = await client.post(
+        f"/sessions/{session_id}/questions/{question['question_id']}/answer",
+        json=body,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "accepted"
+    return body
+
+
+async def _record(client: httpx.AsyncClient, session_id: str) -> dict:
+    response = await client.get(f"/sessions/{session_id}/record")
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 @pytest.mark.asyncio
-async def test_session_owner_answers_and_client_reads_completed(
+async def test_session_client_answers_and_reads_completed(
     functional_client: httpx.AsyncClient,
     travel_planner_agent_id: str,
 ):
     client = functional_client
     first = await _send(client, travel_planner_agent_id)
     assert first["status"] == "created"
-    assert first["state"] in {"waiting_on_owner", "working", "completed"}
+    assert first["state"] in {"waiting_on_client", "working", "completed"}
     assert first["created_at"].endswith("Z")
     assert "session_id" in first["message"]
     session_id = first["session_id"]
-    conversation_id = await _conversation_id(client, session_id)
 
-    # One complete answer keeps the run to a single approval round.
-    answers = iter(
-        [
-            "Kyoto, Japan, 3 days starting next Monday, budget $1500, "
-            "mid-range hotels, interested in temples and food",
-        ]
-    )
     answered = 0
     deadline = time.monotonic() + 120.0
-    status = await _wait_for_state(client, session_id, {"waiting_on_owner"} | TERMINAL)
-    while status["state"] == "waiting_on_owner" and time.monotonic() < deadline:
-        assert status["history"][-1]["agent_id"] == travel_planner_agent_id
-        # The client view never carries the owner's question.
-        pending = await _wait_for_pending(client, conversation_id)
-        interaction_id = pending[0]["interaction_id"]
-        # Answer every question of the interaction together: a listed choice
-        # when the agent offered some, else the prepared text.
-        questions = [r for r in pending if r["interaction_id"] == interaction_id]
-        for request in questions:
-            assert request["prompt"] not in str(status)
-        response = await client.post(
-            f"/rooms/{conversation_id}/hitl/respond-batch",
-            json={
-                "interaction_id": interaction_id,
-                "answers": [
-                    {
-                        "request_id": request["request_id"],
-                        "user_input": (request.get("choices") or [None])[0]
-                        or next(answers, "Yes, proceed"),
-                    }
-                    for request in questions
-                ],
-                "client_request_id": questions[0].get("client_request_id")
-                or first["client_request_id"],
-            },
-        )
-        assert response.status_code == 200, response.text
-        answered += 1
+    status = await _wait_for_state(client, session_id, {"waiting_on_client"} | TERMINAL)
+    while status["state"] == "waiting_on_client" and time.monotonic() < deadline:
+        step = status["history"][-1]
+        assert step["agent_id"] == travel_planner_agent_id
+        if step.get("question") is None:
+            # Right after an answer the Step can read waiting with no question.
+            await asyncio.sleep(1.0)
+        else:
+            await _answer(client, session_id, step["question"])
+            answered += 1
+            again = await client.post(
+                f"/sessions/{session_id}/questions/"
+                f"{step['question']['question_id']}/answer",
+                json={"text": ANSWER},
+            )
+            assert again.status_code == 409, again.text
+            assert again.json()["detail"]["code"] == "question_not_pending"
         status = await _wait_for_state(
-            client, session_id, {"waiting_on_owner"} | TERMINAL
+            client, session_id, {"waiting_on_client"} | TERMINAL
         )
 
     assert status["state"] == "completed", status
@@ -145,30 +150,14 @@ async def test_session_owner_answers_and_client_reads_completed(
         travel_planner_agent_id
     ]
 
-    # The owner list shows the session; chat history does not.
+    # The owner list shows the session; it has no room.
     listing = await client.get("/sessions")
     assert session_id in {item["session_id"] for item in listing.json()["sessions"]}
-    history = await client.get("/rooms")
-    assert history.status_code == 200
-    assert conversation_id not in {
-        item["conversation_id"] for item in history.json()["items"]
-    }
-
-    # Chat read routes still serve the container; chat writes are refused.
-    messages = await client.get(f"/rooms/{conversation_id}/messages")
-    assert messages.status_code == 200
-    chat_send = await client.post(
-        f"/rooms/{conversation_id}/messages",
-        json={
-            "client_request_id": str(uuid.uuid4()),
-            "mode": "direct",
-            "message": {"message_content": {"message_text": "hello"}},
-            "agent_scope": {"source": "room_default"},
-        },
-    )
-    assert chat_send.status_code == 409
-    rename = await client.patch(f"/rooms/{conversation_id}", json={"title": "Renamed"})
-    assert rename.status_code == 409
+    assert (await _record(client, session_id))["conversation_id"] is None
+    steps = await client.get(f"/sessions/{session_id}/steps")
+    assert steps.status_code == 200, steps.text
+    (question, *_) = steps.json()["steps"][-1]["questions"]
+    assert (question["asked_by"], question["answered_by"]) == ("agent", "client")
 
     closed = await client.post(f"/sessions/{session_id}/close")
     assert closed.json() == {"session_id": session_id, "status": "closed"}
@@ -186,31 +175,26 @@ async def test_session_owner_answers_and_client_reads_completed(
 
 
 @pytest.mark.asyncio
-async def test_session_owner_reject_reports_rejected(
+async def test_a_client_cancel_ends_the_step_its_question_waits_on(
     functional_client: httpx.AsyncClient,
     travel_planner_agent_id: str,
 ):
     client = functional_client
     first = await _send(client, travel_planner_agent_id)
     session_id = first["session_id"]
-    conversation_id = await _conversation_id(client, session_id)
-    status = await _wait_for_state(client, session_id, {"waiting_on_owner"} | TERMINAL)
-    assert status["state"] == "waiting_on_owner", status
+    status = await _wait_for_state(client, session_id, {"waiting_on_client"} | TERMINAL)
+    assert status["state"] == "waiting_on_client", status
 
-    request = (await _wait_for_pending(client, conversation_id))[0]
     response = await client.post(
-        f"/rooms/{conversation_id}/hitl/interactions/{request['interaction_id']}/cancel",
-        json={
-            "interaction_id": request["interaction_id"],
-            "expected_interaction_version": request["interaction_version"],
-            "client_request_id": str(uuid.uuid4()),
-        },
+        f"/sessions/{session_id}/steps/{first['step_id']}/cancel"
     )
     assert response.status_code == 200, response.text
 
     status = await _wait_for_state(client, session_id, TERMINAL)
-    assert status["state"] == "rejected", status
+    assert status["state"] == "failed", status
+    assert status["reason"] == "canceled:client_canceled", status
     assert status["history"][-1]["reply"] is None
+    await client.post(f"/sessions/{session_id}/close")
 
 
 @pytest.mark.asyncio
@@ -230,7 +214,7 @@ async def test_session_send_retry_returns_the_same_outcome(
 
     assert retry["session_id"] == first["session_id"]
     assert retry["status"] == "created"
-    assert retry["state"] in {"waiting_on_owner", "working"} | TERMINAL
+    assert retry["state"] in {"waiting_on_client", "working"} | TERMINAL
 
     # Steps of one session run at once: a second step is accepted.
     second = await _send(
@@ -344,32 +328,6 @@ class _Events:
         return event_id, data
 
 
-async def _answer(client: httpx.AsyncClient, conversation_id: str, step_id: str):
-    """Answer the waiting interaction; returns what the owner saw and said."""
-    pending = await _wait_for_pending(client, conversation_id)
-    interaction_id = pending[0]["interaction_id"]
-    questions = [r for r in pending if r["interaction_id"] == interaction_id]
-    answers = [
-        (request.get("choices") or [None])[0]
-        or "Kyoto, Japan, 3 days starting next Monday, budget $1500, "
-        "mid-range hotels, interested in temples and food"
-        for request in questions
-    ]
-    response = await client.post(
-        f"/rooms/{conversation_id}/hitl/respond-batch",
-        json={
-            "interaction_id": interaction_id,
-            "answers": [
-                {"request_id": request["request_id"], "user_input": answer}
-                for request, answer in zip(questions, answers, strict=True)
-            ],
-            "client_request_id": questions[0].get("client_request_id") or step_id,
-        },
-    )
-    assert response.status_code == 200, response.text
-    return [request["prompt"] for request in questions], answers
-
-
 @pytest.mark.asyncio
 async def test_a_client_follows_its_session_events_and_resumes_by_id(
     functional_client: httpx.AsyncClient,
@@ -387,7 +345,6 @@ async def test_a_client_follows_its_session_events_and_resumes_by_id(
     assert opened.status_code == 200, opened.text
     session_id = opened.json()["session_id"]
     events_path = f"/sessions/{session_id}/events"
-    hidden: list[str] = []
     seen: list[dict] = []
 
     # No read limit: the stream is quiet between heartbeats.
@@ -398,15 +355,16 @@ async def test_a_client_follows_its_session_events_and_resumes_by_id(
         stream = _Events(response)
         receipt = await _send(client, travel_planner_agent_id, session_id=session_id)
         step_id = receipt["step_id"]
-        conversation_id = await _conversation_id(client, session_id)
         _, data = await stream.step(step_id)
         assert data["state"] == "working", data
         waiting_id, data = await stream.step(step_id)
-        assert data["state"] == "waiting_on_owner", data
+        assert data["state"] == "waiting_on_client", data
+        # The frame carries the agent's question.
+        question = data["question"]
+        assert question["question_id"]
         seen.extend(stream.data)
-    # Dropped after the waiting event; the owner answers meanwhile.
-    prompts, answers = await _answer(client, conversation_id, step_id)
-    hidden.extend(prompts + answers)
+    # Dropped after the waiting event; the client answers meanwhile.
+    await _answer(client, session_id, question, text=True)
 
     async with client.stream(
         "GET",
@@ -417,17 +375,16 @@ async def test_a_client_follows_its_session_events_and_resumes_by_id(
         assert response.status_code == 200, response.text
         stream = _Events(response)
         first_id, data = await stream.step(step_id)
-        # Only what followed the waiting event: the answer resumed the Run.
+        # Only what followed the waiting event: the answer resumed the call.
         assert first_id is not None and first_id > waiting_id
         assert data["state"] == "working", data
         while data["state"] not in TERMINAL | {"denied"}:
             previous = data["state"]
-            if previous == "waiting_on_owner":
-                prompts, answers = await _answer(client, conversation_id, step_id)
-                hidden.extend(prompts + answers)
+            if previous == "waiting_on_client":
+                await _answer(client, session_id, data["question"])
             _, data = await stream.step(step_id)
-            if previous == "waiting_on_owner":
-                # Each answered round resumes before anything else.
+            if previous == "waiting_on_client":
+                # Each answer resumes the call before anything else.
                 assert data["state"] == "working", data
         assert data["state"] == "completed", data
         assert data["reply"]
@@ -442,8 +399,9 @@ async def test_a_client_follows_its_session_events_and_resumes_by_id(
         assert (event_id, event, data) == (None, "stream_end", {"reason": "closed"})
         seen.extend(stream.data)
 
-    # The owner's questions and answers never reach the client; the reply
-    # is the agent's own text and may quote an answer.
-    text = json.dumps([{k: v for k, v in d.items() if k != "reply"} for d in seen])
-    for value in hidden:
-        assert value not in text
+    # The client's answers are never in a frame; the reply and the agent's next
+    # question are the agent's own text and may quote an answer.
+    text = json.dumps(
+        [{k: v for k, v in d.items() if k not in {"reply", "question"}} for d in seen]
+    )
+    assert ANSWER not in text

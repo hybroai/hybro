@@ -334,25 +334,18 @@ curl --header "Authorization: Bearer $HYBRO_TOKEN" \
 ```
 
 `state` goes from `working` to `completed`, and `history` holds the agent's
-`reply`. The session also appears under **Inbox** in the app. When an agent
-or a check rule needs your approval, `state` is `waiting_on_owner` and you
-answer it there. A Session a client opened with `agent_questions: "client"`
-shows `waiting_on_client` and lists the agent's questions in `questions`
-instead; the client passes each one on to you with
-`POST .../questions/<question_id>/pass-on`, or answers it item by item with
-`POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
-`{"items": [{"item_id", "value"}]}`, or replies in its own
-words with `POST .../questions/<question_id>/reply` and
-`{"reply_id": "<its own id>", "text": "..."}`. The agent may answer a reply
-with the same question again; the record shows each reply.
-The Step read, `GET /api/v1/sessions/<session_id>/steps/<step_id>`, lists in
-`question_states` what became of each of the Step's questions the client may
-read: `held`, `passing_on`, `passed_on`, `with_owner`, `replied`, `answered`
-(with `answered_by`), `canceled` or `expired`, with the question's `round`. Answer text is never included.
-Take a question's items from `questions` and its fate from
-`question_states`; `question_states_partial: true` means read the Step again.
-If a question still reads `passing_on` more than 120 seconds after a pass
-on, send the pass on again with backoff; a repeat never passes it on twice.
+`reply`. The session also appears under **Inbox** in the app. When a check
+rule needs your approval, `state` is `waiting_on_owner` and you answer it
+there. When the agent asks a question,
+`state` is `waiting_on_client`: the client answers it, not you. The Step, in
+`history` or `GET /api/v1/sessions/<session_id>/steps/<step_id>`, carries the
+`question`, with its `items` when the agent sent a questionnaire. Answer it
+once with `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer`
+and one of `{"text": "..."}`, `{"items": [{"item_id", "value"}]}`, or
+`{"answer": "approve"}` (or `"refuse"`) for a permission question. A second
+answer is refused with 409. The agent may ask again; each ask is a new
+question, and a Step takes 20. A sign-in answer is sent to the agent and not
+stored. After a lost response, read the Step before you answer again.
 
 To continue a session, send again with its `session_id` and a new
 `client_request_id`. Each message is a step, named by the receipt's `step_id`,
@@ -379,9 +372,10 @@ A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
-call, `file_not_accepted`, `skill_not_found`, `agent_question_repeated`
-when the agent asked again a question it had already asked in the step, or
-another code that may be added later), and
+call, `file_not_accepted`, `skill_not_found`, `agent_question_unusable`
+when Hybro cannot use the agent's question, `question_limit_reached` when the
+agent asked more than 20 questions in the step, `question_expired` when a
+question was not answered in time, or another code that may be added later), and
 `agent_code` and `agent_message` are the agent's own. A step run on Hybro
 0.4.10 or earlier may carry the agent's code in `code` instead. When the
 results cannot be read, the reads return 503 `step_store_unavailable`; retry.
