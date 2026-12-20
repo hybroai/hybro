@@ -618,7 +618,9 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
     && (current.promptType === 'approval' || current.promptType === 'confirmation')
   ) {
     const [accept, decline] = choiceOptions(current)
-    const decide = (answer: string) => {
+    const decide = (event: React.MouseEvent, answer: string) => {
+      // The second click of a double click may land on the next question.
+      if (event.detail > 1) return
       setDraft(current.hitlId, answer)
       void handleSubmit([{ requestId: current.hitlId, answer }])
     }
@@ -631,15 +633,15 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
               <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">{current.presentation.header}</span>
             ) : null}
           </div>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{current.prompt}</p>
+          <p tabIndex={0} className="max-h-[40vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{current.prompt}</p>
           {submissionError ? (
             <p className="text-sm text-destructive" role="alert">{submissionError}</p>
           ) : null}
           <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="destructive" className="font-semibold" disabled={submitting} onClick={() => decide(decline)}>
+            <Button type="button" variant="destructive" className="font-semibold" disabled={submitting} onClick={event => decide(event, decline)}>
               {decline}
             </Button>
-            <Button type="button" disabled={submitting} onClick={() => decide(accept)}>
+            <Button type="button" disabled={submitting} onClick={event => decide(event, accept)}>
               {submitting ? (
                 <LoaderCircle data-icon="inline-start" className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : null}

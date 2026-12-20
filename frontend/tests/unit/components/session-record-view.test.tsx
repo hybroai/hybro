@@ -19,28 +19,27 @@ const api = vi.hoisted(() => ({
     client: { client_id: 'no_token', name: 'No token', has_token: false },
     title: 'Generate a travel plan',
     status: 'open',
-    conversation_id: 'conv-1',
+    conversation_id: null,
     closed_at: null,
+    waiting_question: {
+      question_id: 'int-1',
+      step_id: 'cr-1',
+      asked_at: '2026-10-14T09:00:00Z',
+      text: 'Allow this call to Travel Planner Agent - Trip planning?\n\nGenerate a travel plan',
+    },
   } as Record<string, unknown>,
   steps: [] as Record<string, unknown>[],
-  pending: [] as Record<string, unknown>[],
   getSessionRecord: vi.fn(),
   getSessionSteps: vi.fn(),
   closeSession: vi.fn(async (id: string) => ({ session_id: id, status: 'closed' })),
-  fetchPendingHitlRequests: vi.fn(),
-  respondToHitlBatch: vi.fn(async () => ({ status: 'accepted', request_id: 'q1' })),
-  cancelHitl: vi.fn(async () => ({ status: 'canceled', interaction_id: 'int-1', interaction_version: 4 })),
+  answerSessionQuestion: vi.fn(),
 }))
 
 vi.mock('@/lib/api/session', () => ({
   getSessionRecord: api.getSessionRecord,
   getSessionSteps: api.getSessionSteps,
   closeSession: api.closeSession,
-}))
-vi.mock('@/lib/api/hitl', () => ({
-  fetchPendingHitlRequests: api.fetchPendingHitlRequests,
-  respondToHitlBatch: api.respondToHitlBatch,
-  cancelHitl: api.cancelHitl,
+  answerSessionQuestion: api.answerSessionQuestion,
 }))
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ getToken: async () => null }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -58,10 +57,10 @@ const DEFAULT_RECORD = { ...api.record }
 function question(overrides: Record<string, unknown> = {}) {
   return {
     question_id: 'int-1',
-    asked_by: 'agent',
-    prompt_type: 'text',
-    asked_at: '2026-10-14T09:00:06Z',
-    items: [{ label: 'Destination', text: 'Which destination?' }],
+    asked_by: 'system',
+    prompt_type: 'approval',
+    asked_at: '2026-10-14T09:00:00Z',
+    items: [{ label: null, text: 'Allow this call to Travel Planner Agent - Trip planning?' }],
     outcome: 'pending',
     resolved_at: null,
     answers: [],
@@ -72,6 +71,9 @@ function question(overrides: Record<string, unknown> = {}) {
     ...overrides,
   }
 }
+
+// What an agent asked, as a recorded Question shows it.
+const AGENT_ASKED = { asked_by: 'agent', prompt_type: 'text', items: [{ label: 'Destination', text: 'Which destination?' }] }
 
 function step(overrides: Record<string, unknown> = {}) {
   return {
@@ -92,6 +94,13 @@ function step(overrides: Record<string, unknown> = {}) {
     questions: [question()],
     ...overrides,
   }
+}
+
+const NEXT_QUESTION = {
+  question_id: 'int-2',
+  step_id: 'cr-2',
+  asked_at: '2026-10-14T09:00:01Z',
+  text: 'Allow this call to Hotel Agent?\n\nBook a hotel',
 }
 
 function settledAt(overrides: Record<string, unknown>) {
@@ -120,14 +129,12 @@ function stepsPage(id: string, options?: StepsQuery) {
 beforeEach(() => {
   api.record = { ...DEFAULT_RECORD }
   api.steps = [step()]
-  api.pending = [{
-    request_id: 'q1', message_id: 'm', source: 'agent', agent_name: 'Travel Planner Agent',
-    prompt: 'Which destination?', prompt_type: 'text', status: 'pending', created_at: '2026-10-14T09:00:06Z',
-    interaction_id: 'int-1', interaction_version: 3, client_request_id: 'cr-1',
-  }]
   api.getSessionRecord.mockImplementation(async () => api.record)
   api.getSessionSteps.mockImplementation(async (id: string, _token: unknown, _signal: unknown, options?: StepsQuery) => stepsPage(id, options))
-  api.fetchPendingHitlRequests.mockImplementation(async () => ({ requests: api.pending }))
+  api.answerSessionQuestion.mockImplementation(async (session_id: string, question_id: string, answer: string) => {
+    api.record = { ...api.record, state: 'working', waiting_question: null }
+    return { session_id, question_id, answer, status: 'accepted' }
+  })
 })
 
 afterEach(() => {
@@ -145,14 +152,19 @@ describe('SessionRecordView', () => {
     expect(within(record).getByText('asked Travel Planner Agent')).toBeInTheDocument()
     expect(within(record).getByText('needs your answer below')).toBeInTheDocument()
     // The question itself is only in the card, not repeated in the record.
-    expect(within(record).queryByText('Which destination?')).toBeNull()
-    const card = await screen.findByRole('region', { name: 'Travel Planner Agent needs your input' })
-    expect(within(card).getByText('Which destination?')).toBeInTheDocument()
+    expect(within(record).queryByText(/Allow this call/)).toBeNull()
+    const card = await screen.findByRole('region', { name: 'Your check rule needs your approval' })
+    const asked = within(card).getByText(/^Allow this call to Travel Planner Agent - Trip planning\?/)
+    expect(asked.textContent).toBe('Allow this call to Travel Planner Agent - Trip planning?\n\nGenerate a travel plan')
+    // A long prompt scrolls inside the card, so both buttons stay in view.
+    expect(asked).toHaveClass('overflow-y-auto')
+    expect(asked).toHaveAttribute('tabindex', '0')
     expect(screen.queryByRole('textbox', { name: /message/i })).toBeNull()
     expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/)
   })
 
   it('shows each registered agent\'s own avatar and a generic one for the external client', async () => {
+    api.steps = [step({ questions: [question(AGENT_ASKED)] })]
     render(<SessionRecordView sessionId="sess-1" />)
     const record = await screen.findByRole('list', { name: 'Session record' })
     const [clientEntry, agentEntry] = within(record).getAllByRole('listitem').filter(item => item.firstElementChild?.hasAttribute('data-avatar'))
@@ -195,24 +207,121 @@ describe('SessionRecordView', () => {
     window.sessionStorage.removeItem(SESSION_LIST_QUERY_STORAGE_KEY)
   })
 
-  it('answers a pending question', async () => {
+  it.each([
+    ['Approve', 'approve'],
+    ['Reject', 'refuse'],
+  ])('answers a check rule with %s', async (button, answer) => {
     render(<SessionRecordView sessionId="sess-1" />)
-    fireEvent.change(await screen.findByPlaceholderText('Type your answer…'), { target: { value: 'Kyoto' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(await screen.findByRole('button', { name: button }))
 
-    await waitFor(() => expect(api.respondToHitlBatch).toHaveBeenCalledWith(
-      'conv-1', 'int-1', [{ requestId: 'q1', answer: 'Kyoto' }], 'cr-1', expect.any(Function),
-    ))
+    await waitFor(() => expect(api.answerSessionQuestion).toHaveBeenCalledWith('sess-1', 'int-1', answer, expect.any(Function)))
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(api.answerSessionQuestion).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects the request with its interaction version', async () => {
+  it('asks the next question once the first is answered', async () => {
+    api.answerSessionQuestion.mockImplementationOnce(async () => {
+      api.record = { ...api.record, waiting_question: NEXT_QUESTION }
+    })
     render(<SessionRecordView sessionId="sess-1" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Reject' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Reject request' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
 
-    await waitFor(() => expect(api.cancelHitl).toHaveBeenCalledWith(
-      'conv-1', 'int-1', 3, expect.any(String), expect.any(Function),
-    ))
+    expect(await screen.findByText(/^Allow this call to Hotel Agent\?/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    await waitFor(() => expect(api.answerSessionQuestion).toHaveBeenLastCalledWith('sess-1', 'int-2', 'refuse', expect.any(Function)))
+  })
+
+  it('does not answer the next question with the second click of a double click', async () => {
+    api.answerSessionQuestion.mockImplementationOnce(async () => {
+      api.record = { ...api.record, waiting_question: NEXT_QUESTION }
+    })
+    render(<SessionRecordView sessionId="sess-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }), { detail: 1 })
+    await screen.findByText(/^Allow this call to Hotel Agent\?/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }), { detail: 2 })
+    expect(api.answerSessionQuestion).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }), { detail: 1 })
+    expect(api.answerSessionQuestion).toHaveBeenLastCalledWith('sess-1', 'int-2', 'approve', expect.any(Function))
+  })
+
+  it.each(['saved', 'failed'])('keeps the next question open when the last answer turns out %s late', async outcome => {
+    let finish = () => {}
+    api.answerSessionQuestion.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = outcome === 'saved' ? resolve : () => reject(new ApiError(503, 'Service Unavailable'))
+    }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPlain(<QueryClientProvider client={client}><SessionRecordView sessionId="sess-1" /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+
+    // A poll shows the next question before the first answer's response.
+    api.record = { ...api.record, waiting_question: NEXT_QUESTION }
+    await act(async () => { await client.invalidateQueries() })
+    await screen.findByText(/^Allow this call to Hotel Agent\?/)
+    await act(async () => { finish() })
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+  })
+
+  it('opens on the question once the steps above it are there', async () => {
+    let load = () => {}
+    api.getSessionSteps.mockImplementation((id: string) => new Promise(resolve => { load = () => resolve(stepsPage(id)) }))
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    try {
+      render(<SessionRecordView sessionId="sess-1" />)
+      await screen.findByRole('button', { name: 'Approve' })
+      expect(scroll).not.toHaveBeenCalled()
+      await act(async () => { load() })
+      await screen.findByRole('list', { name: 'Session record' })
+      expect(scroll).toHaveBeenCalledTimes(1)
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
+  it('reads the session again when the question was decided elsewhere', async () => {
+    api.answerSessionQuestion.mockImplementationOnce(async () => {
+      api.record = { ...api.record, state: 'working', waiting_question: null }
+      throw new ApiError(409, 'Conflict', { detail: { code: 'question_not_pending', message: 'The question is no longer pending' } })
+    })
+    render(<SessionRecordView sessionId="sess-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+  })
+
+  it.each([
+    ['a 503', new ApiError(503, 'Service Unavailable', { detail: { code: 'step_store_unavailable', message: 'The step store is unavailable' } })],
+    ['a 502', new ApiError(502, 'Bad Gateway')],
+    ['a 404', new ApiError(404, 'Not Found', { detail: { code: 'session_not_found', message: 'Session not found' } })],
+    ['a timeout', Object.assign(new Error('Aborted'), { name: 'AbortError' })],
+    ['a network error', new TypeError('Failed to fetch')],
+  ])('keeps the question open after %s', async (_name, error) => {
+    api.answerSessionQuestion.mockImplementationOnce(async () => { throw error })
+    render(<SessionRecordView sessionId="sess-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("The answer couldn't be saved. Try again.")
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(api.answerSessionQuestion).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [503, true],
+    [404, false],
+  ])('after a later read fails with %i, the record and its question stay: %s', async (status, stays) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPlain(<QueryClientProvider client={client}><SessionRecordView sessionId="sess-1" /></QueryClientProvider>)
+    await screen.findByRole('button', { name: 'Approve' })
+    api.getSessionRecord.mockImplementation(async () => { throw new ApiError(status, 'Failed') })
+    await act(async () => { await client.invalidateQueries() })
+
+    await waitFor(() => expect(client.getQueryCache().getAll().some(query => query.state.status === 'error')).toBe(true))
+    expect(screen.queryByText('This session was not found.') === null).toBe(stays)
+    expect(screen.queryByRole('button', { name: 'Approve' }) !== null).toBe(stays)
   })
 
   it('closes the session from the panel after confirmation', async () => {
@@ -224,13 +333,13 @@ describe('SessionRecordView', () => {
   })
 
   it('tells the story of an answered request with the owner\'s answer, the reply and the skill', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.record = { ...api.record, state: 'completed' }
     api.steps = [settledAt({
       state: 'completed',
       result: 'Day 1: Fushimi Inari',
       duration_ms: 61000,
-      questions: [question({ outcome: 'answered', resolved_at: '2026-10-14T09:01:00Z', answers: [{ label: 'Destination', text: 'Kyoto' }], answered_by: 'owner' })],
+      questions: [question({ ...AGENT_ASKED, outcome: 'answered', resolved_at: '2026-10-14T09:01:00Z', answers: [{ label: 'Destination', text: 'Kyoto' }], answered_by: 'owner' })],
     })]
     render(<SessionRecordView sessionId="sess-1" />)
 
@@ -248,7 +357,7 @@ describe('SessionRecordView', () => {
   })
 
   it('folds a long reply behind Show full reply', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({ state: 'completed', result: 'Line\n'.repeat(20), questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Show full reply' }))
@@ -256,7 +365,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows a call the check rules denied with the rule sentence', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'denied',
       reason: "The owner's check rule rule_abc denied this agent call.",
@@ -270,7 +379,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows a refused check rule question as the answer Reject and a rejected request', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'rejected',
       questions: [question({
@@ -297,7 +406,7 @@ describe('SessionRecordView', () => {
     ['other-client', 'no_token', 'A client'],
     ['no_token', null, 'A client'],
   ])('names the client %s (Step client %s) that answered for the owner', async (clientId, stepClient, name) => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'completed',
       result: 'Booked',
@@ -319,7 +428,7 @@ describe('SessionRecordView', () => {
   })
 
   it('says when a person gave the answer', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.record = { ...api.record, state: 'completed' }
     api.steps = [settledAt({
       state: 'completed',
@@ -339,7 +448,7 @@ describe('SessionRecordView', () => {
   })
 
   it('says when the record does not say who answered', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'completed',
       result: 'Booked',
@@ -354,7 +463,7 @@ describe('SessionRecordView', () => {
   })
 
   it('credits a client\'s refusal of a check rule question to the client', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'rejected',
       questions: [question({
@@ -378,7 +487,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows a Step the closed session stopped', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.record = { ...api.record, status: 'closed', state: 'closed' }
     api.steps = [step({ state: 'closed', questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
@@ -391,10 +500,14 @@ describe('SessionRecordView', () => {
   it.each([
     ['provider_error', 'The model provider returned an error.'],
     ['time_limit_exceeded', 'The step ran over its time limit.'],
+    ['agent_not_found', 'The agent was not found.'],
+    ['agent_unavailable', 'The agent is not available.'],
+    ['subnet_not_found', 'The network was not found.'],
+    ['forbidden', 'Access to the network was refused.'],
     ['agent_timeout', 'The request failed.'],
     ['The agent stopped responding.', 'The agent stopped responding.'],
   ])('shows the failure %s as %s', async (reason, text) => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({ state: 'failed', reason, questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
 
@@ -404,7 +517,7 @@ describe('SessionRecordView', () => {
   })
 
   it.each(['canceled', 'canceled:room_closed'])('shows a Step that failed as %s as canceled', async (reason) => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({ state: 'failed', reason, duration_ms: 2000, questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
 
@@ -418,7 +531,7 @@ describe('SessionRecordView', () => {
       step({
         step_id: 'cr-2',
         prompt: 'Book a hotel',
-        questions: [question({ question_id: 'int-2', items: [{ label: 'Budget', text: 'What budget?' }] })],
+        questions: [question({ question_id: 'int-2', items: [{ label: null, text: 'Allow this call to Hotel Agent?' }] })],
       }),
     ]
     render(<SessionRecordView sessionId="sess-1" />)
@@ -426,12 +539,12 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     // The bar answers int-1; the second step's question shows its own text.
     expect(within(record).getAllByText('needs your answer below')).toHaveLength(1)
-    expect(within(record).getByText('What budget?')).toBeInTheDocument()
-    expect(within(record).queryByText('Which destination?')).toBeNull()
+    expect(within(record).getByText('Allow this call to Hotel Agent?')).toBeInTheDocument()
+    expect(within(record).queryByText('Allow this call to Travel Planner Agent - Trip planning?')).toBeNull()
   })
 
   it('credits a Step its client canceled to the client', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({ state: 'failed', reason: 'canceled:client_canceled', duration_ms: 2000, questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
 
@@ -442,7 +555,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows the spinner for a Step still working after an answered question', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [step({
       state: 'working',
       questions: [question({ outcome: 'answered', resolved_at: '2026-10-14T09:01:00Z', answers: [{ label: null, text: 'Kyoto' }], answered_by: 'owner' })],
@@ -464,7 +577,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows the owner\'s reject of a question once', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'rejected',
       questions: [question({ outcome: 'canceled', resolved_at: '2026-10-14T09:01:00Z' })],
@@ -481,7 +594,7 @@ describe('SessionRecordView', () => {
     ['canceled', 'The question was canceled.'],
     ['error', 'The question could not be completed.'],
   ])('shows a %s question and why the request failed', async (outcome, text) => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'failed',
       reason: 'Human input request expired',
@@ -496,10 +609,25 @@ describe('SessionRecordView', () => {
     expect(within(record).getByText('Human input request expired')).toBeInTheDocument()
   })
 
+  it('shows an ask that expired as unanswered, and why the step failed', async () => {
+    api.record = { ...api.record, waiting_question: null }
+    api.steps = [settledAt({
+      state: 'failed',
+      reason: 'question_expired',
+      questions: [question({ outcome: 'expired', resolved_at: '2026-10-14T09:02:00Z' })],
+    })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    const ended = within(record).getByText('got no answer').closest('li') as HTMLElement
+    expect(within(ended).getByText('Your check rules')).toBeInTheDocument()
+    expect(within(record).getByText('You did not answer in time.')).toBeInTheDocument()
+  })
+
   it('shows a session opened without a step as Open with no requests', async () => {
     api.record = { ...api.record, state: 'open', paused_agent_id: null }
     api.steps = []
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     render(<SessionRecordView sessionId="sess-1" />)
 
     expect(await screen.findByText('No requests yet.')).toBeInTheDocument()
@@ -508,19 +636,17 @@ describe('SessionRecordView', () => {
 
   it('loads and shows the Steps of a record with no conversation', async () => {
     api.record = { ...api.record, conversation_id: null, state: 'working', paused_agent_id: null }
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({ state: 'completed', result: 'Here is your plan', questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText('Here is your plan')).toBeInTheDocument()
     expect(api.getSessionSteps).toHaveBeenCalledWith('sess-1', expect.anything(), expect.anything(), expect.anything())
-    // No conversation: no question cards to read.
-    expect(api.fetchPendingHitlRequests).not.toHaveBeenCalled()
   })
 
   it('shows a request that never started', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [step({ state: 'failed', reason: 'run_not_started', started_at: null, questions: [] })]
     render(<SessionRecordView sessionId="sess-1" />)
 
@@ -535,7 +661,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows a held question with the client without a no-answer entry', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'waiting_on_client',
       questions: [question({ outcome: 'with_client' })],
@@ -551,7 +677,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows a question the client replied to, with its replies', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'working',
       questions: [question({ outcome: 'replied', replies: ['Paris, if it is cheaper.'] })],
@@ -567,7 +693,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows that the client replied when its replies could not be read', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'working',
       questions: [question({ outcome: 'replied', replies: [] })],
@@ -580,7 +706,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows the earlier replies of a question the agent asked again', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'waiting_on_client',
       questions: [question({ outcome: 'with_client', replies: ['Paris', 'Rome'] })],
@@ -594,7 +720,7 @@ describe('SessionRecordView', () => {
   })
 
   it('shows a dropped question without saying the agent asked you', async () => {
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
     api.steps = [settledAt({
       state: 'failed',
       reason: 'canceled:client_canceled',
@@ -644,7 +770,7 @@ describe('SessionRecordView steps paging', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     api.record = { ...DEFAULT_RECORD, state: 'working', paused_agent_id: null }
-    api.pending = []
+    api.record = { ...api.record, waiting_question: null }
   })
   afterEach(() => {
     vi.useRealTimers()

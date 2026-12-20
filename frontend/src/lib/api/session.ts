@@ -1,4 +1,5 @@
-// Owner-side session API: list, read the record and its Steps, close.
+// Owner-side session API: list, read the record and its Steps, answer a check
+// rule's question, close.
 import { getApiUrl } from '../utils'
 import { apiGet, apiPost } from '../api-client'
 
@@ -47,6 +48,14 @@ export interface SessionListResponse {
   has_more: boolean
 }
 
+/** A check rule's question that waits for the owner: its text, then the prompt. */
+export interface SessionWaitingQuestion {
+  question_id: string
+  step_id: string
+  asked_at: string
+  text: string
+}
+
 export interface SessionRecord {
   session_id: string
   state: SessionState
@@ -63,6 +72,8 @@ export interface SessionRecord {
   status: 'open' | 'closed'
   conversation_id: string | null
   closed_at: string | null
+  /** The oldest one; its Step may be older than the loaded Steps. */
+  waiting_question: SessionWaitingQuestion | null
 }
 
 /** How a Question ended. `unanswered`: the Step ended before anyone answered. */
@@ -139,6 +150,13 @@ export interface SessionQuestionPassedOn {
   status: 'passed_on'
 }
 
+export interface SessionQuestionAnswered {
+  session_id: string
+  question_id: string
+  answer: 'approve' | 'refuse'
+  status: 'accepted'
+}
+
 export interface SessionClosed {
   session_id: string
   status: 'open' | 'closed'
@@ -185,6 +203,20 @@ export function getSessionSteps(
   if (options?.limit !== undefined) params.set('limit', String(options.limit))
   if (options?.since !== undefined) params.set('since', options.since)
   return apiGet<SessionSteps>(withQuery(sessionUrl(sessionId, '/steps'), params), getToken, signal)
+}
+
+/** Allow or refuse the agent call a check rule asked about. */
+export function answerSessionQuestion(
+  sessionId: string,
+  questionId: string,
+  answer: 'approve' | 'refuse',
+  getToken?: () => Promise<string | null>,
+): Promise<SessionQuestionAnswered> {
+  return apiPost<SessionQuestionAnswered>(
+    sessionUrl(sessionId, `/record/questions/${encodeURIComponent(questionId)}/answer`),
+    { answer },
+    getToken,
+  )
 }
 
 /** Close the session as its owner; the client's own close route needs its token. */

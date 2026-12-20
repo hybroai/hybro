@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Bot, Check, Copy, Loader2 } from 'lucide-react'
@@ -22,12 +22,7 @@ import { HitlResponseBar, type HitlBatchAnswer, type HitlPromptView } from '@/co
 import { MarkdownContent } from '@/components/markdown-content'
 import { StatusIndicator } from '@/components/status-indicator'
 import {
-  cancelHitl,
-  fetchPendingHitlRequests,
-  respondToHitlBatch,
-  type HitlPendingRequest,
-} from '@/lib/api/hitl'
-import {
+  answerSessionQuestion,
   closeSession,
   getSessionRecord,
   getSessionSteps,
@@ -41,9 +36,7 @@ import {
 import { ApiError } from '@/lib/api-client'
 import { useAuth } from '@/lib/auth'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
-import { parseHitlPresentation } from '@/lib/hitl/presentation'
 import { routes } from '@/lib/routes'
-import { hitlLifecycleState } from '@/lib/selectors/select-hitl'
 import { formatSessionDuration, formatSessionTime, sessionAgentNames, sessionClientLabel, sessionClientName } from '@/lib/session-format'
 import { ClientLabel } from './client-label'
 import { SESSION_LIST_QUERY_STORAGE_KEY, sessionName } from '@/lib/session-list-state'
@@ -89,37 +82,6 @@ function isStepNotFound(error: unknown): boolean {
 
 const recordKey = (sessionId: string) => ['session-record', sessionId] as const
 const stepsKey = (sessionId: string) => ['session-steps', sessionId] as const
-const pendingKey = (conversationId: string) => ['session-pending', conversationId] as const
-
-function newRequestId(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `owner-${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
-
-// The pending API returns one row per question; the chat question card takes
-// the same shape the chat store produces.
-function toPromptView(request: HitlPendingRequest): HitlPromptView | null {
-  if (!request.interaction_id) return null
-  return {
-    hitlId: request.request_id,
-    source: request.source,
-    agentName: request.agent_name,
-    prompt: request.prompt,
-    promptType: request.prompt_type,
-    choices: request.choices ?? undefined,
-    presentation: parseHitlPresentation(request),
-    interactionId: request.interaction_id,
-    lifecycleState: hitlLifecycleState({
-      interactionStatus: request.interaction_status,
-      applicationStatus: request.application_status,
-      question: request.prompt,
-    }),
-    errorMessage: request.application_error ?? undefined,
-    clientRequestId: request.client_request_id ?? undefined,
-    groupIndex: request.question_index,
-  }
-}
 
 // The remembered list view only changes on the list page, so there is
 // nothing to subscribe to here.
@@ -253,6 +215,11 @@ const FAILURE_TEXT: Record<string, string> = {
   hitl_error: 'A question could not be completed.',
   rejected: 'The request was rejected.',
   time_limit_exceeded: 'The step ran over its time limit.',
+  question_expired: 'You did not answer in time.',
+  agent_not_found: 'The agent was not found.',
+  agent_unavailable: 'The agent is not available.',
+  subnet_not_found: 'The network was not found.',
+  forbidden: 'Access to the network was refused.',
   internal_error: 'The run could not be completed.',
 }
 
@@ -283,6 +250,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   client: string
   open: boolean
 }) {
+  const asker = question.asked_by === 'system' ? 'owner' : 'agent'
   const askedBy = question.asked_by === 'system' ? 'Your check rules' : agent
   const askedClient = question.outcome === 'with_client'
     || question.outcome === 'dropped'
@@ -290,7 +258,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   const entries: ReactNode[] = [
     <Entry
       key="asked"
-      actor={question.asked_by === 'system' ? 'owner' : 'agent'}
+      actor={asker}
       agentId={agentId}
       name={askedBy}
       action={
@@ -346,7 +314,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
     )
   } else if (QUESTION_END[question.outcome]) {
     entries.push(
-      <Entry key="ended" actor="agent" agentId={agentId} name={agent} action="got no answer" at={question.resolved_at}>
+      <Entry key="ended" actor={asker} agentId={agentId} name={askedBy} action="got no answer" at={question.resolved_at}>
         <p className="text-muted-foreground">{QUESTION_END[question.outcome]}</p>
       </Entry>,
     )
@@ -519,7 +487,6 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     },
     retry: false,
   })
-  const conversationId = record.data?.conversation_id ?? null
   const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
   const pollMs = active ? ACTIVE_POLL_MS : IDLE_POLL_MS
 
@@ -571,18 +538,10 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       }
       return { ...response, mode }
     },
-    // Once the record is read: a Session the client opened has no
-    // conversation, and its Steps load all the same.
     enabled: record.data !== undefined,
     refetchInterval: pollMs,
     // Leaving the ticket drops its Steps: a new mount starts from the newest.
     gcTime: 0,
-  })
-  const pending = useQuery({
-    queryKey: pendingKey(conversationId ?? ''),
-    queryFn: () => fetchPendingHitlRequests(conversationId as string, getToken),
-    enabled: Boolean(conversationId) && record.data?.status === 'open',
-    refetchInterval: pollMs,
   })
 
   const sessionSteps = steps.data?.steps ?? []
@@ -626,41 +585,46 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       ? { id: firstStepId, top: first.getBoundingClientRect().top + window.scrollY }
       : null
   })
-  const prompts = useMemo(() => {
-    const views = (pending.data?.requests ?? []).map(toPromptView).filter(view => view !== null)
-    const first = views[0]?.interactionId
-    return views.filter(view => view.interactionId === first)
-  }, [pending.data])
-  const deciding = record.data?.status === 'open' && prompts.length > 0
+  const waiting = record.data?.waiting_question
+  const deciding = waiting != null
+  const prompts: HitlPromptView[] = waiting ? [{
+    hitlId: waiting.question_id,
+    interactionId: waiting.question_id,
+    source: 'system',
+    prompt: waiting.text,
+    promptType: 'approval',
+    lifecycleState: 'open',
+  }] : []
 
-  // Open on the question when the session is waiting for the owner.
+  // Open on the question when the session is waiting for the owner, once the
+  // Steps above it are there.
   useEffect(() => {
-    if (!deciding || scrolledToCard.current) return
+    if (!deciding || steps.isLoading || scrolledToCard.current) return
     scrolledToCard.current = true
     cardRef.current?.scrollIntoView?.({ block: 'center' })
-  }, [deciding])
+  }, [deciding, steps.isLoading])
 
   const refresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
       queryClient.invalidateQueries({ queryKey: stepsKey(sessionId) }),
-      conversationId ? queryClient.invalidateQueries({ queryKey: pendingKey(conversationId) }) : null,
       queryClient.invalidateQueries({ queryKey: ['sessions'] }),
     ])
   }
 
-  const answer = async (interactionId: string, answers: HitlBatchAnswer[], clientRequestId?: string) => {
-    await respondToHitlBatch(conversationId as string, interactionId, answers, clientRequestId ?? newRequestId(), getToken)
-    void refresh()
-  }
-  const reject = async (_requestId: string, interactionId?: string) => {
-    const version = pending.data?.requests.find(request => request.interaction_id === interactionId)?.interaction_version ?? 1
+  const answer = async (questionId: string, [{ answer: decision }]: HitlBatchAnswer[]) => {
     try {
-      await cancelHitl(conversationId as string, interactionId as string, version, newRequestId(), getToken)
-    } catch {
-      toast.error("The request couldn't be rejected. Try again.")
+      await answerSessionQuestion(sessionId, questionId, decision === 'Approve' ? 'approve' : 'refuse', getToken)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // Decided elsewhere, or over: the record says what happened.
+        void refresh()
+        throw error
+      }
+      // The question stays open here; if the answer was saved after all, the
+      // next one is a 409.
+      throw new Error("The answer couldn't be saved. Try again.")
     }
-    await refresh()
   }
 
   const close = useMutation({
@@ -692,7 +656,8 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       </div>
     )
   }
-  if (record.isError || !record.data) {
+  // A later read that fails keeps what the page shows, unless the session is gone.
+  if (!record.data || (record.error instanceof ApiError && record.error.status === 404)) {
     return (
       <div className="flex flex-col gap-4 px-6 py-6 max-md:px-3">
         {back}
@@ -750,7 +715,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
                       <StepEntries
                         step={step}
                         client={sessionClientName(data)}
-                        answeredBelow={deciding ? prompts[0]?.interactionId ?? null : null}
+                        answeredBelow={waiting?.question_id ?? null}
                       />
                     </ol>
                   </li>
@@ -758,9 +723,9 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
               </ol>
             </>
           )}
-          {deciding && conversationId ? (
+          {waiting ? (
             <div ref={cardRef}>
-              <HitlResponseBar hitls={prompts} onSubmit={answer} onCancel={reject} onRefresh={refresh} />
+              <HitlResponseBar key={waiting.question_id} hitls={prompts} onSubmit={answer} onRefresh={refresh} />
             </div>
           ) : null}
         </section>

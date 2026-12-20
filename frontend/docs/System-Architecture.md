@@ -949,7 +949,7 @@ src/lib/api/
 |-- agent-call-detail.ts       # canonical Agent call detail request and parsing
 |-- canonical-agent-call-detail-query.ts # shared TanStack Query identity for call detail
 |-- room.ts
-|-- session.ts                 # owner session list, record, Steps (`GET /sessions/{id}/steps`), owner close (`POST /sessions/{id}/record/close`)
+|-- session.ts                 # owner session list, record, Steps (`GET /sessions/{id}/steps`), answer to a check rule's question (`POST /sessions/{id}/record/questions/{question_id}/answer`), owner close (`POST /sessions/{id}/record/close`)
 |-- sse.ts
 |-- inspection.ts
 |-- files.ts
@@ -1159,12 +1159,13 @@ segment.
   asking the client; each of the client's replies (`replies`, a short
   summary each, or a fixed label for a sign-in reply) follows as the client
   having replied, and a question whose outcome is `replied` stays so whatever
-  follows. A pending question appears at the end of the
-  record in the same `HitlResponseBar` card the chat composer uses (pending
-  rows from `GET /rooms/{id}/hitl/pending` mapped with the shared
-  `hitlLifecycleState`; Send calls `respondToHitlBatch`, Reject cancels through
-  `cancelHitl`), and the page opens scrolled to it. The record, Steps, and
-  pending questions poll every 4 s while the session is working or waiting
+  follows. The record's `waiting_question`, the oldest check rule's question
+  that waits for the owner, appears at the end of the record in the same
+  `HitlResponseBar` card the chat composer uses: the question and the Step's
+  whole prompt, which scrolls inside the card when long. Approve and Reject call
+  `answerSessionQuestion`. A 409 (decided elsewhere, or over) reads the session
+  again; after any other error the card stays and says to try again. The page opens
+  scrolled to the card. The record and Steps poll every 4 s while the session is working or waiting
   (on the owner or on its client) and every 20 s otherwise. Times are formatted in English
   (`src/lib/session-format.ts`)
   whatever the browser locale. The sidebar **Inbox** entry carries its own
@@ -1468,12 +1469,12 @@ the only place that probes `/hybro-mcp`, through `useMcpStatus`.
 `/rules` renders `RulesPage` (`src/components/rules/rules-page.tsx`), titled
 "Rules". A **How rules work** card says, in plain words, which calls the rules
 cover and how they are read: the first rule that is on and matches the agent
-decides; no match allows the call; rules are checked when a new agent call is
-about to be sent, in Room chat and through the Client API alike; a call that
-already passed the check, and a reply to an agent that asked a question, are
-not checked again; Allow sends, Deny refuses (Room chat tells the model; a
-Client API step ends as denied), and Ask holds the call until the owner
-approves or rejects it, and if the work stops first the call is not sent.
+decides; no match allows the call; rules are checked when a step is sent to an
+agent, in Room chat and through the Client API alike; a rule changed later does
+not touch a step that was already sent; Allow sends, Deny refuses (Room chat
+tells the model; a Client API step ends as denied), and Ask holds the call until
+the owner approves or rejects it in the Inbox (a link to the sessions that
+wait), and if the work stops first the call is not sent.
 
 The list comes from `useRules` (`GET {api_prefix}/rules`, key `['rules']`)
 through `src/lib/api/rules.ts`. Each row shows its position, an agent select
