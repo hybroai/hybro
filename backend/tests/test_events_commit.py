@@ -341,6 +341,135 @@ async def test_event_carries_its_step_and_request_id(mongo, log):
     assert stored["record"] == "step"
 
 
+# -- find and delete inside a commit -----------------------------------------
+
+
+async def _seed(log, *record_ids: str, session_id: str = "s1") -> None:
+    async def write(change):
+        for record_id in record_ids:
+            await change.collection(RECORDS).insert_one(
+                {"record_id": record_id, "state": "running"}
+            )
+            await change.event(
+                record="test", record_id=record_id, state="running", data={}
+            )
+
+    await log.commit(session_id, write)
+
+
+async def _ids(mongo) -> list[str]:
+    return sorted(row["record_id"] for row in await _rows(mongo, RECORDS))
+
+
+async def test_find_sees_the_commits_own_writes(mongo, log):
+    await _seed(log, "a", "b")
+
+    async def write(change):
+        records = change.collection(RECORDS)
+        await records.insert_one({"record_id": "c", "state": "running"})
+        await records.find_one_and_update(
+            {"record_id": "a"}, {"$set": {"state": "done"}}
+        )
+        return await records.find(
+            {"state": "running"}, projection={"_id": 0, "record_id": 1}
+        )
+
+    found = await log.commit("s1", write)
+
+    assert sorted(row["record_id"] for row in found) == ["b", "c"]
+    assert all(set(row) == {"record_id"} for row in found)
+
+
+async def test_delete_many_deletes_every_match_and_counts_them(mongo, log):
+    await _seed(log, "a", "b")
+
+    async def write(change):
+        records = change.collection(RECORDS)
+        await records.insert_one({"record_id": "c", "state": "done"})
+        deleted = await records.delete_many({"state": "running"})
+        return deleted, await records.delete_many({"state": "running"})
+
+    assert await log.commit("s1", write) == (2, 0)
+    assert await _ids(mongo) == ["c"]
+
+
+async def test_an_abort_undoes_the_deletes(mongo, log):
+    await _seed(log, "a", "b")
+
+    class Boom(Exception):
+        pass
+
+    async def write(change):
+        await change.collection(RECORDS).delete_many({})
+        await change.delete_log()
+        raise Boom
+
+    with pytest.raises(Boom):
+        await log.commit("s1", write)
+
+    assert await _ids(mongo) == ["a", "b"]
+    assert [e.seq for e in await log.read("s1", after=0, limit=10)] == [1, 2]
+    assert await log.last_seq("s1") == 2
+
+
+async def test_delete_log_leaves_no_event_and_no_counter(mongo, log):
+    await _seed(log, "a")
+    await _seed(log, "b", session_id="s2")
+
+    await log.commit("s1", lambda change: change.delete_log())
+
+    assert await log.read("s1", after=0, limit=10) == []
+    assert await log.last_seq("s1") == 0
+    assert await mongo.collection("core_event_seq").find_one({"_id": "s1"}) is None
+    # Another Session's log is untouched.
+    assert [e.seq for e in await log.read("s2", after=0, limit=10)] == [1]
+    assert await log.last_seq("s2") == 1
+
+
+async def test_a_commit_that_raced_a_delete_log_reruns_and_loses(mongo, log):
+    await _seed(log, "a")
+    deleted = asyncio.Event()
+    release = asyncio.Event()
+    attempts: list[object] = []
+
+    async def delete(change):
+        await change.collection(RECORDS).delete_many({})
+        await change.delete_log()
+        deleted.set()
+        await release.wait()
+
+    async def late(change):
+        attempts.append(change)
+        if len(attempts) >= 2:
+            release.set()
+        await change.event(record="test", record_id="a", state="done", data={})
+        await change.collection(RECORDS).find_one_and_update(
+            {"record_id": "a", "state": "running"}, {"$set": {"state": "done"}}
+        )
+
+    deleting = asyncio.create_task(log.commit("s1", delete))
+    await asyncio.wait_for(deleted.wait(), 10)
+    if _is_fake(mongo):
+        # The fake runs one commit at a time: the late one starts after.
+        release.set()
+    with pytest.raises(Lost):
+        await asyncio.wait_for(log.commit("s1", late), 30)
+    await deleting
+
+    assert _is_fake(mongo) or len(attempts) >= 2
+    assert await _rows(mongo, RECORDS) == []
+    assert await log.read("s1", after=0, limit=10) == []
+    assert await mongo.collection("core_event_seq").find_one({"_id": "s1"}) is None
+
+
+async def test_a_commit_that_deletes_wakes_the_sessions_waiters(mongo, log):
+    await _seed(log, "a")
+
+    async with log.waiter("s1") as waiter:
+        await log.commit("s1", lambda change: change.delete_log())
+        assert await waiter.wait(5) is True
+
+
 # -- the fake's transactions -------------------------------------------------
 
 
@@ -354,6 +483,10 @@ async def test_fake_refuses_a_core_write_without_the_commit_session():
         await collection.raw_collection.insert_one({"step_id": "a"})
     with pytest.raises(AssertionError, match="core_steps"):
         await collection.update_one({"step_id": "a"}, {"$set": {"x": 1}})
+    with pytest.raises(AssertionError, match="core_steps"):
+        await collection.delete_many({"step_id": "a"})
+    with pytest.raises(AssertionError, match="core_steps"):
+        await collection.raw_collection.delete_many({"step_id": "a"})
 
     async with mongo.start_session() as session:
         # A session with no open transaction is not the commit's session.
@@ -361,6 +494,8 @@ async def test_fake_refuses_a_core_write_without_the_commit_session():
             await collection.raw_collection.insert_one(
                 {"step_id": "a"}, session=session
             )
+        with pytest.raises(AssertionError, match="core_steps"):
+            await collection.raw_collection.delete_many({}, session=session)
 
         async def write(tx):
             await collection.raw_collection.insert_one({"step_id": "a"}, session=tx)

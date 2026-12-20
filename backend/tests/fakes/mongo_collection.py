@@ -112,6 +112,22 @@ class _InsertResult:
         self.inserted_id = inserted_id
 
 
+class _DeleteResult:
+    def __init__(self, deleted_count: int) -> None:
+        self.deleted_count = deleted_count
+
+
+class _FakeCursor:
+    """What Motor's ``find`` returns: the read runs at ``to_list``."""
+
+    def __init__(self, read: Callable[[], Awaitable[list[dict]]]) -> None:
+        self._read = read
+
+    async def to_list(self, length: int | None) -> list[dict]:
+        rows = await self._read()
+        return rows if length is None else rows[:length]
+
+
 class FakeCollection:
     def __init__(
         self,
@@ -230,6 +246,9 @@ class FakeCollection:
 
     async def delete_many(self, query: dict) -> int:
         self._refuse_core_write()
+        return self._delete_many(query)
+
+    def _delete_many(self, query: dict) -> int:
         before = len(self.rows)
         self.rows = [row for row in self.rows if not matches(row, query)]
         return before - len(self.rows)
@@ -359,6 +378,17 @@ class _RawFakeCollection:
         self, query: dict, session: FakeClientSession | None = None, **kwargs: Any
     ) -> dict | None:
         return await self._collection.find_one(query, **kwargs)
+
+    def find(
+        self, query: dict, session: FakeClientSession | None = None, **kwargs: Any
+    ) -> _FakeCursor:
+        return _FakeCursor(lambda: self._collection.find(query, **kwargs))
+
+    async def delete_many(
+        self, query: dict, session: FakeClientSession | None = None
+    ) -> _DeleteResult:
+        self._writing(session)
+        return _DeleteResult(self._collection._delete_many(query))
 
     async def insert_one(
         self, document: dict, session: FakeClientSession | None = None

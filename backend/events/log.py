@@ -14,7 +14,9 @@ Every commit writes its Session's counter, so commits and seq numbers have one
 order. Two open commits on a Session whose counter exists conflict, and the
 later one reruns; a commit that creates the counter may instead wait for the
 other. Only a Session's opening commit creates it, and no write callback waits
-on anything outside MongoDB.
+on anything outside MongoDB. ``change.delete_log()`` deletes the Session's
+Events and counter; an open commit of that Session conflicts with it, reruns and
+finds its record gone.
 """
 
 from __future__ import annotations
@@ -83,8 +85,18 @@ class CoreCollection:
     async def find_one(self, query: dict, **kwargs: Any) -> dict | None:
         return await self._raw.find_one(query, session=self._session, **kwargs)
 
+    async def find(self, query: dict, **kwargs: Any) -> list[dict]:
+        """Every document ``query`` matches, the commit's own writes included."""
+        cursor = self._raw.find(query, session=self._session, **kwargs)
+        return await cursor.to_list(None)
+
     async def insert_one(self, document: dict) -> None:
         await self._raw.insert_one(document, session=self._session)
+
+    async def delete_many(self, query: dict) -> int:
+        """Delete every document ``query`` matches; return how many."""
+        result = await self._raw.delete_many(query, session=self._session)
+        return int(result.deleted_count)
 
     async def find_one_and_update(
         self, query: dict, update: dict, *, projection: dict | None = None
@@ -112,6 +124,7 @@ class Change:
         self._session = session
         self._session_id = session_id
         self._events: list[dict[str, Any]] = []
+        self._log_deleted = False
         self.at = datetime.now(UTC)
 
     def collection(self, name: str) -> CoreCollection:
@@ -146,6 +159,14 @@ class Change:
         )
         return seq
 
+    async def delete_log(self) -> None:
+        """Delete the Session's Events and counter; the commit writes neither."""
+        self._log_deleted = True
+        await self.collection(EVENTS_COLLECTION).delete_many(
+            {"session_id": self._session_id}
+        )
+        await self.collection(SEQ_COLLECTION).delete_many({"_id": self._session_id})
+
     async def _take_seq(self, step: int) -> int:
         # ``writes`` changes on every call, an event-less commit's too, so two
         # open commits on one Session always change the counter and conflict.
@@ -161,6 +182,9 @@ class Change:
         return int(counter["seq"])
 
     async def _finish(self) -> None:
+        if self._log_deleted:
+            # The deleted counter makes the commits on this Session conflict.
+            return
         if not self._events:
             # Every commit writes the counter: commits on one Session conflict,
             # so they and their seq numbers have one order.
