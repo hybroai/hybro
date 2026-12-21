@@ -46,6 +46,7 @@ from execution import (
     AgentCall,
     CallError,
     CallOutcome,
+    CallProgress,
     Execution,
     answer_message,
     canceled,
@@ -1084,6 +1085,25 @@ class SessionService:
         return _error("question_not_pending", "The question is no longer pending")
 
     # -- a Step's pause, its end and the start pass ----------------------------
+
+    async def task_named(self, call: AgentCall, progress: CallProgress) -> bool:
+        """Store the task ids the running call's agent named. No Event: no state
+        changes. False when the write failed and may be tried again, not when a
+        cancel, a close or a delete came first."""
+        ids = {"step_id": call.step_id, "call_id": call.call_id}
+        try:
+            await self._events.commit(
+                call.session_id,
+                lambda change: self._execution.keep_task(
+                    change, call.call_id, progress
+                ),
+            )
+        except Lost:
+            self._dropped(call.session_id, "task_id", "lost", **ids)
+        except Exception as exc:
+            self._dropped(call.session_id, "task_id", "failed", exc, **ids)
+            return False
+        return True
 
     async def call_ended(self, call: AgentCall, outcome: CallOutcome) -> None:
         """The call's end and its Step's, or their pause for the agent's question,

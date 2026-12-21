@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from a2a_adapter.step_call import CallProgress
 from common.protocols import MongoDAL
 from common.utils.mongo_indexes import create_index
 from common.utils.time import ensure_utc
@@ -91,6 +92,17 @@ class MongoAgentCallRepository:
                 "ended_at": None,
             }
         )
+
+    async def keep_task(
+        self, change: Change, call_id: str, progress: CallProgress
+    ) -> None:
+        """Store the task of a running call; ``Lost`` when it no longer runs."""
+        reached = {
+            "mode": progress.mode,
+            "task_id": progress.task_id,
+            "context_id": progress.context_id,
+        }
+        await self._move(change, call_id, ["running"], reached)
 
     async def pause(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
         """Let a running call wait for its client; ``Lost`` when it no longer

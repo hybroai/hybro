@@ -10,7 +10,7 @@ tells the agent once that a call was stopped.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -220,8 +220,11 @@ async def stream(
     agent_url: str,
     message: dict[str, Any],
     progress: CallProgress,
+    task_named: Callable[[], Awaitable[None]],
 ) -> AgentReply:
     """Stream until the first terminal, input-required or auth-required frame.
+    ``task_named`` is awaited after every other frame once the agent named its
+    task.
 
     ``ReplyFilesOverLimit`` at the frame whose files are over a limit, whatever
     would follow."""
@@ -259,6 +262,8 @@ async def stream(
                 )
             if state in QUESTION_STATES:
                 return AgentReply(kind="task", state=state, task=task)
+            if progress.task_id is not None:
+                await task_named()
     # The stream ended without a terminal frame.
     return AgentReply(kind="task", state="working", task=last)
 

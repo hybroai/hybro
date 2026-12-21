@@ -252,11 +252,13 @@ async def run_call(
     store: Files,
     progress: step_call.CallProgress,
     secret_values: SecretValues,
+    task_named: Callable[[], Awaitable[None]],
     sleep: Sleep = asyncio.sleep,
 ) -> tuple[CallOutcome, BaseException | None, list[ReturnedFile]]:
     """Send the prompt, or an answer, and run the call to its outcome; also the
     exception behind an ``agent_call_error`` or an ``agent_file_unusable``, which
     the caller logs by class, and the files of a ``done`` reply, not stored yet.
+    ``task_named`` is awaited while a stream that named its task goes on.
 
     ``CancelledError`` is not caught: the caller knows whether a stop, the time
     limit or the shutdown raised it. ``progress`` keeps what the call had reached.
@@ -277,10 +279,18 @@ async def run_call(
         progress.card = card
         message = await _message(call, card, send, files, store)
         progress.mode = "stream" if card.streaming else "send"
-        run = step_call.stream if card.streaming else step_call.send
-        reply = await run(
-            card, agent_url=call.agent_url, message=message, progress=progress
-        )
+        if card.streaming:
+            reply = await step_call.stream(
+                card,
+                agent_url=call.agent_url,
+                message=message,
+                progress=progress,
+                task_named=task_named,
+            )
+        else:
+            reply = await step_call.send(
+                card, agent_url=call.agent_url, message=message, progress=progress
+            )
         if reply.kind == "task" and reply.state in QUESTION_STATES:
             return _asked(reply, progress, secret_values), None, []
         text, error = _outcome(reply, secret_values)

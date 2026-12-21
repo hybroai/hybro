@@ -7,6 +7,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from a2a_adapter import step_call
@@ -30,7 +31,8 @@ UNENDED_PAGE = 100
 class _Running:
     """A call of this process: created or resumed, and its exchange with the
     agent not ended. ``task`` is None until ``start``, and ``begun`` is set when it
-    runs: a task canceled before that never does.
+    runs: a task canceled before that never does. ``task_kept`` is whether the
+    record has the agent's task id, or can no longer take it.
 
     Two answers to one question resume the same call id, so an entry belongs to
     the attempt that made its ``call`` object, and no other touches it.
@@ -41,9 +43,11 @@ class _Running:
     task: asyncio.Task[None] | None = None
     begun: bool = False
     stopped: bool = False
+    task_kept: bool = field(init=False)
 
     def __post_init__(self) -> None:
         self.progress = _progress(self.call)
+        self.task_kept = self.call.task_id is not None
 
 
 def _progress(call: AgentCall) -> step_call.CallProgress:
@@ -53,8 +57,8 @@ def _progress(call: AgentCall) -> step_call.CallProgress:
 class Execution:
     """Owns ``core_agent_calls`` and the tasks that run the calls.
 
-    ``create``, ``pause``, ``resume``, ``end`` and ``delete`` are writes inside a
-    commit ``session`` opens; ``start`` runs a created or resumed call, within its
+    ``create``, ``keep_task``, ``pause``, ``resume``, ``end`` and ``delete`` are writes
+    inside a commit ``session`` opens; ``start`` runs a created or resumed call, within its
     time limit, and hands its outcome to ``CallEnded``. ``stop_call`` stops a call
     whose record a commit ended or deleted, and ``cancel_remote`` tells the agent
     of a call that waited. It never decides what follows a result.
@@ -91,6 +95,12 @@ class Execution:
         """Write the call; ``start`` follows the commit, else ``forget``."""
         await self._calls.create(change, call)
         self._running[call.call_id] = _Running(call)
+
+    async def keep_task(
+        self, change: Change, call_id: str, progress: step_call.CallProgress
+    ) -> None:
+        """Store the agent's task ids while the call runs."""
+        await self._calls.keep_task(change, call_id, progress)
 
     async def pause(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
         """Let the call wait for the answer to its agent's question."""
@@ -211,6 +221,13 @@ class Execution:
                 return
         await step_call.cancel_task(progress, agent_url=call.agent_url)
 
+    @staticmethod
+    async def _task_named(running: _Running, ended: CallEnded) -> None:
+        """Store the task the agent named, once; a write that failed is tried
+        again at the next frame."""
+        if not running.task_kept:
+            running.task_kept = await ended.task_named(running.call, running.progress)
+
     async def _run(
         self,
         call: AgentCall,
@@ -237,6 +254,7 @@ class Execution:
                     store=self._files,
                     progress=running.progress,
                     secret_values=self._secret_values,
+                    task_named=partial(self._task_named, running, ended),
                     sleep=self._sleep,
                 )
         except TimeoutError:

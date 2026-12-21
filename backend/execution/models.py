@@ -36,7 +36,7 @@ class CallError:
 @dataclass(frozen=True, slots=True)
 class AgentCall:
     """One call of a Step to its agent. ``task_id`` and ``context_id`` are the
-    agent's, kept from its first question on."""
+    agent's, kept from the first frame or reply that named them."""
 
     call_id: str
     session_id: str

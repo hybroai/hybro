@@ -6,6 +6,7 @@ outcome to the ``CallEnded`` port that ``session`` implements; it never
 decides what follows a result.
 """
 
+from a2a_adapter.step_call import CallProgress
 from execution.call import canceled, interrupted
 from execution.models import AgentCall, CallError, CallOutcome, message_id
 from execution.protocols import AgentCallRepository, CallEnded
@@ -21,6 +22,7 @@ __all__ = [
     "CallEnded",
     "CallError",
     "CallOutcome",
+    "CallProgress",
     "Execution",
     "MongoAgentCallRepository",
     "answer_message",

@@ -50,8 +50,8 @@ def test_the_smaller_limit_applies(step, owner, limit):
 async def test_a_stream_over_the_limit_fails_and_tells_the_agent_once(make_rig, caplog):
     caplog.set_level(logging.INFO)
     rig, agent = await _held_rig(make_rig, time_limit=0.2)
-    # The limit's end commit is the second, after the send's.
-    end = CommitHold(rig.mongo, at="start", skip=1)
+    # The limit's end commit is the third, after the send's and the task id's.
+    end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
         session_id = (await rig.send(client)).json()["session_id"]
         await end.wait()
@@ -131,7 +131,7 @@ async def test_a_result_before_the_limit_stays(make_rig):
     """The limit passes while the result is being stored, and changes nothing."""
     rig, agent = await _held_rig(make_rig, time_limit=0.3)
     agent.release.set()
-    end = CommitHold(rig.mongo, at="start", skip=1)
+    end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
         session_id = (await rig.send(client)).json()["session_id"]
         await end.wait()
@@ -153,7 +153,7 @@ async def _cancel(client, session_id: str) -> dict:
 
 async def test_a_cancel_that_commits_before_the_limit_wins(make_rig, caplog):
     rig, agent = await _held_rig(make_rig, time_limit=0.2)
-    end = CommitHold(rig.mongo, at="start", skip=1)
+    end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
         session_id = (await rig.send(client)).json()["session_id"]
         await end.wait()
@@ -169,7 +169,7 @@ async def test_a_cancel_that_commits_before_the_limit_wins(make_rig, caplog):
 
 async def test_a_limit_that_commits_before_the_cancel_wins(make_rig, caplog):
     rig, agent = await _held_rig(make_rig, time_limit=0.2)
-    end = CommitHold(rig.mongo, at="start", skip=1)
+    end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
         session_id = (await rig.send(client)).json()["session_id"]
         await end.wait()

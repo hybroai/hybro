@@ -1242,9 +1242,9 @@ SESSION_EVENTS_STREAM_FAILED = define(
 
 # The step path. A call's end names its code; ``error_class`` only for
 # ``agent_call_error``. A dropped write names its change (``open``, ``send``,
-# ``cancel``, ``close``, ``delete``, ``end``, ``start_pass``) and why (``lost``
-# or ``failed``); a cancel's, an end's and a start pass's also name ``step_id``
-# and ``call_id``.
+# ``cancel``, ``close``, ``delete``, ``task_id``, ``end``, ``start_pass``) and why
+# (``lost`` or ``failed``); a cancel's, a task id's, an end's and a start pass's also
+# name ``step_id`` and ``call_id``.
 STEP_CALL_ENDED = define(
     "step_call_ended",
     INFO,

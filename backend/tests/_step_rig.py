@@ -87,8 +87,8 @@ class HeldAgent:
     """A streaming agent that holds each send's stream open in the middle.
 
     A send's stream sends one working frame with the task id ``task-<n>`` (none
-    with ``sends_task=False``), then waits for ``release`` and completes with
-    ``done``. With ``asks``, the first that many sends ask "Which city?" at once
+    with ``sends_task=False``, those of ``opening`` with one), then waits for
+    ``release`` and completes with ``done``. With ``asks``, the first that many sends ask "Which city?" at once
     instead, and the answer's stream is the one that is held. A message of a task
     keeps its task id. ``held`` counts the streams that reached the wait, and
     ``messages`` has each message the agent got. ``log`` has a line for each stream
@@ -97,7 +97,13 @@ class HeldAgent:
     ``cancel_failure`` is raised in its place.
     """
 
-    def __init__(self, *, sends_task: bool = True, asks: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        sends_task: bool = True,
+        asks: int = 0,
+        opening: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.stub = streaming_stub(
             task_payload={
                 "id": "task-1",
@@ -106,6 +112,7 @@ class HeldAgent:
             }
         )
         self.sends_task = sends_task
+        self.opening = opening
         self.asks = asks
         self.messages: list[dict[str, Any]] = []
         self.release = asyncio.Event()
@@ -136,7 +143,10 @@ class _HeldStream(httpx.AsyncByteStream):
                 {"task": input_required_task_payload(task_id=self._task_id)}
             )
             return
-        if self._agent.sends_task:
+        if self._agent.opening is not None:
+            for frame in self._agent.opening:
+                yield self._frame(frame)
+        elif self._agent.sends_task:
             yield self._frame(
                 {"statusUpdate": text_status_update(task_id=self._task_id)}
             )
