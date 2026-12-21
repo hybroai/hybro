@@ -26,6 +26,7 @@ import {
   closeSession,
   getSessionRecord,
   getSessionSteps,
+  type SessionFile,
   type SessionRecord,
   type SessionStep,
   type SessionStepItem,
@@ -33,9 +34,11 @@ import {
   type SessionSteps,
   type SessionStepsQuery,
 } from '@/lib/api/session'
+import { useRoomFile } from '@/hooks/useRoomFile'
 import { ApiError } from '@/lib/api-client'
 import { useAuth } from '@/lib/auth'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { getFileIcon } from '@/lib/file-icon-utils'
 import { routes } from '@/lib/routes'
 import { formatSessionDuration, formatSessionTime, sessionAgentNames, sessionClientLabel, sessionClientName } from '@/lib/session-format'
 import { ClientLabel } from './client-label'
@@ -197,6 +200,44 @@ function Reply({ text }: { text: string }) {
   )
 }
 
+function FileButton({ file }: { file: SessionFile }) {
+  const { download } = useRoomFile(file.file_id, false)
+  const [downloading, setDownloading] = useState(false)
+  const { icon: Icon, color } = getFileIcon(file.mime_type, file.name)
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      aria-label={`Download ${file.name}`}
+      title={file.name}
+      className="max-w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      // Not `disabled`, which drops the keyboard focus.
+      aria-disabled={downloading}
+      onClick={() => {
+        if (downloading) return
+        setDownloading(true)
+        void download(file.name)
+          .catch(() => toast.error(`Could not download ${file.name}`))
+          .finally(() => setDownloading(false))
+      }}
+    >
+      {downloading
+        ? <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        : <Icon className={cn('size-4 shrink-0', color)} aria-hidden="true" />}
+      <span className="truncate">{file.name}</span>
+    </Button>
+  )
+}
+
+function Files({ label, files }: { label: string; files: SessionFile[] }) {
+  if (!files.length) return null
+  return (
+    <ul aria-label={label} className="mt-1.5 flex flex-wrap gap-2">
+      {files.map(file => <li key={file.file_id} className="min-w-0"><FileButton file={file} /></li>)}
+    </ul>
+  )
+}
+
 // What the record says when a Question ended without an answer.
 const QUESTION_END: Partial<Record<SessionStepQuestion['outcome'], string>> = {
   canceled: 'The question was canceled.',
@@ -216,6 +257,10 @@ const FAILURE_TEXT: Record<string, string> = {
   question_expired: 'You did not answer in time.',
   question_limit_reached: 'The agent asked too many questions.',
   agent_question_unusable: 'The agent asked a question that Hybro could not use.',
+  file_not_accepted: 'The agent does not accept the type of a file.',
+  file_not_found: 'A file of the request is no longer available.',
+  file_store_unavailable: 'Hybro could not read or store a file.',
+  agent_file_unusable: 'The agent returned a file that Hybro could not keep.',
   agent_not_found: 'The agent was not found.',
   agent_unavailable: 'The agent is not available.',
   subnet_not_found: 'The network was not found.',
@@ -315,6 +360,7 @@ function StepEntries({ step, client, answeredBelow }: {
       <Entry actor="client" name={client} action={step.agent_name ? `asked ${step.agent_name}` : 'sent a request'} at={step.sent_at}>
         <p className="whitespace-pre-wrap">{step.prompt || 'Request text unavailable'}</p>
         {step.skill ? <p className="text-xs text-muted-foreground">Skill: {step.skill}</p> : null}
+        <Files label="Files sent" files={step.files} />
       </Entry>
       {step.questions.map(question => (
         <QuestionEntries
@@ -330,6 +376,7 @@ function StepEntries({ step, client, answeredBelow }: {
       {step.state === 'completed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`replied${after}`} at={step.finished_at}>
           {step.result ? <Reply text={step.result} /> : <p className="text-muted-foreground">The reply is not available.</p>}
+          <Files label="Files returned" files={step.reply_files} />
         </Entry>
       ) : step.state === 'denied' ? (
         <Entry actor="owner" name="Your check rules" action="denied this agent call" at={step.finished_at}>

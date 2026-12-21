@@ -101,11 +101,21 @@ export interface SessionStepQuestion {
   answered_by_client_id: string | null
 }
 
+/** A File of the Session: one its client added, or one an agent returned. */
+export interface SessionFile {
+  file_id: string
+  name: string
+  mime_type: string
+  size_bytes: number
+}
+
 /** One prompt from a client for one agent, with its result. */
 export interface SessionStep {
   step_id: string
   client_id: string | null
   prompt: string
+  /** The files the client pointed the Step at. */
+  files: SessionFile[]
   agent_id: string | null
   agent_name: string | null
   skill: string | null
@@ -113,6 +123,8 @@ export interface SessionStep {
   state: SessionState
   reason: string | null
   result: string | null
+  /** The files the agent returned. */
+  reply_files: SessionFile[]
   sent_at: string
   started_at: string | null
   finished_at: string | null

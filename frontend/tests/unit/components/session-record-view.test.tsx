@@ -41,6 +41,8 @@ vi.mock('@/lib/api/session', () => ({
   closeSession: api.closeSession,
   answerSessionQuestion: api.answerSessionQuestion,
 }))
+const files = vi.hoisted(() => ({ fetchRoomFileBlob: vi.fn() }))
+vi.mock('@/lib/api/files', () => files)
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ getToken: async () => null }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 vi.mock('next/link', () => ({
@@ -78,6 +80,7 @@ function step(overrides: Record<string, unknown> = {}) {
     step_id: 'cr-1',
     client_id: 'no_token',
     prompt: 'Generate a travel plan',
+    files: [],
     agent_id: 'agent-1',
     agent_name: 'Travel Planner Agent',
     skill: 'Trip planning',
@@ -85,6 +88,7 @@ function step(overrides: Record<string, unknown> = {}) {
     state: 'waiting_on_owner',
     reason: null,
     result: null,
+    reply_files: [],
     sent_at: '2026-10-14T09:00:00Z',
     started_at: '2026-10-14T09:00:01Z',
     finished_at: null,
@@ -353,6 +357,86 @@ describe('SessionRecordView', () => {
     expect(within(record).getByText('Skill: Trip planning')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /needs your input/ })).toBeNull()
     api.record = { ...api.record, state: 'waiting_on_owner' }
+  })
+
+  describe('files', () => {
+    const NOTES = { file_id: 'a'.repeat(32), name: 'notes.txt', mime_type: 'text/plain', size_bytes: 5 }
+    const OUT = { file_id: 'b'.repeat(32), name: 'out.csv', mime_type: 'text/csv', size_bytes: 2 * 1024 * 1024 }
+    const downloads: string[] = []
+
+    beforeEach(() => {
+      downloads.length = 0
+      files.fetchRoomFileBlob.mockReset().mockResolvedValue(new Blob(['hello']))
+      globalThis.URL.createObjectURL = vi.fn(() => 'blob:mock')
+      globalThis.URL.revokeObjectURL = vi.fn()
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download)
+      })
+      api.steps = [settledAt({ state: 'completed', result: 'Here.', questions: [], files: [NOTES], reply_files: [OUT] })]
+    })
+    afterEach(() => { vi.restoreAllMocks() })
+
+    it('lists the files of the request and of the reply, and fetches none of them', async () => {
+      render(<SessionRecordView sessionId="sess-1" />)
+      const sent = await screen.findByRole('list', { name: 'Files sent' })
+      expect(within(sent).getByRole('button', { name: 'Download notes.txt' })).toHaveTextContent('notes.txt')
+      const returned = screen.getByRole('list', { name: 'Files returned' })
+      expect(within(returned).getByRole('button', { name: 'Download out.csv' })).toHaveTextContent('out.csv')
+      expect(files.fetchRoomFileBlob).not.toHaveBeenCalled()
+    })
+
+    it('downloads a file with a click', async () => {
+      render(<SessionRecordView sessionId="sess-1" />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Download out.csv' }))
+      await waitFor(() => expect(downloads).toEqual(['out.csv']))
+      expect(files.fetchRoomFileBlob.mock.calls.map(call => call[0])).toEqual([OUT.file_id])
+    })
+
+    it('saves a file once however often it is clicked while it downloads', async () => {
+      // An id of its own: the blob cache outlives a test.
+      const big = { ...OUT, file_id: 'c'.repeat(32) }
+      api.steps = [settledAt({ state: 'completed', result: 'Here.', questions: [], files: [], reply_files: [big] })]
+      let arrive: (blob: Blob) => void = () => undefined
+      files.fetchRoomFileBlob.mockReturnValue(new Promise<Blob>(resolve => { arrive = resolve }))
+      render(<SessionRecordView sessionId="sess-1" />)
+      const button = await screen.findByRole('button', { name: 'Download out.csv' })
+      fireEvent.click(button)
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+      fireEvent.click(button)
+      // The native attribute would drop the focus; jsdom does not show that.
+      expect(button).toBeEnabled()
+      arrive(new Blob(['hello']))
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+      expect(downloads).toEqual(['out.csv'])
+    })
+
+    it('says when a file cannot be downloaded', async () => {
+      files.fetchRoomFileBlob.mockRejectedValue(new Error('File not found'))
+      render(<SessionRecordView sessionId="sess-1" />)
+      const button = await screen.findByRole('button', { name: 'Download notes.txt' })
+      fireEvent.click(button)
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not download notes.txt'))
+      expect(downloads).toEqual([])
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+    })
+
+    it('shows no list for a step without files', async () => {
+      api.steps = [settledAt({ state: 'completed', result: 'Done.', questions: [] })]
+      render(<SessionRecordView sessionId="sess-1" />)
+      await screen.findByText('Done.')
+      expect(screen.queryByRole('list', { name: /^Files/ })).toBeNull()
+    })
+  })
+
+  it.each([
+    ['file_not_accepted', 'The agent does not accept the type of a file.'],
+    ['file_not_found', 'A file of the request is no longer available.'],
+    ['file_store_unavailable', 'Hybro could not read or store a file.'],
+    ['agent_file_unusable', 'The agent returned a file that Hybro could not keep.'],
+  ])('explains a step that failed for a file: %s', async (reason, text) => {
+    api.steps = [settledAt({ state: 'failed', reason, questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+    expect(await screen.findByText(text)).toBeInTheDocument()
   })
 
   it('folds a long reply behind Show full reply', async () => {
