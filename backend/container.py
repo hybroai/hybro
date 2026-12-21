@@ -103,6 +103,7 @@ from diagnostics.repository import DiagnosticsMongoRepository
 from diagnostics.store_sink import StoreSink
 from events import MongoEventLog
 from execution import Execution, MongoAgentCallRepository
+from files import FileByteStore, Files, MongoFileRepository
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
@@ -1024,6 +1025,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             mongo=mongo_dal,
             clients=app.state.client_registry,
             rules=app.state.policy_rules,
+            file_store=create_session_file_store(runtime.settings.hybro_file_dir),
             secret_values=public_secret_values_getter(
                 runtime.settings,
                 provider_secret_values=getattr(
@@ -1411,12 +1413,13 @@ def create_mongo_dal() -> MongoDAL:
 
 @dataclass(frozen=True, slots=True)
 class StepPath:
-    """The core step path: the event log, the Agent calls, the owner's Questions
-    and the Sessions."""
+    """The core step path: the event log, the Agent calls, the Questions, the
+    Files and the Sessions."""
 
     events: MongoEventLog
     execution: Execution
     approval: Approval
+    files: Files
     sessions: SessionService
 
 
@@ -1425,6 +1428,7 @@ def create_step_path(
     mongo: MongoDAL,
     clients: ClientRegistry,
     rules: CallRules,
+    file_store: FileByteStore,
     secret_values: Callable[[], Iterable[str]],
     time_limit_seconds: float,
     ask_deadline_hours: float | None,
@@ -1439,6 +1443,7 @@ def create_step_path(
     approval = Approval(
         MongoQuestionRepository(mongo), deadline_hours=ask_deadline_hours
     )
+    files = Files(MongoFileRepository(mongo), file_store)
     sessions = SessionService(
         sessions=MongoSessionRepository(mongo),
         steps=MongoStepRepository(mongo),
@@ -1452,7 +1457,11 @@ def create_step_path(
     execution.bind(sessions)
     approval.bind(sessions)
     return StepPath(
-        events=events, execution=execution, approval=approval, sessions=sessions
+        events=events,
+        execution=execution,
+        approval=approval,
+        files=files,
+        sessions=sessions,
     )
 
 
@@ -1460,6 +1469,7 @@ async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
     await MongoEventLog(mongo).ensure_indexes()
     await MongoAgentCallRepository(mongo).ensure_indexes()
     await MongoQuestionRepository(mongo).ensure_indexes()
+    await MongoFileRepository(mongo).ensure_indexes()
     await MongoSessionRepository(mongo).ensure_indexes()
     await MongoStepRepository(mongo).ensure_indexes()
 
@@ -1755,6 +1765,20 @@ def create_agent_capability_issue_service(*, repository: Any) -> Any:
     return AgentCapabilityIssueService(repository=repository)
 
 
+def _file_root(file_dir: str) -> Path:
+    from platformdirs import user_data_path
+
+    if file_dir:
+        return Path(file_dir)
+    return user_data_path("hybro", appauthor=False) / "files"
+
+
+def create_session_file_store(file_dir: str) -> FileByteStore:
+    """The bytes of the Sessions' Files, beside the room files' own. The room
+    store's recovery reads two levels under the root, so it never sees them."""
+    return LocalFileContentStore(_file_root(file_dir) / "sessions")
+
+
 def create_file_storage(
     *,
     room_files_collection: MongoCollection,
@@ -1765,12 +1789,9 @@ def create_file_storage(
     max_upload_bytes: int = 5 * 1024 * 1024,
     content_url_prefix: str = "/api/v1/files",
 ) -> FileStorage:
-    from platformdirs import user_data_path
-
-    root = file_dir or str(user_data_path("hybro", appauthor=False) / "files")
     return RoomFiles(
         metadata=room_files_collection,
-        content=LocalFileContentStore(root),
+        content=LocalFileContentStore(_file_root(file_dir)),
         room_lifecycle=room_lifecycle,
         messages=room_messages_collection,
         agent_messages=room_agent_messages_collection,

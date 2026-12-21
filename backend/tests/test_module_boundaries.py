@@ -29,6 +29,7 @@ DOMAIN_MODULES = frozenset(
         "diagnostics",
         "events",
         "execution",
+        "files",
         "instance_settings",
         "jobs",
         "llm_gateway",
@@ -127,7 +128,7 @@ def test_common_and_models_import_no_domain_module():
 
 
 # The core's step path keeps out of the room store, Room chat and the routes.
-CORE_STEP_MODULES = ("session", "execution", "approval", "events")
+CORE_STEP_MODULES = ("session", "execution", "approval", "files", "events")
 OUTSIDE_THE_CORE = frozenset(
     {"conversation", "delivery", "chat", "api_gateway", "room_files"}
 )

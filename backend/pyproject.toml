@@ -180,6 +180,7 @@ packages = [
     "diagnostics.repository",
     "events",
     "execution",
+    "files",
     "instance_settings",
     "local_agents",
     "api_gateway",

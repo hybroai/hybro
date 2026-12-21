@@ -61,6 +61,7 @@ flowchart TD
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
+| Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
 | Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; deleting a Session's log; waking readers. `session` commits every state change through it. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
@@ -207,6 +208,33 @@ It never decides what follows an answer; see
 [Waiting for the client](#waiting-for-the-client). Room chat's own question cards
 are not Questions: `chat.orchestrator` keeps them, and the
 `/rooms/{conversation_id}/hitl/...` routes serve only those.
+
+### `files`
+
+Owns the Files of a Session: one `SessionFile` record for each, and its bytes.
+A File never changes and has no state.
+
+- Writes: `core_files`, always inside a commit `session` opens: `file_id` (32
+  hex digits), `session_id`, `name` (the last part of the path given, `unnamed`
+  when empty, cut to 255 characters), `mime_type` (`application/octet-stream`
+  when it is no valid type or over 127 characters), `size_bytes` and `added_at`.
+  Each insert has its Event (record `file`, state `added`); the Event of a file
+  an agent returned names its Step. Indexes: `core_file_id_unique` and
+  `core_file_session`.
+- The bytes are in `<file root>/sessions`, in a second `LocalFileContentStore`
+  under the root of the [room files](#room-files), whose recovery never reads
+  that folder. They are written first, under a new id, and the record's commit
+  follows. A commit that writes nothing for certain (`Lost`) has them deleted; a
+  commit of unknown result keeps them. So a crash or a failed delete can leave
+  bytes with no record; no read reaches them and nothing sweeps them.
+- Logs: `file_bytes_failed` (`operation` `write`, `read` or `delete`, with the
+  exception's class) and `file_bytes_missing`, each with the file's id and never
+  its name or type.
+- Exposes: `Files` to `session` and the composition root; declares
+  `FileRepository` (implemented by `MongoFileRepository`) and `FileByteStore`
+  (implemented by `room_files`' `LocalFileContentStore`, which the composition
+  root injects).
+- Consumes: `events.Change` and `hybro_file_dir`, through the composition root.
 
 ### `a2a_adapter`
 
@@ -1849,6 +1877,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `core_steps` | `session.repository.MongoStepRepository` (inside a commit) |
 | `core_agent_calls` | `execution.repository.MongoAgentCallRepository` (inside a commit) |
 | `core_questions` | `approval.repository.MongoQuestionRepository` (inside a commit) |
+| `core_files` | `files.repository.MongoFileRepository` (inside a commit) |
 | `sessions`, `session_steps` | none in this build; v0.4.10's records, which piece 8 of phase 5 copies |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
@@ -1990,7 +2019,7 @@ port, or facade port, update the exact method inventory in
 | `LLMTextGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
 | `FileStorage` | `common.protocols.platform_protocols` | `room_files.service.RoomFiles` | crosses to `api_gateway`; composition root; `room_files` |
 | `HealthCheck` | `common.protocols.platform_protocols` | `common.health_check.RuntimeHealthCheck` | crosses to composition root |
-| `PreparedFileStream` | `common.protocols.platform_protocols` | `room_files.content_store._LocalPreparedStream` | crosses to `api_gateway`; `room_files` |
+| `PreparedFileStream` | `common.protocols.platform_protocols` | `room_files.content_store._LocalPreparedStream`, `files.service._LoggedStream` | crosses to `api_gateway`; `files`; `room_files` |
 | `RoomRepository` | `common.protocols.repository_protocols` | `conversation.repository.mongo.RoomMongoRepository` | crosses to `chat`; `conversation` |
 | `RoomHistoryReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation`; `session` |
 | `RoomOwnershipReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to `api_gateway`; composition root; `conversation`; `execution` |
@@ -2020,6 +2049,8 @@ port, or facade port, update the exact method inventory in
 | `AgentCallRepository` | `execution.protocols` | `execution.repository.MongoAgentCallRepository` | internal to `execution` |
 | `QuestionExpired` | `approval.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `QuestionRepository` | `approval.protocols` | `approval.repository.MongoQuestionRepository` | internal to `approval` |
+| `FileByteStore` | `files.protocols` | `room_files.content_store.LocalFileContentStore` | crosses to `room_files`; the composition root injects it |
+| `FileRepository` | `files.protocols` | `files.repository.MongoFileRepository` | internal to `files` |
 | `CallEnded` | `execution.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `LeaderGate` | `jobs.cleanup_orphaned_uploads` | `dal.redis.lock.LeaderElectorImpl` | crosses to `dal` |

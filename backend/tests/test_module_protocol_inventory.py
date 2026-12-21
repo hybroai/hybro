@@ -89,6 +89,17 @@ EXPECTED_METHODS = {
             "waiting_sessions",
         },
     },
+    "files.protocols": {
+        "FileByteStore": {"delete", "prepare_stream", "write"},
+        "FileRepository": {
+            "create",
+            "delete",
+            "ensure_indexes",
+            "find",
+            "get",
+            "named",
+        },
+    },
     "local_agents.protocols": {
         "LocalAgentDiscovery": {"request_discovery"},
         "LocalAgentWriter": {

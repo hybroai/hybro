@@ -19,8 +19,9 @@ from common.protocols import (
     RoomOwnershipReader,
     RoomRouteReader,
 )
+from common.utils.file_names import normalize_mime_type
 from models.file_upload import FileUploadResponse
-from room_files import normalize_file_id, normalize_mime_type
+from room_files import normalize_file_id
 
 router = APIRouter(prefix="/files", tags=["files"])
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024

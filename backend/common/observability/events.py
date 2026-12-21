@@ -1253,6 +1253,13 @@ STEP_CALL_ENDED = define(
 STEP_WRITE_DROPPED = define(
     "step_write_dropped", WARNING, required={"session_id", "change", "why"}
 )
+# A File's bytes could not be written, read or deleted. ``operation`` is
+# ``write``, ``read`` or ``delete``; never the file's name or type.
+FILE_BYTES_FAILED = define(
+    "file_bytes_failed", WARNING, required={"file_id", "operation"}
+)
+# The bytes of a stored File are gone, or are not the ones it stored.
+FILE_BYTES_MISSING = define("file_bytes_missing", WARNING, required={"file_id"})
 # A read of the step store failed; the request answered 503.
 STEP_READ_FAILED = define("step_read_failed", WARNING, required={"session_id", "read"})
 # A call that a send or an approval created, or an answer resumed, was not started:

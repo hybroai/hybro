@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import tempfile
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -32,6 +35,7 @@ from a2a_adapter import bounded_http
 from api_gateway.dependencies import APIGatewayDeps
 from client import ClientService
 from common.dto.agent import AgentInfo
+from room_files import LocalFileContentStore
 from tests.conftest import LOCAL_TEST_USER
 from tests.fakes.a2a_v1 import make_agent_card
 from tests.fakes.a2a_v1_agent import (
@@ -261,6 +265,13 @@ class FakeGroups:
         return [g for g in self.groups.values() if g.owner_id == owner_id]
 
 
+def _temporary_file_store(rig: StepRig) -> LocalFileContentStore:
+    """A real store in a folder that goes with the rig."""
+    root = tempfile.mkdtemp(prefix="hybro-step-rig-")
+    weakref.finalize(rig, shutil.rmtree, root, ignore_errors=True)
+    return LocalFileContentStore(root)
+
+
 class StepRig:
     def __init__(
         self,
@@ -294,6 +305,7 @@ class StepRig:
         self.registry.add()
         self.groups = FakeGroups()
         self.sleeps: list[float] = []
+        self.file_store = _temporary_file_store(self)
 
         async def no_sleep(seconds: float) -> None:
             self.sleeps.append(seconds)
@@ -315,7 +327,11 @@ class StepRig:
         from container import create_step_path
 
         self.step_path = create_step_path(
-            mongo=self.mongo, clients=self.clients, rules=self.rules, **self._options
+            mongo=self.mongo,
+            clients=self.clients,
+            rules=self.rules,
+            file_store=self.file_store,
+            **self._options,
         )
         self.app.state.api_gateway_deps = _deps(
             sessions=self.step_path.sessions,

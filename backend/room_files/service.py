@@ -17,11 +17,11 @@ from common.errors import (
     RetryableFileStoragePlatformError,
 )
 from common.protocols import PreparedFileStream
+from common.utils.file_names import normalize_mime_type, sanitize_filename
 from common.utils.time import ensure_utc, utcnow
 from room_files.content_store import FileContentStore
 from room_files.errors import FileConflictError, FileOperationError, FileStorageError
 from room_files.leases import RoomWriteLeases
-from room_files.mime import normalize_mime_type
 from room_files.ports import RoomLifecycleStore
 
 
@@ -1166,11 +1166,6 @@ class RoomFiles:
             size_bytes=int(doc["size_bytes"]),
             url=self.content_url(file_id),
         )
-
-
-def sanitize_filename(filename: str) -> str:
-    safe_name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
-    return safe_name or "unnamed"
 
 
 async def _aiter_documents(cursor: AsyncIterator | Iterable):

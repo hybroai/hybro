@@ -60,6 +60,7 @@ def _owners():
     from diagnostics.repository import DiagnosticsMongoRepository
     from events import MongoEventLog
     from execution import MongoAgentCallRepository
+    from files import MongoFileRepository
     from policy.repository import MongoRuleRepository
     from session import MongoSessionRepository, MongoStepRepository
 
@@ -80,6 +81,7 @@ def _owners():
         MongoEventLog,
         MongoAgentCallRepository,
         MongoQuestionRepository,
+        MongoFileRepository,
         MongoSessionRepository,
         MongoStepRepository,
     )
@@ -120,6 +122,7 @@ def test_the_step_path_indexes_call_their_owners():
         "MongoEventLog",
         "MongoAgentCallRepository",
         "MongoQuestionRepository",
+        "MongoFileRepository",
         "MongoSessionRepository",
         "MongoStepRepository",
     ):

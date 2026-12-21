@@ -201,14 +201,23 @@ class LocalFileContentStore:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         path = self._path(file_id)
+        return await asyncio.to_thread(
+            self._prepare_stream_sync, path, chunk_size, expected_size
+        )
+
+    def _prepare_stream_sync(
+        self, path: Path, chunk_size: int, expected_size: int | None
+    ) -> _LocalPreparedStream | None:
+        """The thread gives the stream itself, not a bare descriptor: a caller
+        canceled during the open drops the stream, which closes the file."""
         try:
-            fd = await asyncio.to_thread(self._open_regular, path)
+            fd = self._open_regular(path)
         except FileNotFoundError:
             return None
+        stream = _LocalPreparedStream(os.fdopen(fd, "rb", closefd=True), chunk_size)
         if expected_size is not None and os.fstat(fd).st_size != expected_size:
-            os.close(fd)
             return None
-        return _LocalPreparedStream(os.fdopen(fd, "rb", closefd=True), chunk_size)
+        return stream
 
     async def delete(self, file_id: str) -> bool:
         path = self._path(file_id)

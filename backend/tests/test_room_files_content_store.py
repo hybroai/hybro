@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import threading
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -126,3 +129,39 @@ async def test_local_store_concurrent_publish_has_one_winner(tmp_path):
     assert sum(result is None for result in results) == 1
     assert sum(isinstance(result, FileConflictError) for result in results) == 1
     assert await store.read(file_id, max_bytes=3) in {b"one", b"two"}
+
+
+async def test_a_reader_canceled_during_the_open_leaves_no_open_file(
+    tmp_path: Path, monkeypatch
+):
+    content_store = LocalFileContentStore(tmp_path)
+    file_id = uuid4().hex
+    await content_store.write(file_id, b"content", "text/plain")
+    opening, release = threading.Event(), threading.Event()
+    opened: list[int] = []
+    open_regular = content_store._open_regular
+
+    def held(path):
+        opening.set()
+        release.wait(5)
+        opened.append(open_regular(path))
+        return opened[0]
+
+    monkeypatch.setattr(content_store, "_open_regular", held)
+    reading = asyncio.create_task(content_store.prepare_stream(file_id, 3))
+    await asyncio.to_thread(opening.wait, 5)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+    release.set()
+
+    async with asyncio.timeout(5):
+        while not opened or _is_open(opened[0], tmp_path / file_id[:2] / file_id):
+            await asyncio.sleep(0.001)
+
+
+def _is_open(fd: int, path: Path) -> bool:
+    try:
+        return os.path.samestat(os.fstat(fd), path.stat())
+    except OSError:
+        return False
