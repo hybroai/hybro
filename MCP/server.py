@@ -426,6 +426,22 @@ class ItemAnswer(BaseModel):
     )
 
 
+class SessionFile(BaseModel):
+    file_id: str
+    name: str
+    mime_type: str
+    size_bytes: int
+
+
+ReplyFiles = Annotated[
+    list[SessionFile],
+    Field(
+        description="The files the agent returned. They are listed only: they "
+        "cannot be downloaded or sent on with these tools."
+    ),
+]
+
+
 class SessionHistoryEntry(BaseModel):
     """One client message and the agent's final reply, if any."""
 
@@ -438,6 +454,7 @@ class SessionHistoryEntry(BaseModel):
     state: SessionState
     reason: str | None = None
     reply: str | None = None
+    reply_files: ReplyFiles = []
     replied_at: str | None = None
     question: SessionQuestion | None = None
 
@@ -482,6 +499,7 @@ class StepStatus(BaseModel):
     state: SessionState
     reason: str | None = None
     reply: str | None = None
+    reply_files: ReplyFiles = []
     sent_at: str
     replied_at: str | None = None
     question: SessionQuestion | None = None

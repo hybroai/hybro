@@ -506,6 +506,61 @@ async def test_cancel_step_posts_the_steps_cancel():
     assert "canceled" in summary["next_action"]
 
 
+OUT_CSV = {
+    "file_id": "a" * 32,
+    "name": "out.csv",
+    "mime_type": "text/csv",
+    "size_bytes": 8,
+}
+
+
+async def test_check_session_and_cancel_step_show_the_files_an_agent_returned():
+    entry = step_status(
+        client_request_id="cr/1",
+        state="completed",
+        reason=None,
+        reply="Here.",
+        reply_files=[OUT_CSV],
+    )
+    session = {
+        "session_id": "s1",
+        "state": "completed",
+        "reason": None,
+        "agents": [],
+        "created_at": "2026-10-14T00:00:00Z",
+        "updated_at": "2026-10-14T00:01:00Z",
+        "history": [entry],
+    }
+
+    checked = await call_with_transport(
+        lambda _: httpx.Response(200, json=session),
+        "check_session",
+        {"session_id": "s1"},
+    )
+    canceled = await call_with_transport(
+        lambda _: httpx.Response(200, json=entry),
+        "cancel_step",
+        {"session_id": "s1", "step_id": "cr/1"},
+    )
+
+    assert checked.structured_content["history"][0]["reply_files"] == [OUT_CSV]
+    assert canceled.structured_content["reply_files"] == [OUT_CSV]
+
+
+async def test_the_tools_say_what_a_returned_file_holds():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+
+    check = tools["check_session"].output_schema
+    entry = check["$defs"]["SessionHistoryEntry"]["properties"]
+    step = tools["cancel_step"].output_schema["properties"]
+    for fields in (entry, step):
+        assert fields["reply_files"]["items"] == {"$ref": "#/$defs/SessionFile"}
+        assert "cannot be downloaded" in fields["reply_files"]["description"]
+    assert set(check["$defs"]["SessionFile"]["properties"]) == set(OUT_CSV)
+
+
 async def test_cancel_step_of_a_working_step_says_to_check_later():
     result = await call_with_transport(
         lambda _: httpx.Response(200, json=step_status(state="working", reason=None)),
