@@ -193,11 +193,18 @@ class MongoStepRepository:
         *,
         state: StepState,
         result: str | None,
+        reply_files: list[dict[str, Any]],
         error: dict[str, Any] | None,
         at: datetime,
     ) -> StepRecord:
         """End a Step; ``Lost`` when it is no longer as ``step`` read it."""
-        ended = {"state": state, "result": result, "error": error, "finished_at": at}
+        ended = {
+            "state": state,
+            "result": result,
+            "reply_files": reply_files,
+            "error": error,
+            "finished_at": at,
+        }
         current = {
             "session_id": session_id,
             "step_id": step.step_id,

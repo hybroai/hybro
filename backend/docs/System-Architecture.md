@@ -232,7 +232,9 @@ A File never changes and has no state.
 - Logs: `file_bytes_failed` (`operation` `write`, `read` or `delete`, with the
   exception's class) and `file_bytes_missing`, each with the file's id and never
   its name or type.
-- Exposes: `Files` to `session` and the composition root; declares
+- Exposes: `Files` to `session`, `execution` and the composition root;
+  `AnyFileReader`, the owner's read of any File, to the released
+  `GET /files/{file_id}/content` (`app.state.session_files`); declares
   `FileRepository` (implemented by `MongoFileRepository`) and `FileByteStore`
   (implemented by `room_files`' `LocalFileContentStore`, which the composition
   root injects).
@@ -2051,6 +2053,7 @@ port, or facade port, update the exact method inventory in
 | `AgentCallRepository` | `execution.protocols` | `execution.repository.MongoAgentCallRepository` | internal to `execution` |
 | `QuestionExpired` | `approval.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |
 | `QuestionRepository` | `approval.protocols` | `approval.repository.MongoQuestionRepository` | internal to `approval` |
+| `AnyFileReader` | `files.protocols` | `files.service.Files` | crosses to `api_gateway` (`app.state.session_files`) |
 | `FileByteStore` | `files.protocols` | `room_files.content_store.LocalFileContentStore` | crosses to `room_files`; the composition root injects it |
 | `FileRepository` | `files.protocols` | `files.repository.MongoFileRepository` | internal to `files` |
 | `CallEnded` | `execution.protocols` | `session.service.SessionService` | crosses to `session`; composition root binds it |

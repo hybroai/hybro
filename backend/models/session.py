@@ -195,7 +195,10 @@ class SessionStepError(BaseModel):
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
     when the agent does not take one of the Step's files, ``file_not_found`` and
-    ``file_store_unavailable`` when Hybro could not read one, ``skill_not_found``
+    ``file_store_unavailable`` when Hybro could not read one (or, the second,
+    store a returned one), ``agent_file_unusable`` when Hybro could not keep a
+    file the agent returned, also for a reply too large to read (about 135 MiB,
+    which only files reach), ``skill_not_found``
     when the agent's card has no skill the Step names,
     ``question_limit_reached`` when the agent asked more Questions than a Step
     takes, ``agent_question_unusable`` when Hybro could not use the agent's
@@ -677,6 +680,10 @@ class SessionStep(BaseModel):
     step_id: str
     client_id: str | None = None
     prompt: str
+    files: list[SessionFile] = Field(
+        default_factory=list,
+        description="The files the client pointed the Step at; empty when none.",
+    )
     agent_id: str | None = None
     agent_name: str | None = None
     skill: str | None = None
@@ -684,6 +691,10 @@ class SessionStep(BaseModel):
     state: SessionState
     reason: str | None = None
     result: str | None = None
+    reply_files: list[SessionFile] = Field(
+        default_factory=list,
+        description="The files the agent returned for the Step; empty when none.",
+    )
     sent_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None

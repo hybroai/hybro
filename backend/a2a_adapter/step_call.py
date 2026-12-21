@@ -2,7 +2,7 @@
 
 It fetches the live card, sends one message (a stream when the card says so,
 else one blocking send) and returns what the agent answered: the final task,
-its reply text and ids, or the agent's error answer. It decides nothing about
+its reply text, files and ids, or the agent's error answer. It decides nothing about
 the Step: ``execution`` maps each answer, and each exception this module lets
 through, to the call's outcome. Nothing here retries a send. ``cancel_task``
 tells the agent once that a call was stopped.
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -23,6 +23,7 @@ from common.a2a_constants import (
 from common.types import Message, Task
 
 from .address_policy import AddressRefusedError, DestinationPolicy
+from .bounded_http import A2AResponseTooLargeError
 from .card_data import agent_card_dict, build_agent_card
 from .client_facade import (
     cancel_remote_task,
@@ -33,8 +34,10 @@ from .client_facade import (
 from .task_text import (
     QUESTION_STATES,
     TERMINAL_STATES,
+    ReplyFilesOverLimit,
     StreamText,
     is_retryable_agent_card_fetch_error,
+    reply_files,
     reply_text,
     task_state,
 )
@@ -42,6 +45,10 @@ from .translators import facade_result_to_model, message_to_completed_task
 from .webhook_payloads import parse_stream_frame
 
 ACCEPTED_OUTPUT_MODES = ["text/plain"]
+
+# A reply with more files than Hybro keeps, or one the transport cut at its cap
+# before it could be read, which only inline files reach.
+REPLY_OVER_LIMIT = (ReplyFilesOverLimit, A2AResponseTooLargeError)
 
 
 class CardUnavailable(Exception):
@@ -83,13 +90,14 @@ class AgentReply:
     ``kind`` is ``task`` for a task (a Message reply is a completed task),
     ``error`` for a JSON-RPC error answer, ``none`` for neither. ``state`` is
     the task's last state: terminal, a question, or working when it never
-    ended.
+    ended. ``files`` are the task's file parts, as ``task_text.reply_files``.
     """
 
     kind: Literal["task", "error", "none"]
     state: str | None = None
     task: Task | None = None
     text: str = ""
+    files: list[dict[str, Any]] = field(default_factory=list)
 
 
 async def fetch_card(agent_url: str) -> StepCard:
@@ -197,7 +205,13 @@ async def send(
     else:
         return AgentReply(kind="none")
     state = task_state(task)
-    return AgentReply(kind="task", state=state, task=task, text=reply_text(task))
+    return AgentReply(
+        kind="task",
+        state=state,
+        task=task,
+        text=reply_text(task),
+        files=reply_files(task),
+    )
 
 
 async def stream(
@@ -207,7 +221,10 @@ async def stream(
     message: dict[str, Any],
     progress: CallProgress,
 ) -> AgentReply:
-    """Stream until the first terminal, input-required or auth-required frame."""
+    """Stream until the first terminal, input-required or auth-required frame.
+
+    ``ReplyFilesOverLimit`` at the frame whose files are over a limit, whatever
+    would follow."""
     text = StreamText()
     last: Task | None = None
     async with aclosing(
@@ -233,7 +250,13 @@ async def stream(
             final = text.add(frame, task)
             state = task_state(task)
             if state in TERMINAL_STATES:
-                return AgentReply(kind="task", state=state, task=task, text=final or "")
+                return AgentReply(
+                    kind="task",
+                    state=state,
+                    task=task,
+                    text=final or "",
+                    files=text.files,
+                )
             if state in QUESTION_STATES:
                 return AgentReply(kind="task", state=state, task=task)
     # The stream ended without a terminal frame.
@@ -263,6 +286,7 @@ __all__ = [
     "CallProgress",
     "CardInvalid",
     "CardUnavailable",
+    "REPLY_OVER_LIMIT",
     "StepCard",
     "build_message",
     "cancel_task",

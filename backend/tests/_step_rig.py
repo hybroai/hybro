@@ -333,6 +333,7 @@ class StepRig:
             file_store=self.file_store,
             **self._options,
         )
+        self.app.state.session_files = self.step_path.files
         self.app.state.api_gateway_deps = _deps(
             sessions=self.step_path.sessions,
             registry=self.registry,

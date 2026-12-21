@@ -22,6 +22,7 @@ from common.dto.question import AgentQuestion
 from common.public_text import public_agent_error_text, sanitize_public_text
 from common.utils.a2a_file_modes import agent_input_modes, mime_type_is_accepted
 from common.utils.agent_card_skills import agent_card_skills
+from execution.files import ReturnedFile, ReturnedFileUnusable, read_files
 from execution.models import AgentCall, CallError, CallOutcome
 from execution.question import AnswerMessage, read_question
 from files import Files, FileStoreUnavailable
@@ -41,6 +42,7 @@ MESSAGES = {
     "file_not_found": "A file of this Step is not available.",
     "file_not_accepted": "The agent does not accept this file's type.",
     "file_store_unavailable": "Hybro could not read or store a file of this Step.",
+    "agent_file_unusable": "The agent returned a file Hybro could not keep.",
     "agent_failed": "The agent failed the task.",
     "agent_rejected": "The agent rejected the task.",
     "agent_canceled": "The agent canceled the task.",
@@ -251,27 +253,23 @@ async def run_call(
     progress: step_call.CallProgress,
     secret_values: SecretValues,
     sleep: Sleep = asyncio.sleep,
-) -> tuple[CallOutcome, BaseException | None]:
+) -> tuple[CallOutcome, BaseException | None, list[ReturnedFile]]:
     """Send the prompt, or an answer, and run the call to its outcome; also the
-    exception behind an ``agent_call_error``, which the caller logs by class.
+    exception behind an ``agent_call_error`` or an ``agent_file_unusable``, which
+    the caller logs by class, and the files of a ``done`` reply, not stored yet.
 
     ``CancelledError`` is not caught: the caller knows whether a stop, the time
     limit or the shutdown raised it. ``progress`` keeps what the call had reached.
     """
 
-    def ended(
-        reply: str | None, error: CallError | None
-    ) -> tuple[CallOutcome, BaseException | None]:
-        return (
-            CallOutcome(
-                state="failed" if error is not None else "done",
-                reply=reply,
-                error=error,
-                mode=progress.mode,
-                task_id=progress.task_id,
-                context_id=progress.context_id,
-            ),
-            None,
+    def ended(reply: str | None, error: CallError | None) -> CallOutcome:
+        return CallOutcome(
+            state="failed" if error is not None else "done",
+            reply=reply,
+            error=error,
+            mode=progress.mode,
+            task_id=progress.task_id,
+            context_id=progress.context_id,
         )
 
     try:
@@ -284,17 +282,23 @@ async def run_call(
             card, agent_url=call.agent_url, message=message, progress=progress
         )
         if reply.kind == "task" and reply.state in QUESTION_STATES:
-            return _asked(reply, progress, secret_values), None
-        return ended(*_outcome(reply, secret_values))
+            return _asked(reply, progress, secret_values), None, []
+        text, error = _outcome(reply, secret_values)
+        # Only an answer keeps its files: nothing is fetched for a failed reply.
+        returned = await read_files(reply.files) if error is None else []
+        return ended(text, error), None, returned
     except CallFailed as failed:
-        return ended(None, failed.error)
+        return ended(None, failed.error), None, []
+    except step_call.REPLY_OVER_LIMIT as exc:
+        return ended(None, call_error("agent_file_unusable")), exc, []
+    except ReturnedFileUnusable as exc:
+        return ended(None, call_error("agent_file_unusable")), exc.__cause__, []
     except AddressRefusedError:
-        return ended(None, call_error("agent_address_refused"))
+        return ended(None, call_error("agent_address_refused")), None, []
     except UNCERTAIN:
-        return ended(None, call_error("delivery_uncertain"))
+        return ended(None, call_error("delivery_uncertain")), None, []
     except Exception as exc:
-        outcome, _ = ended(None, call_error("agent_call_error"))
-        return outcome, exc
+        return ended(None, call_error("agent_call_error")), exc, []
 
 
 __all__ = [

@@ -67,6 +67,10 @@ class SessionRecord:
         return document
 
 
+def _files(stored: list[dict[str, Any]] | None) -> tuple[SessionFile, ...]:
+    return tuple(SessionFile(**file) for file in stored or ())
+
+
 @dataclass(frozen=True, slots=True)
 class StepRecord:
     session_id: str
@@ -91,6 +95,8 @@ class StepRecord:
     # What the send pointed at, as each File read then; a File never changes.
     files: tuple[SessionFile, ...] = ()
     result: str | None = None
+    # What the agent returned: a File of the Session each.
+    reply_files: tuple[SessionFile, ...] = ()
     error: dict[str, Any] | None = None
     finished_at: datetime | None = None
 
@@ -114,8 +120,9 @@ class StepRecord:
             call_id=document["call_id"],
             seq=int(document["seq"]),
             rule_id=document.get("rule_id"),
-            files=tuple(SessionFile(**file) for file in document.get("files") or ()),
+            files=_files(document.get("files")),
             result=document.get("result"),
+            reply_files=_files(document.get("reply_files")),
             error=document.get("error"),
             finished_at=_time(document.get("finished_at")),
         )
@@ -137,6 +144,7 @@ class StepRecord:
             "files": [file.model_dump() for file in self.files],
             "state": self.state,
             "result": self.result,
+            "reply_files": [file.model_dump() for file in self.reply_files],
             "error": self.error,
             "sent_at": self.sent_at,
             "finished_at": self.finished_at,

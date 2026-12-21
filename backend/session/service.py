@@ -330,6 +330,7 @@ def _ended_frame(step: StepRecord) -> dict[str, Any]:
         agent_id=step.agent_id,
         agent_name=step.agent_name,
         reply=step.result,
+        reply_files=list(step.reply_files),
         sent_at=step.sent_at,
         replied_at=_replied_at(step),
         error=_step_error(step),
@@ -726,6 +727,7 @@ class SessionService:
             state=state,
             reason=reason,
             reply=step.result,
+            reply_files=list(step.reply_files),
             sent_at=step.sent_at,
             replied_at=_replied_at(step),
             error=_step_error(step),
@@ -1088,7 +1090,8 @@ class SessionService:
         in one commit; one that does not succeed is dropped and logged. A lost
         condition means that a cancel, a close or a delete came first. After a
         failed commit the records stay running until one of those, or the next
-        start pass."""
+        start pass. The bytes of the returned files go only when it was lost: a
+        failed commit may have been stored."""
         ids = {"step_id": call.step_id, "call_id": call.call_id}
         name = "pause" if outcome.state == "waiting" else "end"
         question: Question | None = None
@@ -1098,8 +1101,11 @@ class SessionService:
             )
         except Lost:
             self._dropped(call.session_id, name, "lost", **ids)
+            await self._files.drop([file.file_id for file in outcome.files])
         except Exception as exc:
-            self._dropped(call.session_id, name, "failed", exc, **ids)
+            self._dropped(
+                call.session_id, name, "failed", exc, kept=outcome.files, **ids
+            )
             return
         if question is not None:
             self._approval.watch(question)
@@ -1267,6 +1273,10 @@ class SessionService:
         if step.call_id is not None:
             call = await self._execution.end(change, step.call_id, outcome)
             await self._call_event(change, step.step_id, step.call_id, outcome.state)
+        for file in outcome.files:
+            await self._files.add(
+                change, session_id=session_id, file=file, step_id=step.step_id
+            )
         try:
             await self._end_step(
                 change,
@@ -1274,6 +1284,7 @@ class SessionService:
                 step,
                 outcome.state,
                 result=outcome.reply,
+                files=outcome.files,
                 error=outcome.error,
             )
         except Lost:
@@ -1290,6 +1301,7 @@ class SessionService:
         state: StepState,
         *,
         result: str | None = None,
+        files: Sequence[SessionFile] = (),
         error: CallError | None = None,
     ) -> None:
         at = _ms(change.at)
@@ -1299,6 +1311,7 @@ class SessionService:
             step,
             state=state,
             result=result,
+            reply_files=[file.model_dump() for file in files],
             error=error.to_doc() if error is not None else None,
             at=at,
         )
@@ -1585,6 +1598,7 @@ class SessionService:
             state=state,
             reason=reason,
             reply=step.result,
+            reply_files=list(step.reply_files),
             replied_at=_replied_at(step),
             error=_step_error(step),
             question=_client_question(question),
@@ -1607,12 +1621,14 @@ class SessionService:
             step_id=step.step_id,
             client_id=step.client_id,
             prompt=step.prompt,
+            files=list(step.files),
             agent_id=step.agent_id,
             agent_name=step.agent_name,
             skill=step.skill_name,
             state=state,
             reason=reason,
             result=step.result,
+            reply_files=list(step.reply_files),
             sent_at=step.sent_at,
             started_at=started_at,
             finished_at=step.finished_at,

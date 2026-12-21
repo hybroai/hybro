@@ -108,3 +108,4 @@ def test_container_requires_the_room_event_store_and_snapshot_service():
 
     assert "app.state.room_event_store" in str(exc_info.value)
     assert "app.state.room_snapshot_service" in str(exc_info.value)
+    assert "app.state.session_files" in str(exc_info.value)

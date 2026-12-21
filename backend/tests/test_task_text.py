@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import pytest
 
+from a2a_adapter import task_text
 from a2a_adapter.task_text import (
+    ReplyFilesOverLimit,
     StreamText,
     agent_error,
     is_retryable_agent_card_fetch_error,
+    reply_files,
     reply_text,
 )
 from a2a_adapter.webhook_payloads import parse_stream_frame
@@ -229,6 +232,100 @@ def test_a_reply_of_files_only_names_the_files():
         ],
     )
     assert reply_text(task) == "[Generated file: report.pdf (application/pdf)]"
+
+
+def _file(name: str, encoded: str = "eA==") -> dict:
+    return {
+        "kind": "file",
+        "file": {"name": name, "mimeType": "text/csv", "bytes": encoded},
+    }
+
+
+def _raw(name: str) -> dict:
+    """The file as a frame's 1.0 part."""
+    return {"raw": "eA==", "filename": name, "mediaType": "text/csv"}
+
+
+def _update(*parts: dict, append: bool = False, artifact_id: str = "art-1") -> dict:
+    raw = _text_artifact_update("", artifact_id=artifact_id, append=append)
+    raw["result"]["artifact"]["parts"] = list(parts)
+    return raw
+
+
+def _stream(*frames: dict) -> StreamText:
+    text = StreamText()
+    for raw in frames:
+        text.add(*parse_stream_frame(raw, "message-1"))
+    return text
+
+
+def _names(files: list[dict]) -> list[str]:
+    return [file["name"] for file in files]
+
+
+def _with_parts(status_text: str | None, *parts: dict) -> Task:
+    task = _completed_task(status_text, "")
+    task.artifacts[0].parts = [Part.model_validate(part) for part in parts]
+    return task
+
+
+TEXT = {"kind": "text", "text": "Total:"}
+DATA = {"kind": "data", "data": {"sum": 3, "of": ["é"]}}
+JSON = '{"sum":3,"of":["é"]}'
+
+
+@pytest.mark.parametrize(
+    ("status_text", "parts", "expected"),
+    [
+        (None, [TEXT, DATA], f"Total:\n{JSON}"),
+        (None, [DATA, TEXT, DATA], f"Total:\n{JSON}\n{JSON}"),
+        (None, [DATA], JSON),
+        ("Total:", [TEXT, DATA], f"Total:\n{JSON}"),
+        ("Done.", [TEXT, DATA], f"Done.\nTotal:\n{JSON}"),
+        ("Done.", [DATA], f"Done.\n{JSON}"),
+        (None, [DATA, _file("a.csv")], JSON),
+        ("Done.", [_file("a.csv")], "Done."),
+    ],
+)
+def test_a_data_part_is_a_line_of_json(status_text, parts, expected):
+    assert reply_text(_with_parts(status_text, *parts)) == expected
+
+
+def test_a_tasks_files_are_its_artifacts_file_parts():
+    task = _with_parts("Done.", TEXT, _file("a.csv"), _file("b.csv"))
+    assert reply_files(task) == [
+        {"name": n, "mimeType": "text/csv", "bytes": "eA==", "uri": None}
+        for n in ("a.csv", "b.csv")
+    ]
+
+
+def test_a_streams_files_follow_the_artifact_update_semantics():
+    text = _stream(
+        _update(_raw("a")),
+        _update(_raw("b"), append=True),
+        _update(_raw("c"), artifact_id="art-2"),
+        _completed_status_update(),
+    )
+    assert _names(text.files) == ["a", "b", "c"]
+    replaced = _stream(_update(_raw("a")), _update(_raw("b")))
+    assert _names(replaced.files) == ["b"]
+    snapshot = _stream(
+        _update(_raw("a")), _task_snapshot("completed", artifact_text="x")
+    )
+    assert snapshot.files == []
+
+
+def test_a_streams_files_over_a_limit_raise_at_that_frame(monkeypatch):
+    full = _stream(*[_update(_raw("a"), append=n > 0) for n in range(20)])
+    with pytest.raises(ReplyFilesOverLimit):
+        full.add(*parse_stream_frame(_update(_raw("b"), append=True), "message-1"))
+    # What was replaced does not count.
+    _stream(*[_update(_raw("a")) for _ in range(30)])
+
+    monkeypatch.setattr(task_text, "MAX_TOTAL_ENCODED_BYTES", 8)
+    _stream(_update(_raw("a"), _raw("b")))
+    with pytest.raises(ReplyFilesOverLimit):
+        _stream(_update(_raw("a"), _raw("b")), _update(_raw("c"), append=True))
 
 
 def _failed_task(metadata: dict | None) -> Task:

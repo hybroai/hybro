@@ -4,6 +4,7 @@ from api_gateway.dependencies import (
     get_file_storage,
     get_room_ownership_reader,
     get_room_store,
+    get_session_files,
 )
 from api_gateway.errors import require_chat_room
 from api_gateway.file_download import DOWNLOAD_CHUNK_BYTES, FileDownload
@@ -16,6 +17,7 @@ from common.protocols import (
     RoomOwnershipReader,
     RoomRouteReader,
 )
+from files.protocols import AnyFileReader, FileStoreUnavailable
 from models.file_upload import FileUploadResponse
 from room_files import normalize_file_id
 
@@ -84,7 +86,9 @@ async def download_file(
     file_id: str,
     user: ClerkUser = Depends(get_current_user),
     storage: FileStorage = Depends(get_file_storage),
+    session_files: AnyFileReader = Depends(get_session_files),
 ):
+    """Download a file of the owner's rooms, or of any session."""
     try:
         normalized = normalize_file_id(file_id)
     except ValueError as exc:
@@ -94,14 +98,26 @@ async def download_file(
         owner_id=user.user_id,
         chunk_size=DOWNLOAD_CHUNK_BYTES,
     )
-    if prepared is None:
+    if prepared is not None:
+        metadata, content = prepared
+        return FileDownload(
+            content,
+            name=metadata.file_name,
+            mime_type=metadata.mime_type,
+            size_bytes=metadata.size_bytes,
+        )
+    file = await session_files.find(normalized)
+    try:
+        content = file and await session_files.open(file, DOWNLOAD_CHUNK_BYTES)
+    except FileStoreUnavailable as exc:
+        raise HTTPException(503, "The file store is unavailable.") from exc
+    if file is None or content is None:
         raise HTTPException(status_code=404, detail="File not found")
-    metadata, content = prepared
     return FileDownload(
         content,
-        name=metadata.file_name,
-        mime_type=metadata.mime_type,
-        size_bytes=metadata.size_bytes,
+        name=file.name,
+        mime_type=file.mime_type,
+        size_bytes=file.size_bytes,
     )
 
 

@@ -802,7 +802,8 @@
     "status_code": null,
     "dependencies": [
       "get_current_user",
-      "get_file_storage"
+      "get_file_storage",
+      "get_session_files"
     ],
     "auth_dependencies": [
       "get_current_user"

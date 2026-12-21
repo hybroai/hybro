@@ -90,6 +90,7 @@ EXPECTED_METHODS = {
         },
     },
     "files.protocols": {
+        "AnyFileReader": {"find", "open"},
         "FileByteStore": {"delete", "prepare_stream", "write"},
         "FileRepository": {
             "create",

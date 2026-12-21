@@ -100,6 +100,11 @@ class PreparedStub:
         self.closed = True
 
 
+class NoSessionFiles:
+    async def find(self, file_id):
+        return None
+
+
 def _user():
     return ClerkUser(user_id="user-1", session_id="session-1", claims={})
 
@@ -144,6 +149,7 @@ async def test_download_route_streams_owned_ready_file_with_safe_headers():
         file_id="a" * 32,
         user=_user(),
         storage=FilesStub(),
+        session_files=NoSessionFiles(),
     )
 
     body = b"".join([chunk async for chunk in response.body_iterator])
@@ -161,6 +167,7 @@ async def test_download_route_replaces_unsafe_stored_mime_type():
         file_id="a" * 32,
         user=_user(),
         storage=FilesStub(mime_type="text/plain\r\nX-Injected: yes"),
+        session_files=NoSessionFiles(),
     )
 
     assert response.headers["content-type"] == "application/octet-stream"
@@ -174,6 +181,7 @@ async def test_download_route_returns_404_when_content_cannot_be_prepared():
             file_id="a" * 32,
             user=_user(),
             storage=FilesStub(content=None),
+            session_files=NoSessionFiles(),
         )
 
     assert exc_info.value.status_code == 404
@@ -185,6 +193,7 @@ async def test_download_response_closes_prepared_stream_when_start_fails():
         file_id="a" * 32,
         user=_user(),
         storage=storage,
+        session_files=NoSessionFiles(),
     )
 
     async def receive():

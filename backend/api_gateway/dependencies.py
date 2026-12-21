@@ -28,6 +28,7 @@ from common.protocols import (
     SSERouteTransport,
     SSEStateReader,
 )
+from files.protocols import AnyFileReader
 from local_agents.protocols import LocalAgentDiscovery
 from session import BoundOwnerSessionAccess, BoundSessionAccess, SessionService
 from session.protocols import OwnerSessionAccess, SessionAccess
@@ -160,6 +161,14 @@ def get_file_storage(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> FileStorage:
     return deps.file_storage
+
+
+def get_session_files(request: Request) -> AnyFileReader:
+    """The Files of every Session."""
+    files = getattr(request.app.state, "session_files", None)
+    if files is None:
+        raise HTTPException(status_code=503, detail="Session files are unavailable")
+    return files
 
 
 def get_room_ownership_reader(

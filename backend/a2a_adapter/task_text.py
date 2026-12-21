@@ -1,4 +1,4 @@
-"""How an A2A task's frames become a Step's reply text.
+"""How an A2A task's frames become a Step's reply: its text and its files.
 
 Copied, not moved, from ``orchestrator_direct_client.py`` for the step path:
 the artifact merge of ``DirectA2AStream._remember_artifact_text``, the text
@@ -10,14 +10,16 @@ join of ``_task_to_observation_kwargs``, ``_agent_error`` and
 ``artifact_update`` frames are deltas. An artifact update replaces or, with
 ``append``, extends the artifact of its id; a final status without a message
 keeps the earlier artifact text; status text equal to the artifact text after
-trimming is kept once. Returned files and data parts are not kept: a reply of
-files only names them.
+trimming is kept once. An artifact's data parts follow the text, each as compact
+JSON on its own line; its file parts are the reply's files, and a reply of files
+only names them. File parts of a status message are not read.
 """
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from common.a2a_constants import (
@@ -29,6 +31,8 @@ from common.utils.a2a_helpers import (
     extract_parts,
     get_text_from_message,
 )
+
+from .artifact_storage import MAX_FILE_PARTS, MAX_TOTAL_ENCODED_BYTES
 
 TERMINAL_STATES = frozenset({"completed", "failed", "canceled", "rejected", "expired"})
 QUESTION_STATES = frozenset({"input-required", "auth-required"})
@@ -42,86 +46,112 @@ def task_state(task: Any) -> str:
     return normalize_task_state_value(task.status.state) or "working"
 
 
-def _artifact_value(artifact: Any, field: str) -> Any:
-    if isinstance(artifact, Mapping):
-        return artifact.get(field)
-    return getattr(artifact, field, None)
+class ReplyFilesOverLimit(Exception):
+    """A stream sent more file parts, or more bytes of them, than a reply keeps."""
 
 
-def artifact_text_entry(artifact: Any) -> dict[str, Any]:
-    """One artifact's id and text parts, as ``append_artifact_to_task_dict`` merges."""
+def _artifact_entry(artifact: Any) -> dict[str, Any]:
+    """One artifact's id and its parts, as ``append_artifact_to_task_dict`` merges:
+    a text, or the dict of a file or a data part."""
+    extracted = extract_parts(list(artifact.parts or []))
     return {
         "artifact_id": artifact.artifact_id,
-        "parts": extract_parts(list(artifact.parts)).text_parts,
+        "parts": [
+            *extracted.text_parts,
+            *extracted.file_parts,
+            *extracted.data_parts,
+        ],
     }
 
 
-def reply_text(task: Any, *, earlier_artifact_text: Sequence[str] = ()) -> str:
-    """The task's reply text: its status text and its artifacts' text.
+def _entries(task: Any) -> list[dict[str, Any]]:
+    return [_artifact_entry(artifact) for artifact in task.artifacts or []]
 
-    ``earlier_artifact_text`` is artifact text the task does not carry itself:
-    a stream's status update is a delta, so the text of earlier frames is
-    passed in and treated like the task's own artifact text.
-    """
+
+def _parts(entries: Iterable[dict[str, Any]], kind: str) -> list[Any]:
+    parts = [part for entry in entries for part in entry["parts"]]
+    if kind == "text":
+        return [part for part in parts if isinstance(part, str)]
+    return [p for p in parts if not isinstance(p, str) and p["kind"] == kind]
+
+
+def _files(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [part.get("file") or {} for part in _parts(entries, "file")]
+
+
+def _over_limit(files: list[dict[str, Any]]) -> bool:
+    encoded = sum(len(file.get("bytes") or "") for file in files)
+    return len(files) > MAX_FILE_PARTS or encoded > MAX_TOTAL_ENCODED_BYTES
+
+
+def _text(task: Any, entries: list[dict[str, Any]]) -> str:
+    """The reply text of a task whose artifacts are ``entries``."""
     text = get_text_from_message(getattr(task.status, "message", None))
-    artifact_text_parts: list[str] = list(earlier_artifact_text)
-    generated_file_descriptions: list[str] = []
-    for artifact in list(task.artifacts or []):
-        parts = _artifact_value(artifact, "parts") or []
-        extracted = extract_parts(list(parts))
-        artifact_text_parts.extend(extracted.text_parts)
-        for file_part in extracted.file_parts:
-            file = file_part.get("file") if isinstance(file_part, Mapping) else None
-            name = (file.get("name") if isinstance(file, Mapping) else None) or "file"
-            mime_type = (
-                file.get("mime_type") or file.get("mimeType")
-                if isinstance(file, Mapping)
-                else None
-            ) or "binary"
-            generated_file_descriptions.append(f"{name} ({mime_type})")
-    if artifact_text_parts:
-        artifact_text = "".join(artifact_text_parts)
-        # Agents often repeat the result in the final status message; keep it once.
-        if text and text.strip() != artifact_text.strip():
-            text = f"{text}\n{artifact_text}".strip()
-        else:
-            text = artifact_text
-    if not text and generated_file_descriptions:
-        text = f"[Generated file: {', '.join(generated_file_descriptions)}]"
+    artifact_text = "".join(_parts(entries, "text"))
+    # Agents often repeat the result in the final status message; keep it once.
+    if artifact_text and text and text.strip() != artifact_text.strip():
+        text = f"{text}\n{artifact_text}".strip()
+    else:
+        text = artifact_text or text
+    data = [
+        json.dumps(part["data"], ensure_ascii=False, separators=(",", ":"))
+        for part in _parts(entries, "data")
+    ]
+    if data:
+        text = "\n".join([text, *data] if text else data)
+    if not text and (files := _files(entries)):
+        named = ", ".join(
+            f"{file.get('name') or 'file'} ({file.get('mimeType') or 'binary'})"
+            for file in files
+        )
+        text = f"[Generated file: {named}]"
     return text
 
 
+def reply_text(task: Any) -> str:
+    """The task's reply text: its status text and its artifacts' text and data."""
+    return _text(task, _entries(task))
+
+
+def reply_files(task: Any) -> list[dict[str, Any]]:
+    """The file of each file part of the task's artifacts: its ``name``,
+    ``mimeType``, and ``bytes`` (base64) or ``uri``."""
+    return _files(_entries(task))
+
+
 class StreamText:
-    """The artifact text a stream has delivered so far, and its final text."""
+    """The artifacts a stream has delivered so far, and its final reply."""
 
     def __init__(self) -> None:
-        self._artifact_texts: list[dict[str, Any]] = []
+        self._entries: list[dict[str, Any]] = []
 
     def add(self, frame: str, task: Any) -> str | None:
-        """Take one parsed frame; the reply text when the task ended, else None."""
+        """Take one parsed frame; the reply text when the task ended, else None.
+        ``ReplyFilesOverLimit`` when the files held now are over a limit."""
+        brought: list[dict[str, Any]] = []
         if frame == "artifact_update":
             for artifact in task.artifacts or []:
-                self._artifact_texts = append_artifact_to_task_dict(
-                    self._artifact_texts,
-                    artifact_text_entry(artifact),
-                    append=bool(artifact.append),
+                entry = _artifact_entry(artifact)
+                brought.append(entry)
+                self._entries = append_artifact_to_task_dict(
+                    self._entries, entry, append=bool(artifact.append)
                 )
         elif frame != "status_update":
-            self._artifact_texts = [
-                artifact_text_entry(artifact) for artifact in task.artifacts or []
-            ]
+            brought = self._entries = _entries(task)
+        # Only a frame that brings a file can pass a limit; a long text of many
+        # frames is not counted again for each.
+        if _files(brought) and _over_limit(self.files):
+            raise ReplyFilesOverLimit
         if task_state(task) not in TERMINAL_STATES:
             return None
-        # A terminal status update is a delta without artifacts, so the
-        # answer that arrived in earlier frames is added back.
-        return reply_text(
-            task,
-            earlier_artifact_text=(
-                [text for entry in self._artifact_texts for text in entry["parts"]]
-                if frame == "status_update"
-                else ()
-            ),
-        )
+        # A terminal status update is a delta without artifacts, so the answer
+        # is what arrived in earlier frames.
+        return _text(task, self._entries)
+
+    @property
+    def files(self) -> list[dict[str, Any]]:
+        """The file of each file part held now, as ``reply_files``."""
+        return _files(self._entries)
 
 
 def agent_error(
@@ -225,10 +255,11 @@ __all__ = [
     "QUESTION_STATES",
     "TERMINAL_STATES",
     "AgentErrorText",
+    "ReplyFilesOverLimit",
     "StreamText",
     "agent_error",
-    "artifact_text_entry",
     "is_retryable_agent_card_fetch_error",
+    "reply_files",
     "reply_text",
     "task_state",
 ]

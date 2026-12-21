@@ -361,20 +361,65 @@ def _ended_error_classes(caplog) -> list[str]:
     ]
 
 
-async def test_a_body_over_the_cap_is_a_call_error_logged_by_class(
-    make_rig, monkeypatch, caplog
+class _FrameByFrame(httpx.AsyncBaseTransport):
+    """The stub's transport, with each frame of a stream in a chunk of its own:
+    ``ASGITransport`` joins them."""
+
+    def __init__(self, stub) -> None:
+        self._stub = stub.transport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._stub.handle_async_request(request)
+        body = await response.aread()
+
+        async def frames():
+            for frame in body.splitlines(keepends=True):
+                yield frame
+
+        return httpx.Response(
+            response.status_code, headers=response.headers, content=frames()
+        )
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_a_reply_over_the_transport_cap_is_an_unusable_file(
+    make_rig, monkeypatch, caplog, streaming
 ):
+    """Only inline files make a reply that large; it is cut before it is read."""
     from a2a_adapter import client_facade
 
-    def capped(**kwargs):
-        return bounded_http.bounded_client(**kwargs, max_bytes=64)
+    if streaming:
+        working = {"statusUpdate": text_status_update(state="TASK_STATE_WORKING")}
+        stub = streaming_stub(
+            frames=[working, {"task": completed_task_payload(text="x" * 4000)}]
+        )
 
-    monkeypatch.setattr(client_facade, "bounded_client", capped)
-    rig = await make_rig(stub=blocking_stub(text="x" * 1000))
+        def capped(*, timeout, policy):
+            return httpx.AsyncClient(
+                timeout=timeout,
+                transport=bounded_http.EventBoundedAsyncTransport(
+                    policy=policy, max_bytes=2000
+                ),
+                trust_env=False,
+            )
+
+        monkeypatch.setattr(client_facade, "event_bounded_client", capped)
+    else:
+        stub = blocking_stub(text="x" * 4000)
+
+        def capped(**kwargs):
+            return bounded_http.bounded_client(**kwargs, max_bytes=2000)
+
+        monkeypatch.setattr(client_facade, "bounded_client", capped)
+    rig = await make_rig(stub=stub, transport=lambda: _FrameByFrame(stub))
     with caplog.at_level(logging.INFO):
         step = await _run(rig)
-    assert step["error"]["code"] == "agent_call_error"
+    assert step["error"]["code"] == "agent_file_unusable"
+    assert step["error"]["message"] == "The agent returned a file Hybro could not keep."
+    assert (step["reply"], step["reply_files"]) == (None, [])
     assert rig.stub.send_count == 1
+    # A blocking reply is cut before its task id is read.
+    assert rig.stub.canceled_task_ids == (["task-1"] if streaming else [])
     assert _ended_error_classes(caplog) == ["A2AResponseTooLargeError"]
     assert "x" * 100 not in caplog.text
 

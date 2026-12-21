@@ -371,6 +371,7 @@ def validate_runtime_bindings(
         "room_event_store",
         "room_snapshot_service",
         "chat_orchestrator",
+        "session_files",
     ):
         if getattr(app.state, name, None) is None:
             errors.append(f"app.state.{name}")
@@ -1038,6 +1039,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             ask_deadline_hours=runtime.settings.approval_deadline_hours,
         )
         await start_step_path(_step_path, mongo=mongo_dal)
+        app.state.session_files = _step_path.files
 
         bind_api_gateway_deps(
             app,
@@ -1243,6 +1245,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.owner_account = None
         app.state.client_registry = None
         app.state.policy_rules = None
+        app.state.session_files = None
         app.state.chat_orchestrator = None
         machine_token = getattr(app.state, "machine_token", "")
         remove_checkout_handoff(runtime.settings, machine_token)
@@ -1317,6 +1320,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.owner_account = None
         app.state.client_registry = None
         app.state.policy_rules = None
+        app.state.session_files = None
         app.state.chat_orchestrator = None
         machine_token = getattr(app.state, "machine_token", "")
         remove_checkout_handoff(runtime.settings, machine_token)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -13,11 +13,12 @@ from a2a_adapter import step_call
 from common.observability import events as E
 from common.observability import get_logger, log_id
 from events import Change
-from execution.call import Sleep, run_call, time_limit_exceeded
+from execution.call import Sleep, call_error, run_call, time_limit_exceeded
+from execution.files import ReturnedFile
 from execution.models import AgentCall, CallOutcome
 from execution.protocols import AgentCallRepository, CallEnded
 from execution.question import AnswerMessage
-from files import Files
+from files import Files, FileStoreUnavailable
 from models.session import SessionFile
 
 logger = get_logger(__name__)
@@ -221,13 +222,15 @@ class Execution:
     ) -> None:
         running.begun = True
         started = time.monotonic()
-        over_limit = False
+        # The agent may still work on the task after an end of Hybro's own.
+        tell_agent = False
+        returned: list[ReturnedFile] = []
         try:
             if time_limit <= 0:
                 # The agent used the whole limit before it asked.
                 raise TimeoutError
             async with asyncio.timeout(time_limit):
-                outcome, exc = await run_call(
+                outcome, exc, returned = await run_call(
                     call,
                     send,
                     files=files,
@@ -238,7 +241,7 @@ class Execution:
                 )
         except TimeoutError:
             # ``run_call`` lets no ``TimeoutError`` through: this is the limit.
-            over_limit = True
+            tell_agent = True
             outcome, exc = time_limit_exceeded(running.progress), None
         except asyncio.CancelledError:
             if not running.stopped:
@@ -251,8 +254,11 @@ class Execution:
             return
         finally:
             self.forget(call)
+        if returned:
+            outcome = await self._keep(outcome, returned)
         fields = {}
         if exc is not None:
+            tell_agent = tell_agent or isinstance(exc, step_call.REPLY_OVER_LIMIT)
             fields["error_class"] = type(exc).__name__
         code = outcome.error.code if outcome.error else None
         self._log_ended(call, outcome.state, code, started, **fields)
@@ -267,10 +273,32 @@ class Execution:
                 change="end",
                 why="failed",
             )
-        if over_limit:
+        if tell_agent:
             # Also when a cancel, a close or a delete committed first: it found
             # no call to stop.
             await self._tell_agent(call, running.progress)
+
+    async def _keep(
+        self, outcome: CallOutcome, returned: list[ReturnedFile]
+    ) -> CallOutcome:
+        """Store the bytes of the reply's files, for the end commit to record. It
+        runs after the time limit and out of a stop's reach, so neither leaves
+        half a reply; a write that fails fails the call and keeps none."""
+        stored: list[SessionFile] = []
+        for file in returned:
+            try:
+                stored.append(
+                    await self._files.store(file.name, file.mime_type, file.content)
+                )
+            except FileStoreUnavailable:
+                await self._files.drop([file.file_id for file in stored])
+                return replace(
+                    outcome,
+                    state="failed",
+                    reply=None,
+                    error=call_error("file_store_unavailable"),
+                )
+        return replace(outcome, files=tuple(stored))
 
     @staticmethod
     def _not_started(call: AgentCall, reason: str) -> None:

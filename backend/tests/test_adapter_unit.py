@@ -541,6 +541,16 @@ async def test_artifact_materialization_enforces_raw_budget_across_artifacts(
     assert artifacts[1].parts[0].root.data["reason"] == "size_limit"
 
 
+@pytest.mark.parametrize("data", [{"a": 1}, {}, [1], [], "", 0, False, None])
+def test_a_data_part_keeps_any_json_value_both_ways(data):
+    from a2a_adapter.message_factory import to_internal_part, to_sdk_part
+    from common.types import DataPart, Part
+
+    sent = to_sdk_part(Part(root=DataPart(data=data)))
+    assert to_internal_part(sent).root.data == data
+    assert type(to_internal_part(sent).root.data) is type(data)
+
+
 def test_to_sdk_message_preserves_inline_file_bytes():
     from a2a_adapter.message_factory import to_sdk_message
     from common.types import FileContent, FilePart, Message, MessageRole, Part

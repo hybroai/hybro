@@ -97,7 +97,7 @@ def _origin_key(
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _decode_base64(value: str) -> bytes:
+def decode_base64(value: str) -> bytes:
     if len(value) > 4 * ((MAX_FILE_RAW_BYTES + 2) // 3):
         raise ArtifactSizeLimitError("encoded file exceeds per-file limit")
     try:
@@ -114,7 +114,7 @@ def _digest(data: bytes) -> str:
 
 
 def _decode_base64_with_digest(value: str) -> tuple[bytes, str]:
-    data = _decode_base64(value)
+    data = decode_base64(value)
     return data, _digest(data)
 
 

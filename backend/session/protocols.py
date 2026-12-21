@@ -191,6 +191,7 @@ class StepRepository(Protocol):
         *,
         state: StepState,
         result: str | None,
+        reply_files: list[dict[str, Any]],
         error: dict[str, Any] | None,
         at: datetime,
     ) -> StepRecord: ...

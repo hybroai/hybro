@@ -86,7 +86,8 @@ class DataPart(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     kind: Literal["data"] = "data"
-    data: dict[str, Any]
+    # Any JSON value, as A2A 1.0 has it.
+    data: Any
     metadata: dict[str, Any] | None = None
     mimeType: str | None = Field(
         default=None,

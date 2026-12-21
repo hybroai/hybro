@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from common.dto.question import AgentQuestion
+from models.session import SessionFile
 
 CallState = Literal["running", "waiting", "done", "failed", "canceled"]
 CallMode = Literal["stream", "send"]
@@ -51,7 +52,8 @@ class AgentCall:
 
 @dataclass(frozen=True, slots=True)
 class CallOutcome:
-    """How a call ended: ``done`` with the reply, ``failed`` with its error, or
+    """How a call ended: ``done`` with the reply and the files the agent returned,
+    whose bytes are stored and whose records the end commit writes, ``failed`` with its error, or
     ``canceled`` with who canceled it. Or it did not end: ``waiting`` with the
     agent's question, and the task ids its answer needs.
 
@@ -60,6 +62,7 @@ class CallOutcome:
 
     state: Literal["waiting", "done", "failed", "canceled"]
     reply: str | None = None
+    files: tuple[SessionFile, ...] = ()
     error: CallError | None = None
     question: AgentQuestion | None = None
     # The agent asked, also when Hybro cannot use the question: its task waits.
