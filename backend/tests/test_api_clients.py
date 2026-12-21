@@ -855,7 +855,7 @@ async def test_with_no_token_allowed_tokenless_sends_still_share_the_pool():
     assert len(slow) == SESSION_MESSAGE_MAX_CONCURRENT
 
 
-def test_the_client_api_pools_check_the_token_and_the_push_pool_does_not():
+def test_the_client_api_pools_check_the_token():
     # Imported here: the module-level import would fail the whole file.
     from api_gateway.client_token import client_token_refusal
     from common.middleware.request_concurrency import (
@@ -873,15 +873,14 @@ def test_the_client_api_pools_check_the_token_and_the_push_pool_does_not():
             for pool in pools
             if name in (pool.get("path_pattern") or pool["path"])
         ]
-        for name in ("sessions/messages", "answer", "files", "a2a/push")
+        for name in ("sessions/messages", "answer", "files")
     }
 
-    assert len(pools) == 4
+    assert len(pools) == 3
     assert checked == {
         "sessions/messages": [client_token_refusal],
         "answer": [client_token_refusal],
         "files": [client_token_refusal],
-        "a2a/push": [None],
     }
 
 

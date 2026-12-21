@@ -1,23 +1,21 @@
 [
   {
     "auth_dependencies": [],
-    "dependencies": [
-      "get_a2a_push_receiver"
-    ],
+    "dependencies": [],
     "methods": [
       "POST"
     ],
     "module": "api_gateway.routes.a2a_push_routes",
     "name": "receive_a2a_push",
     "openapi_response_codes": [
-      "202",
-      "default"
+      "401",
+      "422"
     ],
-    "owning_protocol": "api_gateway.dependencies.A2APushNotificationReceiver",
+    "owning_protocol": "none",
     "path": "/api/v1/a2a/push/{call_record_id}",
-    "response_class": "Response",
+    "response_class": "JSONResponse",
     "response_model": null,
-    "status_code": 202,
+    "status_code": 401,
     "streaming_response": null,
     "supporting_protocols": []
   },

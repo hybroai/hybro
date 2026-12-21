@@ -999,7 +999,7 @@ registered on `events.CATALOG`. Code logs through
   `conversation_id`, `client_request_id`, `call_record_id`, `observation_id`)
   and the exception fields, never the exception message. A `_deferred` event
   (`run_cancellation_reconciliation_deferred`, `hitl_answer_reconcile_deferred`,
-  `hitl_continuation_recovery_deferred`, `a2a_push_processing_deferred`,
+  `hitl_continuation_recovery_deferred`,
   `a2a_question_repeated_failure_deferred`) marks a
   failure that durable recovery retries; `a2a_recovery_phase_failed` (with
   `phase`) reports one recovery-cycle phase that failed while the cycle went on.
@@ -2045,7 +2045,6 @@ port, or facade port, update the exact method inventory in
 | `SSETransport` | `delivery.types` | `delivery.sse.manager.SSETransportImpl` | crosses to composition root |
 | `TaskRunner` | `delivery.types` | callable shape (functions or callables) | crosses to composition root |
 | `DiagnosticsAccess` | `diagnostics.protocols` | `diagnostics.service.DiagnosticsService` | crosses to `api_gateway` |
-| `A2APushNotificationReceiver` | `api_gateway.dependencies` | none bound in this build (the push route answers `503`) | `api_gateway.routes.a2a_push_routes` reads `app.state.a2a_push_receiver` |
 | `EventLog` | `events.protocols` | `events.log.MongoEventLog` | crosses to `session` |
 | `EventWaiter` | `events.protocols` | `events.log._Waiter` | crosses to `session` |
 | `AgentCallRepository` | `execution.protocols` | `execution.repository.MongoAgentCallRepository` | internal to `execution` |

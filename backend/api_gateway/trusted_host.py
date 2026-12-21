@@ -10,11 +10,11 @@ Trusted are the loopback names Caddy's loopback listener accepts
 not every resolver pins to loopback), any IP literal, which cannot be rebound, and the
 hosts of ``frontend_origins`` (in the image the entrypoint derives them from
 the listener and ``frontend.server_url``) and of
-``a2a_push_callback_base_url``, which remote Agents call back on. Any port is
-allowed, so SSH and IDE port forwarding keep working. ``Host`` and every entry of
-``X-Forwarded-Host`` must be trusted: a rebinding page cannot change ``Host``
-but can add the other header. ``/health`` answers any name; it returns no data
-and probes call it by any address.
+``a2a_push_callback_base_url``, a setting with no other effect that a later release
+removes. Any port is allowed, so SSH and IDE port forwarding keep working. ``Host``
+and every entry of ``X-Forwarded-Host`` must be trusted: a rebinding page cannot
+change ``Host`` but can add the other header. ``/health`` answers any name; it
+returns no data and probes call it by any address.
 """
 
 from __future__ import annotations

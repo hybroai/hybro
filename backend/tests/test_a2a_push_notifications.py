@@ -1,10 +1,12 @@
-"""A2A push notifications: the callback setting, the push config sent with a
-call, the push payload parser and the push route.
+"""A2A push notifications: the callback setting, which has no effect any more, the
+push config a direct client can send, the push payload parser and the deprecated
+push route.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -21,15 +23,14 @@ from a2a.types import (
     TaskStatusUpdateEvent,
 )
 from a2a.utils.proto_utils import to_stream_response
-from fastapi import FastAPI
 from google.protobuf.json_format import MessageToDict
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr, ValidationError
 
 from a2a_adapter.orchestrator_direct_client import OrchestratorDirectA2AClient
 from a2a_adapter.webhook_payloads import parse_push_notification_payload
-from api_gateway.dependencies import A2APushReceipt
 from common.config.loader import Settings, validate_backend
+from main import app, create_app
 from tests._a2a_task_builders import build_completed_text_task
 from tests._kept_helpers import NOW
 from tests.test_orchestrator_direct_client_adapter import (
@@ -126,6 +127,13 @@ def test_push_callback_base_url_accepts_https_and_private_http(raw, expected):
 def test_push_callback_base_url_rejects_unsafe_values(raw):
     with pytest.raises((ValueError, ValidationError)):
         validate_backend({"a2a_push_callback_base_url": raw})
+
+
+def test_the_settings_page_says_that_the_address_has_no_effect():
+    from instance_settings.registry import field_spec
+
+    spec = field_spec("backend.a2a_push_callback_base_url")
+    assert spec.description.startswith("Has no effect:")
 
 
 class _RecordingSdk:
@@ -236,214 +244,80 @@ def test_push_payload_parser_accepts_sdk_frames_and_rejects_messages():
         parse_push_notification_payload({"statusUpdate": {"status": {}}})
 
 
-# -- route ------------------------------------------------------------------
+# -- the deprecated route ----------------------------------------------------
+
+ROUTE = "/api/v1/a2a/push/{call_record_id}"
 
 
-class _FakeReceiver:
-    def __init__(self, receipt: A2APushReceipt, *, max_body_bytes: int = 1024):
-        self.receipt = receipt
-        self._max = max_body_bytes
-        self.received: list[tuple[str, str | None, bytes]] = []
-        self.processed: list[str] = []
-        self.auth = A2APushReceipt("accepted")
-        self.authenticated: list[tuple[str, str | None]] = []
-
-    @property
-    def max_body_bytes(self) -> int:
-        return self._max
-
-    async def authenticate(self, call_record_id, *, token):
-        self.authenticated.append((call_record_id, token))
-        return self.auth
-
-    async def receive(self, call_record_id, *, token, body):
-        self.received.append((call_record_id, token, body))
-        return self.receipt
-
-    async def process(self, observation_id):
-        self.processed.append(observation_id)
-
-
-def _app(receiver) -> FastAPI:
-    from api_gateway.routes.a2a_push_routes import router
-
-    app = FastAPI()
-    app.include_router(router, prefix="/api/v1")
-    if receiver is not None:
-        app.state.a2a_push_receiver = receiver
-    return app
-
-
-async def _post(app, body: bytes = b"{}", **headers):
+@pytest.mark.parametrize("token", [None, TOKEN])
+@pytest.mark.parametrize(
+    "body",
+    [_push_body(_completed_task()), b"not json", b"x" * 20_000_000],
+    ids=["task", "invalid", "large"],
+)
+async def test_every_push_is_rejected(token, body, caplog):
+    """As v0.4.10 rejects one for an unknown or ended call."""
+    caplog.set_level(logging.DEBUG)
+    headers = {} if token is None else {"X-A2A-Notification-Token": token}
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=create_app()), base_url="http://localhost"
     ) as client:
-        return await client.post(
-            "/api/v1/a2a/push/call-1", content=body, headers=headers
+        response = await client.post(
+            ROUTE.format(call_record_id="call-4711"), content=body, headers=headers
         )
 
-
-async def test_route_passes_token_and_schedules_processing():
-    receiver = _FakeReceiver(A2APushReceipt("accepted", "observation-1"))
-
-    response = await _post(
-        _app(receiver), b'{"task": {}}', **{"X-A2A-Notification-Token": TOKEN}
-    )
-
-    assert response.status_code == 202
-    assert receiver.received == [("call-1", TOKEN, b'{"task": {}}')]
-    assert receiver.processed == ["observation-1"]
-
-
-@pytest.mark.parametrize(
-    ("outcome", "status"),
-    [("unauthorized", 401), ("invalid", 400), ("too_large", 413), ("unavailable", 503)],
-)
-async def test_route_maps_rejections_uniformly(outcome, status):
-    receiver = _FakeReceiver(A2APushReceipt(outcome))
-
-    response = await _post(_app(receiver))
-
-    assert response.status_code == status
-    assert set(response.json()) == {"detail"}
-    assert receiver.processed == []
-
-
-async def test_route_enforces_the_body_limit_before_receiving():
-    receiver = _FakeReceiver(A2APushReceipt("accepted"), max_body_bytes=8)
-
-    response = await _post(_app(receiver), b"x" * 9)
-
-    assert response.status_code == 413
-    assert receiver.received == []
-
-
-def _counting_receive(app):
-    """Wrap an ASGI app and count request-body messages it pulls."""
-    reads = {"body": 0}
-
-    async def wrapped(scope, receive, send):
-        async def counted():
-            message = await receive()
-            if message["type"] == "http.request":
-                reads["body"] += 1
-            return message
-
-        await app(scope, counted, send)
-
-    return wrapped, reads
-
-
-async def test_wrong_token_with_large_body_is_rejected_without_reading_it():
-    receiver = _FakeReceiver(A2APushReceipt("accepted"), max_body_bytes=4096)
-    receiver.auth = A2APushReceipt("unauthorized")
-    app, reads = _counting_receive(_app(receiver))
-
-    response = await _post(app, b"x" * 4000, **{"X-A2A-Notification-Token": "bad"})
-
     assert response.status_code == 401
-    assert receiver.authenticated == [("call-1", "bad")]
-    assert reads["body"] == 0
-    assert receiver.received == []
+    assert response.json() == {"detail": "Push notification rejected"}
+    logged = [str(vars(record)) for record in caplog.records]
+    assert any("http_request_completed" in line for line in logged)
+    assert not any("call-4711" in line or TOKEN in line for line in logged)
 
 
-async def test_declared_oversized_body_is_rejected_before_authentication():
-    receiver = _FakeReceiver(A2APushReceipt("accepted"), max_body_bytes=8)
+async def test_a_push_body_is_not_read():
+    app, reads = create_app(), 0
+    sent = []
 
-    response = await _post(_app(receiver), b"x" * 9)
+    async def receive():
+        nonlocal reads
+        reads += 1
+        return {"type": "http.request", "body": b"x", "more_body": False}
 
-    assert response.status_code == 413
-    assert receiver.authenticated == []
+    async def send(message):
+        sent.append(message)
 
+    path = ROUTE.format(call_record_id="call-1")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"localhost"), (b"content-length", b"999999999")],
+        "client": ("127.0.0.1", 1234),
+        "server": ("localhost", 80),
+    }
+    await app(scope, receive, send)
 
-async def test_authenticated_push_reads_the_body():
-    receiver = _FakeReceiver(A2APushReceipt("accepted"))
-    app, reads = _counting_receive(_app(receiver))
-
-    response = await _post(app, b'{"task": {}}', **{"X-A2A-Notification-Token": TOKEN})
-
-    assert response.status_code == 202
-    assert reads["body"] >= 1
-    assert receiver.received == [("call-1", TOKEN, b'{"task": {}}')]
-
-
-def test_push_path_has_a_concurrency_cap():
-    from common.middleware.request_concurrency import (
-        RequestConcurrencyLimitMiddleware,
-    )
-    from main import A2A_PUSH_MAX_CONCURRENT, app
-
-    caps = [
-        middleware.kwargs
-        for middleware in app.user_middleware
-        if middleware.cls is RequestConcurrencyLimitMiddleware
-        and middleware.kwargs["path"] == "/api/v1/a2a/push"
-    ]
-    assert caps == [
-        {
-            "path": "/api/v1/a2a/push",
-            "max_concurrent": A2A_PUSH_MAX_CONCURRENT,
-            "include_subpaths": True,
-        }
-    ]
+    assert sent[0]["status"] == 401
+    assert reads == 0
 
 
-async def test_concurrency_cap_applies_to_push_subpaths():
-    import asyncio
-
-    from common.middleware.request_concurrency import (
-        RequestConcurrencyLimitMiddleware,
-    )
-
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    async def slow(scope, receive, send):
-        entered.set()
-        await release.wait()
-        await send({"type": "http.response.start", "status": 202, "headers": []})
-        await send({"type": "http.response.body", "body": b""})
-
-    app = RequestConcurrencyLimitMiddleware(
-        slow, path="/api/v1/a2a/push", max_concurrent=1, include_subpaths=True
-    )
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        first = asyncio.create_task(client.post("/api/v1/a2a/push/call-1"))
-        await asyncio.wait_for(entered.wait(), 5)
-        second = await client.post("/api/v1/a2a/push/call-2")
-        other = asyncio.create_task(client.post("/api/v1/a2a/pushy"))
-        release.set()
-        assert (await first).status_code == 202
-        assert (await other).status_code == 202
-    assert second.status_code == 429
-    assert second.headers["retry-after"] == "1"
-
-
-async def test_route_without_bound_receiver_is_unavailable():
-    response = await _post(_app(None))
-
-    assert response.status_code == 503
-
-
-def test_route_is_registered_with_push_token_policy():
+def test_the_push_route_is_deprecated():
     from fastapi.routing import APIRoute
 
     from api_gateway.registry import resolve_declared_owner, route_group_for_path
-    from main import app
 
     route = next(
         route
         for route in app.routes
         if isinstance(route, APIRoute) and route.name == "receive_a2a_push"
     )
-    assert route.path == "/api/v1/a2a/push/{call_record_id}"
-    assert route.methods == {"POST"}
-    assert route.status_code == 202
+    assert (route.path, route.methods, route.status_code) == (ROUTE, {"POST"}, 401)
+    assert route.dependant.dependencies == []
     assert route_group_for_path(route.path) == "a2a_push"
-    assert "a2a_push" in route.tags
     assert resolve_declared_owner(route) == "api_gateway.routes.a2a_push_routes"
-    assert "get_current_user" not in {
-        dependency.call.__name__ for dependency in route.dependant.dependencies
-    }
+    assert app.openapi()["paths"][ROUTE]["post"]["deprecated"] is True

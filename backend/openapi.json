@@ -3649,7 +3649,9 @@
           "a2a_push"
         ],
         "summary": "Receive A2A Push",
+        "description": "Reject every push notification: Hybro reads tasks instead.",
         "operationId": "receive_a2a_push_api_v1_a2a_push__call_record_id__post",
+        "deprecated": true,
         "parameters": [
           {
             "name": "call_record_id",
@@ -3662,11 +3664,23 @@
           }
         ],
         "responses": {
-          "202": {
-            "description": "Successful Response"
+          "401": {
+            "description": "Every push notification is rejected.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
           },
-          "default": {
-            "description": "Rejected push notification (400 invalid, 401 unauthorized, 413 too large, 503 unavailable)."
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }

@@ -120,14 +120,12 @@ class Settings(BaseModel):
     # Mandatory canonical lifecycle worker cadence.
     orchestrator_worker_interval_seconds: int = Field(default=30, gt=0)
 
-    # Waits. A suspended Run's deadline clock is stopped; an acknowledged remote
-    # Agent call is polled until this ceiling, measured from its acceptance.
+    # Waits. A suspended Run's deadline clock is stopped; a task that a remote Agent
+    # goes on with is read until this ceiling, counted from the last message to it.
     # Bounded (ten years) so deadline date math cannot overflow.
     orchestrator_call_wait_ceiling_hours: float = Field(default=168.0, gt=0, le=87600)
-    # Public base URL at which remote Agents reach this backend, for example
-    # "https://hybro.example.com". When set, canonical dispatch registers an A2A
-    # push-notification config with Agents whose card advertises
-    # pushNotifications; polling remains the fallback. Empty disables push.
+    # Has no effect: Hybro reads each task to its end and registers no push
+    # notification. It stays valid for one release, and its host stays trusted.
     a2a_push_callback_base_url: str = ""
     # Reverse proxies in front of the image, for example 1 for one nginx that
     # terminates TLS. With 0, Caddy believes no forwarded header; with a count,

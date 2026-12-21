@@ -1045,12 +1045,6 @@ REPLY_KICK_SKIPPED = define(
 RUN_PASS_END_HOOK_FAILED = define(
     "run_pass_end_hook_failed", WARNING, required={"run_id", "conversation_id"}
 )
-A2A_PUSH_PROCESSING_DEFERRED = define(
-    "a2a_push_processing_deferred", WARNING, required={"observation_id"}
-)
-A2A_PUSH_INGRESS_FAILED = define(
-    "a2a_push_ingress_failed", WARNING, required={"call_record_id"}
-)
 A2A_RECOVERY_PHASE_FAILED = define(
     "a2a_recovery_phase_failed", ERROR, required={"phase"}
 )

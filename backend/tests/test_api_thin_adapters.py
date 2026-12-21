@@ -427,7 +427,7 @@ def test_streaming_routes_record_sse_media_type_and_headers():
 
 def test_phase9_route_inventory_owners_resolve_to_real_symbols():
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    symbolic_owners = {"fastapi.documentation"}
+    symbolic_owners = {"fastapi.documentation", "none"}
     missing: list[str] = []
 
     for route in routes:
@@ -500,7 +500,7 @@ def test_phase9_route_inventory_has_no_blocked_owners_or_supporting_protocols():
 
 def test_phase9_route_inventory_owners_are_protocol_symbols():
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    symbolic_owners = {"fastapi.documentation"}
+    symbolic_owners = {"fastapi.documentation", "none"}
     violations: list[str] = []
 
     for route in routes:
@@ -948,7 +948,7 @@ def test_route_inventory_protocols_do_not_expose_broad_or_wildcard_shapes():
 
     from common.dto.base import FrozenDTO
 
-    symbolic_owners = {"fastapi.documentation"}
+    symbolic_owners = {"fastapi.documentation", "none"}
     bare_container_types = {dict, list, set, tuple, Mapping, Sequence, Iterable}
 
     def annotation_is_broad(annotation, seen: set[object] | None = None) -> bool:

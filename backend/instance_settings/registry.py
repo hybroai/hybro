@@ -166,8 +166,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "url",
         "Push callback base URL",
-        "Public address at which remote agents reach this instance for push "
-        "notifications; empty uses polling only.",
+        "Has no effect: Hybro reads each remote task until it ends, and gives no "
+        "agent an address for push notifications. A later release removes it.",
     ),
     _spec(
         "backend",

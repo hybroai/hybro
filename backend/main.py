@@ -56,9 +56,6 @@ SESSION_ANSWER_MAX_BYTES = 32 * 1024 * 1024
 # An answer holds its slot while its body arrives and for its commit. It gets its own
 # pool, so that a send is never refused because of it.
 SESSION_ANSWER_MAX_CONCURRENT = 16
-# Remote Agents post A2A push notifications without a user session; admission
-# bounds how many bodies one worker reads at once.
-A2A_PUSH_MAX_CONCURRENT = 8
 
 
 class _RequestLoggingFastAPI(FastAPI):
@@ -236,12 +233,6 @@ def create_app(
         path_pattern=session_files,
         max_concurrent=SESSION_FILE_MAX_CONCURRENT,
         check=client_token_refusal,
-    )
-    app.add_middleware(
-        RequestConcurrencyLimitMiddleware,
-        path=f"{settings.api_prefix}/a2a/push",
-        max_concurrent=A2A_PUSH_MAX_CONCURRENT,
-        include_subpaths=True,
     )
     # Added last, so the outermost added here (only the path check and the
     # request log wrap it): a request on a name this Hybro does not answer to

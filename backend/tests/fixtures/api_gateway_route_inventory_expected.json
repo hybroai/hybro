@@ -10,10 +10,8 @@
     "tags": [
       "a2a_push"
     ],
-    "status_code": 202,
-    "dependencies": [
-      "get_a2a_push_receiver"
-    ],
+    "status_code": 401,
+    "dependencies": [],
     "auth_dependencies": [],
     "include_in_schema": true
   },

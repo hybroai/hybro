@@ -1,8 +1,8 @@
-"""C2 retired the unauthenticatable webhook ingress; C12 replaced it.
+"""The unauthenticatable webhook ingress is gone.
 
 The old room-message webhook (global signing key, token hash on the message,
-``/webhooks`` routes) stays gone. The only push ingress is the per-call A2A
-route whose token digest lives on the call ledger record.
+``/webhooks`` routes) stays gone. The only push route is the deprecated A2A one,
+which rejects every request.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def test_application_serves_no_webhook_route():
     assert not any("/webhooks" in path for path in app.openapi()["paths"])
 
 
-def test_only_push_ingress_is_the_per_call_ledger_authenticated_route():
+def test_the_only_push_route_is_the_deprecated_one():
     from fastapi.routing import APIRoute
 
     from main import app
@@ -57,12 +57,8 @@ def test_only_push_ingress_is_the_per_call_ledger_authenticated_route():
     assert [(route.path, sorted(route.methods)) for route in push_routes] == [
         ("/api/v1/a2a/push/{call_record_id}", ["POST"])
     ]
-    dependencies = {
-        dependency.call.__name__ for dependency in push_routes[0].dependant.dependencies
-    }
-    # Authentication belongs to the receiver; the route only resolves it and
-    # never trusts a Clerk session.
-    assert dependencies == {"get_a2a_push_receiver"}
+    assert push_routes[0].deprecated is True
+    assert push_routes[0].dependant.dependencies == []
 
 
 def test_webhook_receiver_protocol_is_gone():

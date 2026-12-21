@@ -19,7 +19,6 @@ class RequestConcurrencyLimitMiddleware:
         path: str,
         max_concurrent: int,
         method: str = "POST",
-        include_subpaths: bool = False,
         path_pattern: str | None = None,
         check: AdmissionCheck | None = None,
     ) -> None:
@@ -29,17 +28,13 @@ class RequestConcurrencyLimitMiddleware:
         self.path_pattern = re.compile(path_pattern) if path_pattern else None
         self.max_concurrent = max_concurrent
         self.method = method
-        # Subpaths share one admission pool, for routes with path parameters.
-        self.include_subpaths = include_subpaths
         self._active = 0
 
     def _matches(self, route_path: str) -> bool:
         route_path = route_path.rstrip("/")
         if self.path_pattern is not None:
             return bool(self.path_pattern.fullmatch(route_path))
-        return route_path == self.path or (
-            self.include_subpaths and route_path.startswith(f"{self.path}/")
-        )
+        return route_path == self.path
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
