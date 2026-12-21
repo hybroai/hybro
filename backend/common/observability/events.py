@@ -1277,8 +1277,10 @@ STEP_AGENT_NOT_TOLD = define(
     WARNING,
     required={"session_id", "step_id", "call_id", "error_class"},
 )
+# The calls the last process left running: how many failed ``interrupted``, and how
+# many have a task that Hybro goes on reading.
 STEP_START_PASS_FINISHED = define(
-    "step_start_pass_finished", INFO, required={"interrupted"}
+    "step_start_pass_finished", INFO, required={"interrupted", "followed"}
 )
 
 del define

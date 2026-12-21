@@ -347,14 +347,15 @@ class StepRig:
             "wait_ceiling_hours": wait_ceiling_hours,
             "ask_deadline_hours": ask_deadline_hours,
         }
-        self._build()
+        self.build()
         monkeypatch.setattr(
             bounded_http,
             "_network_transport",
             transport or (lambda: self.stub.transport()),
         )
 
-    def _build(self) -> None:
+    def build(self) -> None:
+        """Make a new step path over the same store, as a new process does."""
         from container import create_step_path
 
         self.step_path = create_step_path(
@@ -374,7 +375,7 @@ class StepRig:
     async def restart(self) -> None:
         """Stop the step path and start a new one over the same store."""
         await self.stop()
-        self._build()
+        self.build()
         await self.start()
 
     async def start(self) -> StepRig:

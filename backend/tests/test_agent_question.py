@@ -788,7 +788,9 @@ async def test_a_restart_keeps_the_question_and_its_answer_works(make_rig):
 
 
 async def test_a_stop_between_the_commit_and_the_send(make_rig):
+    """The next start cannot tell, so it reads the task and sends nothing."""
     rig = await make_rig(stub=_agent(_ask()))
+    rig.stub.task_answers["task-1"] = [_question()]
     async with rig.client() as client:
         session_id, question = await rig.asked(client)
         hold = CommitHold(rig.mongo, at="committed")
@@ -801,6 +803,7 @@ async def test_a_stop_between_the_commit_and_the_send(make_rig):
         assert (await answering).status_code == 200
         assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
         await rig.restart()
+        await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert _reads(step) == ("failed", "interrupted")
     assert rig.stub.send_count == 1
@@ -808,11 +811,13 @@ async def test_a_stop_between_the_commit_and_the_send(make_rig):
 
 async def test_a_stop_during_the_send(make_rig):
     rig, agent = await _held(make_rig)
+    agent.stub.task_answers["task-1"] = [_question()]
     async with rig.client() as client:
         session_id, question = await rig.asked(client)
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
         await until(lambda: agent.held == 1)
         await rig.restart()
+        await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert _reads(step) == ("failed", "interrupted")
         call = await _row(rig, "core_agent_calls")

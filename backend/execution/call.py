@@ -114,7 +114,8 @@ def call_error(
 
 
 def interrupted() -> CallOutcome:
-    """The outcome the start pass gives a call the process stopped during."""
+    """The outcome the start pass gives a call that the last process stopped during,
+    before the agent named a task."""
     return CallOutcome(state="failed", error=call_error("interrupted"))
 
 

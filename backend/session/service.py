@@ -1242,10 +1242,15 @@ class SessionService:
             self._stop([ended])
 
     async def start_pass(self) -> None:
-        """Fail every call left running by the last process ``interrupted``,
-        with its Step. A failed commit stops the start."""
-        count = 0
+        """Go on with every call the last process left running: follow the agent's
+        task in the background, or fail the call ``interrupted``, with its Step, when
+        its record names no task. A failed commit stops the start."""
+        count = followed = 0
         async for call in self._execution.unended():
+            if call.task_id is not None:
+                self._execution.recover(call)
+                followed += 1
+                continue
             running = OpenStep(call.step_id, call.call_id, "running")
             ids = {"step_id": call.step_id, "call_id": call.call_id}
             try:
@@ -1267,7 +1272,7 @@ class SessionService:
                 self._dropped(call.session_id, "start_pass", "failed", exc, **ids)
                 raise
             count += 1
-        logger.emit(E.STEP_START_PASS_FINISHED, interrupted=count)
+        logger.emit(E.STEP_START_PASS_FINISHED, interrupted=count, followed=followed)
 
     async def _end(
         self,

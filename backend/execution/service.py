@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -37,11 +44,11 @@ UNENDED_PAGE = 100
 
 @dataclass(slots=True)
 class _Running:
-    """A call of this process: created or resumed, and neither its exchange with the
-    agent nor the following of its task ended. ``task`` is None until ``start``, and
-    ``begun`` is set when it runs: a task canceled before that never does.
-    ``task_kept`` is whether the record has the agent's task id, or can no longer
-    take it.
+    """A call of this process: created, resumed or recovered, and neither its exchange
+    with the agent nor the following of its task ended. ``task`` is None until
+    ``start``, and ``begun`` is set when it runs: a task canceled before that never
+    does. ``task_kept`` is whether the record has the agent's task id, or can no
+    longer take it.
 
     Two answers to one question resume the same call id, so an entry belongs to
     the attempt that made its ``call`` object, and no other touches it.
@@ -59,6 +66,10 @@ class _Running:
         self.task_kept = self.call.task_id is not None
 
 
+# What ``_run`` does before it follows the task: the exchange of one message.
+_Exchange = Callable[[step_call.CallProgress, TaskNamed], Awaitable[CallEnd]]
+
+
 def _progress(call: AgentCall) -> step_call.CallProgress:
     return step_call.CallProgress(task_id=call.task_id, context_id=call.context_id)
 
@@ -70,14 +81,15 @@ class Execution:
     inside a commit ``session`` opens; ``start`` runs a created or resumed call and
     hands its outcome to ``CallEnded``: one exchange with the agent, within the time
     limit, and when that left the agent's task open, reads of the task until it ends
-    or asks, for at most ``wait_ceiling_hours`` after the last message.
+    or asks, for at most ``wait_ceiling_hours`` after the last message. ``recover``
+    goes on with those reads for a call that the last process left running.
     ``stop_call`` stops a call whose record a commit ended or deleted, and
     ``cancel_remote`` tells the agent of a call that waited, or whose task goes on
     after Hybro ended it. It never decides what follows a result.
 
-    The calls of this process are in memory from ``create`` or ``resume`` until
-    their exchange, and the following of its task, ended, which is before the end
-    commit: a stop never interrupts an end commit.
+    The calls of this process are in memory from ``create``, ``resume`` or
+    ``recover`` until their exchange, and the following of its task, ended, which is
+    before the end commit: a stop never interrupts an end commit.
     """
 
     def __init__(
@@ -185,10 +197,19 @@ class Execution:
             self.forget(call)
             self._not_started(call, "shutting_down")
             return
-        running = self._running[call.call_id]
-        running.task = self._spawn(
-            self._run(call, send, files, running, self._ended, time_limit)
-        )
+        exchange = partial(self._exchange, call, send, files, time_limit)
+        self._launch(self._running[call.call_id], exchange, self._ended)
+
+    def recover(self, call: AgentCall) -> None:
+        """Follow, in the background, the task of a call that the last process left
+        running. Nothing is sent: the agent may have the last message."""
+        if self._ended is None:
+            raise RuntimeError("Execution.recover before bind")
+        running = self._running[call.call_id] = _Running(call)
+        self._launch(running, self._interrupted, self._ended)
+
+    def _launch(self, running: _Running, exchange: _Exchange, ended: CallEnded) -> None:
+        running.task = self._spawn(self._run(running, exchange, ended))
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)
@@ -245,21 +266,14 @@ class Execution:
             running.task_kept = await ended.task_named(running.call, running.progress)
 
     async def _run(
-        self,
-        call: AgentCall,
-        send: str | AnswerMessage,
-        files: Sequence[SessionFile],
-        running: _Running,
-        ended: CallEnded,
-        time_limit: float,
+        self, running: _Running, exchange: _Exchange, ended: CallEnded
     ) -> None:
+        call = running.call
         running.begun = True
         started = time.monotonic()
         task_named = partial(self._task_named, running, ended)
         try:
-            end = await self._exchange(
-                call, send, files, running.progress, time_limit, task_named
-            )
+            end = await exchange(running.progress, task_named)
             used_seconds = call.used_seconds + time.monotonic() - started
             if end.left_open and running.progress.task_id is not None:
                 end = await follow(
@@ -307,8 +321,8 @@ class Execution:
         call: AgentCall,
         send: str | AnswerMessage,
         files: Sequence[SessionFile],
-        progress: step_call.CallProgress,
         time_limit: float,
+        progress: step_call.CallProgress,
         task_named: TaskNamed,
     ) -> CallEnd:
         """Send one message and run its exchange, for at most ``time_limit``
@@ -331,6 +345,13 @@ class Execution:
         except TimeoutError:
             # ``run_call`` lets no ``TimeoutError`` through: this is the limit.
             return CallEnd(failed("time_limit_exceeded", progress, task_open=True))
+
+    @staticmethod
+    async def _interrupted(
+        progress: step_call.CallProgress, _task_named: TaskNamed
+    ) -> CallEnd:
+        """The exchange that the last process stopped during."""
+        return CallEnd(failed("interrupted", progress), left_open=True)
 
     async def _keep(
         self, outcome: CallOutcome, returned: list[ReturnedFile]

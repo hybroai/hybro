@@ -270,7 +270,7 @@ async def test_a_write_that_failed_is_tried_at_the_next_frame(make_rig, caplog):
         hold.release.set()
         await until(lambda: agent.held == 1)
         assert _dropped(caplog) == [("task_id", "failed")]
-        assert "mongo.internal" not in caplog.text
+        assert not any("mongo.internal" in repr(vars(r)) for r in caplog.records)
         assert await _reached(rig) == ("task-1", "ctx-1", "stream")
         assert await _silent_commits(rig) == 1
         agent.release.set()
