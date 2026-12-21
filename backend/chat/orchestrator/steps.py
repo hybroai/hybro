@@ -1353,7 +1353,7 @@ async def _send(
 
 async def _send_with_files(host: ChatTurnHost, call: TurnCall) -> StepReceipt | None:
     """Resolve the call's files in the turn's Session when its body has
-    none, then send. A send refused ``file_not_found`` (a copy was swept;
+    none, then send. A send refused ``file_not_found`` (a copy is gone;
     the core recorded nothing) copies the call's attachments again, once.
     ``None`` when the call ended without a Step."""
 

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 LABEL = "[The user's original message]"
 # A Step's text limit, as the core's and the tool's.
 STEP_TEXT_LIMIT = 10_000
-# The core's limit on a Step's files together (``session/facade.py``).
+# The core's limit on a Step's files together (``models/session.py``).
 MAX_CALL_FILES_BYTES = 25 * 1024 * 1024
 # The largest chat file a copy reads (today's attachment limit).
 MAX_COPY_BYTES = 5 * 1024 * 1024

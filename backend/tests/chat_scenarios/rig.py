@@ -897,14 +897,17 @@ class Rig:
         return response.json()["file_id"]
 
     async def session_files(self, session_id: str) -> list[dict[str, Any]]:
-        """The ``room_files`` documents of the Session's container."""
+        """The File records of a Session that exists."""
 
-        sessions = await self.find("sessions", {"session_id": session_id})
-        assert sessions, session_id
-        container = sessions[0].get("conversation_id")
-        if not container:
-            return []
-        return await self.find("room_files", {"room_id": container})
+        assert await self.find("core_sessions", {"session_id": session_id}), session_id
+        return await self.find("core_files", {"session_id": session_id})
+
+    async def remove_session_file(self, file_id: str) -> None:
+        """Take one File of a Session away, its record and its bytes."""
+
+        await self.remove("core_files", {"file_id": file_id})
+        (path,) = (self.home / "files" / "sessions").glob(f"*/{file_id}")
+        path.unlink()
 
     async def cancel(self, room_id: str, message_id: str) -> dict[str, Any]:
         """Stop, through ``POST /sse/message/{id}/cancel``; its status and

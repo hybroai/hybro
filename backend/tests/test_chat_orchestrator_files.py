@@ -604,8 +604,8 @@ async def test_a_switch_resets_the_recopy_and_names_the_new_session():
     files = ChatFiles()
     a = files.add(FILE_A)
     core = _core()
-    # Session 1: copy-1 swept, re-copied as copy-2, then the Session closes;
-    # Session 2: copy-3 swept, re-copied as copy-4.
+    # Session 1: copy-1 gone, re-copied as copy-2, then the Session closes;
+    # Session 2: copy-3 gone, re-copied as copy-4.
     core.missing_copies = {"copy-1", "copy-3"}
     core.send_errors = [None, SessionGone(409, "session_closed")]
     wired = await _files_wired(_two(_call("c1", FILE_A)), files, a, core=core)

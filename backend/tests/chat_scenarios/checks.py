@@ -32,7 +32,6 @@ def needs(piece: int, what: str) -> pytest.MarkDecorator:
     )
 
 
-NEEDS_FILES = needs(6, "files")
 NEEDS_SLOW_AGENTS = needs(7, "polling a task the agent acknowledged")
 # Today's start pass ends a call the restart cut ``interrupted``, so the turn
 # may end before a later request reaches it.

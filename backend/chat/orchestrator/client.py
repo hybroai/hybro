@@ -133,7 +133,7 @@ class PayloadTooLarge(ClientApiError):
 
 
 class FileNotFound(ClientApiError):
-    """404 ``file_not_found``: a file the Step points at is not a ready file
+    """404 ``file_not_found``: a file the Step points at is not a File
     of the Session. The core recorded nothing for the send."""
 
     message = "a file of the Step is not a file of the Session"
@@ -338,7 +338,7 @@ class ClientApi:
         """Add one file to the Session, as one multipart part ``file``.
 
         No idempotency key: a retry after a lost answer stores a second
-        copy, which the core sweeps after a day when no Step points at it.
+        copy, which stays until the Session is deleted.
         """
 
         return await self._request(

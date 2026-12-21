@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from tests.chat_scenarios.checks import (
-    NEEDS_FILES,
     Finished,
     finished,
     marker,
@@ -89,7 +88,7 @@ def _copies(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A Session's copies of chat files (named ``<n>-a.txt``), without the
     files its Steps returned."""
 
-    return [file for file in files if file["file_name"] != OUT_CSV[0]]
+    return [file for file in files if file["name"] != OUT_CSV[0]]
 
 
 def _texts(request: dict[str, Any]) -> str:
@@ -107,7 +106,6 @@ def _ref(file_id: str) -> str:
 # -- 1, 2: files in ------------------------------------------------------------------
 
 
-@NEEDS_FILES
 async def test_files_in_reach_the_agent_as_copies_with_the_persons_text(rig):
     room_id, agent = await _room(rig, "FilesInAgent")
     contents = [b"alpha text", b"beta text"]
@@ -154,7 +152,6 @@ async def test_an_agent_that_takes_no_files_gets_text_only(rig):
 # -- 3, 4, 5: files out and earlier files --------------------------------------------
 
 
-@NEEDS_FILES
 async def test_a_returned_file_reaches_the_model_the_detail_and_a_later_call(rig):
     room_id, agent = await _room(rig, "FilesOutAgent", files=[OUT_CSV])
 
@@ -186,10 +183,11 @@ async def test_a_returned_file_reaches_the_model_the_detail_and_a_later_call(rig
     assert _enum(request, "artifact_refs") == [_ref(returned["file_id"])]
     assert second["file_refs"] == [_ref(returned["file_id"])]
     assert agent.received_files(1) == [(returned["file_id"], "text/csv", OUT_CSV[2])]
-    assert _copies(await rig.session_files(done.turn["session_id"])) == []
+    kept = await rig.session_files(done.turn["session_id"])
+    assert returned["file_id"] in [file["file_id"] for file in kept]
+    assert _copies(kept) == []
 
 
-@NEEDS_FILES
 async def test_the_next_turn_offers_the_earlier_files_and_reuses_the_copy(rig):
     room_id, agent = await _room(rig, "EarlierFilesAgent", files=[OUT_CSV])
     ids = await _uploads(rig, room_id, b"first", b"second")
@@ -213,7 +211,6 @@ async def test_the_next_turn_offers_the_earlier_files_and_reuses_the_copy(rig):
     assert len(_copies(await rig.session_files(done.turn["session_id"]))) == 2
 
 
-@NEEDS_FILES
 async def test_after_more_than_ten_turns_the_first_turns_files_are_offered(rig):
     room_id, agent = await _room(rig, "ManyTurnsAgent")
     ids = await _uploads(rig, room_id, b"kept")
@@ -241,7 +238,6 @@ async def test_after_more_than_ten_turns_the_first_turns_files_are_offered(rig):
 # -- 6, 7: the cuts ------------------------------------------------------------------
 
 
-@NEEDS_FILES
 async def test_eleven_refs_are_refused_and_ten_are_sent(rig):
     room_id, agent = await _room(rig, "TenFilesAgent", files=[OUT_CSV])
     ids = await _uploads(rig, room_id, *(f"file {n}".encode() for n in range(10)))
@@ -287,17 +283,14 @@ async def test_a_steps_text_is_cut_at_ten_thousand_characters(rig):
 # -- 8, 9: refusals of a copy --------------------------------------------------------
 
 
-@NEEDS_FILES
-async def test_a_swept_copy_is_copied_again_once(rig):
-    room_id, agent = await _room(rig, "SweptCopyAgent")
+async def test_a_copy_that_is_gone_is_copied_again_once(rig):
+    room_id, agent = await _room(rig, "GoneCopyAgent")
     contents = [b"one", b"two"]
     ids = await _uploads(rig, room_id, *contents)
     await _turn(rig, room_id, "summarize", "files_in", ids)
     old = (await rig.link(room_id))["files"]
     first = sorted(ids)[0]
-    await rig.update(
-        "room_files", {"file_id": old[first]}, {"$set": {"status": "delete_pending"}}
-    )
+    await rig.remove_session_file(old[first])
     log_start = rig.log_path.stat().st_size
 
     done, _ = await _turn(rig, room_id, "again", "all_attachments")
@@ -343,7 +336,6 @@ async def test_a_413_on_a_copy_ends_the_call_file_too_large(rig):
 # -- 10, 11, 14: Session switches ----------------------------------------------------
 
 
-@NEEDS_FILES
 async def test_a_session_closed_between_turns_moves_the_files_to_session_two(rig):
     room_id, agent = await _room(rig, "ClosedBetweenAgent", files=[OUT_CSV])
     ids = await _uploads(rig, room_id, b"carried")
@@ -379,7 +371,6 @@ async def test_a_session_closed_between_turns_moves_the_files_to_session_two(rig
     assert _ref(returned["file_id"]) not in _enum(third.requests[0], "artifact_refs")
 
 
-@NEEDS_FILES
 async def test_a_switch_after_the_files_were_resolved_resolves_them_again(rig):
     room_id, agent = await _room(rig, "ResolvedSwitchAgent")
     ids = await _uploads(rig, room_id, b"moved")
@@ -404,7 +395,6 @@ async def test_a_switch_after_the_files_were_resolved_resolves_them_again(rig):
 # -- 12: a restart between the copy and the body -------------------------------------
 
 
-@NEEDS_FILES
 async def test_a_restart_after_the_copy_sends_the_maps_copy(rig):
     room_id, agent = await _room(rig, "RestartCopyAgent")
     ids = await _uploads(rig, room_id, b"kept over a restart")
@@ -436,7 +426,6 @@ async def test_a_restart_after_the_copy_sends_the_maps_copy(rig):
 # -- 13, 15 --------------------------------------------------------------------------
 
 
-@NEEDS_FILES
 async def test_files_over_25_mib_end_the_call_before_any_copy(rig):
     room_id, agent = await _room(rig, "OverLimitAgent")
     ids = await _uploads(

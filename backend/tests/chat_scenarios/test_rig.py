@@ -11,7 +11,6 @@ import time
 import pytest
 
 from chat.orchestrator.client import ClientApi, DirectWaits
-from tests.chat_scenarios.checks import NEEDS_FILES
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
@@ -186,7 +185,6 @@ async def _step_end(api, session_id, step_id, *, seconds=30.0):
         await asyncio.sleep(0.2)
 
 
-@NEEDS_FILES
 async def test_a_step_with_files_reaches_the_agent_and_returns_reply_files(rig):
     # The stub's file artifact and the core's decode, before any
     # orchestrator code depends on them (B6 plan, commit 1).
