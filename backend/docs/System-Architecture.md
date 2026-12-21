@@ -9,9 +9,7 @@ The backend is a FastAPI monolith that coordinates:
 
 - A web app API for rooms, agents, messages, HITL, files, sessions, and SSE.
 - A2A 1.0 agent communication over synchronous and streaming transports.
-  Late results arrive by `tasks/get` polling; when
-  `backend.a2a_push_callback_base_url` is set, dispatch also registers a per-call
-  push-notification config with Agents that advertise `pushNotifications`.
+  Late results arrive by `tasks/get` polling.
 - A durable orchestrator (the canonical Run) that turns a room message into
   model turns and Agent tool calls.
 - Cross-instance SSE delivery, Execution-owned cancellation, and background
@@ -57,9 +55,9 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, and the start pass that fails calls a stopped process left running. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
+| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, and the start pass that takes up the calls a stopped process left running. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
-| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
+| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
@@ -366,8 +364,8 @@ Route groups:
 - `inspection_routes.py`: Agent Card and A2A connection inspection.
 - `llm_proxy_routes.py`: the bundled-agent inference proxy under
   `/internal/llm`.
-- `a2a_push_routes.py`: `POST /a2a/push/{call_record_id}`, the A2A
-  push-notification ingress (see [Push notifications](#push-notifications)).
+- `a2a_push_routes.py`: the deprecated `POST /a2a/push/{call_record_id}`, which
+  rejects every request (see [Push notifications](#push-notifications)).
 - `setup_routes.py`: `/setup` browser model-provider setup (see
   [Browser setup API](#browser-setup-api)).
 - `settings_routes.py`: owner-only `/settings` instance settings and
@@ -3490,9 +3488,9 @@ for every Run it starts, at startup and from the startup settings:
   `process_room_user_message` copies the resolved profile with
   `deadline_seconds` set to the smaller of the two, and the Run stores that
   frozen profile, so a restart keeps it. The deadline bounds the time before
-  the call, the loading of the Step's files and a streaming call; a
-  non-streaming Agent's one blocking send is bounded only by the transport
-  timeout, and a task the Agent acknowledged by the call wait ceiling.
+  the call, the loading of the Step's files and the open request, whether the
+  Agent streams or not; a task the Agent goes on with after it is bounded by the
+  call wait ceiling (see [Slow agents and restart](#slow-agents-and-restart)).
 
 `ProfileConfiguration.initial_routing` and `finalization` are frozen per Run but
 not consumed: production pins `explicit_agent_first` (the API pre-filters the
@@ -3787,62 +3785,14 @@ These transport fields never enter public room projection.
 
 ### Push notifications
 
-Polling is the contract; push only shortens the wait. With
-`backend.a2a_push_callback_base_url` empty (the default) dispatch registers
-nothing. When it is set (an `https` URL with a hostname and no credentials,
-query, or fragment, validated by `common/config/loader.py`; plain `http` is
-accepted only for loopback, `host.docker.internal`, or RFC 1918 hosts, because
-the token is a bearer secret):
-
-- Registration. `A2AAgentToolRuntime` asks `A2APushRegistrar` for a fresh token
-  (`secrets.token_urlsafe(32)`) on every direct dispatch attempt and writes its
-  SHA-256 to `AgentCallLedgerRecord.push_token_digest` in the same CAS that
-  enters `dispatching`, so the digest is durable before the send. The token rides
-  only in the ephemeral `A2ADispatchCommand.push_notification` (`SecretStr`) and
-  is never stored or logged. `OrchestratorDirectA2AClient` puts it in the SDK
-  `TaskPushNotificationConfig` (`url` =
-  `{base}{api_prefix}/a2a/push/{call_record_id}`, `token`) for sync, poll, and
-  stream sends only when the live Agent Card advertises
-  `capabilities.pushNotifications`. A retried attempt replaces the
-  digest, so pushes carrying an older token are rejected and polling covers them.
-- Ingress. `main.py` admits at most `A2A_PUSH_MAX_CONCURRENT` (8) concurrent
-  push requests per worker (`429` with `Retry-After: 1` beyond). `api_gateway.routes.a2a_push_routes`
-  rejects a declared `Content-Length` above
-  `A2ARuntimePolicy.max_callback_body_bytes` (2 MiB) with `413`, then calls
-  `execution.ports.A2APushNotificationReceiver.authenticate` with only the path
-  call ID and the `X-A2A-Notification-Token` header, and reads the bounded body
-  only after that succeeds; `receive` re-authenticates before accepting it.
-  The receiver is `a2a_runtime.push.A2APushNotificationIngress`; any store or
-  adapter failure, transient or not, answers `503`.
-  `LedgerPushTokenAuthenticator` (the `ObservationIngressAuthenticator`)
-  compares the token digest with the ledger digest using `hmac.compare_digest`.
-  An unknown call, a terminal call, a call without a digest (push disabled or a
-  record written before push registration), and a wrong or missing token all
-  answer the same `401`. The body is parsed by
-  `webhook_payloads.parse_push_notification_payload` (a 1.0 `StreamResponse`
-  holding `task`, `statusUpdate`, or `artifactUpdate`); its task ID must equal
-  the ledger's `a2a_task_id` and its context ID the ledger's `a2a_context_id`
-  before any artifact is materialized, otherwise `400`. A call whose dispatch
-  receipt has not bound the task ID yet also answers `400`.
-- Evidence. Only a terminal `Task` snapshot is complete evidence. It is
-  normalized as a `webhook` observation, recorded through
-  `A2AObservationIngress.record`, and acknowledged with `202`; a background task
-  then runs `A2AObservationProcessor.process`, which applies it to the ledger
-  and delivers through the Run-addressed observation sink. If that fails, inbox
-  recovery retries the pending row. Status and artifact updates are deltas that
-  omit earlier output, so a terminal or input-requesting update only makes a
-  `working` call due for the next `tasks/get` poll; working and artifact updates
-  are acknowledged without effect. Interaction parking therefore stays on the
-  polling path.
-- Idempotency. A repeated push of the same snapshot replays the same inbox row
-  (its identity excludes `observed_at`). Once a push is applied the call is
-  terminal, later pushes answer `401`, and a poll claimed against the earlier
-  ledger version is a no-op. A poll that wins first leaves the push row to the
-  ledger's terminal-winner rule: an equal result is a no-op, a different one is
-  recorded as an observation conflict.
-
-No data migration is needed: existing ledger records have no digest and keep
-being polled.
+Hybro asks no agent for push notifications: it reads each task to its end
+(see [Slow agents and restart](#slow-agents-and-restart)).
+`POST /a2a/push/{call_record_id}` is deprecated: it stays for one release and goes
+in the release after.
+It answers 401 `{"detail": "Push notification rejected"}` to every request, what
+v0.4.10 answers for an unknown or ended call, and reads and logs nothing of it.
+`backend.a2a_push_callback_base_url` is still validated by
+`common/config/loader.py`, and its host is still trusted; it has no other effect.
 
 ### Wait semantics
 
@@ -3891,9 +3841,7 @@ Agent). Waiting is not active time:
   delivery has resumed. Passes through the sink hold no lease: two can still
   meet, and one of them ends with a conflict.
 - Late results arrive by `tasks/get` polling in call recovery, every
-  `retry_backoff_max_seconds`; an authenticated push can make the poll due
-  sooner or deliver a terminal `Task` directly
-  ([Push notifications](#push-notifications)). A `working` or
+  `retry_backoff_max_seconds`. A `working` or
   `continuation_pending` call with an authoritative remote task alias
   (`a2a_task_id`) is exempt from `call_deadline_exceeded`, including after a
   continuation returns it to `working`; it expires only after
@@ -4082,9 +4030,7 @@ generic prompt.
   before. Shutdown closes it in the `orchestrator-recovery` step, before the
   agents stop: sleeping follow-ups are canceled, and a probe in the middle of
   an inspection finishes without running the wake. A failure logs
-  `hitl_continuation_follow_up_failed`. A push-capable Agent's terminal `Task`
-  push after the continuation also ends the call (it reuses the first
-  dispatch's push token).
+  `hitl_continuation_follow_up_failed`.
 - `respond-batch` treats a new parked round on the same call (a different
   interaction id or revision) as proof that the answer reached the Agent and
   returns that state instead of `503 HITL_DELIVERY_UNCERTAIN`. When a
@@ -4796,7 +4742,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | Method | Path | Returns |
 |---|---|---|
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets the Step's active time limit (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets how long the agent may hold the Step's request open (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}/files/{file_id}/content` | the bytes of a file of the session, one its client added or one an agent returned, as an attachment; also once the session is closed (below) |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
@@ -4888,9 +4834,11 @@ agent's question sends no file again.
 What the agent returns (`a2a_adapter/task_text.py`, `execution/files.py`): the file
 parts of a completed reply's artifacts become Files of the session, and the Step's
 `reply_files`. The artifacts' data parts follow the reply's text, each as compact
-JSON on its own line. Inline bytes are decoded; an `http(s)` URI is fetched inside
-the Step's time limit with `artifact_storage.fetch_remote_file`, from public
-addresses only, whatever the agent's own address is. A reply holds at most 20 files,
+JSON on its own line. Inline bytes are decoded; an `http(s)` URI is fetched with
+`artifact_storage.fetch_remote_file`, from public addresses only, whatever the
+agent's own address is. Each fetch request ends after 60 seconds. When the open
+request gave the reply, the Step's time limit covers the fetches too; when Hybro read
+it from a followed task, it does not. A reply holds at most 20 files,
 50 MiB each and 100 MiB together. A file Hybro cannot keep (a limit, a refused or
 failed fetch) fails the Step `agent_file_unusable`. A stream that sends a 21st file, or
 more than 100 MiB of inline files, ends at that frame, and the agent is told to cancel;
@@ -5043,11 +4991,69 @@ Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
   `approval_deadline_hours`, with the same timers.
 - Restart. A waiting Step keeps waiting, and its answer is sent after the
   restart. An agent that kept its task only in memory, as the bundled agents
-  do, has lost it, so the answer fails the Step `agent_error_response`.
+  do, has lost it, so the answer fails the Step `agent_error_response`. An
+  answer that was committed before the restart is not sent again: Hybro reads
+  the task (next section).
 - A lost database reply. When MongoDB stores the answer but its reply to Hybro
   is lost, also after the driver's retry, nothing is sent and the Step reads
-  `working` until it is canceled or Hybro restarts. This is the one exception
-  to guarantee 4 in `docs/design.md`.
+  `working` until it is canceled, or until Hybro restarts and finds that the
+  agent never took the answer: the Step then fails `interrupted`, after about
+  8 minutes of reads. This is the one exception to guarantee 4 in
+  `docs/design.md`.
+
+#### Slow agents and restart
+
+An exchange is one message to the agent and the reply or stream that answers it.
+When it leaves the agent's task open and Hybro knows the task's id, `execution`
+follows the task: it reads it with `tasks/get` and sends nothing. The call stays
+`running` and the Step `working`; no Event is written. The first exchange stores
+the id at the first frame that names the task, or before Hybro follows a reply
+(`SessionService.task_named`, a commit with no Event), so that a restart finds
+it.
+
+| How the exchange ended | The code when following gives up |
+|---|---|
+| A reply, or a stream's end, with the task still at work | `agent_task_unfinished` |
+| The connection broke, or an HTTP error | `delivery_uncertain` |
+| The agent answered with an error, or with no task | `agent_error_response` |
+| Any other exception, as a frame that cannot be parsed | `agent_call_error` |
+| Hybro stopped | `interrupted` |
+
+With no task id the Step fails at once with that code. Once a read has shown the
+task at work, the code is `agent_task_unfinished` in every row.
+
+- Schedule. The first read is after 1 second; the wait doubles up to 30 seconds.
+- The task ended: its result ends the Step as a reply's would. It asks: the Step
+  waits for the client.
+- An old question. An agent may show the question just answered until it takes the
+  answer. The call keeps the id of the message that asked last
+  (`asked_message_id`); a question from the same message, or one with no id when the
+  call has asked before, is not asked again and counts as a failed read. After an
+  answer that the agent refused with an error, it ends the call at once.
+- Hybro gives up at once when the agent does not know the task, after 20 failed
+  reads in a row, and when a read shows the task still at work
+  `orchestrator_call_wait_ceiling_hours` after the last message was sent
+  (`sent_at`).
+- Telling the agent. When Hybro ends a call whose task may still run (a give-up
+  except for an unknown task, the time limit, a reply over a limit, a question it
+  cannot use), `session` asks the agent to cancel it, once, after the commit that
+  ends the call. When that commit fails, nothing follows the call and the agent is
+  not told: the Step reads `working` until the next start, which reads the task
+  again, or until a cancel, a close or a delete, which then tells no agent.
+- The time limit covers the exchanges only. A pause writes the time they used
+  (`used_seconds`), and the next answer gets what is left. An exchange that a
+  restart cut is not counted.
+- A cancel, a close and a delete stop the following as they stop an exchange, and
+  tell the agent once (except as above). The first commit wins.
+
+Start (`SessionService.start_pass`, before the routes serve). It pages through the
+`running` calls. One with a task id is followed in the background
+(`Execution.recover`), so the start waits for no agent. One without fails
+`interrupted` with its Step. `step_start_pass_finished` logs both counts, `followed`
+and `interrupted`. A shutdown writes nothing and tells no agent. The bundled agents
+keep their tasks in memory, so after a restart of the container their Steps fail
+`interrupted`. An agent whose card has no streaming names its task only in its
+reply: a stop before it ends the Step `interrupted`.
 
 A failed Step's `error` holds Hybro's `code` and its fixed `message`
 (`MESSAGES` in `execution/call.py`; an expired Question's is in `session`), and the

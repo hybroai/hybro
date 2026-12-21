@@ -207,8 +207,8 @@ Nothing depends on an authentication mode or on how the instance was started.
    - Sign-in is required on every install. Every route needs it except the
      Client API, which takes a client token, and the routes that agents and
      probes call with their own credential or none: the model proxy
-     (`/internal/llm`, the internal credential), `/a2a/push` (the push token
-     of the call) and `/health`.
+     (`/internal/llm`, the internal credential), `/a2a/push` (deprecated by
+     phase 5, which rejects every request) and `/health`.
    - The sign-in is kept in a cookie. Sign-in and setup limit repeated
      attempts, and the cookie is `SameSite` with a check against cross-site
      request forgery on every route that changes something.
@@ -752,7 +752,7 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 6 are done. The decisions below were
+**Status.** In progress; pieces 0 to 7 are done. The decisions below were
 settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
@@ -808,7 +808,7 @@ against a scripted A2A agent.
 | 4 | The owner's decision | The check before the call: allow, deny, ask. A rule's ask is a Question for the owner, answered in the Inbox. The grant goes: its flag on a client, and its switch on the Clients tab. | Deny and ask work from the Rules page to the Inbox on the dev instance. |
 | 5 | The agent's question | A Question for the client: its event, the Step read, the one answer route, expiry, and the limit on Questions of a Step. The orchestrator's question code and the MCP tool `answer_question` move to it. | An agent that asks is answered from chat, from MCP and over HTTP. |
 | 6 | Files | The File record of a Session: upload, a step that points at files, and files an agent returns. | A file sent in chat reaches an agent, and a returned file opens. |
-| 7 | Slow agents and restart | Push notifications, a task the agent only acknowledged, and the recovery pass at start. | A restart in the middle of a call ends the Step in a true state. |
+| 7 | Slow agents and restart | A task the agent goes on with after its request is followed with `tasks/get`, also after a restart, by the recovery pass at start. Push notifications go: reading finds every end they would. | A restart in the middle of a call ends the Step in a true state. |
 | 8 | Migration | The stored Sessions move to the new records (see "Stored data"). | A v0.4.10 volume upgraded on the dev instance shows its Sessions. |
 | 9 | Cleanup | What nothing uses is removed: the Redis clients, the cross-instance event bus, and the Session parts of the room store. The System-Architecture documents, the README, the OpenAPI snapshot and the boundary tests describe the new path. | Both Ruff gates, the backend suite and the frontend checks pass. |
 
@@ -844,7 +844,19 @@ against a scripted A2A agent.
   step's shorter `time_limit_seconds`) also ends the call to an agent that does
   not stream; in v0.4.10 only a 600 s transport timeout did. So that such an
   agent keeps its time, the setting's default goes from 300 to 600. A value
-  the owner set is kept.
+  the owner set is kept. The limit covers the request the agent holds open,
+  as in v0.4.10, and not a task it goes on with after that.
+- A step whose agent named its task and goes on with it after the request
+  ended, or after the connection broke, stays `working` while Hybro reads the
+  task, for up to `orchestrator_call_wait_ceiling_hours` (7 days). It may so
+  run past its time limit; a client can cancel it.
+- After a restart such a step goes on, and ends with the agent's own result. A
+  step whose agent never named its task, or has lost it, fails `interrupted`.
+- Push notifications stop. `POST /a2a/push/{call_record_id}` is deprecated and
+  answers 401 to every request, and the setting `a2a_push_callback_base_url`
+  has no effect, except that its host stays trusted. The result of a long task
+  can arrive up to 30 seconds later than with push. An agent that has push and
+  no `tasks/get`, against the A2A specification, gives no late result.
 - In Room chat an agent's question still shows as a card, and the
   orchestrator answers it as the client. A check rule's ask has no card: the
   chat says that it waits for the owner's decision, with a link to the Inbox.
@@ -874,11 +886,16 @@ and what its client reads carries no question.
   Step fails it `question_limit_reached`
 - the grant that lets a client answer permission questions, and the person
   mark on an answer (`by_person`)
-- the error code `request_rejected` (400), the one item here that a release has:
-  in v0.4.10 a send answers it when its engine refuses the message, which no
-  longer happens; files over 25 MiB together are `files_too_large`
+- the error code `request_rejected` (400), which v0.4.10 has: there a send
+  answers it when its engine refuses the message, which no longer happens;
+  files over 25 MiB together are `files_too_large`
 - what the MCP tool `answer_question` does: it keeps its name and answers an
   agent's question, and it no longer answers a check rule's ask
+- what `POST /a2a/push/{call_record_id}` does, which v0.4.10 has: the route
+  stays for one release, deprecated, but already rejects every request. Its
+  only callers are agents that Hybro gave the address to, for one call each,
+  and this version gives it to none. The route and the setting
+  `a2a_push_callback_base_url` go in the release after
 
 **Carried from earlier phases.**
 

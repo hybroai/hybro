@@ -176,7 +176,7 @@ The states of each record:
 |---|---|
 | Session | open, closed |
 | Step | waiting for an answer, running, done, failed, denied, canceled |
-| Agent call | queued, running, waiting for input, done, failed, canceled |
+| Agent call | running, waiting for input, done, failed, canceled |
 | Question | pending, answered, canceled, expired |
 | Event | never changes once written |
 | Score | pass, fail |
@@ -232,7 +232,7 @@ What a step carries:
 | A request id | Yes | Makes a retry safe: the same id never runs twice while its session exists. |
 | The agent | No | When given, it is always used. When left out, routing finds one. |
 | Skill | No | Which skill of the agent to call. Left out, the agent's first skill, or the whole agent when it has none. |
-| Time limit | No | Active seconds the step may take, at most the owner's limit; waits for a person or for a task the agent acknowledged do not count. Left out, the owner's limit. |
+| Time limit | No | Seconds the agent may hold the step's request open, at most the owner's limit; waits for a person do not count, and neither does a task the agent goes on with after the request. Left out, the owner's limit. |
 | Labels | No | Keys and values that route rules and standards can match on. |
 | Pointers | No | Earlier results or files in the same Session that the agent should receive, unchanged. |
 
@@ -252,7 +252,6 @@ call back on a few routes with a credential of their own.
 | The owner at the machine, through the `hybro` command | A token the entrypoint writes inside the container on each start | The machine-only routes: create the owner, issue a setup link, reset the password, create a client |
 | The `hybro` command, for `hybro doctor` | A second token of the same kind | The diagnostics routes, which the owner's sign-in opens too |
 | A bundled agent | The internal credential the entrypoint gives it | The model proxy, `/internal/llm` |
-| An agent that reports the result of a call | The push token of that call | `/a2a/push` |
 | A health probe | Nothing | `/health`, which reports only that the service is up |
 
 Each route accepts one kind of credential, with one exception: the diagnostics
@@ -403,7 +402,7 @@ sequenceDiagram
    The Step keeps its request id, so that a retry does not run it twice. The
    send returns at once with a step id.
 5. After an "ask", the Step waits until the owner answers in the Panel.
-6. `session` starts an Agent call in `execution`, which puts it in the queue.
+6. `session` starts an Agent call in `execution`.
 7. `execution` sends the prompt, unchanged, through the Protocol adapter.
 8. The agent's result returns to `execution`, then to `session`. If the agent
    asks a question instead, `approval` holds it for the client. The client
@@ -424,7 +423,7 @@ orchestrator plans the work and sends its first step:
 | 3 | A check rule says to ask before any step goes to "coder". The answer is "ask". | none yet |
 | 4 | The step is stored as sent, with the agent, that a rule chose it, and the rule that asks. | Session, Step, Question |
 | 5 | The Step waits. The owner approves in the Panel. | Question |
-| 6 | One call to "coder" joins the queue. | Agent call |
+| 6 | One call to "coder" starts. | Agent call |
 | 7 | The prompt goes to "coder" as it was written. | Event |
 | 8 | "coder" returns a fix and a link to its pull request. | Agent call and Step, both finished |
 | 9 | The orchestrator reads the result from the events. It sends its next step, or answers the person in the chat. | Event |
@@ -444,11 +443,11 @@ repeats from 2, and no new Session opens.
 | Step path | `routing` | Finds the agent for a step and fits the prompt to that agent's input. It never rewords the prompt. | nothing |
 | Step path | `policy` | Stores the owner's rules and answers from them. | Rule |
 | Step path | `approval` | Holds each Question until it is answered: a check rule's ask by the owner in the Panel, an agent's question by the Step's client through the Client API. | Question |
-| Step path | `execution` | Runs one Agent call to the end: queue, send, wait, retry, recover, cancel, and take in the result. | Agent call |
+| Step path | `execution` | Runs one Agent call to the end: send, wait, follow a task the agent goes on with, recover, cancel, and take in the result. | Agent call |
 | Foundation | `events` | Keeps the log of every step, streams it live to clients and the Panel, and gives other modules publish and subscribe for work that does not finish at once. | Event |
 | Foundation | `agent` | Registry, discovery, search and groups. | Agent, Group |
 | Foundation | `llm` | The optional helper. It picks an agent for `routing` and judges a result for `evaluation`. It also gives model access to the bundled agents and the bundled orchestrator. | nothing |
-| Foundation | `scheduler` | The queue and limits for running calls. Timers that start work come later. | nothing yet |
+| Foundation | `scheduler` | A limit on running calls, with a queue for the ones over it, if one is needed. Timers that start work come later. | nothing yet |
 | Foundation | `files` | Stores each file of a Session, and hands it to a step that points at it. | File |
 | Foundation | `settings` | Instance-level configuration, set by the owner. | the configuration file |
 | Foundation | `dal` | Database connections and generic clients. Each module keeps its own repository on top of it. | nothing |
@@ -621,8 +620,8 @@ Evaluation answers one question for a workflow builder: which step went wrong?
 | Event | Something already happened, and the sender does not care who listens. | "Step finished" is read by `evaluation` and by the live stream to clients. |
 
 The design waits in three places only. The client gets a step id at once and
-reads the result later. An agent call waits in a queue. A question waits for an
-answer. Storing, routing and checking are direct calls in order.
+reads the result later. An agent call waits for its agent. A question waits for
+an answer. Storing, routing and checking are direct calls in order.
 
 ## Design rules
 
@@ -660,14 +659,16 @@ code against this list.
 4. An answer is sent to the agent at most once. If its delivery cannot be
    confirmed, the Step fails. One exception: when MongoDB stores the answer
    but its reply to Hybro is lost, also after the driver's retry, nothing is
-   sent and the Step reads as running until it is canceled or Hybro restarts.
+   sent and the Step reads as running until it is canceled, or until Hybro
+   restarts and finds that the agent never took the answer.
 5. When a cancel and a result race, the first write wins. The other is dropped
    and logged.
-6. After a restart, one recovery pass settles every Agent call that has not
-   ended: it reads the task from the agent, or fails the call. A call that
-   waits for an answer goes on waiting, and its answer is sent after the
-   restart. An agent that kept its task only in memory, as the bundled agents
-   do, has lost it: its answer then fails the Step.
+6. After a restart, one recovery pass takes up every Agent call that has not
+   ended: it reads the task from the agent until the task ends or asks, or
+   fails the call. It sends the agent no message again. A call that waits for
+   an answer goes on waiting, and its answer is sent after the restart. An
+   agent that kept its task only in memory, as the bundled agents do, has lost
+   it: the call, or the answer, then fails the Step.
 
 A review finding is answered by naming the guarantee that covers the case, or
 by saying that none does, so the core does not promise it. It is not answered
@@ -729,7 +730,7 @@ once, on the current run.
 | Feature | Community | Enterprise |
 |---|---|---|
 | Clients and the Client API | All of it, including client tokens, remote access with a token, and the clients that send work on events, which come later. | Nothing |
-| Sessions, steps, agent calls, queue | All of it. | Nothing |
+| Sessions, steps, agent calls | All of it. | Nothing |
 | Routing | Named agent, owner route rules, match, LLM pick. | Nothing |
 | Questions and approvals | Owner check rules, with the owner's answer in the Panel. An agent's questions, answered by the client through the Client API. | Several approvers, and approval by role. |
 | Evaluation | Each step's input, output and timing. A standard checked by hand on the current run. | Saved standards that run on every step, results over time, comparison, sharing, alerts. |

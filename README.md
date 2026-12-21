@@ -368,7 +368,12 @@ fails the step with `error.code` `skill_not_found`.
 A send's optional `time_limit_seconds` (a whole number of seconds) gives the
 step a shorter time limit than the owner's
 `orchestrator_passthrough_deadline_seconds`; a larger value is cut to it. At
-the limit the step fails with `error.code` `time_limit_exceeded`.
+the limit the step fails with `error.code` `time_limit_exceeded`. The limit
+covers the request the agent holds open. When the agent goes on with its task
+after that, the step stays `working` while Hybro reads the task, for at most
+`orchestrator_call_wait_ceiling_hours` (7 days), also over a restart of Hybro.
+An agent that lost its task in the restart, as the bundled agents do, fails
+the step with `interrupted`.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
