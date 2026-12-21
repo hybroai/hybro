@@ -60,6 +60,7 @@ new version's guarantees.
 - `llm_gateway/`: LLM provider boundary.
 - `local_agents/`: Docker-host A2A Agent discovery and lifecycle coordination.
 - `dal/`: MongoDB and Redis adapters.
+- `files/`: the files of a session, those a client added and those an agent returned.
 - `room_files/`: room-owned file metadata and local content storage.
 - `tests/`: unit, boundary, and workflow tests.
 
@@ -193,10 +194,11 @@ hash of a token and its last four characters. A client Hybro creates for
 itself is listed with `managed: true`; these routes refuse to rename, rotate
 or revoke it with 409 `client_managed`.
 
-The Client API is the fourteen routes a client calls: `GET /agents/discovery`,
+The Client API is the fifteen routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
 `POST /sessions`, `POST /sessions/messages`,
-`POST /sessions/{session_id}/files`, `GET /sessions/{session_id}`,
+`POST /sessions/{session_id}/files`,
+`GET /sessions/{session_id}/files/{file_id}/content`, `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
@@ -249,6 +251,10 @@ curl --request POST http://localhost:8000/api/v1/sessions/messages \
            "text": "Summarize the report.", "client_request_id": "turn-3",
            "files": ["<file_id>"]}'
 
+# Read a file of the session, one you added or one an agent returned.
+curl --output report.pdf \
+  http://localhost:8000/api/v1/sessions/<session_id>/files/<file_id>/content
+
 # Check, read or cancel one step, and close, as the client that opened the
 # session.
 curl http://localhost:8000/api/v1/sessions/<session_id>
@@ -269,11 +275,11 @@ its `file_id`, `name`, `mime_type` and `size_bytes`; it allows four requests
 at once (429 above that, with `Retry-After`), apart from sends. A send's `files` lists up to ten
 file ids of the session, in the order the agent receives them: files the
 client added, and files an earlier step's agent returned. Together they are
-at most 25 MiB (`400 request_rejected`); an id that is not a file of the
+at most 25 MiB (`400 files_too_large`); an id that is not a file of the
 session is `404 file_not_found`. The agent receives each file as an A2A file
 part; a file whose type the agent's card does not accept fails the step
-before the call. A file the client added that no step points at is deleted
-by the daily sweep once it is 24 hours old.
+before the call. `GET /sessions/{session_id}/files/{file_id}/content` returns a
+file's bytes as an attachment. A file stays until its session is deleted.
 
 A send's optional `skill_id` (1 to 256 characters, not blank, compared as
 written) names the skill of the agent the step calls: a skill's `id` from the
@@ -308,19 +314,23 @@ them too.
 
 `reply_files` lists the files the step's agent returned (`file_id`, `name`,
 `mime_type`, `size_bytes`), in order; a later step points at one by its
-`file_id`. A returned file the store no longer has is left out. `error` is
+`file_id`, unless it is over 25 MiB. `error` is
 null unless the call to the agent did not succeed. Then `code` and
 `message` are Hybro's, and `agent_code` and `agent_message` the agent's own
 (the message sanitized and cut to 500 characters; a message over 32,000
 characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
-the agent ended the call (with no `message`), `file_not_accepted` when the
-agent does not take one of the step's files, `skill_not_found` when the
+the agent ended the call, `file_not_accepted` when the
+agent does not take one of the step's files, `file_not_found` or
+`file_store_unavailable` when Hybro could not read one of them (or, the second,
+store a returned one), `agent_file_unusable` when Hybro could not keep a file
+the agent returned or the reply was too large to read (about 135 MiB),
+`skill_not_found` when the
 agent's card has no skill the step names, `question_limit_reached` when the
 agent asked more than 20 questions in the step, `agent_question_unusable`
-when Hybro could not use the agent's question, or another of Hybro's codes
-with the message "Hybro could not complete the call to the agent." The list
-may grow; treat an unknown `code` as a failure. One exception: a step run
+when Hybro could not use the agent's question, or another of Hybro's codes.
+`message` is Hybro's own short text for people; read `code` to decide. The
+list may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
 Hybro's message and no `agent_code`. When the results cannot be read,
 `GET /sessions/{session_id}`, the step read and the step cancel return
@@ -431,14 +441,15 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   opens a session; the receipt carries the `session_id` to pass back.
 - `check_session(session_id)`: the session state and its history of client
   messages and agents' replies, from `GET /sessions/{session_id}`; each
-  history entry carries its `step_id`.
+  history entry carries its `step_id` and `reply_files`, the files its agent
+  returned. The tools only list a file: none downloads one or adds one.
 - `close_session(session_id)`: `POST /sessions/{session_id}/close`.
 - `delete_session(session_id)`: permanently deletes the session and all its
   data, and stops its running steps, through `DELETE /sessions/{session_id}`.
 - `cancel_step(session_id, step_id)`: cancels one step and returns it, through
   `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
   steps keep running. A canceled step reads `failed` with reason
-  `canceled:client_canceled`.
+  `canceled:client_canceled`; a step that had ended keeps its `reply_files`.
 - `answer_question(session_id, question_id, text | items | answer)`: answers
   the agent's question that `check_session` shows, through
   `POST /sessions/{session_id}/questions/{question_id}/answer`, with exactly

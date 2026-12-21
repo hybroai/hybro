@@ -356,8 +356,9 @@ To give the agent a file, add it to the session with
 `POST /api/v1/sessions/<session_id>/files` (multipart part `file`, at most
 5 MiB), then list its `file_id` in the next send's `files`, with up to ten
 files of the session together at most 25 MiB; a file an earlier step's agent
-returned can be listed the same way. A file you added that no step points
-at is deleted by the daily sweep once it is 24 hours old.
+returned can be listed the same way. Read a file's bytes with
+`GET /api/v1/sessions/<session_id>/files/<file_id>/content`. Files stay until
+the session is deleted.
 A send's optional `skill_id` names the skill of the agent the step calls:
 one of the `skills[].skill_id` that `GET /api/v1/agents/discovery` lists for
 that agent (its `id` in the agent's card, or its `name` when its `id` is
@@ -372,7 +373,9 @@ A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
-call, `file_not_accepted`, `skill_not_found`, `agent_question_unusable`
+call, `file_not_accepted`, `agent_file_unusable` when Hybro cannot keep a file
+the agent returned or the reply is too large to read (about 135 MiB),
+`skill_not_found`, `agent_question_unusable`
 when Hybro cannot use the agent's question, `question_limit_reached` when the
 agent asked more than 20 questions in the step, `question_expired` when a
 question was not answered in time, or another code that may be added later), and

@@ -752,7 +752,7 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 5 are done. The decisions below were
+**Status.** In progress; pieces 0 to 6 are done. The decisions below were
 settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
@@ -849,11 +849,15 @@ against a scripted A2A agent.
   orchestrator answers it as the client. A check rule's ask has no card: the
   chat says that it waits for the owner's decision, with a link to the Inbox.
 - Sessions that v0.4.10 stored appear on the Sessions page after the upgrade.
+- A client can add files to a Session, point a Step at them, and read any file
+  of the Session, also one an agent returned. A file stays until its Session is
+  deleted. A file an agent returns that Hybro cannot keep, or a reply over the
+  transport's cap (about 135 MiB), fails the Step `agent_file_unusable`.
 
 **Removed with no deprecated release.** An exception to the deprecation rule
 in "How we move", for the reason phase 3 gave for the rename of Source to
-Client: no release contains them. v0.4.10 has `POST /sessions/messages`,
-`GET /sessions`, `GET /sessions/{session_id}`,
+Client: no release contains them, except where an item says so. v0.4.10 has
+`POST /sessions/messages`, `GET /sessions`, `GET /sessions/{session_id}`,
 `POST /sessions/{session_id}/close` and `GET /sessions/{session_id}/record`,
 and what its client reads carries no question.
 
@@ -870,6 +874,9 @@ and what its client reads carries no question.
   Step fails it `question_limit_reached`
 - the grant that lets a client answer permission questions, and the person
   mark on an answer (`by_person`)
+- the error code `request_rejected` (400), the one item here that a release has:
+  in v0.4.10 a send answers it when its engine refuses the message, which no
+  longer happens; files over 25 MiB together are `files_too_large`
 - what the MCP tool `answer_question` does: it keeps its name and answers an
   agent's question, and it no longer answers a check rule's ask
 
@@ -916,8 +923,9 @@ Step runs; else its latest Step's state; *`open`* with none.
   once there is no Run.
 - **Sessions that an unreleased build wrote.** The rename in phase 3 did not
   move such data. Piece 8 decides whether the migration does.
-- The open question of `design.md`: piece 6 decides Room chat's
-  attachments. Piece 5 settled the `error` status: a Question has none.
+- The open questions of `design.md`. Piece 5 settled the `error` status: a
+  Question has none. Piece 6 settled Room chat's attachments: they stay in the
+  room store (`room_files`), and a step that needs one gets a copy in its Session.
 
 **The main risk.** The agent call runtime that piece 1 deletes holds what
 Hybro learned about A2A agents: streaming, push notifications, tasks that are

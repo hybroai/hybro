@@ -279,11 +279,28 @@ async def test_a_deleted_session_is_gone_from_every_read(
     assert response.status_code == 200, response.text
     session_id = response.json()["session_id"]
 
+    # A file reads back until its session is deleted.
+    added = await client.post(
+        f"/sessions/{session_id}/files",
+        files={"file": ("notes.txt", b"functional notes", "text/plain")},
+    )
+    assert added.status_code == 200, added.text
+    file = added.json()
+    assert (file["name"], file["size_bytes"]) == ("notes.txt", 16)
+    content = f"/sessions/{session_id}/files/{file['file_id']}/content"
+    read = await client.get(content)
+    assert read.status_code == 200, read.text
+    assert read.content == b"functional notes"
+
     deleted = await client.delete(f"/sessions/{session_id}")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {"session_id": session_id, "status": "deleted"}
 
-    for path in (f"/sessions/{session_id}", f"/sessions/{session_id}/record"):
+    for path in (
+        f"/sessions/{session_id}",
+        f"/sessions/{session_id}/record",
+        content,
+    ):
         gone = await client.get(path)
         assert gone.status_code == 404, gone.text
     again = await client.delete(f"/sessions/{session_id}")

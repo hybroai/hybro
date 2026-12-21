@@ -147,7 +147,7 @@ module.
 | Agent call | One attempt to send a step to an agent. A retry adds another. | `execution` | run, agent call (`orchestrator_runs`, `orchestrator_agent_calls`) |
 | Question | Something that must be answered before the work continues. Who asked decides who answers: the owner for a check rule's ask, the client for an agent's question. | `approval` | HITL (`hitl_requests`, `hitl_interactions`) |
 | Event | One line in a Session's log. Every part of the path adds one, and a client reads its reply from here. | `events` | room event (`room_events`), in the room behind the Session |
-| File | One file of a Session: one that a client added, or one that an agent returned. | `files` | room file (`room_files`) |
+| File | One file of a Session: one that a client added, or one that an agent returned. It never changes, and goes with its Session. | `files` | file (`core_files`) |
 | Score | The outcome of one Standard on one Step: pass or fail. | `evaluation` | new |
 | Agent | An agent Hybro can reach: its card, address and protocol. | `agent` | agent (`agents`) |
 | Group | A named set of agents. | `agent` | agent group (`agent_groups`) |
@@ -218,7 +218,7 @@ bundled orchestrator has no private path.
 |---|---|---|
 | Open a session | Starts one piece of work. | `POST /sessions` opens one before its first step; `POST /sessions/messages` without a `session_id` opens one with its first step. |
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
-| Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. |
+| Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. `GET /sessions/{session_id}/files/{file_id}/content` reads one. |
 | Follow events | Reads what happened to the session's steps, live. A question an agent asked arrives here. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
 | Answer a question | Answers a question an agent asked: in the client's own words, item by item when the agent sent a questionnaire, or with approve or refuse when the agent asked for approval. | `POST /sessions/{session_id}/questions/{question_id}/answer` |
 | Cancel | Stops a step, or closes the session. | `POST /sessions/{session_id}/steps/{step_id}/cancel` stops one step; `POST /sessions/{session_id}/close` closes the session. `GET /sessions/{session_id}/steps/{step_id}` reads one step. |
@@ -766,7 +766,7 @@ Each module in today's code has one of three statuses:
 | `chat` | Changing | Room chat with the bundled orchestrator (`chat.orchestrator`, which holds the model loop), a bundled client |
 | `llm_gateway` | Changing | `llm`, the helper |
 | `jobs` | Changing | `scheduler`; its workers and sweeps for today's step path go with it |
-| `room_files` | Changing | `files`; a file belongs to a Session, not to a room |
+| `room_files` | Changing | Room chat's file store: a person's uploads. It belongs to the bundled orchestrator. The core's `files` is new, and a file there belongs to a Session, not to a room |
 | `session` | Frozen | Replaced in phase 5 by `session`, which keeps each Session and Step with its own history |
 | `execution`: Run lifecycle, cancellation, recovery, the `passthrough` profile | Frozen | Replaced in phase 5 by `execution`, which runs one Agent call and has no Run |
 | `approval` | Frozen | Replaced in phase 5 by `approval`, with one Question for each ask |
@@ -799,7 +799,7 @@ flowchart LR
         n_session["session"]
         n_exec["execution"]
         n_events["events: new"]
-        n_files["files"]
+        n_files["files: new"]
         n_llm["llm"]
         n_sched["scheduler"]
         n_settings["settings"]
@@ -812,7 +812,7 @@ flowchart LR
 
     subgraph outside["Outside the core"]
         o_orch["Bundled orchestrator with Room chat"]
-        o_rooms["Its room store"]
+        o_rooms["Its room store, with its files"]
     end
 
     t_api --> n_api
@@ -822,7 +822,7 @@ flowchart LR
     t_conv --> o_rooms
     t_run --> n_exec
     t_delivery --> o_rooms
-    t_files --> n_files
+    t_files --> o_rooms
     t_llm --> n_llm
     t_jobs --> n_sched
     t_settings --> n_settings
@@ -840,8 +840,9 @@ complete.
 
 ## Open questions
 
-- **Room chat's attachments.** Today they and a Session's files share one
-  store. Phase 5 decides how the bundled orchestrator keeps its own.
+None now. Room chat's attachments, the last one, are settled: the bundled
+orchestrator keeps them in its own store, `room_files`, and adds a copy to the
+Session of a step that needs one, as any client does.
 
 ## Changing this document
 

@@ -1116,6 +1116,9 @@ segment.
   to narrow the list." The record is
   the session's Steps from the backend (`getSessionSteps`,
   `GET /sessions/{id}/steps`; the browser does not read the room event log).
+  A Step's entries list the files the client sent and the files the agent
+  returned by name; a click downloads one through the released
+  `GET /files/{id}/content` (`useRoomFile`), and nothing is fetched before it.
   The ticket opens on the newest 50 Steps (`limit=50`); after a read with
   Steps, each poll asks from the oldest loaded Step (`since`), so new Steps
   join the end and the loaded ones never slide out. "Show earlier steps",

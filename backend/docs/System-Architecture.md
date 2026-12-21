@@ -256,7 +256,9 @@ Isolates the A2A protocol and SDK:
 - `inspection` probes cards and dry sends; `agent_card_health` serves health
   probes.
 - `artifact_storage` materializes inline or remote file artifacts into
-  room-owned storage through the `A2AArtifactFiles` contract.
+  room-owned storage through the `A2AArtifactFiles` contract. For the files an
+  agent returns for a Step, `execution/files.py` uses its public-only fetch, its
+  base64 decoding and its limits, and stores nothing in a room.
 - `docker_host_fallback` owns the request-local Docker host fallback (below).
 - `address_policy` owns the destination rule (below); `bounded_http` applies it
   to every outbound agent connection.
@@ -358,7 +360,9 @@ Route groups:
   removed in a later release.
 - `hitl_routes.py`: `/rooms/{conversation_id}/hitl` pending reads, batch answers, and
   interaction cancellation.
-- `files_routes.py`: room file upload and content download.
+- `files_routes.py`: room file upload and content download. The download reads a
+  room's file for its owner, and on no match a File of any session through
+  `AnyFileReader` (`app.state.session_files`, which startup requires).
 - `inspection_routes.py`: Agent Card and A2A connection inspection.
 - `llm_proxy_routes.py`: the bundled-agent inference proxy under
   `/internal/llm`.
@@ -377,7 +381,7 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the fourteen Client API routes, and
+`get_request_client`, the dependency of the fifteen Client API routes, and
 `client_token_refusal`, the token check the send, answer and add-file pools
 run before admission (see [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
@@ -832,7 +836,7 @@ parts so far:
   the turn's Session, else the call ends `file_not_found` with no request.
   A missing chat file is `file_not_found`, a file over 5 MiB or a 413 on the
   copy `file_too_large`; a storage or Mongo error leaves the turn open. A
-  send refused `file_not_found` (a copy was swept) copies the call's
+  send refused `file_not_found` (a copy is gone) copies the call's
   attachments again once, rewrites its body
   (`chat-recopy:{call_id}:{session_id}`) and logs `chat_file_recopied`; a
   second refusal ends the call `file_not_found`. A call ended for its files
@@ -1523,11 +1527,9 @@ the `room_files` deletion lifecycle through a narrow port.
   and file bytes under `hybro_file_dir`. It has no `rooms` handle: write leases
   (`room_files.leases.RoomWriteLeases`), deletion fencing and phases, the active
   room owner, and stale-deletion recovery go through `RoomLifecycleStore`.
-- Exposes: implements `FileStorage` and `PreparedFileStream`, and Execution's
-  `RoomFileReader`, `RoomFileArtifactOwner` and `ReturnedFilesKeeper`, and
-  Session's `SessionFiles` (`upload`, `get_for_room_file`, and
-  `get_for_room_files`, the ready files of a room among the ids given, in one
-  read); declares `RoomStateOwner`,
+- Exposes: implements `FileStorage`, `PreparedFileStream` and the chat
+  orchestrator's `ChatFileReader`; its `LocalFileContentStore` also keeps the bytes of [`files`](#files), under a
+  folder of their own; declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (the chat
   orchestrator's owner first, then Approval and Conversation stores), `StaleRoomDeletionFinisher`
   (`RoomFiles.bind_stale_room_deletion`, implemented by
@@ -1538,26 +1540,21 @@ the `room_files` deletion lifecycle through a narrow port.
 ### `session`
 
 A Session is a conversation that a client of the instance owner opens with the
-owner's agents (see [Sessions](#sessions)). `SessionFacade`, `BoundSessionAccess`,
-`SessionWaiter`, the projection helpers, the Step view
-(`session/steps.py`),
-`PermissionQuestions` (`session/questions.py`) and `MongoSessionRepository`
-live here.
+owner's agents (see [Sessions](#sessions)). It holds its own history; no room
+stands behind it. `SessionService`, `BoundSessionAccess`,
+`BoundOwnerSessionAccess`, `StepEventStream` and the two repositories live here.
 
-- Writes: `sessions` and `session_steps`; containers are created through
-  Conversation.
-- Exposes: `SessionAccess` (the client's send, check, close, answer and
-  add a file),
-  `OwnerSessionAccess` (the owner's list, record, Steps and close) and
-  `SessionService` to `api_gateway`; declares `RoomRegistry`,
-  `RoomManagement`, `RoomMessageStore` (implemented by `ConversationFacade`),
-  `ConversationEventsPort` (implemented by `MongoRoomEventStore`),
-  `ClientDirectory` (implemented by `ClientService`),
-  and `SessionFiles` (implemented by `RoomFiles`).
-- Consumes: `ExecutionEngine`, `HITLManager`, `AgentNetworkTargetResolver`,
-  `RoomHistoryReader`, `ClientDirectory`, `SessionFiles`,
-  `CallRules` (implemented by `PolicyService`), `Approval`, and `MongoDAL`.
-- Implements Approval's `QuestionExpired`.
+- Writes: `core_sessions` and `core_steps`, always inside a commit it opens with
+  `EventLog.commit`; the same commit holds what `approval`, `execution` and
+  `files` write for the change.
+- Exposes: `SessionAccess` (the client's open, send, reads, answer, cancel, close,
+  delete, and add and read of a file), `OwnerSessionAccess` (the owner's list,
+  record, Steps, answer and close) and `SessionService` to `api_gateway`; declares
+  `SessionRepository`, `StepRepository` and `CallRules` (implemented by
+  `PolicyService`).
+- Consumes: `EventLog`, `Execution`, `Approval`, `Files`, `CallRules` and
+  `ClientRegistry`.
+- Implements Approval's `QuestionExpired` and Execution's `CallEnded`.
 
 ### `client`
 
@@ -1637,13 +1634,14 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the fourteen Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the fifteen Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
 `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
 `POST /sessions/{session_id}/files`,
+`GET /sessions/{session_id}/files/{file_id}/content`,
 `POST /sessions/{session_id}/questions/{question_id}/answer` and
 `GET /sessions/{session_id}/events`. `ClientCaller` keeps the token's SHA-256
 digest, never the token; `get_caller_check` turns it into the event stream's
@@ -2007,7 +2005,7 @@ port, or facade port, update the exact method inventory in
 | `LeaderElector` | `common.protocols.dal_protocols` | `dal.redis.lock.LeaderElectorImpl` | crosses to `agent`; composition root; `dal` |
 | `MongoChangeStream` | `common.protocols.dal_protocols` | the Motor change stream returned by `dal.mongo.client.MongoCollectionAdapter.watch` (third-party) | crosses to `dal` |
 | `MongoCollection` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoCollectionAdapter` | crosses to composition root; `conversation`; `dal` |
-| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `conversation`; `dal`; `events`; `execution`; `room_files`; `session` |
+| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `conversation`; `dal`; `events`; `execution`; `files`; `room_files`; `session` |
 | `RedisKV` | `common.protocols.dal_protocols` | `dal.redis.kv.RedisKVImpl` | crosses to composition root; `dal`; `delivery` |
 | `RedisPubSub` | `common.protocols.dal_protocols` | `dal.redis.pubsub.RedisPubSubImpl` | crosses to composition root; `dal`; `delivery` |
 | `DeliveryEventPublisher` | `common.protocols.delivery_protocols` | `delivery.event_publisher.EventPublisherImpl` | crosses to composition root; `delivery`; `execution` |
@@ -2023,7 +2021,7 @@ port, or facade port, update the exact method inventory in
 | `LLMTextGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
 | `FileStorage` | `common.protocols.platform_protocols` | `room_files.service.RoomFiles` | crosses to `api_gateway`; composition root; `room_files` |
 | `HealthCheck` | `common.protocols.platform_protocols` | `common.health_check.RuntimeHealthCheck` | crosses to composition root |
-| `PreparedFileStream` | `common.protocols.platform_protocols` | `room_files.content_store._LocalPreparedStream`, `files.service._LoggedStream` | crosses to `api_gateway`; `files`; `room_files` |
+| `PreparedFileStream` | `common.protocols.platform_protocols` | `room_files.content_store._LocalPreparedStream`, `files.service._LoggedStream` | crosses to `api_gateway`; `files`; `room_files`; `session` |
 | `RoomRepository` | `common.protocols.repository_protocols` | `conversation.repository.mongo.RoomMongoRepository` | crosses to `chat`; `conversation` |
 | `RoomHistoryReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to composition root; `conversation`; `session` |
 | `RoomOwnershipReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to `api_gateway`; composition root; `conversation`; `execution` |
@@ -4419,7 +4417,7 @@ protobuf:
   floats to `int`, keeping structured data and observation digests stable.
 - `FileContent.bytes` is base64 text internally; the boundary decodes it once to
   `Part.raw` when sending and encodes once when receiving. Validation stays with
-  artifact materialization.
+  artifact materialization, or with `execution/files.py` for a Step.
 
 A 1.0 card advertises endpoints in `supportedInterfaces` (`url` +
 `protocolBinding` + `protocolVersion`). `AgentCardSnapshot.interfaces` exposes
@@ -4801,6 +4799,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets the Step's active time limit (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
+| GET | `/sessions/{session_id}/files/{file_id}/content` | the bytes of a file of the session, one its client added or one an agent returned, as an attachment; also once the session is closed (below) |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and `question` while it waits for the client (below) |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
@@ -4826,54 +4825,88 @@ concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable`/`cursor_ahead` 409,
 `stream_limit` 429,
-`request_rejected` 400 (also for an engine 409 that is not the fingerprint
-conflict), `session_delete_incomplete` 503 (a delete that cannot finish yet),
+`session_delete_incomplete` 503 (a delete that cannot finish yet),
 `session_events_unavailable` 503 (the event stream's slots are not set up),
 `execution_error` 500. The step routes' errors carry `session_id`
-and `step_id`. The add-file route's errors carry `session_id` and add
-`file_too_large` 413 and `file_store_unavailable` 503; a send adds
-`file_not_found` 404. `GET /sessions/{session_id}`, the step read and the
-step cancel add `results_unavailable` 503 (a Step's result could not be read,
-below). The answer route accepts up to 32 MiB and has its own pool of
+and `step_id`. The errors of the two file routes carry `session_id`; the add has
+`file_too_large` 413 and `file_store_unavailable` 503, the read
+`file_not_found` 404 and `file_store_unavailable` 503. A send has
+`file_not_found` 404 and `files_too_large` 400. Each of these routes can also answer
+`step_store_unavailable` 503 when the step store cannot be read or written; a retry is
+safe, but a retried add may store a second copy. The answer route accepts up to 32 MiB and has its own pool of
 sixteen concurrent requests (429 as for a send, nothing done), with the same
 token check before admission, so a send is never refused because of it. Its
 errors add `question_not_found` 404, `question_not_pending` 409 and
 `step_store_unavailable` 503, and its 422 names the field at fault (`text`,
 `items`, `answer`, `body`, `session_id` or `question_id`), never the input.
 
-Files (`SessionFacade.add_file`, `send`). A client adds a file to its open
-session with `POST /sessions/{session_id}/files`, then points a later Step at
-it. The facade finds the session for the calling client (`session_not_found`
-for another client's or a deleting session, `session_closed` for a closed
-one), creates its container if the open left none, and stores the file in that
-container through the `SessionFiles` port (`RoomFiles.upload`, with the
-owner's user id); the store sanitizes the name and normalizes the MIME type.
-A file is at most 5 MiB (`file_too_large` 413, from the route before the
-store is called, or from the store); the route's body is limited to 6 MiB
-(the middleware's `{"detail": "Payload too large"}` 413) and four concurrent
-requests in a pool of its own (429 with `Retry-After: 1`), so a send is never
-refused because of it; an add without a valid client token is refused before
-it takes a slot or any of its body is read. A
-failed container write or store write is 503 `file_store_unavailable` with
-fixed text and logs `session_file_add_failed` (`session_id` through `log_id`;
-never the file name); a store conflict for a session deleted meanwhile is
-`session_not_found`. There is no idempotency key: a retry stores a second
-copy, and a copy no Step points at is removed by the daily sweep once it is 24
-hours old (see [Room Files](#room-files)).
+Files (`SessionService.add_file`, `read_file`, `send`; the records and bytes are
+[`files`](#files)). A client adds a file to its open session with
+`POST /sessions/{session_id}/files`, then points a later Step at it. A file is at
+most 5 MiB (`file_too_large` 413); the route's body is limited to 6 MiB (the
+middleware's `{"detail": "Payload too large"}` 413) and four concurrent requests
+in a pool of its own (429 with `Retry-After: 1`), so a send is never refused
+because of it; an add without a valid client token is refused before it takes a
+slot or any of its body is read. A body without the part `file` is 422
+`invalid_request`, which never repeats the body. The bytes are written first, then
+one commit adds the record and its Event and moves the session's last activity;
+its condition is that the session is open.
+
+| What fails | The answer | The bytes |
+|---|---|---|
+| The byte write | 503 `file_store_unavailable` | none |
+| The session was closed or deleted before the commit | 409 `session_closed` | deleted |
+| The commit, otherwise | 503 `step_store_unavailable` | kept: MongoDB may have stored it |
+
+There is no idempotency key: a retry stores a second copy. A session's files are
+not capped, and each stays until the session is deleted: a close changes none, and
+no sweep removes one. `GET /sessions/{session_id}/files/{file_id}/content` reads
+any file of the client's session, with the headers of the released
+`GET /files/{file_id}/content` (`api_gateway/file_download.py`: `attachment`,
+`nosniff`, `no-store`). A file of another session, and one whose bytes are gone, is
+404 `file_not_found`, which never names the id.
 
 A send's `files` lists up to ten file ids (32 lowercase hex characters, no
 repeats) in the order the agent gets them, and needs the `session_id` of an
-existing session (422 otherwise); an empty list is the same as none. Before
-the engine call, a new Step's files are checked: each must be a ready file of
-the session's container, one the client added or one an earlier Step's agent
-returned (`file_not_found` 404, which never names the id), and together at
-most 25 MiB (`request_rejected` 400). The ids go to the engine as
-`ExecutionRequest.inline_file_ids`, so the room send resolves and claims them
-as the user message's attachments, as it does for a Room upload. They are part
-of the request's fingerprint: a retry with the same files replays without a
-second check, and a retry with other files is `request_conflict`. The Step's
-passthrough Run hands them to the agent as file parts (see
-[Runs and profiles](#runs-and-profiles)).
+existing session (422 otherwise); an empty list is the same as none. Before its
+commit the send reads them in one read: each must be a file of the session, one the
+client added or one an earlier Step's agent returned (`file_not_found` 404), and
+together at most 25 MiB (`files_too_large` 400); both refusals store nothing. So a
+returned file over 25 MiB is kept and read, but cannot be sent on. The ids are part
+of the request's fingerprint: a retry with other files is `request_conflict`. The
+Step stores each file's id, name, type and size.
+
+What the agent gets: the prompt as a text part, then one A2A file part for each
+file, named by its id, with its type and its bytes. Before that, `execution` checks
+each type against the card's default input modes
+(`common.utils.a2a_file_modes.mime_type_is_accepted`): one it does not take fails
+the Step `file_not_accepted`, and the agent is not called. Bytes that are gone fail
+it `file_not_found`, and a read error `file_store_unavailable`, also without a call.
+The Panel's question for a check rule's ask lists the names in one line
+(`Files: a.txt, b.csv`), and the approved call sends the same files. An answer to an
+agent's question sends no file again.
+
+What the agent returns (`a2a_adapter/task_text.py`, `execution/files.py`): the file
+parts of a completed reply's artifacts become Files of the session, and the Step's
+`reply_files`. The artifacts' data parts follow the reply's text, each as compact
+JSON on its own line. Inline bytes are decoded; an `http(s)` URI is fetched inside
+the Step's time limit with `artifact_storage.fetch_remote_file`, from public
+addresses only, whatever the agent's own address is. A reply holds at most 20 files,
+50 MiB each and 100 MiB together. A file Hybro cannot keep (a limit, a refused or
+failed fetch) fails the Step `agent_file_unusable`. A stream that sends a 21st file, or
+more than 100 MiB of inline files, ends at that frame, and the agent is told to cancel;
+the 50 MiB limit and the size of a file by URI are checked once the reply is complete.
+The A2A transport cuts a reply at
+about 135 MiB on the wire, before its files can be counted; in practice only inline
+files make a reply that large, so it ends the same way, and the agent is told to cancel
+when its task id is known. Text over 1,000,000 characters within that cap is
+`agent_reply_too_large`. A failed reply and a question
+keep and fetch nothing, and the file parts of a status message are not read. After the
+time limit, and out of a stop's reach, `execution` writes the bytes; a failed write
+fails the Step `file_store_unavailable` and deletes what this reply had written. The
+commit that ends the call and the Step adds the records with their Events and the
+Step's `reply_files`. When a cancel, a close or a delete committed first, the bytes are
+deleted; when the commit's result is unknown, they are kept.
 
 One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
 for the calling client (`session_not_found` otherwise), then the Step by
@@ -4913,23 +4946,11 @@ marks it, since the engine applies the same cancel again), and a Step canceled
 before its Run reads `failed`, `run_not_started` after its grace. The owner rejecting and the client canceling
 the same Step at once can read `canceled:client_canceled`.
 
-A Step's result (`SessionFacade._step_results`). `history`, the Step read, the
-cancel's returned Step and the ended `step_state` event carry `reply_files`
-(`SessionFile`s, always present, empty when none) and `error`
-(`SessionStepError` or null); `reason` and `reply` do not change. Only a Step
-whose `run_settled` status is `completed` or `failed` (a `budget_exhausted`
-Run publishes `failed`) is read; any other Step, a canceled one included,
-reads empty fields without a read. One read takes every such Step's Run:
-`ExecutionEngine.step_results(conversation_id, run_ids)`, then one
-`SessionFiles.get_for_room_files` for all their returned file ids (one `find`
-with `$in`, ready files of the container only). A returned file no longer in
-the store is left out and logs `session_reply_file_missing` at debug level
-(`session_id`, `step_id`, `file_id` through `log_id`), since the sweep may
-have removed it and every later read meets it again. A failed read of either
-logs `session_results_read_failed` (`session_id`, the exception) and is 503
-`results_unavailable` with fixed text; on the event stream it ends the stream
-as any read failure does, and the client resumes with `Last-Event-ID`. A 503
-from the cancel can follow a cancel that was applied; a retry is safe.
+A Step's result is on its record. The client's history, the Step read, the cancel's
+returned Step and the `step_state` event of an ended Step read `reply`,
+`reply_files` (`SessionFile`s, always present, empty when none) and `error`
+(`SessionStepError` or null) from there, so they agree. The owner's
+`GET /sessions/{session_id}/steps` gives a Step's `files` and `reply_files`.
 
 #### Waiting for the owner
 
@@ -5029,43 +5050,11 @@ Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
   `working` until it is canceled or Hybro restarts. This is the one exception
   to guarantee 4 in `docs/design.md`.
 
-`ExecutionFacade.step_results` reads the Run store bound at composition
-(`bind_run_store`, the orchestrator's `MongoOrchestratorRunStore`), one
-`OrchestratorRunStore.load_step_results` aggregate per 500 distinct run ids.
-The aggregate matches `room_id`, the ids, `schema_version` 5 or 6, the
-`passthrough` profile and a terminal status, and projects only `run_id`,
-`status`, `terminal_reason` and, from the dispatch entry
-(`tool_batches[0].entries[0]`), its `buffered_terminal_result`'s `status`,
-`artifact_refs`, `error_code`, `agent_error_code` and `agent_error_message`
-into `StoredStepResult`: never `content` (the agent's answer) nor
-`error_message` (Hybro's text, which can hold exception text). A document that
-does not parse is left out and logs `step_result_parse_failed` (`run_id`).
-`orchestrator_routing.step_result_from_stored` turns it into a `StepResult`:
-
-- `file_ids`: the file ids of the owned content URLs
-  (`/api/v1/files/<file_id>/content`) among `artifact_refs`, in order, without
-  repeats; data artifact ids are skipped.
-- `error`, for a Run that ended `passthrough_file_not_accepted`: `code`
-  `file_not_accepted`, `message` "The agent does not accept one of the step's
-  files."; for one that ended `passthrough_skill_not_found`: `code`
-  `skill_not_found`, `message` "The agent has no skill with this id."
-- `error`, for a Step whose agent asked a question Hybro cannot use: `code`
-  `agent_question_unusable`, `message` "The agent asked a question that Hybro
-  cannot pass on."; for the agent's 21st question of a Step: `code`
-  `question_limit_reached`, `message` "The agent asked more than 20 questions
-  in one Step."; for an agent's question the client did not answer in time:
-  `code` `question_expired`, `message` "The client did not answer in time."
-- `error`, for a dispatch result whose status is `failed`, `rejected`,
-  `expired` or `canceled`: `code` is the result's `error_code` (Hybro's code),
-  with the fixed `message` "Hybro could not complete the call to the agent."
-  (the stored message is never read), or else `agent_<status>` with no
-  `message`; `agent_code` and `agent_message` are the stored agent error
-  fields, already sanitized and cut. Otherwise `error` is null.
-
-The codes are documented as a list that may grow. One exception: a Run stored
-before the agent error fields existed (Hybro 0.4.10 or earlier) holds an
-agent's code in `error_code`, so it reads as `code` with the fixed message and
-no `agent_code`. The `SessionStepError` OpenAPI description says so.
+A failed Step's `error` holds Hybro's `code` and its fixed `message`
+(`MESSAGES` in `execution/call.py`; an expired Question's is in `session`), and the
+agent's own `agent_code` and `agent_message`, sanitized and cut, when the agent
+ended the call (`agent_<status>`). The codes are documented as a list that may
+grow.
 
 Client event stream (`session/events.py`, `SessionFacade.follow`). The stream
 reads the Session's durable room event log (`room_events`) by `room_seq`, not
@@ -5144,7 +5133,8 @@ server holds no frames for it.
 `SessionFacade` invariants:
 
 - `client_request_id` is required (at most 128 characters, normalized); text is
-  required and at most 10,000 characters; `data` and files are not accepted.
+  required and at most 10,000 characters; `data` and inline files are not
+  accepted, and `files` takes the ids of files of the session.
   `client_label` is required to open a session without a client token, and
   optional with one; a session without a label shows the client's name, as its
   room name and the sender name of its messages. The open's `title`, else the
@@ -5185,8 +5175,8 @@ server holds no frames for it.
 - The `ExecutionRequest` uses `mode="passthrough"` and
   `agent_scope={"source": "mention", "agent_ids": [agent_id]}`, and carries the
   body's `skill_id` and `time_limit_seconds` on every send, a replay's too
-  (both are part of the fingerprint); the facade never accepts a mode. Execute-time 409 acks: the fingerprint conflict maps to
-  `request_conflict`; any other 409 is `request_rejected`. The owner's check
+  (both are part of the fingerprint); the facade never accepts a mode. The
+  fingerprint conflict is `request_conflict`. The owner's check
   rules are asked first (see [Waiting for the owner](#waiting-for-the-owner)). An
   accepted new send records one Step in `session_steps` (below) with an upsert
   that writes only when the Step is new, and moves the session's
@@ -5510,26 +5500,13 @@ file.
 
 An agent artifact not updated for 24 hours is superseded, and deleted, unless
 its source message in `room_agent_messages` lists it or it has a committed
-reference claim. An orchestrator call's artifacts are never listed in a
-message, so a committed claim is what keeps them:
-`RoomFiles.keep_for_message(conversation_id, message_id, file_ids)` adds one
-committed claim for the message to each ready file of the room among the ids
-that has none for it yet (one `update_many`; `$push` the claim, `$inc`
-`version`, set `updated_at`; ids no longer there are ignored). The final
-message projection calls it for a completed Run's returned files (see
-[Recovery, settlement, and shutdown](#recovery-settlement-and-shutdown)), and
-a user message's attachment claim, committed with the message, keeps a file it
-points at. A Session's files live in its container the same way: the add-file
-route uploads one (a ready upload with no reference), and the Step that points
-at it claims it with its user message; a file no Step points at is a ready
-upload nothing references, so the sweep deletes it. A Step that points at an
-agent's returned file claims it the same way, which keeps it past 24 hours. The sweep's delete is a version compare-and-set that also
-requires no committed claim, so a keep that lands before that compare-and-set
-leaves the file in place; one that lands after it finds the file already being
-deleted. A kept file lives until its room is deleted. The
-keep covers every call of a completed Run that reached a result, a failed or
-canceled call's files included; the files of a Run that did not complete, and
-of a call that never reached a result, are still swept.
+reference claim. A user message's attachment claim, committed with the message,
+keeps a file it points at until its room is deleted. The sweep's delete is a
+version compare-and-set that also requires no committed claim, so a claim that
+lands before it leaves the file in place, and one that lands after it finds the
+file already being deleted. What an agent returns in Room chat is a File of the
+turn's Session, kept in [`files`](#files) and not here, so nothing calls
+`RoomFiles.keep_for_message` any more.
 
 ## Background Jobs
 
