@@ -23,8 +23,8 @@ from tests.chat_scenarios.rig import WORKER_INTERVAL_SECONDS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
-# The core fails a Step whose driver died once its execution lease (60 s)
-# lapses and its recovery cycle runs.
+# After a restart the core reads the agent's task, at most 30 s apart, and ends
+# the Step; then the turn goes on.
 INTERRUPT_SECONDS = 150
 
 
@@ -342,18 +342,14 @@ async def test_a_waiting_turn_killed_before_its_batch_end_resumes(rig):
 
 async def test_a_step_mid_call_at_the_kill_reaches_the_model_failed(rig):
     gate = asyncio.Event()
-    room_id, agent = await _room(rig, "MidCallAgent", gate=gate)
+    room_id, agent = await _room(rig, "MidCallAgent", gate=gate, loses_tasks=True)
     tag = marker("one_call")
     request_id = await _send(rig, room_id, tag)
-    for _ in range(300):
-        if agent.started:
-            break
-        await asyncio.sleep(0.1)
-    assert agent.started
+    await rig.task_stored(room_id, request_id)
 
     await rig.restart(kill=True)
     try:
-        # The core fails the Step once its 60-s execution lease lapses.
+        # The core reads the task, which the agent lost, and fails the Step.
         await rig.ended_turn(room_id, request_id, seconds=INTERRUPT_SECONDS)
         done = await finished(rig, room_id, request_id, tag)
     finally:
@@ -390,7 +386,7 @@ async def test_a_step_ended_but_not_applied_is_read_once_and_applied_once(rig):
 
 async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
     gate = asyncio.Event()
-    room_id, agent = await _room(rig, "QueueAgent", gate=gate)
+    room_id, agent = await _room(rig, "QueueAgent", gate=gate, loses_tasks=True)
     tag = marker("five_calls")
     request_id = await _send(rig, room_id, tag)
     for _ in range(300):
@@ -402,9 +398,8 @@ async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
 
     await rig.restart(kill=True)
     try:
-        # The three open Steps fail once their 60-s execution lease lapses
-        # (``execution/orchestrator/session.py``); the resume's reads or the
-        # stream see it, and the two queued calls are sent.
+        # The agent lost the tasks of the three open Steps, so they fail; the
+        # resume's reads or the stream see it, and the two queued calls are sent.
         for _ in range(INTERRUPT_SECONDS * 10):
             if len(agent.started) >= 5:
                 break

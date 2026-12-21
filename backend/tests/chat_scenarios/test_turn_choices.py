@@ -542,7 +542,9 @@ async def test_a_restart_after_the_core_took_the_answer_closes_the_card(rig):
     """The app stops after the answer's commit, before the turn writes it."""
 
     gate = asyncio.Event()
-    agent_id, agent = await rig.add_agent(asks=[DELETE], follow_up_gate=gate)
+    agent_id, agent = await rig.add_agent(
+        asks=[DELETE], follow_up_gate=gate, loses_tasks=True
+    )
     room_id = await rig.create_room([agent_id])
     tag = marker("one_call")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")

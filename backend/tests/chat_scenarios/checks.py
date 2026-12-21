@@ -23,19 +23,6 @@ import pytest
 FINAL_AGENT_ID = "system:hybro"
 
 
-def needs(piece: int, what: str) -> pytest.MarkDecorator:
-    """Skip a scenario until the piece of the step path replacement that
-    brings what it needs."""
-
-    return pytest.mark.skip(
-        reason=f"needs {what}: piece {piece} of the step path replacement"
-    )
-
-
-NEEDS_SLOW_AGENTS = needs(7, "polling a task the agent acknowledged")
-# Today's start pass ends a call the restart cut ``interrupted``, so the turn
-# may end before a later request reaches it.
-NEEDS_RESTART = needs(7, "a restart in the middle of a call")
 # The new records give a Session no room of its own (conversation_id null),
 # so this scenario's premise is gone for good; piece 9 removes or rewrites it.
 NEEDS_SESSION_ROOM = pytest.mark.skip(

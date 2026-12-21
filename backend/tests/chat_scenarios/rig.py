@@ -83,9 +83,13 @@ class ScenarioAgent(A2A10AgentStub):
 
     Each streamed request answers ``reply`` (the request's text when
     ``echo``), after ``delay`` seconds and after ``gate`` is set when given.
-    ``fail`` ends the task ``failed`` with that text instead. ``acknowledge``
-    makes a non-streaming agent whose send answers a working task; the task
-    completes on ``GetTask`` once ``gate`` is set. ``open_now`` and ``open_most`` count requests waiting;
+    ``fail`` ends the task ``failed`` with that text instead. With a ``gate``
+    the stream names its task in a working frame first. ``acknowledge``
+    makes a non-streaming agent whose send answers a working task. ``GetTask``
+    answers a working task until ``gate`` is set, and then its end, also when
+    nobody waits for the stream any more; with ``loses_tasks`` it knows no task,
+    as an agent that keeps them in memory and started again.
+    ``open_now`` and ``open_most`` count requests waiting;
     ``shared`` counts them across agents. ``files`` (``(name, mime, bytes)``)
     adds one file artifact each to a completed task; ``received_files(i)``
     gives request ``i``'s file parts.
@@ -112,6 +116,7 @@ class ScenarioAgent(A2A10AgentStub):
         gate: asyncio.Event | None = None,
         fail: str | None = None,
         acknowledge: bool = False,
+        loses_tasks: bool = False,
         shared: Concurrency | None = None,
         files: list[tuple[str, str, bytes]] | None = None,
         asks: list[dict[str, Any]] | None = None,
@@ -122,14 +127,17 @@ class ScenarioAgent(A2A10AgentStub):
         self.asks = list(asks or [])
         self.follow_ups: list[str] = []
         self.follow_up_gate = follow_up_gate
-        # Each task's latest state, for ``GetTask``.
+        # Each task that ended or asked, for ``GetTask``, and the context and
+        # text of every task.
         self._tasks: dict[str, dict[str, Any]] = {}
+        self._opened: dict[str, tuple[str, str]] = {}
         self.reply = reply
         self.echo = echo
         self.delay = delay
         self.gate = gate
         self.fail = fail
         self.acknowledge = acknowledge
+        self.loses_tasks = loses_tasks
         self.shared = shared
         self.files = list(files or [])
         self.open_now = 0
@@ -138,7 +146,6 @@ class ScenarioAgent(A2A10AgentStub):
         # Each request's message parts, in the order ``received`` has them.
         self.received_parts: list[list[dict[str, Any]]] = []
         self.started: list[str] = []
-        self._contexts: dict[str, str] = {}
 
     async def _rpc(self, request: Any) -> Any:
         body = await request.json()
@@ -161,13 +168,12 @@ class ScenarioAgent(A2A10AgentStub):
             return StreamingResponse(
                 _one_frame(payload), media_type="text/event-stream"
             )
-        if method == "GetTask" and not self.acknowledge:
-            task_id = str((body.get("params") or {}).get("id") or "")
-            if task_id in self._tasks:
-                self.requests.append(body)
-                return _json(
-                    {"jsonrpc": "2.0", "id": request_id, "result": self._tasks[task_id]}
-                )
+        if method == "GetTask":
+            self.requests.append(body)
+            task = self._read(str((body.get("params") or {}).get("id") or ""))
+            if task is None:
+                return self._error(request_id, -32001, "TASK_NOT_FOUND")
+            return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         if method == "SendStreamingMessage":
             self.requests.append(body)
             text = _message_text(body)
@@ -190,7 +196,7 @@ class ScenarioAgent(A2A10AgentStub):
             self.started.append(text)
             task_id = f"task-{secrets.token_hex(8)}"
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
-            self._contexts[task_id] = context_id
+            self._opened[task_id] = (context_id, text)
             return _json(
                 {
                     "jsonrpc": "2.0",
@@ -198,19 +204,6 @@ class ScenarioAgent(A2A10AgentStub):
                     "result": {"task": _working(task_id, context_id)},
                 }
             )
-        if method == "GetTask" and self.acknowledge:
-            self.requests.append(body)
-            task_id = str((body.get("params") or {}).get("id") or "")
-            context_id = self._contexts.get(task_id, "ctx-unknown")
-            done = self.gate is None or self.gate.is_set()
-            task = (
-                completed_task_payload(
-                    task_id=task_id, context_id=context_id, text=self.reply
-                )
-                if done
-                else _working(task_id, context_id)
-            )
-            return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         return await super()._rpc(request)
 
     @property
@@ -254,6 +247,7 @@ class ScenarioAgent(A2A10AgentStub):
 
     async def _reply(self, request_id: Any, text: str, task_id: str, context_id: str):
         self.started.append(text)
+        self._opened[task_id] = (context_id, text)
         self.open_now += 1
         self.open_most = max(self.open_most, self.open_now)
         shared = self.shared
@@ -265,20 +259,40 @@ class ScenarioAgent(A2A10AgentStub):
             if self.delay:
                 await asyncio.sleep(self.delay)
             if self.gate is not None:
+                working = {"task": _working(task_id, context_id)}
+                yield _frame(request_id, working)
                 await self.gate.wait()
-            if self.fail is not None:
-                task = _failed(task_id, context_id, self.fail)
-            elif self.asks:
-                task = self._next(task_id, context_id)
-            else:
-                reply = text if self.echo else self.reply
-                task = self._completed(task_id, context_id, reply)
+            task = self._end(task_id)
         finally:
             self.open_now -= 1
             if shared is not None:
                 shared.now -= 1
-        payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
-        yield f"data: {json.dumps(payload)}\n\n"
+        yield _frame(request_id, {"task": task})
+
+    def _read(self, task_id: str) -> dict[str, Any] | None:
+        """The task as ``GetTask`` answers it; None when the agent has none."""
+
+        if self.loses_tasks or task_id not in self._opened:
+            return None
+        if self.gate is None or self.gate.is_set() or task_id in self._tasks:
+            return self._end(task_id)
+        return _working(task_id, self._opened[task_id][0])
+
+    def _end(self, task_id: str) -> dict[str, Any]:
+        """How the task's first exchange ended, whoever hears of it first."""
+
+        if task_id in self._tasks:
+            return self._tasks[task_id]
+        context_id, text = self._opened[task_id]
+        if self.fail is not None:
+            task = _failed(task_id, context_id, self.fail)
+        elif self.asks:
+            task = self._next(task_id, context_id)
+        else:
+            reply = text if self.echo else self.reply
+            task = self._completed(task_id, context_id, reply)
+        self._tasks[task_id] = task
+        return task
 
     def _next(self, task_id: str, context_id: str) -> dict[str, Any]:
         """The task after one more exchange: the next ask, else completed."""
@@ -302,6 +316,11 @@ class ScenarioAgent(A2A10AgentStub):
             task = self._completed(task_id, context_id, self.reply)
         self._tasks[task_id] = task
         return task
+
+
+def _frame(request_id: Any, result: dict[str, Any]) -> str:
+    payload = {"jsonrpc": "2.0", "id": request_id, "result": result}
+    return f"data: {json.dumps(payload)}\n\n"
 
 
 async def _one_frame(payload: dict[str, Any]):
@@ -1033,6 +1052,23 @@ class Rig:
                     f"{_turn_summary(turn)}\n{self.log_tail()}"
                 )
             await asyncio.sleep(0.1)
+
+    async def task_stored(self, room_id: str, client_request_id: str) -> None:
+        """Wait until the turn's running calls have their agents' task ids, so
+        that a restart goes on with them."""
+
+        deadline = time.monotonic() + TURN_END_SECONDS
+        while time.monotonic() < deadline:
+            turn = await self.turn(room_id, client_request_id)
+            if turn is not None and turn.get("session_id"):
+                calls = await self.find(
+                    "core_agent_calls",
+                    {"session_id": turn["session_id"], "state": "running"},
+                )
+                if calls and all(call["task_id"] for call in calls):
+                    return
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"no call has its task id\n{self.log_tail()}")
 
     async def rows(self, room_id: str) -> list[dict[str, Any]]:
         """The room's events, as the chat page replays them."""

@@ -16,7 +16,6 @@ import pytest
 from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
     NEEDS_SESSION_ROOM,
-    NEEDS_SLOW_AGENTS,
     finished,
     marker,
     tool_results,
@@ -640,7 +639,6 @@ async def test_quotes_of_an_agent_card_and_a_message_are_accepted(rig):
 # -- an acknowledging agent ----------------------------------------------------------
 
 
-@NEEDS_SLOW_AGENTS
 async def test_an_acknowledged_step_holds_its_slot_with_the_clock_stopped(rig):
     gate = asyncio.Event()
     agent_id, agent = await rig.add_agent(acknowledge=True, gate=gate, reply="late")
