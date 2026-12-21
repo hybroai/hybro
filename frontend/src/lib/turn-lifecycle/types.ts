@@ -458,6 +458,8 @@ export interface CanonicalHITLRequestData {
   request_id: string
   message_id: string
   interaction_id: string
+  /** The card's version, which a cancel sends back. Rows an older version stored have none. */
+  interaction_version?: number
   related_user_message_id: string
   client_request_id: string
   question_index: number

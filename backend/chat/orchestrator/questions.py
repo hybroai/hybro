@@ -410,6 +410,7 @@ async def _show_frames(
         await frames.hitl_request(
             host.turn,
             interaction_id=shown.interaction_id,
+            interaction_version=shown.interaction_version,
             request_id=request.request_id,
             message_id=shown.message_id or host.turn.turn_id,
             source="supervisor",

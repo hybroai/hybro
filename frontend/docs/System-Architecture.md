@@ -749,7 +749,9 @@ Canonical `hitl_request` and `hitl_response` require exact `run_id`,
 `client_request_id`, related User-message roots, the opaque public Tool message
 ID, and durable interaction/request/question identities. They also accept
 the public presentation fields the translator always sends (`header`,
-`required`, `allow_other`, `choice_options`) and, on a response, the sanitized
+`required`, `allow_other`, `choice_options`), on a request the
+`interaction_version` (1 or more) that a cancel of the card sends back, which
+frames stored by an older version lack, and, on a response, the sanitized
 `answer_text`, `answered_by` (`owner` or `client`) and
 `answered_by_client_id`, and ignore `answered_by_person`, which only frames
 stored by an older version carry; any other key is a protocol

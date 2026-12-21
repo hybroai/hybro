@@ -239,6 +239,56 @@ describe('useRoomActions HITL cancellation convergence', () => {
   })
 })
 
+describe('useRoomActions Reject on a live card', () => {
+  it('cancels with the version its live frame carried, without a pending read', async () => {
+    vi.clearAllMocks()
+    useMessageStore.getState().clearRoom()
+    useMessageStore.getState().setRoom('room-1')
+    useTurnStore.getState().clear()
+    mocks.cancel.mockResolvedValue({
+      status: 'canceled', interaction_id: 'interaction-1', interaction_version: 2,
+    })
+    const { hook } = renderActions()
+    const requestSnapshot = vi.fn()
+    const dispatch = createSSEDispatcher({
+      conversationId: 'room-1', lifecycle: createProcessingLifecycle(vi.fn()),
+      hitlRequestIndex: { current: new Map<string, string>() }, setCancelling: vi.fn(),
+      getAgentName: async () => 'Agent', getAgentSource: () => 'local',
+      reconcileWithDb: vi.fn(), requestSnapshotRef: { current: requestSnapshot },
+    })
+    const frame = async (type: string, data: Record<string, unknown>) => {
+      await dispatch({ type, conversation_id: 'room-1', timestamp, data } as AnySSEFrame)
+      expect(requestSnapshot, type).not.toHaveBeenCalled()
+    }
+    await frame('connected', { connection_id: 'connection-1', room_seq: 0 })
+    await frame('snapshot', {
+      room_seq: 0, messages: [], tasks: [], streaming: {},
+      hitl: { requests: [], resolved: [] }, turn_lifecycle_schema: 1, turns: [],
+    })
+    await frame('run_event', {
+      room_seq: 1, event_id: 'event-1', run_id: 'run-1', seq: 1,
+      correlation_id: 'client-1', type: 'run_started', payload: {
+        hybro_turn_id: 'run-1', user_message_id: 'user-1', started_at: timestamp,
+        mode: 'supervisor',
+      },
+    })
+    await frame('hitl_request', {
+      room_seq: 2, run_id: 'run-1', related_user_message_id: 'user-1',
+      request_id: 'request-1', message_id: questionMessageId,
+      interaction_id: 'interaction-1', interaction_version: 1,
+      client_request_id: 'client-1', question_index: 0, question_count: 1,
+      source: 'supervisor', prompt: 'Allow?', prompt_type: 'approval',
+    })
+
+    await hook.result.current.cancelHitlRequest('request-1', 'interaction-1')
+
+    expect(mocks.hydrate).not.toHaveBeenCalled()
+    expect(mocks.cancel).toHaveBeenCalledWith(
+      'room-1', 'interaction-1', 1, 'client-1', expect.any(Function),
+    )
+  })
+})
+
 const timestamp = '2030-01-01T00:00:00.000Z'
 const questionMessageId = 'orchestrator:run-1:call-1'
 const questionEntityId = hitlQuestionEntityId(questionMessageId, 'interaction-1', 'request-1', 1)

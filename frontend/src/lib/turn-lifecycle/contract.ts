@@ -288,6 +288,7 @@ export function validateCanonicalRunEventData(value: unknown): CanonicalRunEvent
 // allow_other) and the sanitized owner answer; they are public UI data.
 const REQUEST_OPTIONAL = [
   ...META_KEYS,
+  'interaction_version',
   'choices',
   'agent_label',
   'header',
@@ -326,6 +327,7 @@ export function isCanonicalHITLRequestData(value: unknown): value is CanonicalHI
     && id(value.interaction_id)
     && id(value.related_user_message_id)
     && id(value.client_request_id)
+    && (value.interaction_version === undefined || integer(value.interaction_version, 1))
     && integer(value.question_index)
     && integer(value.question_count, 1)
     && value.question_index < value.question_count

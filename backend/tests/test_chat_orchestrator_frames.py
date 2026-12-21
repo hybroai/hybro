@@ -197,6 +197,7 @@ async def ask_question(writer: FrameWriter, turn) -> None:
     await writer.hitl_request(
         turn,
         interaction_id=INTERACTION,
+        interaction_version=1,
         request_id=QUESTION,
         message_id=QUESTION_MESSAGE,
         source="agent",
@@ -703,6 +704,7 @@ async def test_a_second_write_of_a_frame_with_a_stable_id_adds_no_row():
     await writer.hitl_request(
         turn,
         interaction_id=INTERACTION,
+        interaction_version=1,
         request_id=QUESTION,
         message_id=QUESTION_MESSAGE,
         source="agent",

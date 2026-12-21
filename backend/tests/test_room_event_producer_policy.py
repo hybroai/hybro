@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import UnionType
 from typing import Annotated, get_args, get_origin
 
-from common.dto.delivery import DeliveryEvent
+from common.dto.delivery import DeliveryEvent, HITLRequestEvent
 from common.public_text import enforce_public_label_policy
 from delivery.producer_policy import (
     ROOM_EVENT_PRODUCER_POLICY,
@@ -25,6 +25,12 @@ def test_every_top_level_room_event_producer_and_field_is_classified():
     for model, fields in ROOM_EVENT_PRODUCER_POLICY.items():
         assert set(fields) == set(model.model_fields), model.__name__
         assert all(fields.values()), model.__name__
+
+
+def test_the_policy_classifies_the_version_a_live_card_carries():
+    fields = ROOM_EVENT_PRODUCER_POLICY[HITLRequestEvent]
+
+    assert fields["interaction_version"] == "allowlisted_control"
 
 
 def test_canonical_processing_status_adapter_has_exact_content_free_wire_shape():

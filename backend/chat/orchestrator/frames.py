@@ -245,6 +245,7 @@ class FrameWriter:
         turn: ChatTurn,
         *,
         interaction_id: str,
+        interaction_version: int,
         request_id: str,
         message_id: str,
         source: str,
@@ -259,7 +260,8 @@ class FrameWriter:
         question_count: int = 1,
         question_index: int = 0,
     ) -> None:
-        """Write a question card: no parent of its own; it moves the chain."""
+        """Write a question card: no parent of its own; it moves the chain. A
+        cancel of the card sends ``interaction_version`` back."""
 
         event = HITLRequestEvent(
             conversation_id=turn.room_id,
@@ -276,6 +278,7 @@ class FrameWriter:
             choice_options=choice_options,
             agent_label=agent_label,
             interaction_id=interaction_id,
+            interaction_version=interaction_version,
             question_count=question_count,
             question_index=question_index,
             related_user_message_id=turn.user_message_id,

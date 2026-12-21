@@ -159,6 +159,7 @@ ROOM_EVENT_PRODUCER_POLICY: dict[type, dict[str, FieldPolicy]] = {
             "choices": "sanitized_text",
             "agent_label": "sanitized_text",
             "interaction_id": "identity",
+            "interaction_version": "allowlisted_control",
             "question_count": "allowlisted_control",
             "question_index": "allowlisted_control",
             "related_user_message_id": "identity",

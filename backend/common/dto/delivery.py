@@ -268,12 +268,13 @@ class HITLRequestEvent(DeliveryEventBase):
                 self.agent_name,
                 self.source_step_id,
                 self.interaction_status,
-                self.interaction_version,
                 self.application_status,
                 self.related_message_id,
             )
         ):
             raise ValueError("canonical HITL requests forbid legacy/private metadata")
+        if self.interaction_version is not None and self.interaction_version < 1:
+            raise ValueError("canonical HITL interaction_version starts at 1")
         if self.agent_label is not None and len(self.agent_label) > 160:
             raise ValueError("canonical HITL agent_label is too long")
         if self.choices is not None and (

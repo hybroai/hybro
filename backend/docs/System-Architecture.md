@@ -4727,7 +4727,8 @@ Approve as confirmed. Questions without presentation fields serialize unchanged,
 so persisted interaction fingerprints stay valid.
 
 `GET /pending` and the `hitl_request` frame expose `header`, `required`,
-`allow_other`, and `choice_options`, sanitized and bounded like the prompt. Each
+`allow_other`, and `choice_options`, sanitized and bounded like the prompt, and
+the `interaction_version` that a cancel of the card must name. Each
 `hitl_response` frame carries `answer_text`: the owner's answer as the owner
 reads it (choice labels, Yes or No, Approved or Rejected, Signed in for
 authorization results, never the reference), bounded to 1,000 characters. Skipped questions and cancellations

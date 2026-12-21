@@ -8,6 +8,7 @@ ask has no card: the owner decides it in the Inbox.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,8 +16,10 @@ import pytest
 from chat.orchestrator import questions
 from chat.orchestrator.contracts.run_state import AGENT_CALL_REFUSED
 from models.session import SessionClientChoice
-from tests._chat_orchestrator_helpers import until
+from tests._chat_orchestrator_helpers import NOW, until
 from tests._chat_turn_harness import FakeCore, Wired, task_call
+from tests.fakes.room_events import InMemoryRoomEventStore
+from tests.test_chat_orchestrator_frames import chat_turn, rows, writer_for
 from tests.test_chat_orchestrator_questions import (
     _started,
     asked,
@@ -25,6 +28,7 @@ from tests.test_chat_orchestrator_questions import (
     item,
     read,
 )
+from tests.test_chat_orchestrator_stores import card as question_card
 
 # The question id of a card that most tests show.
 ASK = "ask-1"
@@ -128,6 +132,34 @@ async def test_a_permission_is_one_card_and_the_model_is_not_asked():
     assert len(wired.runtime.requests) == 1
     assert await wired.folded() == "awaiting_input"
     runner.cancel()
+
+
+async def test_a_live_card_carries_its_interaction_version():
+    """Reject sends the version back; a card without one cannot be canceled."""
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+
+    await _shown(core, wired, step_id)
+
+    (row,) = await _frames(wired, "hitl_request")
+    assert card(wired).interaction_version == 1
+    assert row["payload_public"]["interaction_version"] == 1
+    runner.cancel()
+
+
+async def test_a_card_shown_again_after_a_restart_carries_its_stored_version():
+    shown = question_card(status="shown", interaction_version=3, shown_at=NOW)
+    room_events = InMemoryRoomEventStore()
+    host = SimpleNamespace(
+        turn=chat_turn(questions=[shown]),
+        deps=SimpleNamespace(frames=writer_for(room_events)),
+        task=SimpleNamespace(card=lambda _id: SimpleNamespace()),
+    )
+
+    await questions.repair_frames(host)
+
+    (row,) = [r for r in await rows(room_events) if r["kind"] == "hitl_request"]
+    assert row["payload_public"]["interaction_version"] == 3
 
 
 async def test_a_sign_in_card_keeps_its_link_whole():
