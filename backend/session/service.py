@@ -193,7 +193,7 @@ def _fingerprint(request: SessionMessageRequest) -> str:
 
 
 def time_limit(step_seconds: int | None, owner_seconds: float) -> float:
-    """The seconds a Step's call may take: the smaller of the Step's own limit
+    """The seconds a Step's exchanges with its agent may take: the smaller of the Step's own limit
     and the owner's, and the owner's when the Step has none."""
     if step_seconds is None:
         return owner_seconds
@@ -1110,7 +1110,8 @@ class SessionService:
         in one commit; one that does not succeed is dropped and logged. A lost
         condition means that a cancel, a close or a delete came first. After a
         failed commit the records stay running until one of those, or the next
-        start pass. The bytes of the returned files go only when it was lost: a
+        start pass, and the agent is not told: that start reads the task's own end.
+        The bytes of the returned files go only when it was lost: a
         failed commit may have been stored."""
         ids = {"step_id": call.step_id, "call_id": call.call_id}
         name = "pause" if outcome.state == "waiting" else "end"
@@ -1129,8 +1130,10 @@ class SessionService:
             return
         if question is not None:
             self._approval.watch(question)
-        elif outcome.asked:
-            # The agent waits for an answer that no one will give.
+        elif outcome.task_open:
+            # The agent would go on, or wait for an answer that no one will give.
+            # Also when a cancel, a close or a delete committed first: it found no
+            # call to stop.
             self._execution.cancel_remote(replace(call, task_id=outcome.task_id))
 
     async def _call_ended(
@@ -1175,7 +1178,6 @@ class SessionService:
         async with _reading(session_id, "answer"):
             await self._owned(session_id, client)
             question, step = await self._pending(session_id, question_id, "agent")
-            asked = await self._approval.for_steps(session_id, [step.step_id])
         answer = read_answer(question, body)
         call_id = step.call_id
         if call_id is None:
@@ -1197,7 +1199,6 @@ class SessionService:
         except AppError:
             self._forget(call)
             raise
-        worked = question.asked_at - resumed.started_at - _waited(asked[step.step_id])
         self._execution.start(
             resumed,
             answer_message(
@@ -1206,7 +1207,7 @@ class SessionService:
                 interaction_id=question.interaction_id,
                 decision_ids=question.decision_ids,
             ),
-            time_limit=self._limit(step) - worked.total_seconds(),
+            time_limit=self._limit(step) - resumed.used_seconds,
         )
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=body.answer
@@ -1448,6 +1449,7 @@ class SessionService:
             skill_id=step.skill_id,
             message_id=message_id(call_id),
             started_at=_ms(change.at),
+            sent_at=_ms(change.at),
         )
         await self._call_event(change, step.step_id, call_id, "running")
         # Last: ``create`` keeps the call in memory, and only a returned call can

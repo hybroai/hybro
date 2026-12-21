@@ -1,8 +1,10 @@
 """One Agent call, from the card fetch to its outcome.
 
-Each case of the call list (``step-path-piece-2-call.md``) ends in one code
-with a fixed message. Nothing here resends: a send that may have reached the
-agent ends ``delivery_uncertain``.
+``run_call`` runs one exchange: one message and what the agent answers to it.
+``follow`` then reads the task from the agent when the exchange ended and the task
+did not. Each case ends in one code with a fixed message. Nothing here resends: a
+send that may have reached the agent, whose task cannot be read, ends
+``delivery_uncertain``.
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
@@ -17,7 +21,7 @@ from a2a.client.errors import A2AClientError
 
 from a2a_adapter import step_call
 from a2a_adapter.address_policy import AddressRefusedError
-from a2a_adapter.task_text import QUESTION_STATES, agent_error
+from a2a_adapter.task_text import QUESTION_STATES, TERMINAL_STATES, agent_error
 from common.dto.question import AgentQuestion
 from common.public_text import public_agent_error_text, sanitize_public_text
 from common.utils.a2a_file_modes import agent_input_modes, mime_type_is_accepted
@@ -31,6 +35,11 @@ from models.session import SessionFile
 CARD_ATTEMPTS = 3
 CARD_RETRY_SECONDS = (1, 2)
 MAX_REPLY_CHARS = 1_000_000
+# The reads of a followed task: the waits before them double from the first to the
+# longest, and this many that fail in a row are the last.
+FIRST_WAIT_SECONDS = 1
+LONGEST_WAIT_SECONDS = 30
+FAILED_READS = 20
 
 MESSAGES = {
     "agent_card_transport_unavailable": "The agent's card could not be fetched.",
@@ -50,7 +59,7 @@ MESSAGES = {
     "agent_question_unusable": (
         "The agent asked a question that Hybro cannot pass on."
     ),
-    "agent_task_unfinished": "The agent did not finish the task.",
+    "agent_task_unfinished": "Hybro did not get the end of the agent's task.",
     "delivery_uncertain": (
         "The connection to the agent failed during the send; the agent may "
         "have received the message."
@@ -69,6 +78,28 @@ UNCERTAIN = (httpx.TransportError, ConnectionError, TimeoutError, A2AClientError
 
 SecretValues = Callable[[], Iterable[str]]
 Sleep = Callable[[float], Awaitable[None]]
+TaskNamed = Callable[[], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class CallEnd:
+    """How an exchange, or the following of its task, ended.
+
+    ``exc`` is the exception behind an error, which the caller logs by class.
+    ``files`` are those of a ``done`` reply, not stored yet. ``left_open`` is
+    whether the task may go on, so that ``outcome`` stands only when it cannot be
+    followed; ``refused`` whether the agent answered the message with an error alone.
+    """
+
+    outcome: CallOutcome
+    exc: BaseException | None = None
+    files: list[ReturnedFile] = field(default_factory=list)
+    left_open: bool = False
+    refused: bool = False
+
+
+class AnswerNotTaken(Exception):
+    """The task still shows the question that the call's last message answered."""
 
 
 def call_error(
@@ -92,24 +123,27 @@ def canceled(code: Literal["client_canceled", "session_closed"]) -> CallOutcome:
     return CallOutcome(state="canceled", error=call_error(code))
 
 
-def time_limit_exceeded(progress: step_call.CallProgress) -> CallOutcome:
-    """The outcome of a call that reached its time limit, with what it had
-    reached by then."""
+def failed(
+    code: str, progress: step_call.CallProgress, *, task_open: bool = False
+) -> CallOutcome:
+    """The outcome of a call that Hybro ends with ``code``, with what it had reached
+    by then. ``task_open`` tells the agent."""
     return CallOutcome(
         state="failed",
-        error=call_error("time_limit_exceeded"),
+        error=call_error(code),
         mode=progress.mode,
         task_id=progress.task_id,
         context_id=progress.context_id,
+        task_open=task_open,
     )
 
 
 class CallFailed(Exception):
-    """The call ended before the send with this error."""
+    """The call ended before the send with this code."""
 
-    def __init__(self, error: CallError) -> None:
-        super().__init__(error.code)
-        self.error = error
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 async def _card(agent_url: str, sleep: Sleep) -> step_call.StepCard:
@@ -118,14 +152,12 @@ async def _card(agent_url: str, sleep: Sleep) -> step_call.StepCard:
             return await step_call.fetch_card(agent_url)
         except step_call.CardUnavailable:
             if attempt + 1 == CARD_ATTEMPTS:
-                raise CallFailed(
-                    call_error("agent_card_transport_unavailable")
-                ) from None
+                raise CallFailed("agent_card_transport_unavailable") from None
             await sleep(CARD_RETRY_SECONDS[attempt])
         except step_call.CardInvalid:
-            raise CallFailed(call_error("agent_card_invalid")) from None
+            raise CallFailed("agent_card_invalid") from None
         except AddressRefusedError:
-            raise CallFailed(call_error("agent_address_refused")) from None
+            raise CallFailed("agent_address_refused") from None
     raise AssertionError("unreachable")
 
 
@@ -138,7 +170,7 @@ def _skill(card: step_call.StepCard, call: AgentCall) -> str | None:
         return skills[0].skill_id if skills else None
     if any(skill.skill_id == call.skill_id for skill in skills):
         return call.skill_id
-    raise CallFailed(call_error("skill_not_found"))
+    raise CallFailed("skill_not_found")
 
 
 def _outcome(
@@ -166,6 +198,22 @@ def _outcome(
     return None, call_error("agent_task_unfinished")
 
 
+def _asking_message(reply: step_call.AgentReply) -> str:
+    """The id of the message a question came with; "" when it had none."""
+    message = reply.task.status.message if reply.task is not None else None
+    return (message.message_id if message is not None else None) or ""
+
+
+def _is_answered(call: AgentCall, reply: step_call.AgentReply) -> bool:
+    """Whether a question read from the task is the one the call's last message
+    answered: a task shows it until the agent has something else to say. A missing
+    id does not tell a new question from it."""
+    if call.asked_message_id is None:
+        return False
+    asking = _asking_message(reply)
+    return not (asking and call.asked_message_id) or asking == call.asked_message_id
+
+
 def _asked(
     reply: step_call.AgentReply,
     progress: step_call.CallProgress,
@@ -180,7 +228,8 @@ def _asked(
         state="failed" if question is None else "waiting",
         error=call_error("agent_question_unusable") if question is None else None,
         question=question,
-        asked=True,
+        asked_message_id=_asking_message(reply),
+        task_open=True,
         mode=progress.mode,
         task_id=progress.task_id,
         context_id=progress.context_id,
@@ -195,15 +244,15 @@ async def _file_parts(
     every file."""
     modes = agent_input_modes(card.card)
     if not all(mime_type_is_accepted(file.mime_type, modes) for file in files):
-        raise CallFailed(call_error("file_not_accepted"))
+        raise CallFailed("file_not_accepted")
     parts: list[dict[str, Any]] = []
     for file in files:
         try:
             content = await store.content(file)
         except FileStoreUnavailable:
-            raise CallFailed(call_error("file_store_unavailable")) from None
+            raise CallFailed("file_store_unavailable") from None
         if content is None:
-            raise CallFailed(call_error("file_not_found"))
+            raise CallFailed("file_not_found")
         parts.append(
             {
                 "kind": "file",
@@ -244,6 +293,39 @@ async def _message(
     )
 
 
+async def _replied(
+    reply: step_call.AgentReply,
+    progress: step_call.CallProgress,
+    secret_values: SecretValues,
+) -> CallEnd:
+    """What the agent's answer makes of the call, with the bytes of a reply's files."""
+    left_open = reply.state not in TERMINAL_STATES
+    try:
+        if reply.kind == "task" and reply.state in QUESTION_STATES:
+            return CallEnd(_asked(reply, progress, secret_values))
+        text, error = _outcome(reply, secret_values)
+        # Only an answer keeps its files: nothing is fetched for a failed reply.
+        returned = await read_files(reply.files) if error is None else []
+    except ReturnedFileUnusable as exc:
+        return CallEnd(failed("agent_file_unusable", progress), exc.__cause__)
+    except Exception as exc:
+        outcome = failed("agent_call_error", progress, task_open=left_open)
+        return CallEnd(outcome, exc, left_open=left_open)
+    return CallEnd(
+        CallOutcome(
+            state="failed" if error is not None else "done",
+            reply=text,
+            error=error,
+            mode=progress.mode,
+            task_id=progress.task_id,
+            context_id=progress.context_id,
+        ),
+        files=returned,
+        left_open=left_open,
+        refused=reply.refused,
+    )
+
+
 async def run_call(
     call: AgentCall,
     send: str | AnswerMessage,
@@ -252,28 +334,15 @@ async def run_call(
     store: Files,
     progress: step_call.CallProgress,
     secret_values: SecretValues,
-    task_named: Callable[[], Awaitable[None]],
+    task_named: TaskNamed,
     sleep: Sleep = asyncio.sleep,
-) -> tuple[CallOutcome, BaseException | None, list[ReturnedFile]]:
-    """Send the prompt, or an answer, and run the call to its outcome; also the
-    exception behind an ``agent_call_error`` or an ``agent_file_unusable``, which
-    the caller logs by class, and the files of a ``done`` reply, not stored yet.
-    ``task_named`` is awaited while a stream that named its task goes on.
+) -> CallEnd:
+    """Send the prompt, or an answer, and run the exchange to its end.
 
     ``CancelledError`` is not caught: the caller knows whether a stop, the time
     limit or the shutdown raised it. ``progress`` keeps what the call had reached.
+    ``task_named`` is awaited while a stream that named its task goes on.
     """
-
-    def ended(reply: str | None, error: CallError | None) -> CallOutcome:
-        return CallOutcome(
-            state="failed" if error is not None else "done",
-            reply=reply,
-            error=error,
-            mode=progress.mode,
-            task_id=progress.task_id,
-            context_id=progress.context_id,
-        )
-
     try:
         card = await _card(call.agent_url, sleep)
         progress.card = card
@@ -291,31 +360,77 @@ async def run_call(
             reply = await step_call.send(
                 card, agent_url=call.agent_url, message=message, progress=progress
             )
-        if reply.kind == "task" and reply.state in QUESTION_STATES:
-            return _asked(reply, progress, secret_values), None, []
-        text, error = _outcome(reply, secret_values)
-        # Only an answer keeps its files: nothing is fetched for a failed reply.
-        returned = await read_files(reply.files) if error is None else []
-        return ended(text, error), None, returned
-    except CallFailed as failed:
-        return ended(None, failed.error), None, []
+    except CallFailed as before:
+        return CallEnd(failed(before.code, progress))
     except step_call.REPLY_OVER_LIMIT as exc:
-        return ended(None, call_error("agent_file_unusable")), exc, []
-    except ReturnedFileUnusable as exc:
-        return ended(None, call_error("agent_file_unusable")), exc.__cause__, []
+        return CallEnd(failed("agent_file_unusable", progress, task_open=True), exc)
     except AddressRefusedError:
-        return ended(None, call_error("agent_address_refused")), None, []
+        return CallEnd(failed("agent_address_refused", progress))
     except UNCERTAIN:
-        return ended(None, call_error("delivery_uncertain")), None, []
+        return CallEnd(failed("delivery_uncertain", progress), left_open=True)
     except Exception as exc:
-        return ended(None, call_error("agent_call_error")), exc, []
+        # The mode is chosen last before the send.
+        sent = progress.mode is not None
+        return CallEnd(failed("agent_call_error", progress), exc, left_open=sent)
+    return await _replied(reply, progress, secret_values)
+
+
+async def follow(
+    call: AgentCall,
+    left: CallEnd,
+    *,
+    progress: step_call.CallProgress,
+    ceiling: timedelta,
+    secret_values: SecretValues,
+    task_named: TaskNamed,
+    sleep: Sleep = asyncio.sleep,
+) -> CallEnd:
+    """Read the task that ``left`` left open until it ends or asks a new question.
+    Nothing is sent, so no message reaches the agent twice.
+
+    Giving up fails the call with the code of ``left``, or with
+    ``agent_task_unfinished`` once a read has shown the task at work: at once when
+    the agent does not know the task, or still shows the answered question after it
+    refused the answer; after ``FAILED_READS`` failed reads in a row; and at the
+    first read at or after ``ceiling`` that shows the task still at work.
+    """
+    code, exc = left.outcome.error.code, left.exc
+    failed_reads, wait = 0, FIRST_WAIT_SECONDS
+    while True:
+        await task_named()
+        await sleep(wait)
+        wait = min(2 * wait, LONGEST_WAIT_SECONDS)
+        try:
+            reply = await step_call.read(progress, agent_url=call.agent_url)
+            if reply.state in QUESTION_STATES and _is_answered(call, reply):
+                raise AnswerNotTaken
+        except step_call.TaskNotFoundError as unknown:
+            return CallEnd(failed(code, progress), unknown)
+        except step_call.REPLY_OVER_LIMIT as large:
+            outcome = failed("agent_file_unusable", progress, task_open=True)
+            return CallEnd(outcome, large)
+        except Exception as failure:
+            exc = failure
+            failed_reads += 1
+            refused = left.refused and isinstance(failure, AnswerNotTaken)
+            if failed_reads < FAILED_READS and not refused:
+                continue
+        else:
+            if reply.state in QUESTION_STATES or reply.state in TERMINAL_STATES:
+                return await _replied(reply, progress, secret_values)
+            code, exc, failed_reads = "agent_task_unfinished", None, 0
+            if datetime.now(UTC) - call.sent_at < ceiling:
+                continue
+        return CallEnd(failed(code, progress, task_open=True), exc)
 
 
 __all__ = [
     "MESSAGES",
+    "CallEnd",
     "call_error",
     "canceled",
+    "failed",
+    "follow",
     "interrupted",
     "run_call",
-    "time_limit_exceeded",
 ]

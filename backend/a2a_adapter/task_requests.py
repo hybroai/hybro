@@ -53,8 +53,10 @@ def build_push_notification_config(
     return config
 
 
-def build_get_task_request(task_id: str) -> GetTaskRequest:
-    return GetTaskRequest(id=task_id)
+def build_get_task_request(
+    task_id: str, *, history_length: int | None = None
+) -> GetTaskRequest:
+    return GetTaskRequest(id=task_id, history_length=history_length)
 
 
 def build_cancel_task_request(task_id: str) -> CancelTaskRequest:

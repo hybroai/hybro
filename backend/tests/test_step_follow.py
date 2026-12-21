@@ -1,0 +1,650 @@
+"""Hybro follows a task that its exchange left open: it reads the task from the
+agent until it ends, asks, or cannot be read, and sends nothing again."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+
+from a2a_adapter import artifact_storage, bounded_http, remote_task, step_call
+from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
+from execution import call as execution_call
+from execution import service as execution_service
+from tests._core_mongo import MONGO_KINDS, core_mongo
+from tests._step_rig import (
+    AGENT_URL,
+    CommitHold,
+    HeldAgent,
+    HeldSleep,
+    StepRig,
+    blocking_stub,
+    streaming_stub,
+    until,
+)
+from tests.fakes.a2a_v1_agent import (
+    completed_task_payload,
+    input_required_task_payload,
+    text_artifact_update,
+    text_status_update,
+)
+
+WORKING = ("working", None)
+COMPLETED = ("completed", None)
+CANCELED = ("failed", "canceled:client_canceled")
+MODES = ["stream", "send"]
+AT_WORK = {
+    "id": "task-1",
+    "contextId": "ctx-1",
+    "status": {"state": "TASK_STATE_WORKING"},
+}
+UNKNOWN = {"error": {"code": -32001, "message": "no such task"}}
+NO_METHOD = {"error": {"code": -32601, "message": "no such method"}}
+CSV = {
+    "raw": base64.b64encode(b"a,b\n").decode(),
+    "filename": "out.csv",
+    "mediaType": "text/csv",
+}
+
+
+@pytest.fixture(params=MONGO_KINDS)
+async def mongo(request):
+    async with core_mongo(request.param) as mongo:
+        yield mongo
+
+
+def _leaves_open(mode: str = "send", *reads: Any):
+    """An agent whose exchange ends with the task at work, and then reads so."""
+    if mode == "send":
+        stub = blocking_stub(send_result={"task": AT_WORK})
+    else:
+        stub = streaming_stub(frames=[{"statusUpdate": text_status_update()}])
+    stub.task_answers["task-1"] = list(reads) or [AT_WORK]
+    return stub
+
+
+def _reads(step: dict) -> tuple[str, str | None]:
+    return step["state"], step["reason"]
+
+
+def _dropped(caplog) -> list[tuple[str, str]]:
+    return [
+        (r.change, r.why)
+        for r in caplog.records
+        if r.getMessage() == "step_write_dropped"
+    ]
+
+
+def _ended_line(caplog) -> Any:
+    (line,) = [r for r in caplog.records if r.getMessage() == "step_call_ended"]
+    return line
+
+
+async def _call(rig: StepRig) -> dict:
+    (call,) = list(await rig.mongo.collection("core_agent_calls").find({}))
+    return call
+
+
+async def _send(rig: StepRig, client, **body: Any) -> str:
+    response = await rig.send(client, **body)
+    assert response.status_code == 200, response.text
+    return response.json()["session_id"]
+
+
+async def _ran(rig: StepRig) -> dict:
+    """The one Step of this rig, sent and ended."""
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await rig.settle()
+        return await rig.step(client, session_id, "req-1")
+
+
+async def _stop(client, session_id: str, stop: str) -> None:
+    path = f"/sessions/{session_id}"
+    if stop == "delete":
+        response = await client.delete(path)
+    elif stop == "close":
+        response = await client.post(f"{path}/close")
+    else:
+        response = await client.post(f"{path}/steps/req-1/cancel")
+    assert response.status_code == 200, response.text
+
+
+# -- to the task's end -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_task_left_at_work_is_read_to_its_end(make_rig, mode):
+    sleep = HeldSleep()
+    stub = _leaves_open(mode, AT_WORK, completed_task_payload(text="the report"))
+    rig = await make_rig(stub=stub, sleep=sleep)
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await until(lambda: sleep.waits == [1])
+        assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
+        call = await _call(rig)
+        assert (call["state"], call["task_id"], call["context_id"], call["mode"]) == (
+            "running",
+            "task-1",
+            "ctx-1",
+            mode,
+        )
+        sleep.release()
+        await until(lambda: sleep.waits == [1, 2])
+        assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
+        sleep.release()
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert (_reads(step), step["reply"]) == (COMPLETED, "the report")
+        frames = await rig.frames(session_id)
+        assert [_reads(f) for f in frames] == [WORKING, COMPLETED]
+    assert (await _call(rig))["state"] == "done"
+    assert (stub.send_count, len(stub.reads)) == (1, 2)
+    assert stub.canceled_task_ids == []
+    # The history holds the prompt's files.
+    assert stub.reads == [{"id": "task-1", "historyLength": 0}] * 2
+
+
+async def test_the_files_of_a_task_read_to_its_end(make_rig):
+    done = completed_task_payload(
+        artifacts=[{"artifactId": "a", "parts": [{"text": "Here."}, CSV]}]
+    )
+    rig = await make_rig(stub=_leaves_open("stream", AT_WORK, done))
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert _reads(step) == COMPLETED
+        (file,) = step["reply_files"]
+        content = await client.get(
+            f"/sessions/{session_id}/files/{file['file_id']}/content"
+        )
+        assert (file["name"], content.content) == ("out.csv", b"a,b\n")
+
+
+@pytest.mark.parametrize("state", ["failed", "rejected", "canceled"])
+async def test_every_other_end_of_the_task(make_rig, state):
+    done = completed_task_payload(text="no", artifacts=[])
+    done["status"]["state"] = f"TASK_STATE_{state.upper()}"
+    done["status"]["message"]["metadata"] = {
+        HYBRO_A2A_ERROR_METADATA_KEY: {"code": "quota", "message": "Out of quota"}
+    }
+    rig = await make_rig(stub=_leaves_open("send", AT_WORK, done))
+    step = await _ran(rig)
+    assert _reads(step) == ("failed", f"agent_{state}")
+    assert step["error"]["agent_code"] == "quota"
+    assert step["error"]["agent_message"] == "Out of quota"
+    assert rig.stub.canceled_task_ids == []
+
+
+# -- the schedule and giving up --------------------------------------------------
+
+UNPARSABLE = {"statusUpdate": text_status_update() | {"final": False}}
+# How the exchange ended, and the code when following gives up.
+ROWS = {
+    "reply": "agent_task_unfinished",
+    "stream": "agent_task_unfinished",
+    "broke": "delivery_uncertain",
+    "unparsable": "agent_call_error",
+    "refused": "agent_error_response",
+}
+
+
+async def _followed(make_rig, row: str, *reads: Any, **kwargs: Any):
+    """The ended Step of an exchange that left its task open as in ``row``."""
+    transport = None
+    if row in ("reply", "stream"):
+        stub = _leaves_open("send" if row == "reply" else "stream")
+    elif row == "refused":
+        # Only an answer that is refused has a task: its question named it.
+        stub = streaming_stub(
+            script=[
+                [{"task": input_required_task_payload()}],
+                {"error": {"code": -32603, "message": "internal"}},
+            ]
+        )
+    else:
+        frames = [{"statusUpdate": text_status_update()}]
+        agent = HeldAgent(opening=frames + [UNPARSABLE] * (row == "unparsable"))
+        agent.failure = httpx.ReadError("reset")
+        agent.release.set()
+        stub, transport = agent.stub, agent.transport
+    stub.task_answers["task-1"] = list(reads)
+    rig = await make_rig(stub=stub, transport=transport, **kwargs)
+    async with rig.client() as client:
+        if row == "refused":
+            session_id, question = await rig.asked(client)
+            await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        else:
+            session_id = await _send(rig, client)
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+    assert stub.send_count == (2 if row == "refused" else 1)
+    return rig, step
+
+
+@pytest.mark.parametrize("row", ROWS)
+async def test_each_open_end_is_followed_to_the_tasks_own(make_rig, row):
+    done = completed_task_payload(text="the report")
+    rig, step = await _followed(make_rig, row, AT_WORK, done)
+    assert (_reads(step), step["reply"]) == (COMPLETED, "the report")
+    assert len(rig.stub.reads) == 2
+
+
+@pytest.mark.parametrize("row", ROWS)
+async def test_a_task_the_agent_does_not_know_ends_at_once(make_rig, row):
+    rig, step = await _followed(make_rig, row, UNKNOWN)
+    assert _reads(step) == ("failed", ROWS[row])
+    assert len(rig.stub.reads) == 1
+    assert rig.stub.canceled_task_ids == []
+
+
+@pytest.mark.parametrize("row", ROWS)
+async def test_a_task_seen_at_work_and_then_lost(make_rig, row):
+    rig, step = await _followed(make_rig, row, AT_WORK, UNKNOWN)
+    assert _reads(step) == ("failed", "agent_task_unfinished")
+    assert step["error"]["message"] == "Hybro did not get the end of the agent's task."
+    assert len(rig.stub.reads) == 2
+    assert rig.stub.canceled_task_ids == []
+
+
+@pytest.mark.parametrize("row", ROWS)
+async def test_a_task_that_cannot_be_read(make_rig, caplog, row):
+    caplog.set_level(logging.INFO)
+    rig, step = await _followed(make_rig, row, NO_METHOD)
+    assert _reads(step) == ("failed", ROWS[row])
+    assert len(rig.stub.reads) == 20
+    assert rig.stub.canceled_task_ids == ["task-1"]
+    if row != "refused":
+        assert _ended_line(caplog).error_class == "MethodNotFoundError"
+
+
+@pytest.mark.parametrize("case", ["reply", "stream", "broke", "unparsable", "error"])
+async def test_an_exchange_that_names_no_task_ends_at_once(make_rig, case):
+    bare = text_status_update()
+    del bare["taskId"], bare["contextId"]
+    options: dict[str, Any] = {}
+    if case == "reply":
+        stub = blocking_stub(send_result={"task": {"status": AT_WORK["status"]}})
+    elif case == "stream":
+        stub = streaming_stub(frames=[{"statusUpdate": bare}])
+    elif case == "error":
+        stub = streaming_stub(stream_error={"code": -32603, "message": "internal"})
+    else:
+        last = [{"statusUpdate": bare | {"final": False}}] * (case == "unparsable")
+        agent = HeldAgent(opening=[{"statusUpdate": bare}, *last])
+        agent.failure = httpx.ReadError("reset")
+        agent.release.set()
+        stub, options["transport"] = agent.stub, agent.transport
+    rig = await make_rig(stub=stub, **options)
+    step = await _ran(rig)
+    code = ROWS["refused" if case == "error" else case]
+    assert _reads(step) == ("failed", code)
+    assert stub.reads == [] and stub.canceled_task_ids == []
+    assert rig.sleeps == []
+
+
+async def test_the_waits_double_to_thirty_seconds(make_rig):
+    done = completed_task_payload()
+    rig = await make_rig(stub=_leaves_open("send", *[AT_WORK] * 6, done))
+    assert _reads(await _ran(rig)) == COMPLETED
+    assert rig.sleeps == [1, 2, 4, 8, 16, 30, 30]
+
+
+async def test_twenty_failed_reads_in_a_row_are_the_end(make_rig, caplog):
+    caplog.set_level(logging.INFO)
+    rig = await make_rig(stub=_leaves_open("send", AT_WORK, httpx.ReadError("down")))
+    step = await _ran(rig)
+    assert _reads(step) == ("failed", "agent_task_unfinished")
+    assert len(rig.stub.reads) == 21
+    assert rig.stub.canceled_task_ids == ["task-1"]
+    assert _ended_line(caplog).error_class == "A2AClientError"
+
+
+async def test_a_read_that_hangs_is_a_failed_one(make_rig, monkeypatch):
+    monkeypatch.setattr(step_call, "READ_SECONDS", 0.01)
+    rig = await make_rig(stub=_leaves_open())
+    rig.stub.read_gate = asyncio.Event()
+    assert _reads(await _ran(rig)) == ("failed", "agent_task_unfinished")
+    assert rig.stub.canceled_task_ids == ["task-1"]
+
+
+async def test_a_read_fetches_a_card_the_call_does_not_have(make_rig):
+    await make_rig(stub=_leaves_open())
+    progress = step_call.CallProgress(task_id="task-1")
+    reply = await step_call.read(progress, agent_url=AGENT_URL)
+    assert (reply.state, progress.context_id) == ("working", "ctx-1")
+    assert progress.card is not None
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["at work", "ended"])
+@pytest.mark.parametrize("during", ["exchange", "read"])
+async def test_a_reply_hybro_cannot_take_ends_the_call(
+    make_rig, monkeypatch, during, ends
+):
+    """A bug of Hybro's own never leaves a call running with nothing after it."""
+    task = completed_task_payload() if ends else input_required_task_payload()
+    stub = _leaves_open("send", task)
+    if during == "exchange":
+        stub.send_result = {"task": task}
+    name = "_outcome" if ends else "_asked"
+    monkeypatch.setattr(execution_call, name, MagicMock(side_effect=RuntimeError))
+    rig = await make_rig(stub=stub)
+    assert _reads(await _ran(rig)) == ("failed", "agent_call_error")
+    # A question of the exchange may go on, so it is read, and fails again.
+    assert len(stub.reads) == (0 if ends and during == "exchange" else 1)
+    assert stub.canceled_task_ids == ([] if ends else ["task-1"])
+
+
+async def test_a_good_read_starts_the_count_again(make_rig):
+    down = [httpx.ReadError("down")] * 19
+    done = completed_task_payload()
+    rig = await make_rig(stub=_leaves_open("send", *down, AT_WORK, *down, done))
+    assert _reads(await _ran(rig)) == COMPLETED
+    assert len(rig.stub.reads) == 40
+    assert rig.stub.canceled_task_ids == []
+
+
+async def test_the_owners_ceiling_ends_a_task_that_never_does(make_rig):
+    rig = await make_rig(stub=_leaves_open(), wait_ceiling_hours=1e-9)
+    assert _reads(await _ran(rig)) == ("failed", "agent_task_unfinished")
+    assert len(rig.stub.reads) == 1
+    assert rig.stub.canceled_task_ids == ["task-1"]
+
+
+async def test_the_ceiling_counts_from_the_last_message(make_rig):
+    """A question may wait for longer than the ceiling."""
+    asks = input_required_task_payload()
+    stub = _leaves_open("send", asks)
+    rig = await make_rig(stub=stub)
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        old = datetime.now(UTC) - timedelta(hours=200)
+        await rig.set_call(session_id, started_at=old, sent_at=old)
+        stub.task_answers["task-1"] = [AT_WORK, completed_task_payload()]
+        await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+
+
+async def test_the_ceiling_does_not_drop_a_task_that_ended(make_rig):
+    stub = _leaves_open("send", completed_task_payload())
+    rig = await make_rig(stub=stub, wait_ceiling_hours=1e-9)
+    assert _reads(await _ran(rig)) == COMPLETED
+
+
+async def test_a_task_over_the_transport_cap(make_rig, monkeypatch):
+    def capped(**kwargs):
+        return bounded_http.bounded_client(**kwargs, max_bytes=2000)
+
+    monkeypatch.setattr(remote_task, "bounded_client", capped)
+    large = completed_task_payload(text="x" * 4000)
+    rig = await make_rig(stub=_leaves_open("send", large))
+    assert _reads(await _ran(rig)) == ("failed", "agent_file_unusable")
+    assert len(rig.stub.reads) == 1
+    assert rig.stub.canceled_task_ids == ["task-1"]
+
+
+async def test_an_ended_task_with_too_many_files(make_rig):
+    done = completed_task_payload(artifacts=[{"artifactId": "a", "parts": [CSV] * 21}])
+    rig = await make_rig(stub=_leaves_open("send", done))
+    assert _reads(await _ran(rig)) == ("failed", "agent_file_unusable")
+    assert rig.stub.canceled_task_ids == []
+
+
+async def test_a_task_id_that_was_not_stored_is_tried_at_the_next_read(
+    make_rig, caplog
+):
+    sleep = HeldSleep()
+    rig = await make_rig(stub=_leaves_open(), sleep=sleep)
+    hold = CommitHold(rig.mongo, at="start", skip=1)
+    async with rig.client() as client:
+        await _send(rig, client)
+        await hold.wait()
+        rig.mongo.fail_commit = RuntimeError("store down")
+        hold.release.set()
+        await until(lambda: sleep.waits == [1])
+        assert (await _call(rig))["task_id"] is None
+        sleep.release()
+        await until(lambda: sleep.waits == [1, 2])
+        assert (await _call(rig))["task_id"] == "task-1"
+    assert _dropped(caplog) == [("task_id", "failed")]
+
+
+# -- a question ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_question_read_while_following(make_rig, mode):
+    stub = _leaves_open(mode, AT_WORK, input_required_task_payload())
+    rig = await make_rig(stub=stub)
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        assert question["text"] == "Which city?"
+        stub.task_answers["task-1"] = [AT_WORK, completed_task_payload()]
+        await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+    prompt, answer = stub.messages
+    assert "taskId" not in prompt and answer["taskId"] == "task-1"
+    assert (answer["contextId"], stub.send_count) == ("ctx-1", 2)
+    assert stub.canceled_task_ids == []
+
+
+# -- a stop ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("during", ["wait", "read"])
+@pytest.mark.parametrize("stop", ["cancel", "close", "delete"])
+async def test_a_stop_while_following(make_rig, mongo, caplog, stop, during):
+    sleep, stub = HeldSleep(), _leaves_open()
+    rig = await make_rig(stub=stub, sleep=sleep, mongo=mongo)
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await until(lambda: sleep.waits == [1])
+        if during == "read":
+            stub.read_gate = asyncio.Event()
+            sleep.release()
+            await until(lambda: len(stub.reads) == 1)
+        reads = len(stub.reads)
+        await _stop(client, session_id, stop)
+        await rig.settle()
+        if stop != "delete":
+            step = await rig.step(client, session_id, "req-1")
+            assert _reads(step) == (CANCELED if stop == "cancel" else ("closed", None))
+        else:
+            assert list(await rig.mongo.collection("core_agent_calls").find({})) == []
+    assert len(stub.reads) == reads
+    assert stub.canceled_task_ids == ["task-1"]
+    assert _dropped(caplog) == []
+    assert not rig.step_path.execution._running
+
+
+@pytest.mark.parametrize("first", ["end", "cancel"])
+async def test_a_tasks_end_against_a_cancel(make_rig, mongo, caplog, first):
+    sleep = HeldSleep()
+    stub = _leaves_open("send", completed_task_payload())
+    rig = await make_rig(stub=stub, sleep=sleep, mongo=mongo)
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await until(lambda: sleep.waits == [1])
+        held = CommitHold(rig.mongo, at="start")
+        if first == "end":
+            canceling = asyncio.create_task(_stop(client, session_id, "cancel"))
+            await held.wait()
+            sleep.release()
+            await rig.settle()
+            held.release.set()
+            await canceling
+        else:
+            sleep.release()
+            await held.wait()
+            await _stop(client, session_id, "cancel")
+            held.release.set()
+        await rig.settle()
+        end = COMPLETED if first == "end" else CANCELED
+        assert _reads(await rig.step(client, session_id, "req-1")) == end
+        frames = await rig.frames(session_id)
+        assert [_reads(f) for f in frames] == [WORKING, end]
+    lost = "cancel" if first == "end" else "end"
+    assert _dropped(caplog) == [(lost, "lost")]
+    # The task ended by itself, whoever committed first.
+    assert stub.canceled_task_ids == []
+
+
+async def test_a_shutdown_while_following(make_rig, caplog):
+    sleep = HeldSleep()
+    rig = await make_rig(stub=_leaves_open(), sleep=sleep)
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await until(lambda: sleep.waits == [1])
+        await rig.step_path.execution.stop()
+        assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
+    call = await _call(rig)
+    assert (call["state"], call["task_id"]) == ("running", "task-1")
+    assert rig.stub.canceled_task_ids == [] and rig.stub.reads == []
+    assert _dropped(caplog) == []
+
+
+# -- the time limit ----------------------------------------------------------------
+
+
+async def test_the_time_limit_does_not_cover_what_follows(make_rig):
+    """An agent that acknowledged at once, and ended after the limit."""
+    done = completed_task_payload()
+
+    async def slow(_seconds: float) -> None:
+        await asyncio.sleep(0.25)
+
+    rig = await make_rig(
+        stub=_leaves_open("send", AT_WORK, done), sleep=slow, time_limit=0.2
+    )
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+        (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
+        # The agent worked all that time.
+        assert step["duration_ms"] >= 500
+
+
+async def test_used_seconds_counts_the_exchanges_only(make_rig, monkeypatch):
+    """Two exchanges of 10 s each, with a wait and following of 1000 s."""
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(
+        execution_service, "time", SimpleNamespace(monotonic=lambda: clock.now)
+    )
+
+    async def follows(_seconds: float) -> None:
+        clock.now += 1000
+
+    agent = HeldAgent(opening=[{"statusUpdate": text_status_update()}])
+    agent.failure = httpx.ReadError("reset")
+    stub = agent.stub
+    rig = await make_rig(
+        stub=stub, transport=agent.transport, sleep=follows, time_limit=20.0
+    )
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        for n in (1, 2):
+            stub.task_answers["task-1"] = [
+                input_required_task_payload(message_id=f"q-{n}")
+            ]
+            await until(lambda n=n: agent.held == n)
+            clock.now += 10
+            agent.release.set()
+            await rig.settle()
+            agent.release.clear()
+            assert (await _call(rig))["used_seconds"] == 10 * n
+            clock.now += 1000
+            step = await rig.step(client, session_id, "req-1")
+            await rig.reply(
+                client, session_id, step["question"]["question_id"], text="Oslo"
+            )
+        # The two exchanges used the whole limit, so the last answer is not sent.
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert _reads(step) == ("failed", "time_limit_exceeded")
+    assert len(agent.messages) == 2
+    assert stub.canceled_task_ids == ["task-1"]
+
+
+async def test_a_file_fetched_after_following_has_its_own_limit(make_rig, monkeypatch):
+    async def fetched(uri: str):
+        await asyncio.sleep(0.2)
+        return b"x", "text/plain"
+
+    monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetched)
+    linked = {"url": "https://files.example/r.txt", "filename": "r.txt"}
+    agent = HeldAgent()
+    agent.failure = httpx.ReadError("reset")
+    agent.stub.task_answers["task-1"] = [
+        completed_task_payload(artifacts=[{"artifactId": "a", "parts": [linked]}])
+    ]
+    rig = await make_rig(stub=agent.stub, transport=agent.transport, time_limit=0.3)
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await until(lambda: agent.held == 1)
+        await asyncio.sleep(0.2)
+        agent.release.set()
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert (_reads(step), len(step["reply_files"])) == (COMPLETED, 1)
+
+
+# -- telling the agent ---------------------------------------------------------------
+
+
+def _over_the_limit(monkeypatch, case: str) -> tuple[HeldAgent, dict[str, Any]]:
+    """An agent whose exchange Hybro ends: at the time limit, or at a file."""
+    if case == "time limit":
+        return HeldAgent(), {"time_limit": 0.1}
+    file = text_artifact_update()
+    file["artifact"]["parts"] = [CSV] * 21
+    return HeldAgent(opening=[{"artifactUpdate": file}]), {}
+
+
+@pytest.mark.parametrize("case", ["time limit", "files"])
+@pytest.mark.parametrize("end", ["stored", "failed", "canceled first"])
+async def test_an_end_of_hybros_own_tells_the_agent_once(
+    make_rig, monkeypatch, case, end
+):
+    agent, options = _over_the_limit(monkeypatch, case)
+    rig = await make_rig(stub=agent.stub, transport=agent.transport, **options)
+    # After the send's commit, and the task id's of the working frame.
+    hold = CommitHold(rig.mongo, at="start", skip=2 if case == "time limit" else 1)
+    code = "time_limit_exceeded" if case == "time limit" else "agent_file_unusable"
+    told = ["CancelTask task-1"]
+
+    def log() -> list[str]:
+        return [line for line in agent.log if line.startswith("CancelTask")]
+
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await hold.wait()
+        if end == "failed":
+            rig.mongo.fail_commit = RuntimeError("store down")
+        elif end == "canceled first":
+            await _stop(client, session_id, "cancel")
+        assert log() == []
+        hold.release.set()
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        if end != "failed":
+            assert log() == told
+            reason = CANCELED if end == "canceled first" else ("failed", code)
+            assert _reads(step) == reason
+            return
+        # Nothing follows the call: the next start reads the task's own end.
+        assert (_reads(step), log()) == (WORKING, [])
+        await _stop(client, session_id, "cancel")
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == CANCELED
+    assert log() == []

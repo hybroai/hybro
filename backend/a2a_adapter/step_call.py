@@ -4,17 +4,21 @@ It fetches the live card, sends one message (a stream when the card says so,
 else one blocking send) and returns what the agent answered: the final task,
 its reply text, files and ids, or the agent's error answer. It decides nothing about
 the Step: ``execution`` maps each answer, and each exception this module lets
-through, to the call's outcome. Nothing here retries a send. ``cancel_task``
-tells the agent once that a call was stopped.
+through, to the call's outcome. Nothing here retries a send. ``read`` asks once
+for the call's task, and ``cancel_task`` tells the agent once that a call was
+stopped.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
+
+from a2a.utils.errors import TaskNotFoundError
 
 from common.a2a_constants import (
     HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY,
@@ -31,6 +35,7 @@ from .client_facade import (
     send_message,
     stream_message,
 )
+from .remote_task import read_remote_task
 from .task_text import (
     QUESTION_STATES,
     TERMINAL_STATES,
@@ -45,6 +50,10 @@ from .translators import facade_result_to_model, message_to_completed_task
 from .webhook_payloads import parse_stream_frame
 
 ACCEPTED_OUTPUT_MODES = ["text/plain"]
+
+# One read of a task, its card fetch included. ``read_remote_task`` also ends one
+# that is silent for 30 seconds.
+READ_SECONDS = 300
 
 # A reply with more files than Hybro keeps, or one the transport cut at its cap
 # before it could be read, which only inline files reach.
@@ -88,7 +97,8 @@ class AgentReply:
     """What the agent answered.
 
     ``kind`` is ``task`` for a task (a Message reply is a completed task),
-    ``error`` for a JSON-RPC error answer, ``none`` for neither. ``state`` is
+    ``error`` for a JSON-RPC error answer, ``none`` for neither. ``refused`` is
+    whether that error was all the agent said to the message. ``state`` is
     the task's last state: terminal, a question, or working when it never
     ended. ``files`` are the task's file parts, as ``task_text.reply_files``.
     """
@@ -98,6 +108,7 @@ class AgentReply:
     task: Task | None = None
     text: str = ""
     files: list[dict[str, Any]] = field(default_factory=list)
+    refused: bool = False
 
 
 async def fetch_card(agent_url: str) -> StepCard:
@@ -185,7 +196,7 @@ async def send(
         blocking=True,
     )
     if not response or response.get("kind") == "error":
-        return AgentReply(kind="error")
+        return AgentReply(kind="error", refused=True)
     try:
         model = facade_result_to_model(response)
     except ValueError:
@@ -204,14 +215,40 @@ async def send(
         _seen(progress, task, message["message_id"])
     else:
         return AgentReply(kind="none")
-    state = task_state(task)
+    return _snapshot(task)
+
+
+def _snapshot(task: Task) -> AgentReply:
+    """The answer a whole task holds."""
     return AgentReply(
         kind="task",
-        state=state,
+        state=task_state(task),
         task=task,
         text=reply_text(task),
         files=reply_files(task),
     )
+
+
+async def read(progress: CallProgress, *, agent_url: str) -> AgentReply:
+    """Read the call's task once, with the call's own card and destination policy;
+    the card is fetched when the call has none yet.
+
+    Every failure is raised: ``TaskNotFoundError`` when the agent does not know the
+    task. The history is not asked for: it holds the prompt's files.
+    """
+    async with asyncio.timeout(READ_SECONDS):
+        if progress.card is None:
+            progress.card = await fetch_card(agent_url)
+        task = await read_remote_task(
+            progress.card.card,
+            progress.task_id,
+            registered_url=agent_url,
+            policy=progress.card.policy,
+            history_length=0,
+        )
+    if task.context_id:
+        progress.context_id = task.context_id
+    return _snapshot(task)
 
 
 async def stream(
@@ -241,7 +278,8 @@ async def stream(
     ) as frames:
         async for raw in frames:
             if raw.get("kind") == "error":
-                return AgentReply(kind="error")
+                # After a frame the agent has the message, and stopped later.
+                return AgentReply(kind="error", refused=last is None)
             try:
                 frame, task = parse_stream_frame(raw, message["message_id"])
             except ValueError:
@@ -293,9 +331,11 @@ __all__ = [
     "CardUnavailable",
     "REPLY_OVER_LIMIT",
     "StepCard",
+    "TaskNotFoundError",
     "build_message",
     "cancel_task",
     "fetch_card",
+    "read",
     "send",
     "stream",
 ]

@@ -88,7 +88,7 @@ class HeldAgent:
 
     A send's stream sends one working frame with the task id ``task-<n>`` (none
     with ``sends_task=False``, those of ``opening`` with one), then waits for
-    ``release`` and completes with ``done``. With ``asks``, the first that many sends ask "Which city?" at once
+    ``release`` and completes with ``done``, or raises ``failure`` when it is set. With ``asks``, the first that many sends ask "Which city?" at once
     instead, and the answer's stream is the one that is held. A message of a task
     keeps its task id. ``held`` counts the streams that reached the wait, and
     ``messages`` has each message the agent got. ``log`` has a line for each stream
@@ -116,6 +116,7 @@ class HeldAgent:
         self.asks = asks
         self.messages: list[dict[str, Any]] = []
         self.release = asyncio.Event()
+        self.failure: Exception | None = None
         self.held = 0
         self.log: list[str] = []
         self.cancel_gate = asyncio.Event()
@@ -152,6 +153,8 @@ class _HeldStream(httpx.AsyncByteStream):
             )
         self._agent.held += 1
         await self._agent.release.wait()
+        if self._agent.failure is not None:
+            raise self._agent.failure
         yield self._frame({"task": completed_task_payload(task_id=self._task_id)})
 
     async def aclose(self) -> None:
@@ -185,6 +188,22 @@ class _HeldAgentTransport(httpx.AsyncBaseTransport):
                 if agent.cancel_failure is not None:
                     raise agent.cancel_failure
         return await self._stub.handle_async_request(request)
+
+
+class HeldSleep:
+    """The rig's ``sleep`` for a task that is followed: it records each wait and
+    holds it until one ``release``."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+        self._released = asyncio.Semaphore(0)
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        await self._released.acquire()
+
+    def release(self) -> None:
+        self._released.release()
 
 
 class CommitHold:
@@ -294,6 +313,7 @@ class StepRig:
         secret_values: tuple[str, ...] = (),
         sleep: Callable[[float], Awaitable[None]] | None = None,
         time_limit: float = 300.0,
+        wait_ceiling_hours: float = 168.0,
         ask_deadline_hours: float | None = None,
     ) -> None:
         from api_gateway.owner_session import get_current_user, get_optional_user
@@ -324,6 +344,7 @@ class StepRig:
             "secret_values": lambda: secret_values,
             "sleep": sleep or no_sleep,
             "time_limit_seconds": time_limit,
+            "wait_ceiling_hours": wait_ceiling_hours,
             "ask_deadline_hours": ask_deadline_hours,
         }
         self._build()
@@ -395,6 +416,17 @@ class StepRig:
         response = await client.post("/rules", json={"answer": answer, **body})
         assert response.status_code == 201, response.text
         return response.json()["rule_id"]
+
+    async def set_call(self, session_id: str, **fields: Any) -> None:
+        """Change the stored call of the Session, as time or an older process
+        would have left it."""
+
+        async def write(change) -> None:
+            await change.collection("core_agent_calls").find_one_and_update(
+                {"session_id": session_id}, {"$set": fields}
+            )
+
+        await self.step_path.events.commit(session_id, write)
 
     async def record(
         self, client: httpx.AsyncClient, session_id: str

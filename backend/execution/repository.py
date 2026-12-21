@@ -26,8 +26,11 @@ def _call(document: dict[str, Any]) -> AgentCall:
         skill_id=document.get("skill_id"),
         message_id=document["message_id"],
         started_at=ensure_utc(document["started_at"]),
+        sent_at=ensure_utc(document["sent_at"]),
         task_id=document.get("task_id"),
         context_id=document.get("context_id"),
+        used_seconds=document["used_seconds"],
+        asked_message_id=document["asked_message_id"],
     )
 
 
@@ -86,9 +89,12 @@ class MongoAgentCallRepository:
                 "message_id": call.message_id,
                 "task_id": None,
                 "context_id": None,
+                "asked_message_id": None,
+                "used_seconds": 0,
                 "state": "running",
                 "error": None,
                 "started_at": call.started_at,
+                "sent_at": call.sent_at,
                 "ended_at": None,
             }
         )
@@ -107,11 +113,16 @@ class MongoAgentCallRepository:
     async def pause(self, change: Change, call_id: str, outcome: CallOutcome) -> None:
         """Let a running call wait for its client; ``Lost`` when it no longer
         runs."""
-        await self._move(change, call_id, ["running"], _reached(outcome, "waiting"))
+        asked = _reached(outcome, "waiting") | {
+            "asked_message_id": outcome.asked_message_id,
+            "used_seconds": outcome.used_seconds,
+        }
+        await self._move(change, call_id, ["running"], asked)
 
     async def resume(self, change: Change, call_id: str) -> AgentCall:
         """Run a waiting call again; ``Lost`` when it no longer waits."""
-        return await self._move(change, call_id, ["waiting"], {"state": "running"})
+        running = {"state": "running", "sent_at": change.at}
+        return await self._move(change, call_id, ["waiting"], running)
 
     async def end(
         self, change: Change, call_id: str, outcome: CallOutcome

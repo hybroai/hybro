@@ -1036,6 +1036,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             time_limit_seconds=(
                 runtime.settings.orchestrator_passthrough_deadline_seconds
             ),
+            wait_ceiling_hours=(runtime.settings.orchestrator_call_wait_ceiling_hours),
             ask_deadline_hours=runtime.settings.approval_deadline_hours,
         )
         await start_step_path(_step_path, mongo=mongo_dal)
@@ -1435,17 +1436,20 @@ def create_step_path(
     file_store: FileByteStore,
     secret_values: Callable[[], Iterable[str]],
     time_limit_seconds: float,
+    wait_ceiling_hours: float,
     ask_deadline_hours: float | None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> StepPath:
-    """``time_limit_seconds`` is the owner's limit for a Step's Agent call, and
-    ``ask_deadline_hours`` how long a check rule's question waits for them."""
+    """``time_limit_seconds`` is the owner's limit for the requests a Step's agent
+    holds open, ``wait_ceiling_hours`` how long a task it goes on with is read after
+    the last message, and ``ask_deadline_hours`` how long a question waits."""
     events = MongoEventLog(mongo)
     files = Files(MongoFileRepository(mongo), file_store)
     execution = Execution(
         MongoAgentCallRepository(mongo),
         files=files,
         secret_values=secret_values,
+        wait_ceiling_hours=wait_ceiling_hours,
         sleep=sleep,
     )
     approval = Approval(

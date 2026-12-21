@@ -556,8 +556,8 @@ async def test_run_call_gives_the_bytes_of_a_done_reply_only(
     rig = await make_rig(stub=_streams(_task(CSV, state=state)))
     async with rig.client() as client:
         await _ran(rig, client)
-    ((outcome, _, returned),) = given
-    assert (outcome.files, [file.content for file in returned]) == ((), contents)
+    (end,) = given
+    assert (end.outcome.files, [file.content for file in end.files]) == ((), contents)
 
 
 async def test_the_owner_opens_a_sessions_file(make_rig, no_room_file):

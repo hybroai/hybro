@@ -119,12 +119,13 @@ class SessionMessageRequest(BaseModel):
     time_limit_seconds: StepTimeLimit | None = Field(
         default=None,
         description=(
-            "Seconds this step's call to the agent may take, from 1 to "
+            "Seconds the agent may hold this step's request open, from 1 to "
             "315360000; a value above the owner's limit for a step "
             "(`orchestrator_passthrough_deadline_seconds`, default 600) is cut "
-            "to it. Left out, the owner's limit applies. It covers the whole "
-            "call, whether the agent streams or not. At the limit the step "
-            "fails with `error.code` `time_limit_exceeded`. A retry with "
+            "to it. Left out, the owner's limit applies. It covers the open "
+            "request, whether the agent streams or not, and not a task the "
+            "agent goes on with after it, which the step follows to its end. At "
+            "the limit the step fails with `error.code` `time_limit_exceeded`. A retry with "
             "another value is `request_conflict`."
         ),
     )

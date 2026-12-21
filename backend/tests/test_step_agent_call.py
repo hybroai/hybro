@@ -204,6 +204,8 @@ async def test_a_working_blocking_reply_is_unfinished(make_rig):
     task["status"] = {"state": "TASK_STATE_WORKING"}
     rig = await make_rig(stub=blocking_stub(send_result={"task": task}))
     assert (await _run(rig))["error"]["code"] == "agent_task_unfinished"
+    # The agent does not know the task any more.
+    assert len(rig.stub.reads) == 1
 
 
 async def test_a_stream_without_a_terminal_frame_is_unfinished(make_rig):
@@ -211,6 +213,7 @@ async def test_a_stream_without_a_terminal_frame_is_unfinished(make_rig):
     rig = await make_rig(stub=streaming_stub(frames=frames))
     assert (await _run(rig))["error"]["code"] == "agent_task_unfinished"
     assert (await _call_record(rig))["task_id"] == "task-1"
+    assert len(rig.stub.reads) == 1
 
 
 async def test_a_stream_with_no_frame_is_unfinished(make_rig):
@@ -275,7 +278,7 @@ def _dropping_transport(stub, *, after_frames: list[dict]):
 
     class _Transport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
-            if request.method == "POST":
+            if b"SendStreamingMessage" in await request.aread():
                 stub.send_count += 1
                 return httpx.Response(
                     200,
@@ -297,6 +300,7 @@ async def test_a_drop_mid_stream_is_uncertain_and_keeps_the_task_id(make_rig):
     assert step["error"]["code"] == "delivery_uncertain"
     assert stub.send_count == 1
     assert (await _call_record(rig))["task_id"] == "task-7"
+    assert [read["id"] for read in stub.reads] == ["task-7"]
 
 
 async def test_a_drop_during_the_send_is_uncertain(make_rig):

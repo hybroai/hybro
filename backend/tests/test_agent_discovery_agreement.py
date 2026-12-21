@@ -174,4 +174,4 @@ async def test_a_step_reaches_the_skill_discovery_named():
         assert chosen(None) == (ids[0] if ids else None)
         with pytest.raises(CallFailed) as refused:
             chosen("not-on-the-card")
-        assert refused.value.error.code == "skill_not_found"
+        assert refused.value.code == "skill_not_found"

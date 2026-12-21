@@ -36,7 +36,13 @@ class CallError:
 @dataclass(frozen=True, slots=True)
 class AgentCall:
     """One call of a Step to its agent. ``task_id`` and ``context_id`` are the
-    agent's, kept from the first frame or reply that named them."""
+    agent's, kept from the first frame or reply that named them.
+
+    ``sent_at`` is when the last message to the agent was committed, and
+    ``used_seconds`` how long the exchanges before it were open.
+    ``asked_message_id`` is None until the agent asks, then the id of the message
+    that asked last, or "" when it had none.
+    """
 
     call_id: str
     session_id: str
@@ -46,8 +52,11 @@ class AgentCall:
     skill_id: str | None
     message_id: str
     started_at: datetime
+    sent_at: datetime
     task_id: str | None = None
     context_id: str | None = None
+    used_seconds: float = 0
+    asked_message_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,9 +64,11 @@ class CallOutcome:
     """How a call ended: ``done`` with the reply and the files the agent returned,
     whose bytes are stored and whose records the end commit writes, ``failed`` with its error, or
     ``canceled`` with who canceled it. Or it did not end: ``waiting`` with the
-    agent's question, and the task ids its answer needs.
+    agent's question, the id of the message that asked, and the task ids its answer
+    needs.
 
-    ``mode`` is None when the call ended before it chose one.
+    ``mode`` is None when the call ended before it chose one. ``used_seconds`` is
+    how long the call's exchanges were open, this one included.
     """
 
     state: Literal["waiting", "done", "failed", "canceled"]
@@ -65,8 +76,10 @@ class CallOutcome:
     files: tuple[SessionFile, ...] = ()
     error: CallError | None = None
     question: AgentQuestion | None = None
-    # The agent asked, also when Hybro cannot use the question: its task waits.
-    asked: bool = False
+    asked_message_id: str | None = None
+    # The agent's task may go on, or wait, after Hybro ended the call.
+    task_open: bool = False
+    used_seconds: float = 0
     mode: CallMode | None = None
     task_id: str | None = None
     context_id: str | None = None

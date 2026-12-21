@@ -223,10 +223,11 @@ async def send_session_message(
     `skill_id` is `request_conflict`.
 
     `time_limit_seconds`, a whole number from 1 to 315360000 (422
-    otherwise), limits the step's call to the agent, whether the agent
-    streams or not. A value above the owner's limit is cut to it; left out,
-    the owner's limit applies. The wait for the answer to an agent's question
-    does not count. At the limit the step fails with `error.code`
+    otherwise), limits how long the agent may hold the step's request open,
+    whether the agent streams or not. A value above the owner's limit is cut to
+    it; left out, the owner's limit applies. A task the agent goes on with after
+    the request does not count, and the step reads `working` until it ends; nor
+    does the wait for the answer to an agent's question. At the limit the step fails with `error.code`
     `time_limit_exceeded`, and the agent is told to stop when it has given a
     task id. A retry of the same `client_request_id` with another
     `time_limit_seconds` is `request_conflict`.

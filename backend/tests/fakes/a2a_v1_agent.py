@@ -48,10 +48,15 @@ class A2A10AgentStub:
     that reached the agent.
 
     ``script`` has one entry for each send, in order, before ``frames`` and
-    ``send_result`` apply again: the frames of a stream, whose last one answers a
-    blocking send; a JSON-RPC ``{"error": ...}``; or an exception, which breaks
+    ``send_result`` apply again: the frames of a stream (one may be an
+    ``{"error": ...}``), whose last one answers a blocking send; a JSON-RPC ``{"error": ...}``; or an exception, which breaks
     the connection after the agent took the message. ``messages`` is every message
     the agent got.
+
+    ``task_answers`` has for a task id what each ``GetTask`` of it answers, in order,
+    the last one again and again: a task, a JSON-RPC ``{"error": ...}`` or an
+    exception. ``task_payload`` answers for the other tasks. ``read_gate``, when set,
+    holds every ``GetTask`` that arrived. ``reads`` has the parameters of each.
     """
 
     def __init__(
@@ -83,6 +88,8 @@ class A2A10AgentStub:
         self.gate = gate
         self.card_gate: asyncio.Event | None = None
         self.script = list(script or [])
+        self.task_answers: dict[str, list[Any]] = {}
+        self.read_gate: asyncio.Event | None = None
         self.send_count = 0
 
         self.requests: list[dict[str, Any]] = []
@@ -137,11 +144,7 @@ class A2A10AgentStub:
         if method in (_STREAM, _SEND):
             return await self._send(method, request_id)
         if method == _GET_TASK:
-            if self.task_payload is None:
-                return self._error(request_id, -32001, "TASK_NOT_FOUND")
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": request_id, "result": self.task_payload}
-            )
+            return await self._get_task(request_id, body["params"]["id"])
         if method == _CANCEL_TASK:
             if self.cancel_error is not None:
                 return JSONResponse(
@@ -151,6 +154,20 @@ class A2A10AgentStub:
                 {"jsonrpc": "2.0", "id": request_id, "result": self.task_payload}
             )
         return self._error(request_id, -32601, "Method not found")
+
+    async def _get_task(self, request_id: Any, task_id: str) -> Any:
+        if self.read_gate is not None:
+            await self.read_gate.wait()
+        answer = self.task_payload
+        if answers := self.task_answers.get(task_id):
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is None:
+            return self._error(request_id, -32001, "TASK_NOT_FOUND")
+        if "error" not in answer:
+            answer = {"result": answer}
+        return JSONResponse({"jsonrpc": "2.0", "id": request_id, **answer})
 
     async def _send(self, method: str, request_id: Any) -> Any:
         self.send_count += 1
@@ -177,7 +194,8 @@ class A2A10AgentStub:
     @staticmethod
     async def _sse(request_id: Any, frames: list[dict[str, Any]]):
         for frame in frames:
-            payload = {"jsonrpc": "2.0", "id": request_id, "result": frame}
+            answer = frame if "error" in frame else {"result": frame}
+            payload = {"jsonrpc": "2.0", "id": request_id, **answer}
             yield f"data: {json.dumps(payload)}\n\n"
 
     @staticmethod
@@ -211,6 +229,12 @@ class A2A10AgentStub:
             body["params"]["id"]
             for body in self.requests
             if body.get("method") == _CANCEL_TASK
+        ]
+
+    @property
+    def reads(self) -> list[dict[str, Any]]:
+        return [
+            body["params"] for body in self.requests if body.get("method") == _GET_TASK
         ]
 
     @property
@@ -282,13 +306,15 @@ def input_required_task_payload(
     question: str = "Which city?",
     metadata: dict[str, Any] | None = None,
     state: str = "TASK_STATE_INPUT_REQUIRED",
+    message_id: str | None = "status-msg",
 ) -> dict[str, Any]:
     """A 1.0 task frame paused for human input, carrying HITL metadata."""
     message: dict[str, Any] = {
-        "messageId": "status-msg",
         "role": "ROLE_AGENT",
         "parts": [{"text": question, "mediaType": "text/plain"}],
     }
+    if message_id is not None:
+        message["messageId"] = message_id
     if metadata:
         message["metadata"] = metadata
     return {

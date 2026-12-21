@@ -9,6 +9,7 @@ import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ from common.a2a_constants import (
     HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY,
     HYBRO_A2A_INTERACTION_METADATA_KEY,
 )
+from execution import call as execution_call
 from models.session import SessionQuestionAnswer
 from tests._step_rig import (
     AGENT_ID,
@@ -32,6 +34,8 @@ from tests.fakes.a2a_v1_agent import (
     A2A10AgentStub,
     completed_task_payload,
     input_required_task_payload,
+    text_artifact_update,
+    text_status_update,
 )
 from tests.fakes.mongo_collection import transient_error
 
@@ -820,7 +824,7 @@ async def test_a_stop_during_the_send(make_rig):
 @pytest.mark.parametrize("url", [AGENT_URL, "http://127.0.0.1:9060"])
 async def test_a_connection_that_breaks_during_the_send(make_rig, mode, url):
     """Also for an agent that answers at a second address: it has the message."""
-    stub = _agent(_ask(), httpx.ReadError("reset"), mode=mode)
+    stub = _asking(_question(), httpx.ReadError("reset"), _question(), mode=mode)
     stub.card = card(url=url, capabilities={"streaming": mode == "stream"})
     rig = await make_rig(stub=stub)
     rig.registry.add(url=url)
@@ -849,14 +853,236 @@ async def test_a_first_send_that_breaks_is_sent_once(make_rig, mode):
 
 async def test_an_agent_that_lost_the_task(make_rig):
     error = {"error": {"code": -32001, "message": "TaskNotFound"}}
-    rig = await make_rig(stub=_agent(_ask(), error))
+    rig = await make_rig(stub=_asking(_question(), error, error))
     async with rig.client() as client:
         session_id, question = await rig.asked(client)
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert _reads(step) == ("failed", "agent_error_response")
-    assert rig.stub.send_count == 2
+    assert (rig.stub.send_count, len(rig.stub.reads)) == (2, 1)
+    assert rig.stub.canceled_task_ids == []
+
+
+# -- an old question or a new one -----------------------------------------------
+
+UNKNOWN = {"error": {"code": -32001, "message": "TaskNotFound"}}
+AT_WORK = {"id": "task-1", "contextId": "c", "status": {"state": "TASK_STATE_WORKING"}}
+
+
+def _question(message_id: str | None = "status-msg", text: str = "Which city?") -> dict:
+    """A task that asks, as ``GetTask`` answers it."""
+    return input_required_task_payload(question=text, message_id=message_id)
+
+
+def _asking(first: Any, answered: Any, *reads: Any, **kwargs: Any) -> A2A10AgentStub:
+    """An agent that asks ``first``, answers the answer with ``answered``, and then
+    reads as ``reads``."""
+    stub = _agent([{"task": first}], answered, **kwargs)
+    stub.task_answers["task-1"] = list(reads)
+    return stub
+
+
+async def _answered(rig, client) -> tuple[str, dict]:
+    """The Step once its first question is answered and its call is idle."""
+    session_id, question = await rig.asked(client)
+    response = await rig.reply(client, session_id, question["question_id"], text="Oslo")
+    assert response.status_code == 200, response.text
+    await rig.settle()
+    return session_id, await rig.step(client, session_id, "req-1")
+
+
+REFUSED = {"error": {"code": -32004, "message": "the task has ended"}}
+BROKE = httpx.ReadError("reset")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("reads", "end", "told"),
+    [
+        ([completed_task_payload()], COMPLETED, []),
+        ([AT_WORK, completed_task_payload()], COMPLETED, []),
+        ([UNKNOWN], ("failed", "agent_error_response"), []),
+        ([_question()], ("failed", "agent_error_response"), ["task-1"]),
+    ],
+    ids=["ended", "at work", "unknown", "still asks"],
+)
+async def test_an_answer_the_agent_refuses(make_rig, mode, reads, end, told):
+    """As a sign-in agent that finished alone refuses the client's ``done``."""
+    rig = await make_rig(stub=_asking(_question(), REFUSED, *reads, mode=mode))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+    assert _reads(step) == end
+    assert len(rig.stub.reads) == len(reads)
+    assert (rig.stub.send_count, rig.stub.canceled_task_ids) == (2, told)
+
+
+async def test_an_error_after_the_agent_took_the_answer(make_rig):
+    """It is no refusal, so the old question is read again."""
+    done = completed_task_payload()
+    frames = [{"artifactUpdate": text_artifact_update(text="part")}, REFUSED]
+    rig = await make_rig(stub=_asking(_question(), frames, _question(), done))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+    assert _reads(step) == COMPLETED
+    assert len(rig.stub.reads) == 2 and rig.stub.canceled_task_ids == []
+
+
+async def test_an_answer_that_fails_before_its_send(make_rig, monkeypatch):
+    """The agent has no message, so its task is not read."""
+    rig = await make_rig(stub=_asking(_question(), DONE, _question()))
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        monkeypatch.setattr(
+            execution_call, "_message", AsyncMock(side_effect=RuntimeError)
+        )
+        await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+    assert _reads(step) == ("failed", "agent_call_error")
+    assert (rig.stub.send_count, rig.stub.reads) == (1, [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("olds", [0, 5])
+async def test_a_broken_answer_finds_the_tasks_end(make_rig, mode, olds):
+    reads = [*[_question()] * olds, completed_task_payload()]
+    rig = await make_rig(stub=_asking(_question(), BROKE, *reads, mode=mode))
+    async with rig.client() as client:
+        session_id, step = await _answered(rig, client)
+        assert _reads(step) == COMPLETED
+        frames = await rig.frames(session_id)
+        assert [_reads(f) for f in frames] == [WORKING, WAITING, WORKING, COMPLETED]
+    assert len(await _rows(rig, "core_questions")) == 1
+    assert (rig.stub.send_count, len(rig.stub.reads)) == (2, olds + 1)
+
+
+async def test_a_broken_answer_whose_question_stays(make_rig):
+    rig = await make_rig(stub=_asking(_question(), BROKE, _question()))
+    async with rig.client() as client:
+        session_id, step = await _answered(rig, client)
+        assert _reads(step) == ("failed", "delivery_uncertain")
+        frames = await rig.frames(session_id)
+        assert [_reads(f) for f in frames] == [
+            WORKING,
+            WAITING,
+            WORKING,
+            ("failed", "delivery_uncertain"),
+        ]
+    assert (rig.stub.send_count, len(rig.stub.reads)) == (2, 20)
+    assert rig.stub.canceled_task_ids == ["task-1"]
+
+
+async def test_the_same_words_with_another_id_are_a_new_question(make_rig):
+    rig = await make_rig(stub=_asking(_question("q-1"), BROKE, _question("q-2")))
+    async with rig.client() as client:
+        session_id, step = await _answered(rig, client)
+        assert _reads(step) == WAITING
+        assert len(await _rows(rig, "core_questions")) == 2
+        await rig.reply(
+            client, session_id, step["question"]["question_id"], text="Rome"
+        )
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+    assert [m["parts"][0]["text"] for m in rig.stub.messages] == [
+        "hello",
+        "Oslo",
+        "Rome",
+    ]
+
+
+@pytest.mark.parametrize("read", [_question(), _question(None)], ids=["old id", "none"])
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {"statusUpdate": text_status_update()},
+        {"artifactUpdate": text_artifact_update(text="part")},
+    ],
+    ids=["status", "artifact"],
+)
+async def test_the_old_question_after_a_frame_is_not_new(make_rig, frame, read):
+    """The agent took the answer, and shows no new message."""
+    done = completed_task_payload()
+    rig = await make_rig(stub=_asking(_question(), [frame], read, read, done))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+        assert _reads(step) == COMPLETED
+    assert len(await _rows(rig, "core_questions")) == 1
+
+
+@pytest.mark.parametrize("state", ["TASK_STATE_INPUT_REQUIRED", SIGN_IN])
+async def test_a_first_question_without_an_id_is_new_and_then_old(make_rig, state):
+    """A sign-in may come with no message at all."""
+    if state == SIGN_IN:
+        first = {"id": "task-1", "contextId": "c", "status": {"state": state}}
+    else:
+        first = _question(None)
+    stub = _agent([{"task": AT_WORK}], BROKE, mode="send")
+    stub.task_answers["task-1"] = [first]
+    rig = await make_rig(stub=stub)
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        assert (await _row(rig, "core_agent_calls"))["asked_message_id"] == ""
+        stub.task_answers["task-1"] = [first, _question("q-2"), DONE[0]["task"]]
+        await rig.reply(client, session_id, question["question_id"], text="done")
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+    assert len(await _rows(rig, "core_questions")) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_the_call_keeps_the_id_of_the_last_question(make_rig, caplog, mode):
+    caplog.set_level(logging.DEBUG)
+    asks = [[{"task": _question(f"the-asking-{n}")}] for n in (1, 2)]
+    rig = await make_rig(stub=_agent(*asks, mode=mode))
+
+    async def kept() -> str | None:
+        return (await _row(rig, "core_agent_calls"))["asked_message_id"]
+
+    async with rig.client() as client:
+        hold = CommitHold(rig.mongo, at="start", skip=1)
+        session_id = (await rig.send(client)).json()["session_id"]
+        await hold.wait()
+        assert await kept() is None
+        hold.release.set()
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert await kept() == "the-asking-1"
+        hold = CommitHold(rig.mongo, at="start", skip=1)
+        await rig.reply(
+            client, session_id, step["question"]["question_id"], text="Oslo"
+        )
+        await hold.wait()
+        # ``resume`` keeps it.
+        assert await kept() == "the-asking-1"
+        hold.release.set()
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert await kept() == "the-asking-2"
+        await rig.reply(
+            client, session_id, step["question"]["question_id"], text="Rome"
+        )
+        await rig.settle()
+        assert await kept() == "the-asking-2"
+        for path in ("", "/record", "/steps", "/steps/req-1"):
+            read = await client.get(f"/sessions/{session_id}{path}")
+            assert read.status_code == 200 and "the-asking-" not in read.text
+        assert "the-asking-" not in json.dumps(await rig.frames(session_id))
+    assert "the-asking-" not in repr(await _rows(rig, "core_events"))
+    ours = [r for r in caplog.records if not r.name.startswith(("a2a", "httpx"))]
+    assert "the-asking-" not in "".join(f"{r.getMessage()}{r.__dict__}" for r in ours)
+
+
+async def test_an_answer_whose_card_cannot_be_fetched_reads_nothing(make_rig):
+    rig = await make_rig(stub=_agent(_ask()))
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        rig.stub.card_failures = [503] * 3
+        await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert _reads(step) == ("failed", "agent_card_transport_unavailable")
+    assert rig.stub.reads == [] and rig.stub.send_count == 1
 
 
 @pytest.mark.parametrize("reruns", [False, True])
@@ -1119,12 +1345,37 @@ async def test_the_wait_does_not_use_the_time_limit(make_rig):
         assert 0 <= step["duration_ms"] < 1000
 
 
-async def test_what_is_left_after_each_wait(make_rig, clock):
-    """A rule's wait, then calls of 10, 20 and 30 seconds with waits between."""
+async def test_what_is_left_after_each_wait(make_rig):
+    """A rule's wait, then exchanges that took 10 and then 30 seconds in all."""
     rig = await make_rig(stub=_agent(_ask("One?"), _ask("Two?")), time_limit=100.0)
     limits = _limits(rig)
+    async with rig.client() as client:
+        await rig.rule(client, "ask")
+        session_id = (await rig.send(client)).json()["session_id"]
+        await rig.answer(client, session_id, "approve")
+        await rig.settle()
+        for used in (10, 30):
+            await rig.set_call(session_id, used_seconds=used)
+            step = await rig.step(client, session_id, "req-1")
+            await rig.reply(
+                client, session_id, step["question"]["question_id"], text="Yes"
+            )
+            await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+        (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
+        assert [q["asked_by"] for q in step["questions"]] == [
+            "system",
+            "agent",
+            "agent",
+        ]
+    assert limits == [100.0, 90.0, 70.0]
+
+
+async def test_the_duration_does_not_count_the_waits(make_rig, clock):
+    """Two calls of 10 and 20 seconds, with waits before and between."""
+    rig = await make_rig(stub=_agent(_ask()), time_limit=100.0)
     call_ended = rig.step_path.sessions.call_ended
-    worked = iter([10, 20, 30])
+    worked = iter([10, 20])
 
     async def after_work(call, outcome):
         clock.offset += timedelta(seconds=next(worked))
@@ -1134,39 +1385,22 @@ async def test_what_is_left_after_each_wait(make_rig, clock):
     async with rig.client() as client:
         await rig.rule(client, "ask")
         session_id = (await rig.send(client)).json()["session_id"]
-        for wait in (1000, 2000, 3000):
-            clock.offset += timedelta(seconds=wait)
-            if wait == 1000:
-                await rig.answer(client, session_id, "approve")
-            else:
-                step = await rig.step(client, session_id, "req-1")
-                await rig.reply(
-                    client, session_id, step["question"]["question_id"], text="Yes"
-                )
-            await rig.settle()
-        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+        clock.offset += timedelta(seconds=1000)
+        await rig.answer(client, session_id, "approve")
+        await rig.settle()
+        clock.offset += timedelta(seconds=2000)
+        step = await rig.step(client, session_id, "req-1")
+        await rig.reply(client, session_id, step["question"]["question_id"], text="Yes")
+        await rig.settle()
         (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
-        assert step["duration_ms"] == pytest.approx(60_000, abs=2000)
-        assert [q["asked_by"] for q in step["questions"]] == [
-            "system",
-            "agent",
-            "agent",
-        ]
-    assert limits == [100.0, pytest.approx(90, abs=1), pytest.approx(70, abs=1)]
+        assert step["duration_ms"] == pytest.approx(30_000, abs=2000)
 
 
-async def test_nothing_left_ends_the_step(make_rig, clock):
+async def test_nothing_left_ends_the_step(make_rig):
     rig = await make_rig(stub=_agent(_ask()), time_limit=100.0)
-    call_ended = rig.step_path.sessions.call_ended
-
-    async def after_work(call, outcome):
-        clock.offset += timedelta(seconds=101)
-        rig.step_path.sessions.call_ended = call_ended
-        await call_ended(call, outcome)
-
-    rig.step_path.sessions.call_ended = after_work
     async with rig.client() as client:
         session_id, question = await rig.asked(client)
+        await rig.set_call(session_id, used_seconds=101)
         response = await rig.reply(
             client, session_id, question["question_id"], text="Oslo"
         )
