@@ -154,7 +154,7 @@ def to_sdk_part(part: Any) -> SDKPart:
         uri = _field(file_content, "uri")
         sdk_part.media_type = str(_field(file_content, "mimeType", "mime_type") or "")
         sdk_part.filename = str(_field(file_content, "name") or "")
-        if raw_bytes:
+        if raw_bytes is not None and not uri:
             sdk_part.raw = _decode_bytes(
                 str(raw_bytes), name=_field(file_content, "name")
             )

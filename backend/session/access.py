@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from client.models import ClientIdentity
 from common.dto.question import Decision
-from common.protocols import AgentNetworkTargetResolver
+from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
 from models.session import (
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -44,6 +45,29 @@ class BoundSessionAccess:
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse:
         return await self._service.send(
             request, client=self._client, resolver=self._resolver
+        )
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        name: str | None,
+        mime_type: str | None,
+        content: bytes,
+    ) -> SessionFile:
+        return await self._service.add_file(
+            session_id,
+            name=name,
+            mime_type=mime_type,
+            content=content,
+            client=self._client,
+        )
+
+    async def read_file(
+        self, session_id: str, file_id: str, *, chunk_size: int
+    ) -> tuple[SessionFile, PreparedFileStream]:
+        return await self._service.read_file(
+            session_id, file_id, chunk_size=chunk_size, client=self._client
         )
 
     async def check(self, session_id: str) -> SessionStatus:

@@ -225,8 +225,10 @@ A File never changes and has no state.
   under the root of the [room files](#room-files), whose recovery never reads
   that folder. They are written first, under a new id, and the record's commit
   follows. A commit that writes nothing for certain (`Lost`) has them deleted; a
-  commit of unknown result keeps them. So a crash or a failed delete can leave
-  bytes with no record; no read reaches them and nothing sweeps them.
+  commit of unknown result keeps them. A Session's delete removes its records in
+  its commit, then the bytes in the background (`drop_soon`). So a stop between
+  the write and the commit, or a failed delete, can leave bytes with no record;
+  no read reaches them and nothing sweeps them.
 - Logs: `file_bytes_failed` (`operation` `write`, `read` or `delete`, with the
   exception's class) and `file_bytes_missing`, each with the file's id and never
   its name or type.

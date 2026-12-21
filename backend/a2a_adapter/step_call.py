@@ -10,6 +10,7 @@ tells the agent once that a call was stopped.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -120,12 +121,13 @@ def build_message(
     prompt: str,
     agent_id: str,
     skill_id: str | None = None,
+    files: Iterable[dict[str, Any]] = (),
     task_id: str | None = None,
     context_id: str | None = None,
     answer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One text part, the prompt as written, and the routing metadata; for the
-    next message of a task also its ids, and the typed ``answer`` if it has one."""
+    """One text part, the prompt as written, then the ``files`` parts, and the
+    routing metadata; for the next message of a task also its ids, and the typed ``answer`` if it has one."""
     metadata: dict[str, Any] = {"agent_id": agent_id}
     if skill_id is not None:
         metadata[HYBRO_A2A_SELECTED_SKILL_METADATA_KEY] = {
@@ -137,7 +139,7 @@ def build_message(
     message: dict[str, Any] = {
         "role": "user",
         "message_id": message_id,
-        "parts": [{"kind": "text", "text": prompt}],
+        "parts": [{"kind": "text", "text": prompt}, *files],
         "metadata": metadata,
     }
     if task_id is not None:

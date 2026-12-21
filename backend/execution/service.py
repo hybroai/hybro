@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -17,6 +17,8 @@ from execution.call import Sleep, run_call, time_limit_exceeded
 from execution.models import AgentCall, CallOutcome
 from execution.protocols import AgentCallRepository, CallEnded
 from execution.question import AnswerMessage
+from files import Files
+from models.session import SessionFile
 
 logger = get_logger(__name__)
 
@@ -65,10 +67,12 @@ class Execution:
         self,
         calls: AgentCallRepository,
         *,
+        files: Files,
         secret_values: Callable[[], Iterable[str]],
         sleep: Sleep = asyncio.sleep,
     ) -> None:
         self._calls = calls
+        self._files = files
         self._secret_values = secret_values
         self._sleep = sleep
         self._ended: CallEnded | None = None
@@ -134,10 +138,15 @@ class Execution:
             after = page[-1].call_id
 
     def start(
-        self, call: AgentCall, send: str | AnswerMessage, *, time_limit: float
+        self,
+        call: AgentCall,
+        send: str | AnswerMessage,
+        *,
+        time_limit: float,
+        files: Sequence[SessionFile] = (),
     ) -> None:
-        """Send a created call's prompt, or a resumed one's answer, and run the
-        call for at most ``time_limit`` seconds."""
+        """Send a created call's prompt with the Step's ``files``, or a resumed
+        one's answer, and run the call for at most ``time_limit`` seconds."""
         if self._ended is None:
             raise RuntimeError("Execution.start before bind")
         if not self._holds(call):
@@ -152,7 +161,7 @@ class Execution:
             return
         running = self._running[call.call_id]
         running.task = self._spawn(
-            self._run(call, send, running, self._ended, time_limit)
+            self._run(call, send, files, running, self._ended, time_limit)
         )
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
@@ -205,6 +214,7 @@ class Execution:
         self,
         call: AgentCall,
         send: str | AnswerMessage,
+        files: Sequence[SessionFile],
         running: _Running,
         ended: CallEnded,
         time_limit: float,
@@ -220,6 +230,8 @@ class Execution:
                 outcome, exc = await run_call(
                     call,
                     send,
+                    files=files,
+                    store=self._files,
                     progress=running.progress,
                     secret_values=self._secret_values,
                     sleep=self._sleep,

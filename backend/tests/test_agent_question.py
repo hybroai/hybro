@@ -1099,9 +1099,9 @@ def _limits(rig) -> list[float]:
     execution, limits = rig.step_path.execution, []
     start = execution.start
 
-    def record(call, send, *, time_limit):
+    def record(call, send, *, time_limit, files=()):
         limits.append(time_limit)
-        start(call, send, time_limit=time_limit)
+        start(call, send, time_limit=time_limit, files=files)
 
     execution.start = record
     return limits

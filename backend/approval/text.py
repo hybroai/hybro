@@ -1,14 +1,17 @@
 """The text of a check rule's question, as the owner decides on it.
 
-The agent's and the skill's names and the prompt come from others, so nothing in
-them may hide text from the owner: a character that does not show is a space in
-the question's one line, and "?" in the prompt.
+The agent's, the skill's and the files' names and the prompt come from others, so
+nothing in them may hide text from the owner or add a line: a character that does
+not show is a space in a name, and "?" in the prompt.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
+
+from models.session import SessionFile
 
 # Controls (other than newline and tab), format characters such as bidi controls
 # and tag characters, line and paragraph separators, private-use, surrogate and
@@ -34,7 +37,7 @@ def _hidden(char: str) -> bool:
 
 
 def _one_line(text: str) -> str:
-    """Text for the question's one line.
+    """A name for one line of the question.
 
     Hidden characters become spaces, and combining marks past the first two on
     one character are dropped, so the line cannot draw over the others.
@@ -70,15 +73,24 @@ def visible_text(text: str) -> str:
 
 
 def call_question(
-    agent: str | None, agent_id: str, skill: str | None, skill_id: str | None
+    agent: str | None,
+    agent_id: str,
+    skill: str | None,
+    skill_id: str | None,
+    *,
+    files: Sequence[SessionFile] = (),
 ) -> str:
-    """The question of a rule that says ask about a call to this agent. A name
-    that shows nothing gives way to its id."""
+    """The question of a rule that says ask about a call to this agent, with a
+    line for the files it gets. A name that shows nothing gives way to its id."""
     label = _label(agent, agent_id)
     asked = _label(skill, skill_id)
     if asked:
         label = f"{label} - {asked}"
-    return f"Allow this call to {label}?"
+    question = f"Allow this call to {label}?"
+    if files:
+        names = ", ".join(_label(file.name, file.file_id) for file in files)
+        question += f"\nFiles: {names}"
+    return question
 
 
 def _label(name: str | None, identifier: str | None) -> str:

@@ -8,10 +8,12 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from common.dto.question import Decision
+from common.protocols import PreparedFileStream
 from events import Change
 from models.session import (
     SessionClosed,
     SessionDeleted,
+    SessionFile,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -82,6 +84,19 @@ class SessionAccess(Protocol):
     async def open(self, request: SessionOpenRequest) -> SessionOpened: ...
 
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse: ...
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        name: str | None,
+        mime_type: str | None,
+        content: bytes,
+    ) -> SessionFile: ...
+
+    async def read_file(
+        self, session_id: str, file_id: str, *, chunk_size: int
+    ) -> tuple[SessionFile, PreparedFileStream]: ...
 
     async def check(self, session_id: str) -> SessionStatus: ...
 

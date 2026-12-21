@@ -184,6 +184,8 @@ EXPECTED_METHODS = {
             "list_sessions",
         },
         "SessionAccess": {
+            "add_file",
+            "read_file",
             "answer",
             "cancel_step",
             "check",

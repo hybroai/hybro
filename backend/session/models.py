@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from common.utils.time import ensure_utc
+from models.session import SessionFile
 
 StepState = Literal[
     "waiting_on_owner",
@@ -87,6 +88,8 @@ class StepRecord:
     seq: int
     # The check rule that denied the call or asked the owner.
     rule_id: str | None = None
+    # What the send pointed at, as each File read then; a File never changes.
+    files: tuple[SessionFile, ...] = ()
     result: str | None = None
     error: dict[str, Any] | None = None
     finished_at: datetime | None = None
@@ -111,6 +114,7 @@ class StepRecord:
             call_id=document["call_id"],
             seq=int(document["seq"]),
             rule_id=document.get("rule_id"),
+            files=tuple(SessionFile(**file) for file in document.get("files") or ()),
             result=document.get("result"),
             error=document.get("error"),
             finished_at=_time(document.get("finished_at")),
@@ -130,6 +134,7 @@ class StepRecord:
             "skill_name": self.skill_name,
             "time_limit_seconds": self.time_limit_seconds,
             "fingerprint": self.fingerprint,
+            "files": [file.model_dump() for file in self.files],
             "state": self.state,
             "result": self.result,
             "error": self.error,

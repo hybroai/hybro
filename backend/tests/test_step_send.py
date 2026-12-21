@@ -331,34 +331,6 @@ async def test_a_body_that_is_not_json_is_422_naming_the_body(make_rig):
     await _nothing_stored(rig)
 
 
-async def test_files_on_a_send_are_refused_until_piece_6(make_rig):
-    rig = await make_rig()
-    async with rig.client() as client:
-        opened = (await rig.send(client, "req-1")).json()
-        response = await rig.send(
-            client, "req-2", session_id=opened["session_id"], files=["a" * 32]
-        )
-        assert response.status_code == 400
-        assert response.json()["detail"]["code"] == "request_rejected"
-        # Without session_id the model refuses files first.
-        response = await rig.send(client, "req-3", files=["a" * 32])
-        assert response.status_code == 422
-
-
-async def test_the_files_route_is_refused_until_piece_6(make_rig):
-    rig = await make_rig()
-    async with rig.client() as client:
-        opened = (await rig.send(client, "req-1")).json()
-        response = await client.post(
-            f"/sessions/{opened['session_id']}/files",
-            files={"file": ("a.txt", b"hi", "text/plain")},
-        )
-        assert response.status_code == 400
-        assert response.json()["detail"]["code"] == "request_rejected"
-        response = await client.post(f"/sessions/{opened['session_id']}/files")
-        assert response.status_code == 400
-
-
 async def test_agent_questions_is_an_unknown_field(make_rig):
     rig = await make_rig()
     async with rig.client() as client:

@@ -3,8 +3,9 @@ middleware in front of the Client API's step paths.
 
 The app is the real one with its middleware; the agent network of the /agents
 routes is a fake that records the caller each request resolved, so the tests
-show which caller a Client API route resolves and what it refuses first. The
-/sessions routes answer 503 in this build, after the middleware.
+show which caller a Client API route resolves and what it refuses first. No step
+path is bound: a /sessions route reads its body, which holds its pool slot, then
+fails for the missing one.
 """
 
 from __future__ import annotations
@@ -17,8 +18,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import Request
-from fastapi.routing import APIRoute
 
 from account.protocols import OWNER_USER_ID, OwnerCreate
 from api_gateway.client_token import (
@@ -29,7 +28,6 @@ from api_gateway.client_token import (
 )
 from api_gateway.dependencies import get_agent_network
 from api_gateway.owner_session import get_current_user
-from api_gateway.routes.session_unavailable import steps_unavailable
 from client import ClientService
 from client.models import ClientRecord
 from client.protocols import NO_TOKEN, token_digest
@@ -59,7 +57,6 @@ BODY = {
     "client_request_id": "cr-1",
     "client_label": "Buyer agent",
 }
-STEP_PATH_UNAVAILABLE = "step_path_unavailable"
 CLIENT_ROUTES = (
     ("GET", DISCOVERY, None),
     ("GET", f"{API}/agents/search?query=trip", None),
@@ -136,12 +133,10 @@ def make_app(
     return app, network, clients
 
 
-def step_path_unavailable(response) -> bool:
-    """Whether the request passed the middleware and reached a /sessions route."""
-    return (
-        response.status_code == 503
-        and response.json()["detail"]["code"] == STEP_PATH_UNAVAILABLE
-    )
+def past_the_middleware(response) -> bool:
+    """Whether the request reached its /sessions route: with no step path bound
+    the route fails 500, and no refusal of the middleware is a 500."""
+    return response.status_code == 500
 
 
 def client_for(app, host: str = "hybro.test"):
@@ -532,10 +527,8 @@ async def test_a_file_add_passes_the_token_check_with_a_token_and_without_one():
         )
         without = await client.post(f"{API}/sessions/sess-1/files", files=upload)
 
-    # Both reach the route, which refuses files until they are supported.
-    for response in (with_token, without):
-        assert response.status_code == 400, response.text
-        assert response.json()["detail"]["code"] == "request_rejected"
+    assert past_the_middleware(with_token)
+    assert past_the_middleware(without)
 
 
 async def test_a_token_with_a_foreign_origin_is_accepted():
@@ -781,25 +774,6 @@ async def slow_requests(client, path, count, *, headers, body):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def read_the_body_first(app) -> None:
-    """Put a route that reads the whole body in front of the pooled paths.
-
-    The /sessions routes answer 503 without reading the body, so a request
-    with a slow body would leave its pool slot at once. A step route reads
-    its body; this stand-in does too, then gives the same 503, so a request
-    admitted to a pool holds its slot until its body ends.
-    """
-
-    async def read_then_unavailable(request: Request):
-        await request.body()
-        return await steps_unavailable()
-
-    for path in (SEND, f"{API}/sessions/{{session_id}}/files"):
-        app.router.routes.insert(
-            0, APIRoute(path, read_then_unavailable, methods=["POST"])
-        )
-
-
 def refusal(response) -> tuple:
     return (
         response.status_code,
@@ -810,7 +784,6 @@ def refusal(response) -> tuple:
 
 async def test_tokenless_adds_do_not_hold_the_add_file_pool():
     app, _, clients = make_app(required=True)
-    read_the_body_first(app)
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         async with slow_requests(
@@ -823,8 +796,7 @@ async def test_tokenless_adds_do_not_hold_the_add_file_pool():
             valid = await client.post(
                 FILES, files=UPLOAD, headers=bearer(created.token)
             )
-            # Past the pool, the files route answers that steps are off.
-            assert step_path_unavailable(valid)
+            assert past_the_middleware(valid)
 
     for task in slow:
         response = task.result()
@@ -843,7 +815,6 @@ async def test_tokenless_adds_do_not_hold_the_add_file_pool():
 )
 async def test_refused_sends_do_not_hold_the_send_pool(required, headers, status, code):
     app, network, clients = make_app(required=required)
-    read_the_body_first(app)
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         async with slow_requests(
@@ -854,7 +825,7 @@ async def test_refused_sends_do_not_hold_the_send_pool(required, headers, status
             body=json.dumps(BODY).encode(),
         ) as slow:
             valid = await client.post(SEND, json=BODY, headers=bearer(created.token))
-            assert step_path_unavailable(valid)
+            assert past_the_middleware(valid)
             # Checked once by the pool, recorded once.
             assert len(clients._store.touched) == 1
         # Discovery has no pool: the route's own dependency refuses it.
@@ -869,7 +840,6 @@ async def test_refused_sends_do_not_hold_the_send_pool(required, headers, status
 
 async def test_with_no_token_allowed_tokenless_sends_still_share_the_pool():
     app, _, _ = make_app(required=False)
-    read_the_body_first(app)
     async with client_for(app) as client:
         async with slow_requests(
             client,
@@ -881,7 +851,7 @@ async def test_with_no_token_allowed_tokenless_sends_still_share_the_pool():
             overflow = await client.post(SEND, json=BODY)
             assert overflow.status_code == 429
 
-    assert all(step_path_unavailable(task.result()) for task in slow)
+    assert all(past_the_middleware(task.result()) for task in slow)
     assert len(slow) == SESSION_MESSAGE_MAX_CONCURRENT
 
 
@@ -982,7 +952,6 @@ async def test_404_413_and_429_with_free_text_in_the_path_log_no_caller_text(cap
     from common.observability.logging import StructuredFormatter
 
     app, _, _ = make_app(required=False)
-    read_the_body_first(app)
     text_404 = "caller-free-text-404-unknown-segment"
     text_413 = "caller-free-text-413-oversized-file"
     text_429 = "caller-free-text-429-pool-full"

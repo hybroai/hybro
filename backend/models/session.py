@@ -67,6 +67,8 @@ MAX_STEP_TIME_LIMIT_SECONDS = 10 * 365 * 24 * 3600
 StepTimeLimit = Annotated[StrictInt, Field(ge=1, le=MAX_STEP_TIME_LIMIT_SECONDS)]
 # The largest file a client adds to its Session, as for a chat upload.
 MAX_SESSION_FILE_BYTES = 5 * 1024 * 1024
+# The most bytes of the files of one Step together.
+MAX_STEP_FILES_BYTES = 25 * 1024 * 1024
 
 
 class SessionMessageRequest(BaseModel):
@@ -95,7 +97,8 @@ class SessionMessageRequest(BaseModel):
             "Files of this session for the agent, in order: files the client "
             "added with POST /sessions/{session_id}/files and files an earlier "
             "step's agent returned. At most 10, no repeats, together at most "
-            "25 MiB. Only on a message to an existing session (session_id); "
+            "25 MiB: a returned file over 25 MiB can be read but not sent on. "
+            "Only on a message to an existing session (session_id); "
             "an empty list is the same as none."
         ),
     )
@@ -191,7 +194,8 @@ class SessionStepError(BaseModel):
     500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
-    when the agent does not take one of the Step's files, ``skill_not_found``
+    when the agent does not take one of the Step's files, ``file_not_found`` and
+    ``file_store_unavailable`` when Hybro could not read one, ``skill_not_found``
     when the agent's card has no skill the Step names,
     ``question_limit_reached`` when the agent asked more Questions than a Step
     takes, ``agent_question_unusable`` when Hybro could not use the agent's
@@ -730,6 +734,7 @@ __all__ = [
     "RECEIPT_TIP",
     "FileId",
     "MAX_SESSION_FILE_BYTES",
+    "MAX_STEP_FILES_BYTES",
     "SessionAgent",
     "SessionClosed",
     "SessionDeleted",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import Literal
 from uuid import uuid4
@@ -65,12 +66,13 @@ class Files:
     (``add``, a write inside a commit ``session`` opens). When that commit
     raises ``Lost`` the caller drops the bytes; when it fails otherwise MongoDB
     may have stored it, so the caller keeps them. ``delete`` gives the ids whose
-    bytes the caller drops after its commit.
+    bytes the caller drops after its commit (``drop_soon``).
     """
 
     def __init__(self, files: FileRepository, content: FileByteStore) -> None:
         self._files = files
         self._content = content
+        self._drops: set[asyncio.Task[None]] = set()
 
     async def ensure_indexes(self) -> None:
         await self._files.ensure_indexes()
@@ -171,6 +173,25 @@ class Files:
                 continue
             except Exception as exc:
                 _failed("delete", file_id, exc)
+
+    def drop_soon(self, file_ids: list[str]) -> None:
+        """``drop`` in the background."""
+        if file_ids:
+            task = asyncio.create_task(self.drop(file_ids))
+            self._drops.add(task)
+            task.add_done_callback(self._drops.discard)
+
+    async def wait_idle(self) -> None:
+        """Wait until no bytes are being deleted in the background (tests)."""
+        while self._drops:
+            await asyncio.wait(self._drops)
+
+    async def stop(self) -> None:
+        """Stop the background deletes; the bytes they had left stay."""
+        drops = list(self._drops)
+        for task in drops:
+            task.cancel()
+        await asyncio.gather(*drops, return_exceptions=True)
 
 
 __all__ = ["Files"]

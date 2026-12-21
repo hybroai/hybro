@@ -46,7 +46,8 @@ class FileContent(BaseModel):
 
     @model_validator(mode="after")
     def check_content(self) -> Self:
-        if not (self.bytes or self.uri):
+        # Empty bytes are an empty file.
+        if self.bytes is None and not self.uri:
             raise ValueError("Either 'bytes' or 'uri' must be present in the file data")
         if self.bytes and self.uri:
             raise ValueError(

@@ -1,7 +1,4 @@
-from urllib.parse import quote
-
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
-from starlette.responses import StreamingResponse
 
 from api_gateway.dependencies import (
     get_file_storage,
@@ -9,35 +6,21 @@ from api_gateway.dependencies import (
     get_room_store,
 )
 from api_gateway.errors import require_chat_room
+from api_gateway.file_download import DOWNLOAD_CHUNK_BYTES, FileDownload
 from api_gateway.owner_session import get_current_user
 from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from common.auth import ClerkUser
 from common.errors import FileStoragePlatformError
 from common.protocols import (
     FileStorage,
-    PreparedFileStream,
     RoomOwnershipReader,
     RoomRouteReader,
 )
-from common.utils.file_names import normalize_mime_type
 from models.file_upload import FileUploadResponse
 from room_files import normalize_file_id
 
 router = APIRouter(prefix="/files", tags=["files"])
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
-DOWNLOAD_CHUNK_SIZE = 64 * 1024
-
-
-class _PreparedStreamingResponse(StreamingResponse):
-    def __init__(self, content: PreparedFileStream, **kwargs) -> None:
-        super().__init__(content, **kwargs)
-        self._prepared_content = content
-
-    async def __call__(self, scope, receive, send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            await self._prepared_content.aclose()
 
 
 @router.post("/upload")
@@ -109,25 +92,16 @@ async def download_file(
     prepared = await storage.prepare_download(
         normalized,
         owner_id=user.user_id,
-        chunk_size=DOWNLOAD_CHUNK_SIZE,
+        chunk_size=DOWNLOAD_CHUNK_BYTES,
     )
     if prepared is None:
         raise HTTPException(status_code=404, detail="File not found")
     metadata, content = prepared
-
-    filename = metadata.file_name
-    mime_type = normalize_mime_type(metadata.mime_type)
-    size_bytes = metadata.size_bytes
-    encoded_name = quote(filename, safe="")
-    return _PreparedStreamingResponse(
+    return FileDownload(
         content,
-        media_type=mime_type,
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
-            "Content-Length": str(size_bytes),
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-        },
+        name=metadata.file_name,
+        mime_type=metadata.mime_type,
+        size_bytes=metadata.size_bytes,
     )
 
 

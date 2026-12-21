@@ -17,6 +17,9 @@ def normalize_mime_type(value: str | None) -> str:
 
 def sanitize_filename(filename: str) -> str:
     safe_name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    # A form's own charset can give a lone surrogate, which neither MongoDB nor
+    # JSON takes.
+    safe_name = safe_name.encode("utf-8", "replace").decode()
     return safe_name or "unnamed"
 
 

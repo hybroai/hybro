@@ -1,4 +1,4 @@
-"""``SessionService``: open, send, the reads, the stream, the client's and the
+"""``SessionService``: open, send, files, the reads, the stream, the client's and the
 owner's answers, a Step's pause and end, cancel, close, delete and the start pass,
 over ``core_sessions`` and ``core_steps``.
 
@@ -12,7 +12,9 @@ exactly while its Question is pending: for the owner before its call, or for the
 client when the call's agent asks. An answer, a cancel, a close, a delete, an
 expiry and a result race for one commit: the first wins, and the others find their
 condition ``Lost``. A call is stopped, and its agent told, only after the commit
-that ended it.
+that ended it. A File's bytes are written before the commit that records it, and
+deleted when that commit raised ``Lost``; after any other failure the commit may
+have been stored, so they stay.
 """
 
 from __future__ import annotations
@@ -36,8 +38,8 @@ from common.dto.hitl import HITLAnswer, HITLQuestionSpec
 from common.dto.question import Decision, QuestionAnswer
 from common.errors import AppError
 from common.observability import events as E
-from common.observability import get_logger, log_id
-from common.protocols import AgentNetworkTargetResolver
+from common.observability import get_logger, log_id, log_ids
+from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
 from common.utils.agent_card_skills import agent_card_skills
 from events import Change, EventLog, Lost
 from execution import (
@@ -50,7 +52,10 @@ from execution import (
     interrupted,
     message_id,
 )
+from files import Files, FileStoreUnavailable
 from models.session import (
+    MAX_SESSION_FILE_BYTES,
+    MAX_STEP_FILES_BYTES,
     RECEIPT_TIP,
     SessionAgent,
     SessionClient,
@@ -59,6 +64,7 @@ from models.session import (
     SessionClosed,
     SessionClosedEvent,
     SessionDeleted,
+    SessionFile,
     SessionHistoryEntry,
     SessionListResponse,
     SessionMessageRequest,
@@ -135,7 +141,7 @@ _TOO_MANY_QUESTIONS = CallError(
 )
 _REFUSED = CallError("refused_by_owner", "The owner refused the agent call.")
 _STORE_UNAVAILABLE = "The step store is unavailable; retry."
-_FILES_UNAVAILABLE = "Files are unavailable in this build."
+_FILE_STORE_UNAVAILABLE = "The file store is unavailable."
 
 
 def _error(code: str, message: str) -> AppError:
@@ -425,6 +431,7 @@ class SessionService:
         events: EventLog,
         execution: Execution,
         approval: Approval,
+        files: Files,
         rules: CallRules,
         clients: ClientRegistry,
         time_limit_seconds: float,
@@ -435,6 +442,7 @@ class SessionService:
         self._events = events
         self._execution = execution
         self._approval = approval
+        self._files = files
         self._rules = rules
         self._clients = clients
         self._time_limit_seconds = time_limit_seconds
@@ -495,8 +503,6 @@ class SessionService:
         client: ClientIdentity,
         resolver: AgentNetworkTargetResolver,
     ) -> SessionMessageResponse:
-        if request.files:
-            raise _error("request_rejected", _FILES_UNAVAILABLE)
         step_id = request.client_request_id
         fingerprint = _fingerprint(request)
         prior = await self._prior(request, client, fingerprint)
@@ -505,6 +511,7 @@ class SessionService:
         new = request.session_id is None
         label = _opening_label(request.client_label, client) if new else None
         session_id = request.session_id or secrets.token_hex(16)
+        files = await self._named_files(session_id, request.files or [])
         # The agent registry is in the same store.
         async with _reading(session_id, "agent_resolve"):
             agent = await _resolve_agent(resolver, request.agent_id, request.subnet_id)
@@ -562,6 +569,7 @@ class SessionService:
                 call_id=call_id if state == "running" else None,
                 seq=0,
                 rule_id=None if state == "running" else decision.rule_id,
+                files=files,
             )
             step, question, call = await self._create_step(change, step, agent)
             return record, step, question
@@ -573,15 +581,30 @@ class SessionService:
             return await self._sent_first(session_id, step_id, client, fingerprint)
         except Lost:
             self._forget(call)
-            raise _error("session_closed", "The session is closed") from None
+            raise self._closed() from None
         except Exception as exc:
             self._forget(call)
             raise self._dropped(session_id, "send", "failed", exc) from None
         if question is not None:
             self._approval.watch(question)
         if call is not None:
-            self._execution.start(call, step.prompt, time_limit=self._limit(step))
+            self._execution.start(
+                call, step.prompt, files=step.files, time_limit=self._limit(step)
+            )
         return self._receipt(record, step)
+
+    async def _named_files(
+        self, session_id: str, file_ids: list[str]
+    ) -> tuple[SessionFile, ...]:
+        """The Files a send points at. None can go before its commit: a File
+        leaves only with its Session, and then the commit is ``Lost``."""
+        async with _reading(session_id, "files"):
+            files = await self._files.named(session_id, file_ids)
+        if len(files) != len(file_ids):
+            raise _error("file_not_found", "A file is not a file of this session")
+        if sum(file.size_bytes for file in files) > MAX_STEP_FILES_BYTES:
+            raise _error("files_too_large", "The files are over 25 MiB together")
+        return tuple(files)
 
     async def _sent_first(
         self, session_id: str, step_id: str, client: ClientIdentity, fingerprint: str
@@ -592,6 +615,60 @@ class SessionService:
             if stored is not None:
                 return await self._retried(stored, fingerprint)
         raise self._dropped(session_id, "send", "failed")
+
+    async def add_file(
+        self,
+        session_id: str,
+        *,
+        name: str | None,
+        mime_type: str | None,
+        content: bytes,
+        client: ClientIdentity,
+    ) -> SessionFile:
+        """Add a file to an open Session. A retry adds another one."""
+        async with _reading(session_id, "add_file"):
+            record = await self._owned(session_id, client)
+        if record.status == "closed":
+            raise self._closed()
+        if len(content) > MAX_SESSION_FILE_BYTES:
+            raise _error("file_too_large", "The file is over 5 MiB")
+        try:
+            file = await self._files.store(name, mime_type, content)
+        except FileStoreUnavailable:
+            raise _error("file_store_unavailable", _FILE_STORE_UNAVAILABLE) from None
+
+        async def write(change: Change) -> None:
+            await self._sessions.touch(
+                change, session_id, at=_ms(change.at), require_open=True
+            )
+            await self._files.add(change, session_id=session_id, file=file)
+
+        try:
+            await self._events.commit(session_id, write)
+        except Lost:
+            # A close or a delete committed first.
+            await self._files.drop([file.file_id])
+            raise self._closed() from None
+        except Exception as exc:
+            raise self._dropped(
+                session_id, "add_file", "failed", exc, kept=[file]
+            ) from None
+        return file
+
+    async def read_file(
+        self, session_id: str, file_id: str, *, chunk_size: int, client: ClientIdentity
+    ) -> tuple[SessionFile, PreparedFileStream]:
+        """A File of the client's Session, open or closed, and its bytes."""
+        async with _reading(session_id, "read_file"):
+            await self._owned(session_id, client)
+            file = await self._files.get(session_id, file_id)
+        try:
+            stream = await self._files.open(file, chunk_size) if file else None
+        except FileStoreUnavailable:
+            raise _error("file_store_unavailable", _FILE_STORE_UNAVAILABLE) from None
+        if file is None or stream is None:
+            raise _error("file_not_found", "File not found")
+        return file, stream
 
     async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:
         async with _reading(session_id, "check"):
@@ -726,21 +803,25 @@ class SessionService:
     async def delete(
         self, session_id: str, *, client: ClientIdentity
     ) -> SessionDeleted:
-        """Delete the Session and every record of it, then stop its calls."""
+        """Delete the Session and every record of it, then stop its calls and
+        delete its Files' bytes."""
         async with _reading(session_id, "delete"):
             await self._owned(session_id, client)
 
-        async def write(change: Change) -> tuple[list[OpenStep], list[AgentCall]]:
+        async def write(
+            change: Change,
+        ) -> tuple[list[OpenStep], list[AgentCall], list[str]]:
             unended = await self._steps.unended(change, session_id)
             await self._sessions.delete(change, session_id)
             await self._steps.delete(change, session_id)
             waiting = await self._execution.delete(change, session_id)
             await self._approval.delete(change, session_id)
+            file_ids = await self._files.delete(change, session_id)
             await change.delete_log()
-            return unended, waiting
+            return unended, waiting, file_ids
 
         try:
-            unended, waiting = await self._events.commit(session_id, write)
+            unended, waiting, file_ids = await self._events.commit(session_id, write)
         except Lost:
             # Another delete committed first.
             self._dropped(session_id, "delete", "lost")
@@ -750,6 +831,7 @@ class SessionService:
         self._stop((step, None) for step in unended)
         for call in waiting:
             self._execution.cancel_remote(call)
+        self._files.drop_soon(file_ids)
         return SessionDeleted(session_id=session_id)
 
     # -- the owner -----------------------------------------------------------
@@ -950,7 +1032,9 @@ class SessionService:
         except AppError:
             self._forget(call)
             raise
-        self._execution.start(created, step.prompt, time_limit=self._limit(step))
+        self._execution.start(
+            created, step.prompt, files=step.files, time_limit=self._limit(step)
+        )
 
     async def _run(self, change: Change, step: StepRecord, call_id: str) -> StepRecord:
         """Run the Step whose Question this commit answered, with its Event."""
@@ -1267,6 +1351,10 @@ class SessionService:
 
     # -- helpers ---------------------------------------------------------------
 
+    @staticmethod
+    def _closed() -> AppError:
+        return _error("session_closed", "The session is closed")
+
     def _limit(self, step: StepRecord) -> float:
         return time_limit(step.time_limit_seconds, self._time_limit_seconds)
 
@@ -1300,7 +1388,11 @@ class SessionService:
                 session_id=step.session_id,
                 step_id=step.step_id,
                 text=call_question(
-                    agent.name, agent.agent_id, step.skill_name, step.skill_id
+                    agent.name,
+                    agent.agent_id,
+                    step.skill_name,
+                    step.skill_id,
+                    files=step.files,
                 ),
                 at=at,
             )
@@ -1364,17 +1456,23 @@ class SessionService:
         change: str,
         why: str,
         exc: BaseException | None = None,
+        *,
+        kept: Sequence[SessionFile] = (),
         **ids: str,
     ) -> AppError:
         """Log a write that was not applied; the 503 for a failed one. ``ids``
-        are the ``step_id`` and ``call_id`` of a write on one Step."""
+        are the ``step_id`` and ``call_id`` of a write on one Step, and ``kept``
+        the Files whose bytes stay, since the write may have been stored."""
+        fields: dict[str, Any] = {name: log_id(value) for name, value in ids.items()}
+        if kept:
+            fields["file_ids"] = log_ids(file.file_id for file in kept)
         logger.emit(
             E.STEP_WRITE_DROPPED,
             exc=exc,
             session_id=log_id(session_id),
             change=change,
             why=why,
-            **{name: log_id(value) for name, value in ids.items()},
+            **fields,
         )
         return _error("step_store_unavailable", _STORE_UNAVAILABLE)
 

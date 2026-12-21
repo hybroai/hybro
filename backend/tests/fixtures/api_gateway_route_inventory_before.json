@@ -1491,28 +1491,6 @@
   {
     "path": "/api/v1/sessions/{session_id}/files",
     "methods": [
-      "DELETE",
-      "GET",
-      "HEAD",
-      "OPTIONS",
-      "PATCH",
-      "POST",
-      "PUT"
-    ],
-    "name": "steps_unavailable",
-    "endpoint_module": "api_gateway.routes.session_unavailable",
-    "declared_owner": "api_gateway.routes.session_unavailable",
-    "tags": [
-      "session"
-    ],
-    "status_code": null,
-    "dependencies": [],
-    "auth_dependencies": [],
-    "include_in_schema": false
-  },
-  {
-    "path": "/api/v1/sessions/{session_id}/files",
-    "methods": [
       "POST"
     ],
     "name": "add_session_file",
@@ -1523,34 +1501,28 @@
     ],
     "status_code": null,
     "dependencies": [
-      "get_request_client"
+      "get_session_access"
     ],
-    "auth_dependencies": [
-      "get_request_client"
-    ],
-    "include_in_schema": false
+    "auth_dependencies": [],
+    "include_in_schema": true
   },
   {
-    "path": "/api/v1/sessions/{session_id}/files/{rest:path}",
+    "path": "/api/v1/sessions/{session_id}/files/{file_id}/content",
     "methods": [
-      "DELETE",
-      "GET",
-      "HEAD",
-      "OPTIONS",
-      "PATCH",
-      "POST",
-      "PUT"
+      "GET"
     ],
-    "name": "steps_unavailable",
-    "endpoint_module": "api_gateway.routes.session_unavailable",
-    "declared_owner": "api_gateway.routes.session_unavailable",
+    "name": "read_session_file",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
     "status_code": null,
-    "dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
     "auth_dependencies": [],
-    "include_in_schema": false
+    "include_in_schema": true
   },
   {
     "path": "/api/v1/sessions/{session_id}/questions/{question_id}/answer",

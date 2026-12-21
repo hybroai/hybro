@@ -1437,19 +1437,23 @@ def create_step_path(
     """``time_limit_seconds`` is the owner's limit for a Step's Agent call, and
     ``ask_deadline_hours`` how long a check rule's question waits for them."""
     events = MongoEventLog(mongo)
+    files = Files(MongoFileRepository(mongo), file_store)
     execution = Execution(
-        MongoAgentCallRepository(mongo), secret_values=secret_values, sleep=sleep
+        MongoAgentCallRepository(mongo),
+        files=files,
+        secret_values=secret_values,
+        sleep=sleep,
     )
     approval = Approval(
         MongoQuestionRepository(mongo), deadline_hours=ask_deadline_hours
     )
-    files = Files(MongoFileRepository(mongo), file_store)
     sessions = SessionService(
         sessions=MongoSessionRepository(mongo),
         steps=MongoStepRepository(mongo),
         events=events,
         execution=execution,
         approval=approval,
+        files=files,
         rules=rules,
         clients=clients,
         time_limit_seconds=time_limit_seconds,
@@ -1490,6 +1494,7 @@ async def start_step_path(step_path: StepPath, *, mongo: MongoDAL) -> None:
 async def stop_step_path(step_path: StepPath) -> None:
     await step_path.approval.stop()
     await step_path.execution.stop()
+    await step_path.files.stop()
     await step_path.events.close()
 
 

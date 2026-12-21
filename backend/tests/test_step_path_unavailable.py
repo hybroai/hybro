@@ -1,11 +1,10 @@
-"""The files paths under ``/sessions`` that this build does not serve answer 503.
+"""The limits and the token check in front of the ``/sessions`` routes, and the
+paths that no route serves.
 
-Files come back in a later piece; until then ``session_unavailable`` answers
-every method and path under ``/sessions/{session_id}/files`` that
-``session_routes`` does not. The app is the real one with its middleware. The kept
-middleware still answers first: 413 over the body limits and, with a client token
-required, 401 without a valid one. The rooms' ``/hitl`` routes serve only the chat
-orchestrator's cards; an id it does not hold is 404.
+The app is the real one with its middleware, which answers first: 413 over the body
+limits and, with a client token required, 401 without a valid one. The rooms'
+``/hitl`` routes serve only the chat orchestrator's cards; an id it does not hold is
+404.
 """
 
 from __future__ import annotations
@@ -31,28 +30,12 @@ from tests.fakes.client import store_with_requirement
 
 API = "/api/v1"
 HOST = "hybro.test"
-UNAVAILABLE = {
-    "detail": {
-        "code": "step_path_unavailable",
-        "message": "Steps are unavailable in this build.",
-    }
-}
-METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-FILES = "/sessions/sess-1/files"
-PATHS = [FILES, f"{FILES}/file-1", f"{FILES}/file-1/content", f"{FILES}/a/b/c/d"]
-UNSERVED = [
-    (method, path)
-    for method in METHODS
-    for path in PATHS
-    if (method, path) != ("POST", FILES)
-]
 
 
 def assert_admitted(response) -> None:
     """Past the middleware: the served route answers. The step path is not bound
     in this app."""
     assert response.status_code not in (401, 404, 405, 413, 429), response.text
-    assert "step_path_unavailable" not in response.text
 
 
 # The paths a client-token pool guards, and the method it guards.
@@ -69,7 +52,6 @@ def make_app(*, token_required: bool = False):
         store_with_requirement(required=token_required), auth_mode="mock"
     )
     app.state.client_registry = clients
-    # The served routes reach their own checks; the 503 reads none of it.
     app.state.owner_account = build_service(store=store_with_owner())
     return app, clients
 
@@ -82,44 +64,13 @@ def client_for(app) -> httpx.AsyncClient:
     )
 
 
-@pytest.mark.parametrize(("method", "path"), UNSERVED)
-async def test_every_unserved_files_route_answers_503(method, path):
-    app, _ = make_app()
-    async with client_for(app) as client:
-        response = await client.request(method, f"{API}{path}", json={"a": 1})
-
-    assert response.status_code == 503, response.text
-    assert response.json() == UNAVAILABLE
-
-
-@pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
-async def test_head_and_options_answer_503_too(method, path):
-    app, _ = make_app()
-    async with client_for(app) as client:
-        response = await client.request(method, f"{API}{path}")
-
-    assert response.status_code == 503, response.text
-    if method == "OPTIONS":
-        assert response.json() == UNAVAILABLE
-
-
-async def test_the_503_needs_no_sign_in_and_reads_no_service():
-    """Signed out, with no service bound on ``app.state``."""
-    app, _ = make_app()
-    async with client_for(app) as client:
-        response = await client.get(f"{API}{FILES}/file-1")
-
-    assert response.status_code == 503
-    assert response.json() == UNAVAILABLE
-
-
 @pytest.mark.parametrize(
     "path",
     [
         "/sessions/sess-1/questions/q-1/pass-on",
         "/sessions/sess-1/questions/q-1/reply",
         "/sessions/sess-1/questions/q-1",
+        "/sessions/sess-1/files/file-1",
         "/sessions/a/b/c/d/e/f",
     ],
 )
@@ -132,7 +83,7 @@ async def test_a_path_that_no_route_has_is_404(path):
     assert response.status_code == 404, response.text
 
 
-def test_the_catch_all_routes_are_not_in_the_schema():
+def test_the_schema_has_every_sessions_route():
     app, _ = make_app()
     paths = app.openapi()["paths"]
     sessions = {path for path in paths if path.startswith(f"{API}/sessions")}
@@ -142,6 +93,8 @@ def test_the_catch_all_routes_are_not_in_the_schema():
         f"{API}/sessions/messages",
         f"{API}/sessions/{{session_id}}",
         f"{API}/sessions/{{session_id}}/close",
+        f"{API}/sessions/{{session_id}}/files",
+        f"{API}/sessions/{{session_id}}/files/{{file_id}}/content",
         f"{API}/sessions/{{session_id}}/record",
         f"{API}/sessions/{{session_id}}/record/close",
         f"{API}/sessions/{{session_id}}/record/questions/{{question_id}}/answer",

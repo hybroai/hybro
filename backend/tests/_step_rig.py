@@ -480,9 +480,11 @@ class StepRig:
             await asyncio.sleep(0.01)
 
     async def settle(self) -> None:
-        """Wait until no Agent call of this rig is still running."""
+        """Wait until no Agent call of this rig is still running, and no bytes are
+        still being deleted."""
         async with asyncio.timeout(5):
             await self.step_path.execution.wait_idle()
+            await self.step_path.files.wait_idle()
 
 
 def _deps(*, sessions: Any, registry: FakeRegistry, groups: FakeGroups):

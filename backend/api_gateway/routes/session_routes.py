@@ -1,11 +1,10 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
 The Client API routes (open, send, check, read one step, answer its agent's
-question, cancel one step, close, delete, and the event stream) take a client
+question, cancel one step, add and read a file, close, delete, and the event
+stream) take a client
 token; the owner's views (the list, the record and the steps), the owner's answer
-to a check rule's question and the owner's close take the owner. Adding a file
-answers 400 until files are supported; ``session_unavailable`` has the other files
-paths.
+to a check rule's question and the owner's close take the owner.
 """
 
 import json
@@ -20,26 +19,30 @@ from fastapi import (
     Query,
     Request,
     Response,
+    UploadFile,
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.types import Receive, Scope, Send
 
-from api_gateway.client_token import CallerCheckDependency, RequestClientDependency
+from api_gateway.client_token import CallerCheckDependency
 from api_gateway.dependencies import (
     OwnerSessionAccessDependency,
     SessionAccessDependency,
 )
+from api_gateway.file_download import DOWNLOAD_CHUNK_BYTES, FileDownload
 from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
+    MAX_SESSION_FILE_BYTES,
     ClientIdFilter,
     OwnerQuestionAnswer,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
     SessionErrorResponse,
+    SessionFile,
     SessionIdentifier,
     SessionInvalidRequest,
     SessionListResponse,
@@ -59,7 +62,7 @@ from session.protocols import RETRY_MS, ClientFrame, SessionEventStream
 router = APIRouter()
 
 _ERROR_STATUS = {
-    "request_rejected": 400,
+    "files_too_large": 400,
     "forbidden": 403,
     "session_not_found": 404,
     "step_not_found": 404,
@@ -134,12 +137,14 @@ def _http_error(
 
 
 def _body_fields(exc: RequestValidationError) -> list[str]:
-    """The body fields at fault; ``body`` for a rule across fields or a body
-    that is not JSON, whose location is a character position."""
+    """The body fields and path parameters at fault; ``body`` for a rule across
+    fields or a body that is not JSON, whose location is a character position."""
     fields = set()
     for error in exc.errors():
         loc = [str(part) for part in error.get("loc", ())]
-        if loc and loc[0] == "body":
+        if loc[:1] == ["path"]:
+            fields.add(loc[1])
+        elif loc[:1] == ["body"]:
             # A body that is not JSON has a character position for its
             # location; an unknown key's name is the caller's own text.
             if error.get("type") in {"json_invalid", "extra_forbidden"}:
@@ -149,9 +154,9 @@ def _body_fields(exc: RequestValidationError) -> list[str]:
     return sorted(fields) or ["body"]
 
 
-class _SendRoute(APIRoute):
-    """The send, whose 422 names the fields at fault, never the input: the
-    default body repeats the prompt."""
+class _BodyRoute(APIRoute):
+    """A route whose 422 names the fields at fault, never the input: the
+    default body repeats the prompt, or a file sent as text."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         original = super().get_route_handler()
@@ -160,12 +165,16 @@ class _SendRoute(APIRoute):
             try:
                 return await original(request)
             except RequestValidationError as exc:
-                return _invalid_request(_body_fields(exc), _SEND_FIELD_HINTS)
+                return _invalid_request(_body_fields(exc), _BODY_FIELD_HINTS)
 
         return handle
 
 
-_SEND_FIELD_HINTS = {"body": "the request body"}
+_BODY_FIELD_HINTS = {
+    "body": "the request body",
+    "file": "file, one part of multipart/form-data with a filename",
+    "session_id": "session_id, 1 to 256 characters",
+}
 
 
 async def send_session_message(
@@ -193,8 +202,16 @@ async def send_session_message(
     belongs to the client that opened it. `client_label` is required to open
     a session without a token, and deprecated with one.
 
-    `files` is not supported in this build: a send with files is
-    `request_rejected`.
+    `files` points the step at files of this session, in the order the agent
+    receives them as file parts: files added with
+    `POST /sessions/{session_id}/files`, and files an earlier step's agent
+    returned. The agent gets each file itself, named by its `file_id`. At most
+    10, no repeats, only with `session_id` (422 otherwise). An id that is no file
+    of this session is `file_not_found`; files over 25 MiB together are
+    `files_too_large`; both record nothing. A retry of the same
+    `client_request_id` with other files is `request_conflict`. An agent whose
+    card does not accept the type of one of the files fails the step without a
+    call, with `error.code` `file_not_accepted`.
 
     `skill_id` names the skill of the agent the step calls, as the catalog
     identifies it: the skill's `id` from the agent's card, or its `name` when
@@ -241,7 +258,7 @@ router.add_api_route(
         **_ERRORS,
         **_CLIENT_AUTH,
     },
-    route_class_override=_SendRoute,
+    route_class_override=_BodyRoute,
 )
 
 
@@ -457,7 +474,7 @@ async def delete_session(
 ) -> SessionDeleted:
     """Delete the session and all its data, permanently.
 
-    Its steps, replies and events are deleted at once, or nothing is. Hybro
+    Its steps, replies, files and events are deleted at once, or nothing is. Hybro
     then stops the call of each step that had not ended, as a cancel does. The
     session reads as not found, and a second delete is `session_not_found`.
     Hybro also forgets the session's request ids: a repeated send that opened
@@ -470,19 +487,105 @@ async def delete_session(
         raise _http_error(exc, session_id=session_id) from exc
 
 
-@router.post("/sessions/{session_id}/files", include_in_schema=False)
 async def add_session_file(
-    session_id: SessionIdentifier, caller: RequestClientDependency
-) -> SessionErrorResponse:
-    """Files are unavailable in this build: 400 ``request_rejected``.
+    session_id: SessionIdentifier,
+    file: UploadFile,
+    sessions: SessionAccessDependency,
+) -> SessionFile:
+    """Add one file to the session, for its steps to point at with `files`.
 
-    The client token is checked; the body is not read. A 4xx, not a 5xx: the
-    bundled orchestrator retries a 5xx.
+    `multipart/form-data` with one part, `file`: at most 5 MiB, in a body of at
+    most 6 MiB. Returns the file's `file_id`, its `name` (the last part of the
+    path, cut to 255 characters), its `mime_type` and `size_bytes`. A file never
+    changes, and stays until the session is deleted. There is no idempotency key:
+    a retry stores a second copy.
+
+    At most four files are added at once on this Hybro; another is refused with
+    429; retry after `Retry-After` seconds.
     """
-    del caller
-    raise _http_error(
-        AppError("Files are unavailable in this build.", code="request_rejected"),
-        session_id=session_id,
+    try:
+        return await sessions.add_file(
+            session_id,
+            name=file.filename,
+            mime_type=file.content_type,
+            # One byte more than the limit shows a file over it.
+            content=await file.read(MAX_SESSION_FILE_BYTES + 1),
+        )
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/files",
+    add_session_file,
+    methods=["POST"],
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The session is closed (session_closed)",
+        },
+        413: {
+            "model": SessionErrorResponse,
+            "description": "The file is over 5 MiB (file_too_large), or the "
+            'request body is over 6 MiB: {"detail": "Payload too large"}',
+        },
+        429: {
+            "description": "Session file add concurrency limit reached; "
+            "nothing was stored; retry after `Retry-After` seconds"
+        },
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients or the owner are unavailable, or the file "
+            "store (file_store_unavailable) or the step store "
+            "(step_store_unavailable) is; retry",
+        },
+    },
+    route_class_override=_BodyRoute,
+)
+
+
+@router.get(
+    "/sessions/{session_id}/files/{file_id}/content",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+            "description": "The file's bytes, as an attachment of its own type",
+        },
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients or the owner are unavailable, or the file "
+            "store (file_store_unavailable) or the step store "
+            "(step_store_unavailable) is; retry",
+        },
+    },
+)
+async def read_session_file(
+    session_id: SessionIdentifier, file_id: str, sessions: SessionAccessDependency
+) -> FileDownload:
+    """Download a file of the session: one the client added, or one an agent
+    returned (`reply_files` of its step). A closed session's files can still be
+    read. An id that is no file of this session is 404 `file_not_found`.
+    """
+    try:
+        file, content = await sessions.read_file(
+            session_id, file_id, chunk_size=DOWNLOAD_CHUNK_BYTES
+        )
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+    return FileDownload(
+        content,
+        name=file.name,
+        mime_type=file.mime_type,
+        size_bytes=file.size_bytes,
     )
 
 

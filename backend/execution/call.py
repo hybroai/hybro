@@ -8,7 +8,8 @@ agent ends ``delivery_uncertain``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable
+import base64
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, Literal
 
 import httpx
@@ -19,9 +20,12 @@ from a2a_adapter.address_policy import AddressRefusedError
 from a2a_adapter.task_text import QUESTION_STATES, agent_error
 from common.dto.question import AgentQuestion
 from common.public_text import public_agent_error_text, sanitize_public_text
+from common.utils.a2a_file_modes import agent_input_modes, mime_type_is_accepted
 from common.utils.agent_card_skills import agent_card_skills
 from execution.models import AgentCall, CallError, CallOutcome
 from execution.question import AnswerMessage, read_question
+from files import Files, FileStoreUnavailable
+from models.session import SessionFile
 
 CARD_ATTEMPTS = 3
 CARD_RETRY_SECONDS = (1, 2)
@@ -34,6 +38,9 @@ MESSAGES = {
         "The agent's card points to an address its registered address does not allow."
     ),
     "skill_not_found": "The agent's card has no skill with this id.",
+    "file_not_found": "A file of this Step is not available.",
+    "file_not_accepted": "The agent does not accept this file's type.",
+    "file_store_unavailable": "Hybro could not read or store a file of this Step.",
     "agent_failed": "The agent failed the task.",
     "agent_rejected": "The agent rejected the task.",
     "agent_canceled": "The agent canceled the task.",
@@ -178,11 +185,45 @@ def _asked(
     )
 
 
-def _message(
-    call: AgentCall, card: step_call.StepCard, send: str | AnswerMessage
+async def _file_parts(
+    card: step_call.StepCard, files: Sequence[SessionFile], store: Files
+) -> list[dict[str, Any]]:
+    """One part for each file, named by its id, so an agent that names a file
+    names a File of the Session. The bytes are read only when the agent takes
+    every file."""
+    modes = agent_input_modes(card.card)
+    if not all(mime_type_is_accepted(file.mime_type, modes) for file in files):
+        raise CallFailed(call_error("file_not_accepted"))
+    parts: list[dict[str, Any]] = []
+    for file in files:
+        try:
+            content = await store.content(file)
+        except FileStoreUnavailable:
+            raise CallFailed(call_error("file_store_unavailable")) from None
+        if content is None:
+            raise CallFailed(call_error("file_not_found"))
+        parts.append(
+            {
+                "kind": "file",
+                "file": {
+                    "name": file.file_id,
+                    "mime_type": file.mime_type,
+                    "bytes": base64.b64encode(content).decode("ascii"),
+                },
+            }
+        )
+    return parts
+
+
+async def _message(
+    call: AgentCall,
+    card: step_call.StepCard,
+    send: str | AnswerMessage,
+    files: Sequence[SessionFile],
+    store: Files,
 ) -> dict[str, Any]:
-    """The Step's prompt, which opens the call, or an answer, the next message
-    of the call's task. An answer names no skill again."""
+    """The Step's prompt and its files, which open the call, or an answer, the
+    next message of the call's task. An answer names no skill or file again."""
     if isinstance(send, AnswerMessage):
         return step_call.build_message(
             message_id=send.message_id,
@@ -197,6 +238,7 @@ def _message(
         prompt=send,
         agent_id=call.agent_id,
         skill_id=_skill(card, call),
+        files=await _file_parts(card, files, store),
     )
 
 
@@ -204,6 +246,8 @@ async def run_call(
     call: AgentCall,
     send: str | AnswerMessage,
     *,
+    files: Sequence[SessionFile],
+    store: Files,
     progress: step_call.CallProgress,
     secret_values: SecretValues,
     sleep: Sleep = asyncio.sleep,
@@ -233,7 +277,7 @@ async def run_call(
     try:
         card = await _card(call.agent_url, sleep)
         progress.card = card
-        message = _message(call, card, send)
+        message = await _message(call, card, send, files, store)
         progress.mode = "stream" if card.streaming else "send"
         run = step_call.stream if card.streaming else step_call.send
         reply = await run(
