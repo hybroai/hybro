@@ -61,6 +61,14 @@ class CallRules(Protocol):
     async def check_agent_call(self, agent_id: str) -> CallDecision: ...
 
 
+class AgentCallCounter(Protocol):
+    """The totals of an agent's calls."""
+
+    async def increment_agent_call_count(
+        self, agent_id: str, *, success: bool
+    ) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ClientFrame:
     """One frame of the stream; ``event`` None is a keep-alive comment."""
@@ -231,6 +239,7 @@ class StepRepository(Protocol):
 
 __all__ = [
     "RETRY_MS",
+    "AgentCallCounter",
     "CallDecision",
     "CallRules",
     "CallerCheck",

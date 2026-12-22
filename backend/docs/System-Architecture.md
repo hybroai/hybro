@@ -2074,6 +2074,7 @@ port, or facade port, update the exact method inventory in
 | `RoomLifecycleStore` | `room_files.ports` | `conversation.repository.mongo.RoomMongoRepository` | crosses to composition root; `conversation` |
 | `RoomStateOwner` | `room_files.service` | `chat.orchestrator.deletion.ChatRoomStateOwner`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `chat`; `conversation` |
 | `StaleRoomDeletionFinisher` | `room_files.service` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
+| `AgentCallCounter` | `session.protocols` | `agent.facade.AgentFacade` | injected into `session` by the container |
 | `CallDecision` | `session.protocols` | `policy.models.RuleDecision` | what `CallRules` returns |
 | `CallRules` | `session.protocols` | `policy.service.PolicyService` | injected into `session` by the container |
 | `CallerCheck` | `session.protocols` | the callable `api_gateway.client_token.get_caller_check` returns | crosses to `api_gateway` |

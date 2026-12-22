@@ -94,6 +94,7 @@ from session.models import (
     StepSummary,
 )
 from session.protocols import (
+    AgentCallCounter,
     CallerCheck,
     CallRules,
     SessionRepository,
@@ -266,6 +267,16 @@ def _waited(questions: Iterable[Question]) -> timedelta:
     )
 
 
+def _was_sent(call: AgentCall, outcome: CallOutcome) -> bool:
+    """Whether a message of the call may have reached the agent."""
+    if call.task_id is not None or outcome.task_id is not None:
+        return True
+    refused = (
+        outcome.error is not None and outcome.error.code == "agent_address_refused"
+    )
+    return outcome.mode is not None and not refused
+
+
 def _open_frame(
     step: StepRecord, at: datetime, question: Question | None
 ) -> dict[str, Any]:
@@ -381,6 +392,7 @@ class SessionService:
         files: Files,
         rules: CallRules,
         clients: ClientRegistry,
+        counter: AgentCallCounter,
         time_limit_seconds: float,
         slots: StreamSlots | None = None,
     ) -> None:
@@ -392,6 +404,7 @@ class SessionService:
         self._files = files
         self._rules = rules
         self._clients = clients
+        self._counter = counter
         self._time_limit_seconds = time_limit_seconds
         self._slots = slots or StreamSlots()
 
@@ -1057,10 +1070,12 @@ class SessionService:
         failed commit the records stay running until one of those, or the next
         start pass, and the agent is not told: that start reads the task's own end.
         The bytes of the returned files go only when it was lost: a
-        failed commit may have been stored."""
+        failed commit may have been stored. An end that this commit stored counts
+        for the agent's totals when the call was sent."""
         ids = {"step_id": call.step_id, "call_id": call.call_id}
         name = "pause" if outcome.state == "waiting" else "end"
         question: Question | None = None
+        counts = False
         try:
             question = await self._events.commit(
                 call.session_id, lambda change: self._call_ended(change, call, outcome)
@@ -1073,6 +1088,8 @@ class SessionService:
                 call.session_id, name, "failed", exc, kept=outcome.files, **ids
             )
             return
+        else:
+            counts = question is None and _was_sent(call, outcome)
         if question is not None:
             self._approval.watch(question)
         elif outcome.task_open:
@@ -1080,6 +1097,22 @@ class SessionService:
             # Also when a cancel, a close or a delete committed first: it found no
             # call to stop.
             self._execution.cancel_remote(replace(call, task_id=outcome.task_id))
+        if counts:
+            await self._count(call, outcome)
+
+    async def _count(self, call: AgentCall, outcome: CallOutcome) -> None:
+        """Add the ended call to its agent's totals; a failure is only logged."""
+        try:
+            await self._counter.increment_agent_call_count(
+                call.agent_id, success=outcome.state == "done"
+            )
+        except Exception as exc:
+            logger.emit(
+                E.AGENT_CALL_COUNT_FAILED,
+                exc=exc,
+                agent_id=log_id(call.agent_id),
+                state=outcome.state,
+            )
 
     async def _call_ended(
         self, change: Change, call: AgentCall, outcome: CallOutcome

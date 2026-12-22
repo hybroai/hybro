@@ -118,7 +118,7 @@ from session import (
     SessionService,
     copy_released_sessions,
 )
-from session.protocols import CallRules
+from session.protocols import AgentCallCounter, CallRules
 
 if TYPE_CHECKING:
     from dal.redis.streams import RedisStreamsImpl
@@ -1031,6 +1031,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             mongo=mongo_dal,
             clients=app.state.client_registry,
             rules=app.state.policy_rules,
+            counter=_agent_deps.agent_registry_writer,
             file_store=create_session_file_store(runtime.settings.hybro_file_dir),
             secret_values=public_secret_values_getter(
                 runtime.settings,
@@ -1438,6 +1439,7 @@ def create_step_path(
     mongo: MongoDAL,
     clients: ClientRegistry,
     rules: CallRules,
+    counter: AgentCallCounter,
     file_store: FileByteStore,
     secret_values: Callable[[], Iterable[str]],
     time_limit_seconds: float,
@@ -1469,6 +1471,7 @@ def create_step_path(
         files=files,
         rules=rules,
         clients=clients,
+        counter=counter,
         time_limit_seconds=time_limit_seconds,
     )
     execution.bind(sessions)

@@ -175,6 +175,7 @@ EXPECTED_METHODS = {
         "CallEnded": {"call_ended", "task_named"},
     },
     "session.protocols": {
+        "AgentCallCounter": {"increment_agent_call_count"},
         "CallerCheck": {"__call__"},
         "CallDecision": set(),
         "CallRules": {"check_agent_call"},

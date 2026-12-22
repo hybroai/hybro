@@ -254,10 +254,17 @@ class CommitHold:
 
 
 class FakeRegistry:
-    """The agent registry the resolver reads."""
+    """The agent registry the resolver reads and the ended calls are counted in."""
 
     def __init__(self) -> None:
         self.agents: dict[str, AgentInfo] = {}
+        self.counted: list[tuple[str, bool]] = []
+        self.count_failure: Exception | None = None
+
+    async def increment_agent_call_count(self, agent_id: str, *, success: bool) -> None:
+        if self.count_failure is not None:
+            raise self.count_failure
+        self.counted.append((agent_id, success))
 
     def add(
         self,
@@ -362,6 +369,7 @@ class StepRig:
             mongo=self.mongo,
             clients=self.clients,
             rules=self.rules,
+            counter=self.registry,
             file_store=self.file_store,
             **self._options,
         )
