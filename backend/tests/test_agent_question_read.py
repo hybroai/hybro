@@ -216,6 +216,17 @@ def test_metadata_that_is_no_question_is_left_out(raw):
     assert _read("Which city?", raw).kind == "information"
 
 
+def test_an_answered_question_in_the_history_is_not_read():
+    """After an answer the agent's old message, with its metadata, is history."""
+    task = input_required_task_payload(question="Which day?")
+    old = task["status"].pop("message")
+    old["metadata"] = {HYBRO_A2A_INTERACTION_METADATA_KEY: _spec(DAY)}
+    task["history"] = [old]
+    _kind, parsed = parse_stream_frame({"task": task}, "m-1")
+    assert len(parsed.history) == 1
+    assert read_question(parsed, "input-required", secret_values=()) is None
+
+
 def test_a_question_with_nothing_to_show_is_unusable():
     assert _read("") is None
     assert _read("  \n") is None

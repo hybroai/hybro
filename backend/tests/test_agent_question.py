@@ -26,6 +26,7 @@ from tests._step_rig import (
     AGENT_URL,
     CommitHold,
     HeldAgent,
+    RefusedAtConnect,
     StepRig,
     card,
     until,
@@ -946,6 +947,19 @@ async def test_an_answer_that_fails_before_its_send(make_rig, monkeypatch):
         step = await rig.step(client, session_id, "req-1")
     assert _reads(step) == ("failed", "agent_call_error")
     assert (rig.stub.send_count, rig.stub.reads) == (1, [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_answer_to_a_refused_address_is_not_sent(make_rig, mode):
+    stub = _agent(_ask(), mode=mode)
+    rig = await make_rig(stub=stub, transport=lambda: RefusedAtConnect(stub, after=1))
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+    assert _reads(step) == ("failed", "agent_address_refused")
+    assert (stub.send_count, rig.sleeps) == (1, [])
 
 
 @pytest.mark.parametrize("mode", MODES)

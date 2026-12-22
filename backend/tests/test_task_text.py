@@ -1,9 +1,4 @@
-"""The frame-to-text logic copied into ``a2a_adapter.task_text``.
-
-The cases of ``test_orchestrator_direct_client_adapter.py`` and
-``test_orchestrator_direct_client_reply_text.py``, run against the copy the
-step path uses, so the two agree until piece 9 deletes the direct client.
-"""
+"""How ``a2a_adapter.task_text`` makes a reply of an agent's frames."""
 
 from __future__ import annotations
 
@@ -358,6 +353,11 @@ def _agent_error_text(text: str) -> str:
         ({"code": "bad code!", "message": "x"}, (None, None)),
         ({"code": "ok", "message": "m" * 900}, ("ok", "m" * 500)),
         ("not-a-mapping", (None, None)),
+        ({"code": "a" * 64, "message": "m"}, ("a" * 64, "m")),
+        ({"code": "a" * 65, "message": "m"}, (None, None)),
+        ({"code": 7, "message": "m"}, (None, None)),
+        ({"code": "x"}, ("x", None)),
+        ({"code": "x", "message": "   "}, ("x", None)),
     ],
 )
 def test_agent_error_reads_only_bounded_documented_fields(raw, expected):

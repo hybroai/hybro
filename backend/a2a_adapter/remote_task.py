@@ -6,8 +6,6 @@ from typing import Any
 
 from a2a.client import ClientConfig, ClientFactory
 
-from common.observability import events as E
-from common.observability import get_logger
 from common.types import Task
 
 from .address_policy import DestinationPolicy, ensure_card_destinations_allowed
@@ -17,8 +15,6 @@ from .constants import SUPPORTED_BINDINGS
 from .docker_host_fallback import with_docker_host_fallback
 from .message_factory import to_internal_task
 from .task_requests import build_get_task_request
-
-logger = get_logger(__name__)
 
 
 async def read_remote_task(
@@ -54,26 +50,4 @@ async def read_remote_task(
     return to_internal_task(task)
 
 
-async def fetch_remote_task(
-    agent_card_data: Any,
-    task_id: str,
-    *,
-    registered_url: str | None,
-    policy: DestinationPolicy | None = None,
-    timeout: float = 30.0,
-) -> Task | None:
-    """``read_remote_task``, with every failure logged and answered as None."""
-    try:
-        return await read_remote_task(
-            agent_card_data,
-            task_id,
-            registered_url=registered_url,
-            policy=policy,
-            timeout=timeout,
-        )
-    except Exception as exc:
-        logger.emit(E.REMOTE_TASK_FETCH_FAILED, exc=exc, task_id=task_id)
-        return None
-
-
-__all__ = ["fetch_remote_task", "read_remote_task"]
+__all__ = ["read_remote_task"]

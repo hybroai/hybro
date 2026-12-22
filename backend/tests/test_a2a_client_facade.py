@@ -16,6 +16,7 @@ from a2a.client.errors import A2AClientError
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.compat.v0_3.jsonrpc_transport import CompatJsonRpcTransport
 from a2a.compat.v0_3.rest_transport import CompatRestTransport
+from a2a.types import TaskNotFoundError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -428,11 +429,11 @@ async def test_cancel_remote_task_reports_failure_on_protocol_error(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_fetch_remote_task_returns_internal_task(monkeypatch):
+async def test_read_remote_task_returns_internal_task(monkeypatch):
     stub = A2A10AgentStub(task_payload=completed_task_payload(text="finished"))
     _agent_client(monkeypatch, stub.app)
 
-    task = await remote_task.fetch_remote_task(
+    task = await remote_task.read_remote_task(
         make_agent_card(url="http://agent.test/"),
         "task-1",
         timeout=1,
@@ -447,18 +448,17 @@ async def test_fetch_remote_task_returns_internal_task(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fetch_remote_task_returns_none_when_agent_reports_missing(monkeypatch):
+async def test_read_remote_task_raises_when_agent_reports_missing(monkeypatch):
     stub = A2A10AgentStub(task_payload=None)
     _agent_client(monkeypatch, stub.app)
 
-    task = await remote_task.fetch_remote_task(
-        make_agent_card(url="http://agent.test/"),
-        "task-1",
-        timeout=1,
-        registered_url="http://agent.test",
-    )
-
-    assert task is None
+    with pytest.raises(TaskNotFoundError):
+        await remote_task.read_remote_task(
+            make_agent_card(url="http://agent.test/"),
+            "task-1",
+            timeout=1,
+            registered_url="http://agent.test",
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -381,7 +381,7 @@ def test_get_task_request_helpers_keep_sdk_details_in_adapter():
 
 
 @pytest.mark.asyncio
-async def test_remote_task_returns_none_for_protocol_errors(monkeypatch):
+async def test_a_remote_task_read_raises_protocol_errors(monkeypatch):
     from a2a.types import TaskNotFoundError
 
     from a2a_adapter import remote_task
@@ -405,13 +405,12 @@ async def test_remote_task_returns_none_for_protocol_errors(monkeypatch):
     monkeypatch.setattr(remote_task, "bounded_client", _bounded_client)
     monkeypatch.setattr(remote_task, "ClientFactory", _Factory)
 
-    result = await remote_task.fetch_remote_task(
-        {"name": "Agent", "url": "https://agent.example", "version": "1"},
-        "task-1",
-        registered_url="http://agent.test",
-    )
-
-    assert result is None
+    with pytest.raises(TaskNotFoundError):
+        await remote_task.read_remote_task(
+            {"name": "Agent", "url": "https://agent.example", "version": "1"},
+            "task-1",
+            registered_url="http://agent.test",
+        )
 
 
 def test_message_factory_builds_sdk_message_from_parts():

@@ -1,4 +1,3 @@
-from common.dto.a2a import AgentStreamEvent, AgentTaskResult, InternalAgentMessage
 from common.dto.agent import (
     AgentCapabilitiesView,
     AgentCardInterface,
@@ -113,8 +112,6 @@ __all__ = [
     "AgentMessageInput",
     "AgentMessagePartial",
     "AgentRoutingCandidate",
-    "AgentStreamEvent",
-    "AgentTaskResult",
     "ArtifactUpdateEvent",
     "CANONICAL_RUN_EVENT_KINDS",
     "CanonicalRunEventPayload",
@@ -152,7 +149,6 @@ __all__ = [
     "HITLRouteSnapshot",
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
-    "InternalAgentMessage",
     "LLMResponse",
     "LLMStructuredResponse",
     "LLMUsage",

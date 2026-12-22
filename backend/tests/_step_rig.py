@@ -32,6 +32,7 @@ import httpx
 
 import main
 from a2a_adapter import bounded_http
+from a2a_adapter.address_policy import AddressRefusedError
 from api_gateway.dependencies import APIGatewayDeps
 from client import ClientService
 from common.dto.agent import AgentInfo
@@ -188,6 +189,21 @@ class _HeldAgentTransport(httpx.AsyncBaseTransport):
                 if agent.cancel_failure is not None:
                     raise agent.cancel_failure
         return await self._stub.handle_async_request(request)
+
+
+class RefusedAtConnect(httpx.AsyncBaseTransport):
+    """The stub's transport, whose address is refused when a message is sent, as the
+    check at connect time refuses it. The first ``after`` sends go through."""
+
+    def __init__(self, stub: A2A10AgentStub, *, after: int = 0) -> None:
+        self._inner = stub.transport()
+        self._stub = stub
+        self._after = after
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and self._stub.send_count >= self._after:
+            raise AddressRefusedError("refused")
+        return await self._inner.handle_async_request(request)
 
 
 class HeldSleep:

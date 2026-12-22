@@ -13,7 +13,13 @@ from common.a2a_constants import (
     HYBRO_A2A_ERROR_METADATA_KEY,
     HYBRO_A2A_SELECTED_SKILL_METADATA_KEY,
 )
-from tests._step_rig import AGENT_ID, blocking_stub, card, streaming_stub
+from tests._step_rig import (
+    AGENT_ID,
+    RefusedAtConnect,
+    blocking_stub,
+    card,
+    streaming_stub,
+)
 from tests.fakes.a2a_v1_agent import (
     completed_task_payload,
     text_artifact_update,
@@ -349,6 +355,17 @@ async def test_a_refused_address_sends_nothing(make_rig):
     step = await _run(rig)
     assert step["error"]["code"] == "agent_address_refused"
     assert stub.send_count == 0
+
+
+@pytest.mark.parametrize("stub", [streaming_stub, blocking_stub])
+async def test_an_address_refused_at_connect_time_fails_the_call(make_rig, stub):
+    """The address changed after the card's destinations were checked."""
+    agent = stub()
+    rig = await make_rig(stub=agent, transport=lambda: RefusedAtConnect(agent))
+    step = await _run(rig)
+    assert step["error"]["code"] == "agent_address_refused"
+    assert agent.send_count == 0
+    assert rig.sleeps == []
 
 
 async def test_a_reply_over_a_million_characters_fails(make_rig):

@@ -11,6 +11,7 @@ import pytest
 from a2a_adapter import artifact_storage
 from common.observability import events as E
 from execution.call import run_call
+from execution.files import ReturnedFileUnusable, read_files
 from tests._step_rig import CommitHold, blocking_stub, card, streaming_stub, until
 from tests.fakes.a2a_v1_agent import (
     completed_task_payload,
@@ -375,6 +376,23 @@ async def test_a_reply_that_is_no_answer_fetches_nothing(make_rig, monkeypatch, 
     if ends == "failed":
         assert step["error"]["code"] == "agent_failed"
     assert (uris, step["reply_files"], await _bytes(rig)) == ([], [], [])
+
+
+async def test_a_frame_with_bad_base64_fails_the_step(make_rig):
+    """The SDK refuses the frame, so it is not one file that cannot be kept."""
+    broken = _task({"raw": "not base64!", "filename": "f.bin"})
+    rig = await make_rig(stub=streaming_stub(frames=[broken]))
+    async with rig.client() as client:
+        session_id = (await rig.send(client)).json()["session_id"]
+        step = await rig.ended(client, session_id, "req-1")
+        await rig.settle()
+    assert step["error"]["code"] == "agent_call_error"
+    assert await rig.mongo.collection("core_files").find({}) == []
+
+
+async def test_a_file_with_bad_base64_is_unusable():
+    with pytest.raises(ReturnedFileUnusable):
+        await read_files([{"name": "f.bin", "bytes": "not base64!"}])
 
 
 async def test_the_time_limit_ends_a_fetch(make_rig, monkeypatch):

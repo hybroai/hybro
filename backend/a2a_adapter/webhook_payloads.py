@@ -1,9 +1,6 @@
-"""Parse A2A stream frames and push notifications into internal tasks.
+"""Parse A2A stream frames into internal tasks.
 
-Used by the direct stream wrapper, the shared facade-result conversion, and the
-orchestrator's authenticated push ingress (a push body is one ``StreamResponse``
-as the SDK push sender serializes it). An
-A2A 1.0 ``StreamResponse`` is exactly one of ``task`` / ``statusUpdate`` /
+An A2A 1.0 ``StreamResponse`` is exactly one of ``task`` / ``statusUpdate`` /
 ``artifactUpdate`` / ``message``. Frames produced by ``client_facade`` are
 already unwrapped from that member and tagged with ``kind``, Hybro's internal
 envelope tag (``task``, ``status-update``, ``artifact-update``, ``message``);
@@ -68,36 +65,12 @@ def parse_stream_frame(payload: dict[str, Any], message_id: str) -> tuple[str, T
     return _STREAM_FRAMES[member], task
 
 
-_PUSH_FRAMES = {
+_STREAM_FRAMES = {
     "task": "task",
     "statusUpdate": "status_update",
     "artifactUpdate": "artifact_update",
+    "message": "message",
 }
-_STREAM_FRAMES = {**_PUSH_FRAMES, "message": "message"}
-
-
-def parse_push_notification_payload(payload: dict[str, Any]) -> tuple[str, Task]:
-    """Parse one push notification into its frame kind and an internal task.
-
-    A push always concerns an existing task, so a message-only frame or a frame
-    without a task id is rejected; no fallback identity is synthesized.
-    """
-    frame = _unwrap_result(payload)
-    member, event = _resolve_event(frame)
-    if member == "task":
-        task = task_from_task_frame(event)
-    elif member == "statusUpdate":
-        task = task_from_status_update(event, "")
-    elif member == "artifactUpdate":
-        task = task_from_artifact_update(event)
-    else:
-        raise ValueError(
-            "Invalid push notification: expected 'task', 'statusUpdate', or "
-            "'artifactUpdate'"
-        )
-    if not task.id:
-        raise ValueError("Invalid push notification: missing task id")
-    return _PUSH_FRAMES[member], task
 
 
 # ---------------------------------------------------------------------------
@@ -289,16 +262,6 @@ def _history(raw: Any) -> list[Message] | None:
     return messages or None
 
 
-def _message_text(message: Message | None) -> str:
-    if message is None:
-        return ""
-    return "".join(
-        part.root.text
-        for part in message.parts or []
-        if getattr(part.root, "kind", None) == "text"
-    )
-
-
 def _metadata(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -314,7 +277,6 @@ def _string(value: Any) -> str | None:
 
 
 __all__ = [
-    "parse_push_notification_payload",
     "parse_stream_frame",
     "parse_stream_response_payload",
     "task_from_artifact_update",

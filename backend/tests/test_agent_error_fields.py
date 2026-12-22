@@ -1,11 +1,8 @@
 """An agent's own error code and message travel in fields of their own.
 
-The adapter reads the agent's error from the documented status metadata key
-and stores it in ``agent_error_code`` and ``agent_error_message``, sanitized
-whole and then cut to 500 characters by the callable the caller injects; a
-message over 32,000 characters is dropped. ``error_code`` and
-``error_message`` keep Hybro's codes only. Chat still shows the agent's code
-and message in the model's transcript.
+An agent's message is sanitized whole and then cut to 500 characters; one over
+32,000 characters is dropped. ``error_code`` and ``error_message`` keep Hybro's
+codes only. Chat shows the agent's code and message in the model's transcript.
 """
 
 from __future__ import annotations
@@ -15,10 +12,6 @@ from hashlib import sha256
 
 import pytest
 
-from a2a_adapter.orchestrator_direct_client import (
-    _agent_error,
-    _task_to_observation_kwargs,
-)
 from chat.orchestrator.contracts.models import (
     TextPart as ResultTextPart,
 )
@@ -30,21 +23,12 @@ from chat.orchestrator.contracts.models import (
 )
 from chat.orchestrator.contracts.run_state import _flush_batch
 from chat.orchestrator.contracts.transcript import agent_messages_to_model
-from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
 from common.public_text import (
     MAX_AGENT_ERROR_INPUT_CHARS,
     MAX_AGENT_ERROR_MESSAGE_CHARS,
     public_agent_error_text,
 )
-from common.types import Message, MessageRole, Task, TaskState, TextPart
-from tests._a2a_task_builders import build_task_status
 from tests._kept_helpers import NOW
-from tests.test_orchestrator_direct_client_adapter import (
-    FakeSdk,
-    _client,
-    _dispatch_command,
-    _task_dict,
-)
 from tests.test_orchestrator_transcript import assistant
 from tests.test_orchestrator_transcript import result as transcript_result
 
@@ -52,98 +36,11 @@ SECRET = "sk-live-0123456789abcdefghij"
 
 
 def _keep(text: str) -> str:
-    """The injected callable with no configured secret values."""
+    """The public text with no configured secret values."""
     return public_agent_error_text(text, secret_values=())
 
 
-def _failed_task(
-    code: object, message: object = None, *, state=TaskState.failed
-) -> Task:
-    status = build_task_status(state)
-    error: dict[str, object] = {"code": code}
-    if message is not None:
-        error["message"] = message
-    status.message = Message(
-        role=MessageRole.AGENT,
-        parts=[TextPart(text="it failed")],
-        message_id="msg-1",
-        metadata={HYBRO_A2A_ERROR_METADATA_KEY: error},
-    )
-    return Task(id="task-1", context_id="ctx-1", status=status, artifacts=None)
-
-
-def _kwargs(task: Task, agent_error_text=_keep) -> dict:
-    return _task_to_observation_kwargs(
-        task,
-        source_kind="direct",
-        call_record_id="call-1",
-        binding_scope="scope",
-        agent_id="agent-1",
-        task_id="task-1",
-        context_id="ctx-1",
-        agent_error_text=agent_error_text,
-    )
-
-
-# -- The adapter --------------------------------------------------------------
-
-
-def test_an_agents_error_goes_to_the_agent_fields_and_never_to_error_code():
-    kwargs = _kwargs(_failed_task("quota_exceeded", "The quota ran out."))
-
-    assert kwargs["agent_error_code"] == "quota_exceeded"
-    assert kwargs["agent_error_message"] == "The quota ran out."
-    assert kwargs["error_code"] is None
-    assert kwargs["error_message"] is None
-
-
-def test_an_agent_sending_one_of_hybros_codes_cannot_reach_error_code():
-    kwargs = _kwargs(_failed_task("invalid_tool_call", "Bad call."))
-
-    assert kwargs["error_code"] is None
-    assert kwargs["agent_error_code"] == "invalid_tool_call"
-
-
-def test_a_rejected_task_carries_the_agent_error_and_a_canceled_one_does_not():
-    rejected = _kwargs(_failed_task("busy", "Busy.", state=TaskState.rejected))
-    canceled = _kwargs(_failed_task("stop", "Stopped.", state=TaskState.canceled))
-
-    assert (rejected["agent_error_code"], rejected["agent_error_message"]) == (
-        "busy",
-        "Busy.",
-    )
-    assert (canceled["agent_error_code"], canceled["agent_error_message"]) == (
-        None,
-        None,
-    )
-
-
-@pytest.mark.parametrize(
-    ("code", "kept"),
-    [("a" * 64, True), ("a" * 65, False), ("bad code!", False), (7, False)],
-)
-def test_the_agent_code_keeps_todays_64_character_pattern(code, kept):
-    assert _agent_error(_failed_task(code, "m"), _keep) == (
-        (code, "m") if kept else (None, None)
-    )
-
-
-def test_the_agent_message_goes_through_the_injected_callable():
-    seen: list[str] = []
-
-    def text(value: str) -> str:
-        seen.append(value)
-        return "public"
-
-    assert _agent_error(_failed_task("x", "  raw  "), text) == ("x", "public")
-    assert seen == ["  raw  "]
-    # No message, or a blank one, never calls it.
-    assert _agent_error(_failed_task("x"), text) == ("x", None)
-    assert _agent_error(_failed_task("x", "   "), text) == ("x", None)
-    assert seen == ["  raw  "]
-
-
-# -- The callable: sanitize whole, then cut once --------------------------------
+# -- The public text: sanitize whole, then cut once --------------------------------
 
 
 def test_a_secret_across_character_500_is_redacted_with_no_part_left():
@@ -185,94 +82,17 @@ def test_an_ordinary_ending_is_stored_whole(message):
     assert _keep(f"  {message}  ") == message
 
 
-def test_a_message_over_the_input_bound_is_dropped_and_the_code_kept():
+def test_a_message_over_the_input_bound_is_dropped():
     over = "word " * (MAX_AGENT_ERROR_INPUT_CHARS // 5) + "x"
     assert len(over.strip()) > MAX_AGENT_ERROR_INPUT_CHARS
     at_bound = "y" * MAX_AGENT_ERROR_INPUT_CHARS
 
     assert _keep(over) == ""
     assert _keep(f"  {at_bound}  ") == "y" * MAX_AGENT_ERROR_MESSAGE_CHARS
-    kwargs = _kwargs(_failed_task("quota", over))
-    assert (kwargs["agent_error_code"], kwargs["agent_error_message"]) == (
-        "quota",
-        None,
-    )
     assert MAX_AGENT_ERROR_INPUT_CHARS == 32_000
 
 
 # -- The stream, poll and push paths ----------------------------------------------
-
-
-async def test_the_stream_path_stores_the_agent_fields():
-    task = _failed_task("quota_exceeded", "No quota.")
-
-    async def stream(card, message, kwargs):
-        yield {"result": {"task": _task_dict(task)}}
-
-    client = _client(FakeSdk(stream=stream), agent_error_text=_keep)
-    opened = await client.open_stream(_dispatch_command())
-    [observation] = [event async for event in opened]
-
-    assert observation.status == "failed"
-    assert observation.agent_error_code == "quota_exceeded"
-    assert observation.agent_error_message == "No quota."
-    assert observation.error_code is None
-
-
-async def test_the_poll_path_stores_the_agent_fields():
-    task = _failed_task("quota_exceeded", "No quota.")
-
-    async def fetch(card, task_id, kwargs):
-        return task
-
-    client = _client(FakeSdk(fetch=fetch), agent_error_text=_keep)
-    client._remember(_dispatch_command(), task_id="task-1", context_id="ctx-1")
-    receipt = await client.inspect(_dispatch_command())
-
-    observation = receipt.terminal_observation
-    assert observation.agent_error_code == "quota_exceeded"
-    assert observation.agent_error_message == "No quota."
-    assert observation.error_code is None
-
-
-async def test_the_push_path_stores_the_agent_fields():
-    task = _failed_task("quota_exceeded", "No quota.")
-    client = _client(FakeSdk(), agent_error_text=_keep)
-
-    read = await client.read_push_notification(
-        {"task": _task_dict(task)},
-        call_record_id="call-1",
-        endpoint_scope="https://agent.example/a2a",
-        agent_id="agent-1",
-        conversation_id="room-1",
-        room_epoch=1,
-        message_id="message-1",
-        expected_task_id="task-1",
-        expected_context_id="ctx-1",
-    )
-
-    observation = read["observation"]
-    assert observation.agent_error_code == "quota_exceeded"
-    assert observation.agent_error_message == "No quota."
-    assert observation.error_code is None
-
-
-async def test_the_send_path_passes_the_callable_the_message():
-    task = _failed_task("quota_exceeded", f"Key {SECRET} refused.")
-
-    async def send(card, message, kwargs):
-        return {"kind": "task", "result": _task_dict(task)}
-
-    client = _client(
-        FakeSdk(send=send),
-        agent_error_text=lambda text: public_agent_error_text(
-            text, secret_values=(SECRET,)
-        ),
-    )
-    receipt = await client.send(_dispatch_command())
-
-    observation = receipt.terminal_observation
-    assert observation.agent_error_message == "Key [REDACTED] refused."
 
 
 # -- The stored models ------------------------------------------------------------

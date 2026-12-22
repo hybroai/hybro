@@ -12,7 +12,6 @@ from a2a.types import (
     CancelTaskRequest,
     GetTaskRequest,
     SendMessageRequest,
-    TaskPushNotificationConfig,
 )
 
 
@@ -20,7 +19,6 @@ def build_send_message_request(
     message: object,
     *,
     accepted_output_modes: list[str] | None = None,
-    push_notification_config: dict[str, object] | None = None,
     blocking: bool = True,
 ) -> SendMessageRequest:
     from a2a.types import Message
@@ -30,27 +28,9 @@ def build_send_message_request(
     request = SendMessageRequest(message=message)
     if accepted_output_modes:
         request.configuration.accepted_output_modes.extend(accepted_output_modes)
-    push_config = build_push_notification_config(push_notification_config)
-    if push_config is not None:
-        request.configuration.task_push_notification_config.CopyFrom(push_config)
     if not blocking:
         request.configuration.return_immediately = True
     return request
-
-
-def build_push_notification_config(
-    push_notification_config: dict[str, object] | None,
-) -> TaskPushNotificationConfig | None:
-    if not push_notification_config:
-        return None
-    config = TaskPushNotificationConfig()
-    url = push_notification_config.get("url")
-    if url:
-        config.url = str(url)
-    token = push_notification_config.get("token")
-    if token:
-        config.token = str(token)
-    return config
 
 
 def build_get_task_request(
@@ -66,6 +46,5 @@ def build_cancel_task_request(task_id: str) -> CancelTaskRequest:
 __all__ = [
     "build_cancel_task_request",
     "build_get_task_request",
-    "build_push_notification_config",
     "build_send_message_request",
 ]

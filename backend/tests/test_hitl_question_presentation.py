@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from a2a_adapter.orchestrator_direct_client import _continuation_text
 from api_gateway.routes.hitl_routes import _pending_hitl_public_payload
 from common.dto import HITLRequest
 from common.dto.delivery import HITLRequestEvent
@@ -191,19 +190,6 @@ def test_optional_questions_may_be_skipped_but_required_ones_may_not():
 
 
 # ── Answers to the agent ────────────────────────────────────────────────
-
-
-def test_agent_receives_other_answers_as_text():
-    text = _continuation_text(
-        [
-            answer("destination", {"kind": "single_choice", "other": "Lisbon"}),
-            answer(
-                "interests",
-                {"kind": "multi_choice", "choices": ["Food"], "other": "Hiking"},
-            ),
-        ]
-    )
-    assert text == "destination: Lisbon\ninterests: Food, Hiking"
 
 
 # ── Public delivery ─────────────────────────────────────────────────────

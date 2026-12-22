@@ -47,7 +47,6 @@ from .docker_host_fallback import (
 from .message_factory import to_sdk_message
 from .task_requests import (
     build_cancel_task_request,
-    build_push_notification_config,
     build_send_message_request,
 )
 
@@ -79,7 +78,6 @@ def _client_config(
     client: httpx.AsyncClient,
     streaming: bool,
     accepted_output_modes: list[str] | None = None,
-    push_notification_config: dict[str, Any] | None = None,
 ) -> ClientConfig:
     return ClientConfig(
         streaming=streaming,
@@ -91,9 +89,6 @@ def _client_config(
         # that offers both onto a binding Hybro has not used before.
         use_client_preference=True,
         accepted_output_modes=list(accepted_output_modes or []),
-        push_notification_config=build_push_notification_config(
-            push_notification_config
-        ),
     )
 
 
@@ -151,7 +146,6 @@ async def send_message(
     registered_url: str | None,
     policy: DestinationPolicy | None = None,
     accepted_output_modes: list[str] | None = None,
-    push_notification_config: dict[str, Any] | None = None,
     blocking: bool = True,
     timeout: float = 600.0,
 ) -> dict[str, Any]:
@@ -174,7 +168,6 @@ async def send_message(
         request = build_send_message_request(
             message,
             accepted_output_modes=accepted_output_modes,
-            push_notification_config=push_notification_config,
             blocking=blocking,
         )
         policy = policy or DestinationPolicy(registered_url)
@@ -184,7 +177,6 @@ async def send_message(
                 client=client,
                 streaming=False,
                 accepted_output_modes=accepted_output_modes,
-                push_notification_config=push_notification_config,
             )
             response = await with_docker_host_fallback(
                 card,
@@ -241,7 +233,6 @@ async def stream_message(
     registered_url: str | None,
     policy: DestinationPolicy | None = None,
     accepted_output_modes: list[str] | None = None,
-    push_notification_config: dict[str, Any] | None = None,
     timeout: float = 600.0,
 ) -> AsyncGenerator[dict[str, Any], None]:
     started_at = time.perf_counter()
@@ -254,7 +245,6 @@ async def stream_message(
         request = build_send_message_request(
             to_sdk_message(message_data),
             accepted_output_modes=accepted_output_modes,
-            push_notification_config=push_notification_config,
             blocking=False,
         )
         policy = policy or DestinationPolicy(registered_url)
@@ -264,7 +254,6 @@ async def stream_message(
                 client=client,
                 streaming=True,
                 accepted_output_modes=accepted_output_modes,
-                push_notification_config=push_notification_config,
             )
             async with aclosing(
                 stream_with_docker_host_fallback(

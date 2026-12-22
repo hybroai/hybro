@@ -334,12 +334,10 @@ async def test_stream_and_cancel_and_task_fetch_apply_the_rule(monkeypatch):
     assert not await client_facade.cancel_remote_task(
         card, "task-1", registered_url="https://agent.example"
     )
-    assert (
-        await remote_task.fetch_remote_task(
+    with pytest.raises(address_policy.AddressRefusedError):
+        await remote_task.read_remote_task(
             card, "task-1", registered_url="https://agent.example"
         )
-        is None
-    )
     assert network.requests == []
 
 

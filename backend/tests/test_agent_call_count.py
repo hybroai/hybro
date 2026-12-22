@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 
-from a2a_adapter.address_policy import AddressRefusedError
 from tests._step_rig import (
     AGENT_ID,
     CommitHold,
     HeldAgent,
+    RefusedAtConnect,
     card,
     streaming_stub,
     until,
@@ -72,18 +71,6 @@ async def test_a_call_goes_on_after_a_restart_and_counts_once(make_rig):
     assert rig.registry.counted == [DONE]
 
 
-class _RefusedAtConnect(httpx.AsyncBaseTransport):
-    """Serves the card and refuses the address when the message is sent."""
-
-    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
-        self._inner = inner
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if request.method == "POST":
-            raise AddressRefusedError("refused")
-        return await self._inner.handle_async_request(request)
-
-
 @pytest.mark.parametrize(
     ("options", "body", "code"),
     [
@@ -104,9 +91,7 @@ async def test_a_call_that_was_never_sent_does_not_count(make_rig, options, body
 
 async def test_an_address_refused_at_the_send_does_not_count(make_rig):
     stub = streaming_stub()
-    rig = await make_rig(
-        stub=stub, transport=lambda: _RefusedAtConnect(stub.transport())
-    )
+    rig = await make_rig(stub=stub, transport=lambda: RefusedAtConnect(stub))
     step = await _run(rig)
     assert (step["error"]["code"], stub.send_count) == ("agent_address_refused", 0)
     assert rig.registry.counted == []

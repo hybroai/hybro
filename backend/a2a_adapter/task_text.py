@@ -1,11 +1,5 @@
 """How an A2A task's frames become a Step's reply: its text and its files.
 
-Copied, not moved, from ``orchestrator_direct_client.py`` for the step path:
-the artifact merge of ``DirectA2AStream._remember_artifact_text``, the text
-join of ``_task_to_observation_kwargs``, ``_agent_error`` and
-``_is_retryable_agent_card_fetch_error``. Piece 9 deletes the direct client;
-``tests/test_task_text.py`` runs its cases against this copy.
-
 ``task`` and ``message`` frames are snapshots; ``status_update`` and
 ``artifact_update`` frames are deltas. An artifact update replaces or, with
 ``append``, extends the artifact of its id; a final status without a message
