@@ -524,6 +524,7 @@ Each module in today's code has one of three statuses:
 | `agent`, `local_agents` | Stable | `agent` |
 | `approval` | Stable | `approval`; a Question gains a kind |
 | `a2a_adapter` | Stable | The Protocol adapter |
+| `a2a_bridge` | Stable | The loopback A2A 1.0 bridge for HarnessRouter agents |
 | `dal`, `common`, `models` | Stable | Foundation and shared contracts |
 | `instance_settings` | Stable | `settings` |
 | `diagnostics`, `room_files` | Stable | Support: logs and files |

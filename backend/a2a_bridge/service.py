@@ -27,8 +27,9 @@ PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
-AGENT_NOT_FOUND = -32001
+AGENT_NOT_FOUND = -32000
 TASK_NOT_FOUND = -32001
+TASK_NOT_CANCELABLE = -32002
 
 _PROTO_STATE_BY_INTERNAL_STATE = {
     STATE_SUBMITTED: "TASK_STATE_SUBMITTED",
@@ -78,13 +79,16 @@ class BridgeService:
         if envelope_error is not None:
             return _error(request_id, envelope_error[0], envelope_error[1])
         if method == "SendMessage":
-            result = await self._message_send(agent_id, params)
+            handler = self._message_send
         elif method == "GetTask":
-            result = await self._tasks_get(agent_id, params)
+            handler = self._tasks_get
         elif method == "CancelTask":
-            result = await self._tasks_cancel(agent_id, params)
+            handler = self._tasks_cancel
         else:
             return _error(request_id, METHOD_NOT_FOUND, "Method not found")
+        if params is None:
+            return _error(request_id, INVALID_PARAMS, "Invalid params")
+        result = await handler(agent_id, params)
         if isinstance(result, tuple):
             code, message = result
             return _error(request_id, code, message)
@@ -115,9 +119,9 @@ class BridgeService:
         text = _extract_message_text(message)
         if text is None:
             return (INVALID_PARAMS, "Invalid params")
-        context_id = _context_id(message)
-        if context_id is None:
-            return (INVALID_PARAMS, "Invalid params")
+        context_id, context_error = await self._resolve_context_id(agent_id, message)
+        if context_error is not None or context_id is None:
+            return context_error or (INVALID_PARAMS, "Invalid params")
         existing = await self._repository.get_context(context_id)
         if existing is not None and existing.get("agent_id") != agent_id:
             return (INVALID_PARAMS, "Context belongs to another agent")
@@ -155,6 +159,30 @@ class BridgeService:
             task = document
         return _task_view(task)
 
+    async def _resolve_context_id(
+        self, agent_id: str, message: Any
+    ) -> tuple[str | None, tuple[int, str] | None]:
+        task_id = message.get("taskId") if isinstance(message, dict) else None
+        if task_id is None:
+            context_id = _context_id(message)
+            if context_id is None:
+                return None, (INVALID_PARAMS, "Invalid params")
+            return context_id, None
+        if not isinstance(task_id, str) or not task_id:
+            return None, (INVALID_PARAMS, "Invalid params")
+        task = await self._repository.get_task(task_id)
+        if task is None or task.get("agent_id") != agent_id:
+            return None, (TASK_NOT_FOUND, "Task not found")
+        task_context_id = task.get("context_id")
+        if not isinstance(task_context_id, str) or not task_context_id:
+            return None, (INVALID_PARAMS, "Invalid params")
+        if (
+            message.get("contextId") is not None
+            and message["contextId"] != task_context_id
+        ):
+            return None, (INVALID_PARAMS, "Task does not belong to the given context")
+        return task_context_id, None
+
     async def _wait_for_task(self, task_id: str) -> dict[str, Any]:
         deadline = time.monotonic() + self._blocking_timeout_seconds
         task: dict[str, Any] | None = None
@@ -167,7 +195,7 @@ class BridgeService:
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(self._poll_interval_seconds)
-        return task or {"task_id": task_id, "state": STATE_FAILED}
+        return task or _vanished_task(task_id)
 
     async def _owned_task(
         self, agent_id: str, params: dict[str, Any]
@@ -196,7 +224,10 @@ class BridgeService:
         if isinstance(task, tuple):
             return task
         if task.get("state") in TERMINAL_TASK_STATES:
-            return _task_view(task)
+            return (
+                TASK_NOT_CANCELABLE,
+                "Task is in a terminal state and cannot be canceled",
+            )
         now = utcnow()
         response_id = task.get("c1_response_id")
         if task.get("state") == STATE_SUBMITTED or not response_id:
@@ -262,7 +293,7 @@ class BridgeService:
 
 def _parse_request(
     body: Any,
-) -> tuple[Any, tuple[int, str] | None, str, dict[str, Any]]:
+) -> tuple[Any, tuple[int, str] | None, str, dict[str, Any] | None]:
     if not isinstance(body, dict):
         return None, (INVALID_REQUEST, "Invalid Request"), "", {}
     request_id = body.get("id")
@@ -275,7 +306,7 @@ def _parse_request(
     if raw_params is None:
         return request_id, None, method, {}
     if not isinstance(raw_params, dict):
-        return request_id, (INVALID_PARAMS, "Invalid params"), method, {}
+        return request_id, None, method, None
     return request_id, None, method, raw_params
 
 
@@ -403,7 +434,21 @@ def _timestamp(task: dict[str, Any]) -> str:
     value = task.get("updated_at")
     if isinstance(value, datetime):
         return _protojson_timestamp(ensure_utc(value))
-    return str(value) if value is not None else ""
+    if isinstance(value, str):
+        parsed = _parse_datetime(value)
+        if parsed is not None:
+            return _protojson_timestamp(ensure_utc(parsed))
+    return ""
+
+
+def _parse_datetime(text: str) -> datetime | None:
+    raw = text.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 def _protojson_timestamp(value: datetime) -> str:
@@ -413,6 +458,16 @@ def _protojson_timestamp(value: datetime) -> str:
     if utc_value.microsecond:
         text += f".{utc_value.microsecond:06d}"
     return text + "Z"
+
+
+def _vanished_task(task_id: str) -> dict[str, Any]:
+    return {
+        "task_id": task_id,
+        "context_id": None,
+        "state": STATE_FAILED,
+        "error": "Task record not found",
+        "updated_at": utcnow(),
+    }
 
 
 def _task_view(task: dict[str, Any]) -> dict[str, Any]:
@@ -431,11 +486,10 @@ def _task_view(task: dict[str, Any]) -> dict[str, Any]:
             "role": "ROLE_AGENT",
             "parts": [{"text": str(error), "mediaType": "text/plain"}],
         }
-    view: dict[str, Any] = {
-        "id": task_id,
-        "contextId": task.get("context_id"),
-        "status": status,
-    }
+    view: dict[str, Any] = {"id": task_id, "status": status}
+    context_id = task.get("context_id")
+    if context_id is not None:
+        view["contextId"] = context_id
     result = task.get("result_text")
     if result is not None:
         view["artifacts"] = [

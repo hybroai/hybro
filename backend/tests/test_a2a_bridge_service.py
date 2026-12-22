@@ -17,6 +17,7 @@ from a2a_bridge.service import (
     INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
+    TASK_NOT_CANCELABLE,
     TASK_NOT_FOUND,
     BridgeService,
 )
@@ -162,6 +163,7 @@ async def test_handle_jsonrpc_allows_loopback_hosts(client_host) -> None:
         ({"jsonrpc": "1.0", "id": 1, "method": "GetTask"}, INVALID_REQUEST),
         ({"jsonrpc": "2.0", "id": 1, "method": 5}, INVALID_REQUEST),
         (_envelope("GetTask", ["not", "a", "dict"]), INVALID_PARAMS),
+        (_envelope("Bogus", ["not", "a", "dict"]), METHOD_NOT_FOUND),
         (_envelope("message/send", _message_params()), METHOD_NOT_FOUND),
         (_envelope("unknown/method", {}), METHOD_NOT_FOUND),
     ],
@@ -247,6 +249,63 @@ async def test_message_send_generates_context_when_missing() -> None:
     context_id = response["result"]["task"]["contextId"]
     assert isinstance(context_id, str) and len(context_id) == 32
     assert await service._repository.get_context(context_id) is not None
+
+
+async def test_message_send_continues_context_from_task_id() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents)
+    first = await service.handle_jsonrpc(
+        AGENT_ID,
+        _envelope("SendMessage", _non_blocking(_message_params("hi", "ctx-1"))),
+    )
+    follow_up = _message_params("again")["message"]
+    follow_up["taskId"] = first["result"]["task"]["id"]
+
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("SendMessage", _non_blocking({"message": follow_up}))
+    )
+
+    result = response["result"]["task"]
+    assert result["id"] != first["result"]["task"]["id"]
+    assert result["contextId"] == "ctx-1"
+    context = await service._repository.get_context("ctx-1")
+    assert context["next_seq"] == 2
+    assert (await service._repository.get_task(result["id"]))["message_text"] == "again"
+
+
+async def test_message_send_rejects_unknown_or_foreign_task_id() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents)
+    _seed_task(service, "task-foreign", agent_id=OTHER_AGENT_ID, context_id="ctx-9")
+
+    async def send(task_id: str) -> dict:
+        message = _message_params("again")["message"]
+        message["taskId"] = task_id
+        return await service.handle_jsonrpc(
+            AGENT_ID, _envelope("SendMessage", _non_blocking({"message": message}))
+        )
+
+    assert (await send("task-404"))["error"]["code"] == TASK_NOT_FOUND
+    assert (await send("task-foreign"))["error"]["code"] == TASK_NOT_FOUND
+    assert await service._repository.get_context("ctx-9") is None
+
+
+async def test_message_send_rejects_task_id_that_disagrees_with_context_id() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents)
+    _seed_task(service, "task-1", context_id="ctx-1")
+    message = _message_params("again", context_id="ctx-2")["message"]
+    message["taskId"] = "task-1"
+
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("SendMessage", _non_blocking({"message": message}))
+    )
+
+    assert response["error"]["code"] == INVALID_PARAMS
+    assert response["error"]["message"] == "Task does not belong to the given context"
 
 
 async def test_message_send_rejects_context_owned_by_another_agent() -> None:
@@ -343,6 +402,71 @@ async def test_message_send_blocking_emits_protojson_timestamp_for_naive_datetim
     expected = datetime(2026, 12, 22, 16, 1, 48, 850123, tzinfo=UTC)
     assert parsed.task.status.timestamp.seconds == int(expected.timestamp())
     assert parsed.task.status.timestamp.nanos == 850123000
+
+
+async def test_message_send_blocking_reports_failed_when_task_record_disappeares() -> (
+    None
+):
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents, blocking_timeout=2.0)
+
+    async def vanish() -> None:
+        await asyncio.sleep(0.03)
+        service._repository._tasks.documents.clear()
+
+    vanisher = asyncio.create_task(vanish())
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("SendMessage", _message_params("hi", "ctx-1"))
+    )
+    await vanisher
+
+    result = response["result"]["task"]
+    assert result["status"]["state"] == "TASK_STATE_FAILED"
+    assert result["status"]["message"]["parts"] == [
+        {"text": "Task record not found", "mediaType": "text/plain"}
+    ]
+    assert "contextId" not in result
+    parsed = json_format.ParseDict(response["result"], SendMessageResponse())
+    assert parsed.task.status.state == TaskState.TASK_STATE_FAILED
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["2026-12-22T16:01:48Z", "2026-12-22T16:01:48+00:00", "2026-12-22 16:01:48"],
+)
+async def test_tasks_get_normalizes_string_timestamps(stored: str) -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents)
+    _seed_task(service, "task-1", state="completed", response_id=None)
+    service._repository._tasks.documents[0]["updated_at"] = stored
+
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("GetTask", {"id": "task-1"})
+    )
+
+    assert response["result"]["status"]["timestamp"] == "2026-12-22T16:01:48Z"
+    parsed = json_format.ParseDict(response["result"], Task())
+    expected = datetime(2026, 12, 22, 16, 1, 48, tzinfo=UTC)
+    assert parsed.status.timestamp.seconds == int(expected.timestamp())
+
+
+async def test_tasks_get_omits_timestamp_it_cannot_parse() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents)
+    _seed_task(service, "task-1", state="completed", response_id=None)
+    service._repository._tasks.documents[0]["updated_at"] = "yesterday"
+
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("GetTask", {"id": "task-1"})
+    )
+
+    assert "timestamp" not in response["result"]["status"]
+    assert json_format.ParseDict(response["result"], Task()).status.state == (
+        TaskState.TASK_STATE_COMPLETED
+    )
 
 
 async def test_tasks_get_errors() -> None:
@@ -495,7 +619,7 @@ async def test_tasks_cancel_keeps_task_when_cancel_call_fails() -> None:
     assert task["cancel_requested"] is True
 
 
-async def test_tasks_cancel_terminal_task_is_noop() -> None:
+async def test_tasks_cancel_terminal_task_is_not_cancelable() -> None:
     agents = FakeAgentRepository()
     agents.agents[AGENT_ID] = _agent_doc()
     service, _, client = _service(agents=agents)
@@ -505,7 +629,10 @@ async def test_tasks_cancel_terminal_task_is_noop() -> None:
         AGENT_ID, _envelope("CancelTask", {"id": "task-1"})
     )
 
-    assert response["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert response["error"]["code"] == TASK_NOT_CANCELABLE
+    assert response["error"]["message"] == (
+        "Task is in a terminal state and cannot be canceled"
+    )
     assert client.canceled == []
 
 

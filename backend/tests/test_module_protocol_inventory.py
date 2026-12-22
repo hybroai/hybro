@@ -136,6 +136,9 @@ EXPECTED_METHODS = {
             "logs",
         },
     },
+    "a2a_bridge.protocols": {
+        "A2ABridgeService": {"get_card", "handle_jsonrpc"},
+    },
     "chat.protocols": {
         "ChatRooms": {
             "create_room",
@@ -281,6 +284,12 @@ CONSUMER_PORT_METHODS = {
     },
     ("execution.orchestrator.a2a_runtime.call_counting", "AgentCallCounter"): {
         "increment_agent_call_count"
+    },
+    ("a2a_bridge.registration", "BridgeAgentRepository"): {
+        "get_by_id",
+        "get_by_source",
+        "mark_agents_inactive",
+        "upsert",
     },
     ("llm_gateway.gateway", "LLMProviderAdapter"): {
         "embed",

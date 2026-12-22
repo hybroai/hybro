@@ -232,7 +232,7 @@ Agents through a loopback-only A2A endpoint):
 | `backend.a2a_bridge_enabled` | `false` | Turn on the bridge. Requires both HarnessRouter fields above; without them the backend logs `a2a_bridge_unconfigured` and serves nothing. |
 | `backend.a2a_bridge_require_loopback` | `true` | Accept bridge card and JSON-RPC requests only from loopback (`127.0.0.1`, `::1`), which is how Hybro calls its own bridge. Set `false` only when a reverse proxy you control fronts the bridge. |
 | `backend.a2a_bridge_base_url` | `http://127.0.0.1:8000/api/v1/a2a/bridge` when empty | Base URL written into each bridged Agent Card and registered as the Agent's `public_url`. Same URL rules as `harnessrouter_base_url`. |
-| `backend.a2a_bridge_blocking_timeout_seconds` | `30` | Longest a `message/send` request waits for the HarnessRouter response before returning a `working` task. Must be greater than 0. |
+| `backend.a2a_bridge_blocking_timeout_seconds` | `30` | Longest a `SendMessage` request waits for the HarnessRouter response before returning a `TASK_STATE_WORKING` task. Must be greater than 0. |
 | `backend.a2a_bridge_poll_interval_seconds` | `1` | Time between bridge worker passes (task dispatch, response refresh, registration reconcile). Must be greater than 0. |
 | `backend.a2a_bridge_reconcile_interval_seconds` | `300` | Longest time between bridging HarnessRouter's harness list into the Agent registry. Must be greater than 0. |
 
