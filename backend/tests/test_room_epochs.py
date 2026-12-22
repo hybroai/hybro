@@ -64,15 +64,11 @@ async def test_reads_and_checks_follow_the_active_row(store):
     assert await store.read_active("room-1") is None
     await store.activate("room-1", "create-1", activated_at=NOW)
     assert (await store.read_active("room-1")).epoch == 1
-    assert await store.verify_active("room-1", 1)
 
     await store.deactivate("room-1", 1, "delete-1", deactivated_at=NOW)
 
     assert await store.read_active("room-1") is None
     assert (await store.read("room-1")).deletion_id == "delete-1"
-    assert not await store.verify_active("room-1", 1)
-    assert await store.verify_cleanup_epoch("room-1", 1, "delete-1")
-    assert not await store.verify_cleanup_epoch("room-1", 1, "other")
 
 
 async def test_a_deactivation_replays_and_refuses_another_epoch(store):

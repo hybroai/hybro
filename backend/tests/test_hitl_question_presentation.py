@@ -13,8 +13,6 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from api_gateway.routes.hitl_routes import _pending_hitl_public_payload
-from common.dto import HITLRequest
 from common.dto.delivery import HITLRequestEvent
 from common.dto.hitl import A2AInteractionSpec, HITLQuestionAnswer, HITLQuestionSpec
 from delivery.translator import to_sse_frame
@@ -246,31 +244,3 @@ def test_hitl_request_frames_carry_the_presentation():
     assert "choice_options" not in frames[1]
     assert "header" not in frames[2]
     assert frames[2]["allow_other"] is False
-
-
-def test_pending_questions_carry_the_presentation():
-    questions = structured_spec().questions
-    payloads = [
-        _pending_hitl_public_payload(
-            HITLRequest(
-                request_id=question.question_id,
-                conversation_id="room-1",
-                user_message_id="user-1",
-                source="agent",
-                prompt=question.prompt,
-                prompt_type=question.answer_kind,
-                interaction_id="trip-1",
-                question_count=len(questions),
-                question_index=index,
-                **_presentation(question),
-            )
-        )
-        for index, question in enumerate(questions)
-    ]
-
-    assert {key: payloads[0].get(key) for key in EXPECTED_DESTINATION} == (
-        EXPECTED_DESTINATION
-    )
-    assert payloads[1]["required"] is False
-    assert payloads[2]["allow_other"] is False
-    assert "header" not in payloads[2]

@@ -25,7 +25,6 @@ from conversation.repository.quote_mongo import RoomQuoteMongoRepository
 from conversation.repository.room_epochs import MongoRoomEpochStore
 from conversation.translators import create_room_doc, user_message_doc_from_input
 from models.agent import AgentCapabilityIssue
-from models.hitl import HITLRequest
 from models.quote import QuotedSnippet
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
 from tests.test_room_repository import FakeCollection, FakeMongo
@@ -140,24 +139,6 @@ async def test_room_epoch_writes_store_room_id_key() -> None:
     await MongoRoomEpochStore(epochs).activate("room-1", "creation-1", activated_at=NOW)
 
     _assert_stored(epochs.docs)
-
-
-def test_persisted_model_dumps_use_room_id_and_load_legacy_documents() -> None:
-    request = HITLRequest(
-        schema_version=3,
-        interaction_id="interaction-1",
-        question_index=0,
-        question_count=1,
-        conversation_id="room-1",
-        user_message_id="user-1",
-        application_route="supervisor_run",
-        public_source="supervisor",
-        evidence_origin="supervisor",
-        prompt="Which one?",
-    )
-    dumped = request.model_dump(mode="python")
-    assert "conversation_id" not in dumped
-    assert HITLRequest.model_validate(dumped) == request
 
 
 def test_wire_and_stored_models_load_room_id_documents() -> None:

@@ -89,9 +89,6 @@ _AGENT_CALL_DENIED_TEXT = "A check rule set by the owner denies this agent call.
 AGENT_CALL_REFUSED = "agent_call_refused"
 _AGENT_CALL_REFUSED_TEXT = "The owner refused this agent call."
 
-# The only two answers to a check rule's question. Exactly the first approves.
-RULE_ASK_APPROVE = "Approve"
-RULE_ASK_REJECT = "Reject"
 
 _REQUEST_USER_INPUT_PENDING_AGENT_QUESTIONS_ERROR = (
     "An Agent's typed questions are awaiting a decision. Forward them "

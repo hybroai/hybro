@@ -58,13 +58,7 @@ def test_sse_status_endpoint_is_deprecated_in_openapi():
     [
         "processing_status",
         "run_event",
-        "agent_response_partial",
         "agent_response",
-        "task_submitted",
-        "task_update",
-        "artifact_update",
-        "error",
-        "cancellation",
         "hitl_request",
         "hitl_response",
     ],
@@ -74,16 +68,10 @@ def test_pinned_delta_frame_type_strings(event_type):
 
     from common.dto import (
         AgentMessageFinal,
-        AgentMessagePartial,
-        ArtifactUpdateEvent,
-        CancellationEvent,
-        ErrorEvent,
         HITLRequestEvent,
         HITLResolvedEvent,
         ProcessingStatusEvent,
         RunEventNotification,
-        TaskSubmittedEvent,
-        TaskUpdateEvent,
     )
     from common.utils.time import utcnow
 
@@ -100,24 +88,8 @@ def test_pinned_delta_frame_type_strings(event_type):
             payload={"internal_turn_id": "turn-1", "attempt": 1},
             correlation_id="c",
         ),
-        "agent_response_partial": AgentMessagePartial(
-            conversation_id="r", message_id="m", agent_id="a", content_delta="d"
-        ),
         "agent_response": AgentMessageFinal(
             conversation_id="r", message_id="m", agent_id="a", content={}
-        ),
-        "task_submitted": TaskSubmittedEvent(
-            conversation_id="r", message_id="m", task_id="t", agent_name="a"
-        ),
-        "task_update": TaskUpdateEvent(
-            conversation_id="r", message_id="m", status="working"
-        ),
-        "artifact_update": ArtifactUpdateEvent(
-            conversation_id="r", message_id="m", agent_id="a", artifact={}
-        ),
-        "error": ErrorEvent(conversation_id="r", error="boom"),
-        "cancellation": CancellationEvent(
-            conversation_id="r", message_id="m", reason="why"
         ),
         "hitl_request": HITLRequestEvent(
             conversation_id="r",

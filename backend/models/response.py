@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from common.a2a_constants import CommonTaskState
 from common.types import AgentCard
-from models.room import Room, RoomAgentMessage, RoomMessage, RoomUserMessage
+from models.room import Room, RoomMessage, RoomUserMessage
 
 
 class Step(BaseModel):
@@ -27,17 +27,6 @@ class InspectionCenterResponse(BaseModel):
     agent_url: str
     agent_card: AgentCard | None = None
     result: list[str]
-    status_code: int = 200
-
-
-class OrchestrationResponse(BaseModel):
-    task_id: str | None = None
-    conversation_id: str | None = None
-    meta_task_ids: list[str] | None = None
-    room_agent_message_list: list[RoomAgentMessage] | None = None
-    agent_id: str | None = None
-    success: bool
-    error: str | None = None
     status_code: int = 200
 
 

@@ -11,11 +11,7 @@ from pydantic import ValidationError as PydanticValidationError
 from common.dto import (
     AgentInfo,
     AgentMessageFinal,
-    AgentMessagePartial,
-    ArtifactUpdateEvent,
-    CancellationEvent,
     DeliveryEventBase,
-    ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
@@ -357,15 +353,6 @@ def test_delivery_event_schemas_match_design_doc():
             "payload",
             "correlation_id",
         },
-        AgentMessagePartial: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "message_id",
-            "agent_id",
-            "content_delta",
-        },
         AgentMessageFinal: {
             "conversation_id",
             "timestamp",
@@ -375,14 +362,6 @@ def test_delivery_event_schemas_match_design_doc():
             "agent_id",
             "content",
             "delivery_id",
-        },
-        CancellationEvent: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "message_id",
-            "reason",
         },
         HITLRequestEvent: {
             "conversation_id",
@@ -483,34 +462,6 @@ def test_delivery_event_schemas_match_design_doc():
             "parts",
             "client_request_id",
         },
-        ArtifactUpdateEvent: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "message_id",
-            "agent_id",
-            "artifact",
-            "append",
-            "last_chunk",
-            "client_request_id",
-        },
-        ErrorEvent: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "error",
-            "error_type",
-            "message_id",
-            "agent_id",
-            "retry_after_seconds",
-            "user_requests_used",
-            "user_requests_limit",
-            "system_requests_used",
-            "system_requests_limit",
-            "client_request_id",
-        },
     }
 
     for dto, fields in expected_fields.items():
@@ -527,14 +478,7 @@ def test_delivery_event_schemas_match_design_doc():
             "run_event_type",
             "payload",
         },
-        AgentMessagePartial: {
-            "conversation_id",
-            "message_id",
-            "agent_id",
-            "content_delta",
-        },
         AgentMessageFinal: {"conversation_id", "message_id", "agent_id"},
-        CancellationEvent: {"conversation_id", "message_id"},
         HITLRequestEvent: {
             "conversation_id",
             "request_id",
@@ -546,8 +490,6 @@ def test_delivery_event_schemas_match_design_doc():
         HITLResolvedEvent: {"conversation_id", "request_id", "message_id", "source"},
         TaskSubmittedEvent: {"conversation_id", "message_id", "task_id", "agent_name"},
         TaskUpdateEvent: {"conversation_id", "message_id", "status"},
-        ArtifactUpdateEvent: {"conversation_id", "message_id", "agent_id", "artifact"},
-        ErrorEvent: {"conversation_id", "error"},
     }
 
     for dto, fields in expected_required_fields.items():
@@ -601,33 +543,6 @@ def test_protocol_methods_match_design_doc():
         protocols.RoomOwnershipReader: {
             "get_room_owner",
             "verify_room_agent_membership",
-        },
-        protocols.ExecutionEngine: {
-            "execute",
-            "start_orchestration",
-            "schedule_orchestration",
-            "is_orchestration_pending",
-            "pending_orchestration_message_ids",
-            "cancel",
-            "get_runs_for_room",
-            "has_settling_runs",
-            "get_latest_runs_for_rooms",
-            "get_runs_for_rooms",
-            "cancel_inflight_tasks",
-            "step_results",
-            "has_run",
-            "end_unstarted",
-            "release_unstarted",
-        },
-        protocols.HITLManager: {
-            "resolve_hitl_batch",
-            "answer_client_question",
-            "get_pending_hitl",
-            "get_client_questions",
-            "get_run_questions",
-            "forward_agent_question",
-            "reply_client_question",
-            "cancel_hitl_interaction",
         },
         protocols.RoomRouteReader: {"get_room_by_room_id"},
         protocols.SSEStateReader: {"get_room_user_message_by_message_id"},
@@ -766,30 +681,6 @@ def test_protocol_methods_match_design_doc():
             "respect_visibility",
             "requesting_user_id",
         ],
-    )
-    _assert_params(
-        protocols.ExecutionEngine.cancel,
-        ["self", "conversation_id", "message_id", "requested_by_user_id", "cause"],
-    )
-    _assert_params(
-        protocols.HITLManager.cancel_hitl_interaction,
-        ["self", "conversation_id", "interaction_id", "expected_version", "cause"],
-    )
-    _assert_params(
-        protocols.HITLManager.answer_client_question,
-        [
-            "self",
-            "conversation_id",
-            "interaction_id",
-            "items",
-            "answer",
-            "responder_id",
-            "answered_by_client_id",
-        ],
-    )
-    _assert_params(
-        protocols.HITLManager.reply_client_question,
-        ["self", "conversation_id", "interaction_id", "reply_id", "text"],
     )
     _assert_params(protocols.SSEConnectionLike.get_message, ["self", "timeout"])
     _assert_params(

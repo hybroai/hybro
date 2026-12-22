@@ -172,8 +172,7 @@ async def test_deletion_deactivates_epoch_tombstone_survives_and_recreation_incr
     )
     assert outcome == "accepted"
     assert recreated.epoch == 2
-    assert await epoch_store.verify_active("room-1", 2)
-    assert not await epoch_store.verify_active("room-1", 1)
+    assert (await epoch_store.read_active("room-1")).epoch == 2
 
 
 async def test_deletion_epoch_conflict_returns_409_before_cleanup():

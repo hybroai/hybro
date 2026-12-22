@@ -562,76 +562,29 @@ async def test_in_memory_store_deletes_only_that_rooms_events():
 
 
 @pytest.mark.asyncio
-async def test_a_sealed_hole_moves_a_late_writer_to_a_new_seq_with_its_key(caplog):
+@pytest.mark.parametrize("skip_grace", [0, 1])
+async def test_a_retry_that_loses_leaves_no_hole_at_its_own_seq(skip_grace):
+    """With a grace of 1 the winner has already healed the seq the loser fills."""
     from delivery.room_events import MongoRoomEventStore
 
     mongo = _FakeMongoDAL()
     mongo.start_session = None
     delayed = _DelayedEventsCollection()
     mongo.collections["room_events"] = _FakeCollection(delayed)
-    # No healing on later appends: only the seal fills the hole.
-    store = MongoRoomEventStore(mongo=mongo, skip_grace=0)
+    store = MongoRoomEventStore(mongo=mongo, skip_grace=skip_grace)
+    event = {
+        "conversation_id": "room-1",
+        "kind": "run_event",
+        "payload_public": {},
+        "idempotency_key": "slow-event",
+    }
 
-    slow_task = asyncio.create_task(
-        store.append(
-            conversation_id="room-seal",
-            kind="run_event",
-            payload_public={"type": "run_settled"},
-            idempotency_key="slow-event",
-        )
-    )
+    loser = asyncio.create_task(store.append(**event))
     await delayed.slow_insert_entered.wait()
-    assert await store.latest_seq("room-seal") == 1
-
-    with caplog.at_level("WARNING"):
-        assert await store.seal_hole("room-seal", 1) is True
-    # Sealing again, or a seq the counter has not passed, writes nothing.
-    assert await store.seal_hole("room-seal", 1) is False
-    assert await store.seal_hole("room-seal", 2) is False
-    sealed = [r for r in caplog.records if r.getMessage() == "room_event_hole_sealed"]
-    assert len(sealed) == 1
-    assert sealed[0].room_seq == 1
-
+    winner = await store.append(**event)
     delayed.release_slow_insert.set()
-    slow = await slow_task
 
-    assert slow.persisted is True
-    assert slow.room_seq == 2
-    rows = await store.read_range("room-seal", include_skipped=True)
-    assert [(row["room_seq"], row["kind"], row["room_event_id"]) for row in rows] == [
-        (1, "skipped", "skip:room-seal:1"),
-        (2, "run_event", "slow-event"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_sealing_a_seq_that_holds_a_record_changes_nothing():
-    from delivery.room_events import MongoRoomEventStore
-
-    mongo = _FakeMongoDAL()
-    mongo.start_session = None
-    store = MongoRoomEventStore(mongo=mongo, skip_grace=0)
-    await store.append(
-        conversation_id="room-1", kind="run_event", payload_public={"a": 1}
-    )
-
-    assert await store.seal_hole("room-1", 1) is False
-    rows = await store.read_range("room-1", include_skipped=True)
-    assert [row["kind"] for row in rows] == ["run_event"]
-
-
-@pytest.mark.asyncio
-async def test_the_in_memory_store_seals_a_burned_seq():
-    store = InMemoryRoomEventStore()
-    burned = store.burn_seq("room-1")
-    await store.append(conversation_id="room-1", kind="run_event", payload_public={})
-
-    assert await store.read_range("room-1", include_skipped=True) == [
-        (await store.read_range("room-1"))[0]
-    ]
-    assert await store.seal_hole("room-1", burned) is True
-    assert await store.seal_hole("room-1", burned) is False
-    assert await store.seal_hole("room-1", 9) is False
+    assert (await loser).room_seq == winner.room_seq == 2
     rows = await store.read_range("room-1", include_skipped=True)
     assert [(row["room_seq"], row["kind"]) for row in rows] == [
         (1, "skipped"),

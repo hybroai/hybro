@@ -148,21 +148,15 @@ async def test_dedup_short_circuits_skip_persistence():
 
 
 @pytest.mark.asyncio
-async def test_distinct_deltas_with_identical_content_do_not_collapse():
-    # Per-stream monotonic idempotency component: two partial deltas carrying
-    # the same content are distinct logical events and persist as two docs.
+async def test_a_repeated_status_with_identical_content_does_not_collapse():
+    # Two equal statuses of one message are two events and persist as two docs.
     store = InMemoryRoomEventStore()
     publisher = make_publisher(transport=FakeTransport(), room_events=store)
 
-    from common.dto import AgentMessagePartial
-
     for _ in range(2):
         await publisher.emit_checked_identified(
-            AgentMessagePartial(
-                conversation_id="room-1",
-                message_id="msg-1",
-                agent_id="a1",
-                content_delta="Hi",
+            ProcessingStatusEvent(
+                conversation_id="room-1", message_id="msg-1", status="processing"
             )
         )
 

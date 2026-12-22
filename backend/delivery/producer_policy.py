@@ -6,17 +6,10 @@ from typing import Literal
 
 from common.dto.delivery import (
     AgentMessageFinal,
-    AgentMessagePartial,
-    ArtifactUpdateEvent,
-    CancellationEvent,
-    ClientQuestionEvent,
-    ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
     RunEventNotification,
-    TaskSubmittedEvent,
-    TaskUpdateEvent,
 )
 
 FieldPolicy = Literal[
@@ -68,15 +61,6 @@ ROOM_EVENT_PRODUCER_POLICY: dict[type, dict[str, FieldPolicy]] = {
             "correlation_id": "identity",
         },
     ),
-    AgentMessagePartial: _fields(
-        AgentMessagePartial,
-        {
-            "event_type": "prohibited_canonical",
-            "message_id": "identity",
-            "agent_id": "private_only",
-            "content_delta": "private_only",
-        },
-    ),
     AgentMessageFinal: _fields(
         AgentMessageFinal,
         {
@@ -85,65 +69,6 @@ ROOM_EVENT_PRODUCER_POLICY: dict[type, dict[str, FieldPolicy]] = {
             "agent_id": "allowlisted_control",
             "content": "sanitized_text",
             "delivery_id": "identity",
-        },
-    ),
-    TaskSubmittedEvent: _fields(
-        TaskSubmittedEvent,
-        {
-            "event_type": "allowlisted_control",
-            "run_id": "identity",
-            "opaque_public_call_id": "identity",
-            "message_id": "identity",
-            "task_id": "identity",
-            "agent_name": "safe_summary",
-            "status": "allowlisted_control",
-            "related_message_id": "identity",
-            "created_at": "allowlisted_control",
-            "client_request_id": "identity",
-        },
-    ),
-    TaskUpdateEvent: _fields(
-        TaskUpdateEvent,
-        {
-            "event_type": "allowlisted_control",
-            "run_id": "identity",
-            "opaque_public_call_id": "identity",
-            "message_id": "identity",
-            "status": "allowlisted_control",
-            "delivery_id": "identity",
-            "requires_input": "allowlisted_control",
-            "requires_auth": "allowlisted_control",
-            "agent_name": "safe_summary",
-            "related_message_id": "identity",
-            "created_at": "allowlisted_control",
-            "client_request_id": "identity",
-        },
-    ),
-    ArtifactUpdateEvent: _fields(
-        ArtifactUpdateEvent,
-        {
-            "event_type": "prohibited_canonical",
-            "message_id": "identity",
-            "agent_id": "private_only",
-            "artifact": "private_only",
-            "append": "private_only",
-            "last_chunk": "private_only",
-            "client_request_id": "identity",
-        },
-    ),
-    ErrorEvent: _fields(
-        ErrorEvent,
-        {
-            "event_type": "prohibited_canonical",
-            "message_id": "identity",
-            "client_request_id": "identity",
-        },
-    ),
-    CancellationEvent: _fields(
-        CancellationEvent,
-        {
-            "event_type": "prohibited_canonical",
-            "message_id": "identity",
         },
     ),
     HITLRequestEvent: _fields(
@@ -164,19 +89,6 @@ ROOM_EVENT_PRODUCER_POLICY: dict[type, dict[str, FieldPolicy]] = {
             "question_index": "allowlisted_control",
             "related_user_message_id": "identity",
             "client_request_id": "identity",
-        },
-    ),
-    ClientQuestionEvent: _fields(
-        ClientQuestionEvent,
-        {
-            "event_type": "allowlisted_control",
-            "run_id": "identity",
-            "interaction_id": "identity",
-            "interaction_revision": "identity",
-            "request_ids": "identity",
-            "action": "allowlisted_control",
-            "client_request_id": "identity",
-            "reply_summary": "sanitized_text",
         },
     ),
     HITLResolvedEvent: _fields(

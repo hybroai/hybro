@@ -26,8 +26,6 @@ from common.protocols.delivery_protocols import (
     SSERouteTransport,
 )
 from common.protocols.execution_protocols import (
-    ExecutionEngine,
-    HITLManager,
     RoomDistributedLock,
 )
 from common.protocols.json_types import JsonMap, JsonScalar, JsonValue
@@ -59,11 +57,9 @@ __all__ = [
     "AgentRegistry",
     "DeliveryEventPublisher",
     "EventPublisher",
-    "ExecutionEngine",
     "FileStorage",
     "HealthCheck",
     "PreparedFileStream",
-    "HITLManager",
     "JsonMap",
     "JsonScalar",
     "JsonValue",

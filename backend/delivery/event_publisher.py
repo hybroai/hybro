@@ -8,15 +8,12 @@ from typing import Any
 
 from common.dto import (
     AgentMessageFinal,
-    ClientQuestionEvent,
     DeliveryEmitStatus,
     DeliveryEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
     RunEventNotification,
-    TaskSubmittedEvent,
-    TaskUpdateEvent,
 )
 from common.observability import (
     MetricsCollector,
@@ -68,10 +65,8 @@ class EventPublisherImpl:
         self.instance_id = instance_id
         self._metrics = metrics or NoopMetricsCollector()
         self.room_events = room_events
-        # Publisher-maintained per-stream monotonic counters used to build
-        # deterministic idempotency keys for non-terminal events (plan §5).
-        # Keyed by entity/stream identity, never a DTO field or caller kwarg.
-        self._stream_counters: dict[str, int] = {}
+        # How many statuses that end nothing were sent for each message id.
+        self._status_counters: dict[str, int] = {}
         self.dead_letters: deque[dict[str, Any]] = deque(
             maxlen=config.dead_letter_memory_maxlen
         )
@@ -312,11 +307,6 @@ class EventPublisherImpl:
                 and event.status in self.config.terminal_processing_statuses
             )
             or (
-                isinstance(event, TaskUpdateEvent)
-                and event.delivery_id is not None
-                and event.status in self.config.terminal_processing_statuses
-            )
-            or (
                 isinstance(event, RunEventNotification)
                 and event.delivery_id is not None
             )
@@ -339,19 +329,10 @@ class EventPublisherImpl:
         delivery_id = getattr(event, "delivery_id", None)
         if delivery_id:
             return str(delivery_id)
-        if isinstance(event, TaskSubmittedEvent):
-            return event.task_id
-        if isinstance(event, TaskUpdateEvent) and event.run_id:
-            return (
-                event.delivery_id
-                or f"{event.run_id}:{event.opaque_public_call_id}:{event.status}"
-            )
         if isinstance(event, HITLRequestEvent):
             return f"{event.request_id}:{event.question_index}"
         if isinstance(event, HITLResolvedEvent):
             return f"{event.request_id}:{event.status}"
-        if isinstance(event, ClientQuestionEvent):
-            return _client_question_identity(event)
         message_id = getattr(event, "message_id", None)
         if message_id:
             return str(message_id)
@@ -385,46 +366,13 @@ class EventPublisherImpl:
                 f"hitl_response:{event.conversation_id}:{interaction}:"
                 f"{event.request_id}:{event.status}"
             )
-        if isinstance(event, ClientQuestionEvent):
-            return (
-                f"client_question:{event.conversation_id}:"
-                f"{_client_question_identity(event)}"
-            )
-        stable = self._persisted_event_id(event)
-        if stable is not None and isinstance(
-            event,
-            (
-                RunEventNotification,
-                TaskSubmittedEvent,
-                TaskUpdateEvent,
-                AgentMessageFinal,
-            ),
-        ):
-            return f"{event.event_type}:{stable}"
-        stream_key = self._stream_key(event)
-        counter = self._stream_counters.get(stream_key, 0) + 1
-        self._stream_counters[stream_key] = counter
+        if isinstance(event, RunEventNotification | AgentMessageFinal):
+            return f"{event.event_type}:{self._persisted_event_id(event)}"
+        # A status that repeats is a new record: a counter for each message.
+        counter = self._status_counters.get(event.message_id, 0) + 1
+        self._status_counters[event.message_id] = counter
         digest = _frame_data_digest(frame_data)
-        return f"{event.event_type}:{stream_key}:{counter}:{digest}"
-
-    @staticmethod
-    def _stream_key(event: DeliveryEvent) -> str:
-        """Per-stream identity for the monotonic idempotency component."""
-
-        if isinstance(event, HITLResolvedEvent):
-            return f"{event.request_id}:{event.status}"
-        if isinstance(event, ClientQuestionEvent):
-            return _client_question_identity(event)
-        message_id = getattr(event, "message_id", None)
-        if message_id:
-            return str(message_id)
-        request_id = getattr(event, "request_id", None)
-        if request_id:
-            return str(request_id)
-        event_id = getattr(event, "event_id", None)
-        if event_id:
-            return str(event_id)
-        return event.event_type
+        return f"{event.event_type}:{event.message_id}:{counter}:{digest}"
 
     async def _dead_letter(self, stage: str, payload: Any, exc: Exception) -> None:
         envelope = {
@@ -466,8 +414,3 @@ class EventPublisherImpl:
 
 
 __all__ = ["EventPublisherImpl"]
-
-
-def _client_question_identity(event: ClientQuestionEvent) -> str:
-    """Interaction, revision and action."""
-    return f"{event.interaction_id}:{event.interaction_revision}:{event.action}"

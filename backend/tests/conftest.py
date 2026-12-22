@@ -33,10 +33,8 @@ from tests.fakes import config_bootstrap as _config_bootstrap  # noqa: F401
 
 # isort: split
 from common.auth import ClerkUser
-from common.dto.hitl import HITLApplicationRoute, HITLEvidenceOrigin, HITLPublicSource
 from common.observability import events as _observability_events
 from models.agent import Agent, AgentStatus
-from models.hitl import HITLPromptType, HITLRequest, HITLStatus
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
 
 # A catalog violation (unknown event, missing field, reserved key) raises in
@@ -387,27 +385,6 @@ def sample_agent_message_with_task(
         has_task_tracking=True,
         task_created_at=FROZEN_TIME,
         task_updated_at=FROZEN_TIME,
-    )
-
-
-@pytest.fixture
-def sample_hitl_request(sample_room, sample_user_message) -> HITLRequest:
-    """Create a sample HITL request."""
-    return HITLRequest(
-        schema_version=3,
-        request_id="test-hitl-req-001",
-        interaction_id="test-hitl-req-001",
-        question_index=0,
-        question_count=1,
-        conversation_id=sample_room.conversation_id,
-        user_message_id=sample_user_message.message_id,
-        application_route=HITLApplicationRoute.SUPERVISOR_RUN,
-        public_source=HITLPublicSource.SUPERVISOR,
-        evidence_origin=HITLEvidenceOrigin.SUPERVISOR,
-        prompt="Could you please clarify what you mean?",
-        prompt_type=HITLPromptType.TEXT,
-        status=HITLStatus.PENDING,
-        created_at=FROZEN_TIME,
     )
 
 

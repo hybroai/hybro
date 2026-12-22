@@ -23,7 +23,7 @@ from api_gateway.owner_session import get_current_user
 from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from chat.protocols import ChatOrchestratorPort, ChatQuestionRefused
 from common.auth import ClerkUser
-from common.dto import HITLCancelCommand, HITLRequest
+from common.dto import HITLCancelCommand
 from common.json_types import JsonMap
 from common.observability import events as E
 from common.observability import log_id
@@ -123,22 +123,6 @@ def _raise_http_for_hitl_error(
             detail={"message": message, "code": code, **(details or {})},
         ) from exc
     raise HTTPException(status_code=status_code, detail=message) from exc
-
-
-def _pending_hitl_public_payload(request: HITLRequest) -> dict:
-    payload = request.model_dump(
-        mode="json",
-        include=_PUBLIC_PENDING_HITL_FIELDS,
-        exclude_none=True,
-    )
-    payload["message_id"] = (
-        request.display_message_id
-        or request.continuation_message_id
-        or request.message_id
-        or request.user_message_id
-    )
-    payload["related_message_id"] = request.user_message_id
-    return payload
 
 
 def _pending_chat_card_payload(entry: JsonMap) -> JsonMap:

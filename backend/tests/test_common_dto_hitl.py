@@ -4,16 +4,12 @@ from pydantic import TypeAdapter, ValidationError
 from common.dto.hitl import (
     HITLAnswer,
     HITLAnswerKind,
-    HITLApplicationRoute,
     HITLAuthorizationResultAnswer,
     HITLCancelCommand,
-    HITLEvidenceOrigin,
     HITLInteractionKind,
     HITLPolicyDecisionAnswer,
-    HITLPublicSource,
     HITLQuestionAnswer,
     HITLQuestionSpec,
-    HITLRouteSnapshot,
 )
 
 
@@ -22,20 +18,6 @@ def test_hitl_contract_enum_values_are_stable():
         "questionnaire",
         "auth_challenge",
         "policy_decision",
-    }
-    assert {item.value for item in HITLApplicationRoute} == {
-        "supervisor_run",
-        "session_step",
-    }
-    assert {item.value for item in HITLPublicSource} == {
-        "supervisor",
-        "agent",
-        "system",
-    }
-    assert {item.value for item in HITLEvidenceOrigin} == {
-        "agent",
-        "supervisor",
-        "system",
     }
     assert {item.value for item in HITLAnswerKind} == {
         "text",
@@ -146,39 +128,6 @@ def test_question_choice_inventory_and_answer_selection_are_validated():
     )
     with pytest.raises(ValueError, match="inventory"):
         question.validate_answer(rejected)
-
-
-def test_route_snapshot_requires_route_specific_identifiers():
-    with pytest.raises(ValidationError, match="orchestration_run_id"):
-        HITLRouteSnapshot(route="supervisor_run")
-
-    with pytest.raises(ValidationError, match="must not include an A2A target"):
-        HITLRouteSnapshot(
-            route="supervisor_run",
-            orchestration_run_id="run-1",
-            task_id="task-1",
-        )
-    with pytest.raises(ValidationError):
-        HITLRouteSnapshot(
-            route="a2a_resume",
-            task_id="task-1",
-            context_id="context-1",
-            continuation_message_id="message-1",
-            agent_id="agent-1",
-        )
-
-    snapshot = HITLRouteSnapshot(
-        route="supervisor_run",
-        orchestration_run_id="run-1",
-    )
-    reconstructed = HITLRouteSnapshot.model_validate(
-        {"orchestration_run_id": "run-1", "route": "supervisor_run"}
-    )
-    assert snapshot.fingerprint == reconstructed.fingerprint
-    assert (
-        snapshot.fingerprint
-        == "b4952cb648d9a380f0ecaddf4d73a5ab3dae7c3da7853f66f8954685bf2837b2"
-    )
 
 
 def test_cancel_is_a_versioned_command_not_an_answer():

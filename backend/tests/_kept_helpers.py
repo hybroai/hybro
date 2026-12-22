@@ -94,20 +94,5 @@ class InMemoryRoomEpochStore:
         self._records[conversation_id] = _clone(record)
         return "accepted", _clone(record)
 
-    async def verify_active(self, conversation_id: str, epoch: int) -> bool:
-        record = self._records.get(conversation_id)
-        return bool(record and record.active and record.epoch == epoch)
-
-    async def verify_cleanup_epoch(
-        self, conversation_id: str, epoch: int, deletion_id: str
-    ) -> bool:
-        record = self._records.get(conversation_id)
-        return bool(
-            record
-            and not record.active
-            and record.epoch == epoch
-            and record.deletion_id == deletion_id
-        )
-
 
 __all__ = ["NOW", "FixedClock", "InMemoryRoomEpochStore", "NeverCancelled"]

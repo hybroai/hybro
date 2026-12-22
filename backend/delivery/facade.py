@@ -1,27 +1,12 @@
 import asyncio
-import time
-from enum import Enum
 from typing import Any
 
-from cachetools import TTLCache
-
 from common.dto import (
-    DeliveryEmitStatus,
     DeliveryEvent,
-    TaskSubmittedEvent,
-    TaskUpdateEvent,
 )
-from common.observability import events as E
-from common.observability import get_logger
 from common.protocols import EventPublisher, RedisKV
 from delivery.config import DeliveryConfig
 from delivery.types import SSETransport
-
-logger = get_logger(__name__)
-
-
-def _enum_value(value: Any) -> Any:
-    return value.value if isinstance(value, Enum) else value
 
 
 class DeliveryFacade:
@@ -47,14 +32,6 @@ class DeliveryFacade:
         self._delivery_pubsub_connected = False
         self._started = False
         self._kv_closed = False
-        self._delivery_started_at: TTLCache[tuple[str, str], float] = TTLCache(
-            maxsize=config.delivery_started_cache_maxsize,
-            ttl=config.delivery_started_ttl_seconds,
-        )
-        self._terminal_delivery_logged: TTLCache[tuple[str, str], bool] = TTLCache(
-            maxsize=config.terminal_dedup_cache_maxsize,
-            ttl=config.terminal_dedup_ttl_seconds,
-        )
 
     @property
     def delivery_kv_connected(self) -> bool:
@@ -127,113 +104,6 @@ class DeliveryFacade:
         await self._close_kv_once()
         self._started = False
 
-    async def send_task_submitted(
-        self,
-        conversation_id: str,
-        message_id: str,
-        task_id: str,
-        agent_name: str,
-        agent_id: str | None = None,
-        run_id: str | None = None,
-        opaque_public_call_id: str | None = None,
-        status: Any = "working",
-        related_message_id: str | None = None,
-        created_at: str | None = None,
-        step_number: int | None = None,
-        total_steps: int | None = None,
-        task_content: str | None = None,
-        client_request_id: str | None = None,
-    ) -> None:
-        self._delivery_started_at.setdefault(
-            (conversation_id, message_id),
-            time.perf_counter(),
-        )
-        await self.emit(
-            TaskSubmittedEvent(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                task_id=task_id,
-                agent_name=agent_name,
-                run_id=run_id,
-                opaque_public_call_id=opaque_public_call_id,
-                agent_id=agent_id,
-                status=_enum_value(status),
-                related_message_id=related_message_id,
-                created_at=created_at,
-                step_number=step_number,
-                total_steps=total_steps,
-                task_content=task_content,
-                client_request_id=client_request_id,
-            )
-        )
-
-    async def send_task_update(
-        self,
-        conversation_id: str,
-        message_id: str,
-        status: Any,
-        content: str | None = None,
-        run_id: str | None = None,
-        opaque_public_call_id: str | None = None,
-        error: str | None = None,
-        requires_input: bool = False,
-        requires_auth: bool = False,
-        status_message: str | None = None,
-        agent_name: str | None = None,
-        agent_id: str | None = None,
-        related_message_id: str | None = None,
-        created_at: str | None = None,
-        step_number: int | None = None,
-        total_steps: int | None = None,
-        task_content: str | None = None,
-        parts: list[dict[str, Any]] | None = None,
-        client_request_id: str | None = None,
-        delivery_id: str | None = None,
-    ) -> bool:
-        event = TaskUpdateEvent(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            status=_enum_value(status),
-            run_id=run_id,
-            opaque_public_call_id=opaque_public_call_id,
-            content=content,
-            error=error,
-            requires_input=requires_input,
-            requires_auth=requires_auth,
-            status_message=status_message,
-            agent_name=agent_name,
-            agent_id=agent_id,
-            related_message_id=related_message_id,
-            created_at=created_at,
-            step_number=step_number,
-            total_steps=total_steps,
-            task_content=task_content,
-            parts=parts,
-            client_request_id=client_request_id,
-            delivery_id=delivery_id,
-        )
-        checked = getattr(self._event_publisher, "emit_checked", None)
-        if delivery_id and callable(checked):
-            outcome = await checked(event)
-            delivered = outcome in {
-                DeliveryEmitStatus.DELIVERED,
-                DeliveryEmitStatus.ALREADY_DELIVERED,
-                DeliveryEmitStatus.DELIVERED.value,
-                DeliveryEmitStatus.ALREADY_DELIVERED.value,
-            }
-        else:
-            delivered = await self.emit(event)
-        normalized_status = str(_enum_value(status)).lower()
-        if normalized_status in self.config.terminal_processing_statuses:
-            self._record_terminal_delivery(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                outcome=normalized_status if delivered else "delivery_failed",
-                terminal_kind="task_update",
-                agent_id=agent_id,
-            )
-        return delivered
-
     def set_draining(self, draining: bool) -> None:
         self._sse_transport.set_draining(draining)
 
@@ -259,35 +129,6 @@ class DeliveryFacade:
         if self._redis_kv is not None and not self._kv_closed:
             await self._redis_kv.close()
             self._kv_closed = True
-
-    def _record_terminal_delivery(
-        self,
-        *,
-        conversation_id: str,
-        message_id: str,
-        outcome: str,
-        terminal_kind: str,
-        agent_id: str | None = None,
-    ) -> None:
-        delivery_key = (conversation_id, message_id)
-        if outcome != "delivery_failed":
-            if delivery_key in self._terminal_delivery_logged:
-                self._delivery_started_at.pop(delivery_key, None)
-                return
-            self._terminal_delivery_logged[delivery_key] = True
-        started_at = self._delivery_started_at.pop(
-            delivery_key,
-            time.perf_counter(),
-        )
-        logger.emit(
-            E.DELIVERY_COMPLETED,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            agent_id=agent_id,
-            outcome=outcome,
-            terminal_kind=terminal_kind,
-            duration_ms=round((time.perf_counter() - started_at) * 1000, 3),
-        )
 
 
 __all__ = ["DeliveryFacade"]

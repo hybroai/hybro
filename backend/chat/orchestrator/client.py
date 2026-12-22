@@ -757,13 +757,6 @@ def _question_path(session_id: str, question_id: str) -> str:
     )
 
 
-def _code(response: httpx.Response) -> str | None:
-    detail = _detail(response)
-    if isinstance(detail, dict) and isinstance(detail.get("code"), str):
-        return detail["code"]
-    return None
-
-
 def _step_path(session_id: str, step_id: str) -> str:
     return f"/sessions/{quote(session_id, safe='')}/steps/{quote(step_id, safe='')}"
 

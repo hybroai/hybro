@@ -290,25 +290,6 @@ class MongoRoomEpochStore:
             raise operation_error
         return "conflict", winner or current
 
-    async def verify_active(self, conversation_id: str, epoch: int) -> bool:
-        value = await self.collection.find_one(
-            {"room_id": conversation_id, "epoch": epoch, "active": True}
-        )
-        return value is not None
-
-    async def verify_cleanup_epoch(
-        self, conversation_id: str, epoch: int, deletion_id: str
-    ) -> bool:
-        value = await self.collection.find_one(
-            {
-                "room_id": conversation_id,
-                "epoch": epoch,
-                "active": False,
-                "deletion_id": deletion_id,
-            }
-        )
-        return value is not None
-
 
 def _same_room_activation(winner: RoomEpoch, intended: RoomEpoch) -> bool:
     return (

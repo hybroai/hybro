@@ -730,9 +730,7 @@ src/hooks/room/sse-handlers/
 - Connection/system: `connected`, `heartbeat`, `error`, `run_event`, `cancellation`.
 - Turn and task updates: `processing_status`, `task_submitted`, `task_update`, `artifact_update`.
 - Agent output: `agent_response_partial`, `agent_response`.
-- HITL and orchestration: `hitl_request`, `hitl_response`, and
-  `client_question` (a delta that only advances the room sequence; a client
-  reads its Session's questions over HTTP).
+- HITL and orchestration: `hitl_request`, `hitl_response`.
 
 `user_message`, `turn_event`, `hitl_input_requested`, and `hitl_status_update` frames are not part of the handled room SSE contract. Unknown frame types are ignored after a debug log.
 

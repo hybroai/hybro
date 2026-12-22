@@ -6,16 +6,12 @@ application services.  R0 defines them without changing the existing HITL API.
 
 from __future__ import annotations
 
-import hashlib
-import json
-from collections.abc import Collection, Iterable
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     ConfigDict,
     Field,
-    JsonValue,
     SerializerFunctionWrapHandler,
     StrictBool,
     StringConstraints,
@@ -68,35 +64,6 @@ class HITLInteractionKind(StrEnum):
     QUESTIONNAIRE = "questionnaire"
     AUTH_CHALLENGE = "auth_challenge"
     POLICY_DECISION = "policy_decision"
-
-
-def held_for_client(member_kinds: Iterable[str], held_kinds: Collection[str]) -> bool:
-    """Whether every member of one interaction shares a kind held for a client.
-
-    A mixed-kind interaction surfaces to the owner as it does today, so a
-    client always reads one kind.
-    """
-    kinds = set(member_kinds)
-    return len(kinds) == 1 and kinds <= set(held_kinds)
-
-
-class HITLApplicationRoute(StrEnum):
-    SUPERVISOR_RUN = "supervisor_run"
-    SESSION_STEP = "session_step"
-
-
-class HITLPublicSource(StrEnum):
-    SUPERVISOR = "supervisor"
-    AGENT = "agent"
-    SYSTEM = "system"
-
-
-class HITLEvidenceOrigin(StrEnum):
-    """Where the need for human evidence was observed."""
-
-    AGENT = "agent"
-    SUPERVISOR = "supervisor"
-    SYSTEM = "system"
 
 
 class HITLAnswerKind(StrEnum):
@@ -365,147 +332,20 @@ class HITLCancelCommand(_HITLContract):
     reason: _ShortReason | None = None
 
 
-class ClientAnswerItem(FrozenDTO):
-    """One item's raw answer from a client; Execution validates against the spec."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    item_id: _NonBlankId
-    value: JsonValue
-
-
-class ClientQuestionItem(FrozenDTO):
-    """One question of an interaction, as a client reads it."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    item_id: _NonBlankId
-    label: str | None = None
-    text: str
-    answer_kind: HITLAnswerKind
-    choices: list[str] | None = None
-    choice_options: list[HITLChoiceOption] | None = None
-    allow_other: bool = False
-    required: bool = True
-
-
-class ClientQuestion(FrozenDTO):
-    """One interaction a Session's client may read."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    interaction_id: _NonBlankId
-    interaction_revision: _StrictVersion
-    call_record_id: _NonBlankId
-    member_kinds: list[str]
-    items: list[ClientQuestionItem]
-    run_id: _NonBlankId
-    user_message_id: _NonBlankId
-    client_request_id: str | None = None
-    run_client_question_kinds: list[str] = Field(default_factory=list)
-    held: bool = False
-    published: bool = False
-    abandoned: bool = False
-    agent_label: str | None = None
-    # The question's round: on the client's list, the number of replies on
-    # its call; on a Run's list, the latest round recorded for it.
-    round: int = Field(default=0, ge=0, le=100)
-    # The summaries of the client's replies to this interaction, in order,
-    # and the round of the latest one.
-    reply_summaries: list[str] = Field(default_factory=list)
-    reply_round: int | None = Field(default=None, ge=0, le=100)
-
-
-class HITLRouteSnapshot(_HITLContract):
-    """Immutable application target captured when an interaction is created."""
-
-    schema_version: Literal[1] = 1
-    route: HITLApplicationRoute
-    orchestration_run_id: _NonBlankId | None = None
-    task_id: _NonBlankId | None = None
-    context_id: _NonBlankId | None = None
-    continuation_message_id: _NonBlankId | None = None
-    agent_id: _NonBlankId | None = None
-    session_id: _NonBlankId | None = None
-    step_id: _NonBlankId | None = None
-
-    @model_validator(mode="after")
-    def validate_route(self) -> Self:
-        a2a_fields = (
-            "task_id",
-            "context_id",
-            "continuation_message_id",
-            "agent_id",
-        )
-        if any(getattr(self, field_name) is not None for field_name in a2a_fields):
-            raise ValueError(f"{self.route.value} must not include an A2A target")
-        if self.route == HITLApplicationRoute.SESSION_STEP:
-            if self.session_id is None or self.step_id is None:
-                raise ValueError("session_step requires session_id and step_id")
-            if self.orchestration_run_id is not None:
-                raise ValueError("session_step must not include a Run")
-            return self
-        if self.orchestration_run_id is None:
-            raise ValueError("supervisor_run requires orchestration_run_id")
-        if self.session_id is not None or self.step_id is not None:
-            raise ValueError("supervisor_run must not include a Step")
-        return self
-
-    def _fingerprint_payload(self) -> dict[str, object]:
-        """Canonical fingerprint input with literal stored keys, None included."""
-
-        return {
-            "schema_version": self.schema_version,
-            "route": self.route.value,
-            "orchestration_run_id": self.orchestration_run_id,
-            "task_id": self.task_id,
-            "context_id": self.context_id,
-            "continuation_message_id": self.continuation_message_id,
-            "agent_id": self.agent_id,
-            "session_id": self.session_id,
-            "step_id": self.step_id,
-        }
-
-    @property
-    def fingerprint(self) -> str:
-        """SHA-256 of the snapshot's canonical JSON representation.
-
-        The hash is persisted as ``route_fingerprint`` and recomputed during
-        validation, so its input uses literal keys independent of attribute names.
-        """
-
-        canonical = self._fingerprint_payload()
-        canonical_json = json.dumps(
-            {key: value for key, value in canonical.items() if value is not None},
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        )
-        return hashlib.sha256(canonical_json.encode()).hexdigest()
-
-
 __all__ = [
     "A2AInteractionSpec",
-    "ClientQuestion",
-    "ClientAnswerItem",
-    "ClientQuestionItem",
     "HITLAnswer",
     "HITLAnswerKind",
-    "HITLApplicationRoute",
     "HITLAuthorizationResultAnswer",
     "HITLCancelCommand",
     "HITLChoiceOption",
     "HITLConfirmationAnswer",
-    "HITLEvidenceOrigin",
     "HITLInteractionKind",
     "HITLMultiChoiceAnswer",
     "HITLPolicyDecision",
     "HITLPolicyDecisionAnswer",
-    "HITLPublicSource",
     "HITLQuestionAnswer",
     "HITLQuestionSpec",
-    "HITLRouteSnapshot",
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
-    "held_for_client",
 ]

@@ -37,7 +37,6 @@ export const HANDLED_ROOM_SSE_TYPES = {
   error: true,
   hitl_request: true,
   hitl_response: true,
-  client_question: true,
   cancellation: true,
 } satisfies Record<RoomSSEType, true>
 
@@ -197,9 +196,6 @@ async function foldDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): Promi
       break
     case 'hitl_response':
       handleHitlResponse(deps, roomMessage, clientReqId)
-      break
-    case 'client_question':
-      // Only advances the room sequence; a client reads its Session over HTTP.
       break
     case 'run_event':
       handleRunEvent(deps.lifecycle, roomMessage)

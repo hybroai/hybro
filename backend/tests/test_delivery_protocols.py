@@ -6,7 +6,6 @@ import tomllib
 from dataclasses import fields
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -225,29 +224,6 @@ def test_delivery_facade_exports_and_protocol_conformance():
     assert DeliveryFacade is delivery.DeliveryFacade
     assert isinstance(EventPublisherImpl.__new__(EventPublisherImpl), EventPublisher)
     assert isinstance(SSETransportImpl.__new__(SSETransportImpl), SSETransport)
-
-
-@pytest.mark.asyncio
-async def test_facade_treats_confirmed_stable_task_delivery_as_success():
-    from common.dto import DeliveryEmitStatus
-    from delivery.config import DeliveryConfig
-    from delivery.facade import DeliveryFacade
-
-    facade = DeliveryFacade.__new__(DeliveryFacade)
-    facade._event_publisher = SimpleNamespace(
-        emit_checked=AsyncMock(return_value=DeliveryEmitStatus.ALREADY_DELIVERED)
-    )
-    facade.config = DeliveryConfig()
-    facade._record_terminal_delivery = MagicMock()
-
-    assert await facade.send_task_update(
-        conversation_id="room-1",
-        message_id="sys-msg-1",
-        status="completed",
-        delivery_id="terminal:event-1:system-task",
-    )
-    event = facade._event_publisher.emit_checked.await_args.args[0]
-    assert event.delivery_id == "terminal:event-1:system-task"
 
 
 def test_tracing_helpers_preserve_explicit_trace_context():

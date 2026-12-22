@@ -91,13 +91,6 @@ class RunEventNotification(DeliveryEventBase):
         return self
 
 
-class AgentMessagePartial(DeliveryEventBase):
-    event_type: Literal["agent_message_partial"] = "agent_message_partial"
-    message_id: str
-    agent_id: str
-    content_delta: str
-
-
 class AgentMessageFinal(DeliveryEventBase):
     event_type: Literal["agent_message_final"] = "agent_message_final"
     message_id: str
@@ -198,36 +191,6 @@ class TaskUpdateEvent(DeliveryEventBase):
         return self
 
 
-class ArtifactUpdateEvent(DeliveryEventBase):
-    event_type: Literal["artifact_update"] = "artifact_update"
-    message_id: str
-    agent_id: str
-    artifact: Any
-    append: bool = False
-    last_chunk: bool = False
-    client_request_id: str | None = None
-
-
-class ErrorEvent(DeliveryEventBase):
-    event_type: Literal["error"] = "error"
-    error: str
-    error_type: str | None = None
-    message_id: str | None = None
-    agent_id: str | None = None
-    retry_after_seconds: int | None = None
-    user_requests_used: int | None = None
-    user_requests_limit: int | None = None
-    system_requests_used: int | None = None
-    system_requests_limit: int | None = None
-    client_request_id: str | None = None
-
-
-class CancellationEvent(DeliveryEventBase):
-    event_type: Literal["cancellation"] = "cancellation"
-    message_id: str
-    reason: str | None = None
-
-
 class HITLRequestEvent(DeliveryEventBase):
     event_type: Literal["hitl_request"] = "hitl_request"
     run_id: str | None = None
@@ -298,23 +261,6 @@ class HITLRequestEvent(DeliveryEventBase):
         return self
 
 
-class ClientQuestionEvent(DeliveryEventBase):
-    """One client question record: held for the client, passed on, or replied.
-
-    It never carries the question's prompt or any answer text. A ``replied``
-    record carries the reply's sanitized summary, never its text.
-    """
-
-    event_type: Literal["client_question"] = "client_question"
-    run_id: str
-    interaction_id: str = Field(min_length=1)
-    interaction_revision: int = Field(ge=1)
-    request_ids: list[str] = Field(default_factory=list)
-    action: Literal["held", "passed_on", "replied"]
-    client_request_id: str = Field(min_length=1)
-    reply_summary: str | None = Field(default=None, max_length=500)
-
-
 class HITLResolvedEvent(DeliveryEventBase):
     event_type: Literal["hitl_resolved"] = "hitl_resolved"
     run_id: str | None = None
@@ -367,29 +313,17 @@ class HITLResolvedEvent(DeliveryEventBase):
 DeliveryEvent = Annotated[
     ProcessingStatusEvent
     | RunEventNotification
-    | AgentMessagePartial
     | AgentMessageFinal
-    | TaskSubmittedEvent
-    | TaskUpdateEvent
-    | ArtifactUpdateEvent
-    | ErrorEvent
-    | CancellationEvent
     | HITLRequestEvent
-    | HITLResolvedEvent
-    | ClientQuestionEvent,
+    | HITLResolvedEvent,
     Field(discriminator="event_type"),
 ]
 
 
 __all__ = [
     "AgentMessageFinal",
-    "AgentMessagePartial",
-    "ArtifactUpdateEvent",
-    "CancellationEvent",
-    "ClientQuestionEvent",
     "DeliveryEvent",
     "DeliveryEventBase",
-    "ErrorEvent",
     "HITLRequestEvent",
     "HITLResolvedEvent",
     "ProcessingStatusEvent",

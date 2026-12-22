@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from common.types import Task, TaskState, TaskStatus
 from models.agent import Agent, AgentStatus
-from models.hitl import HITLPromptType, HITLRequest, HITLStatus
 from models.room import (
     CoordinatorAgentId,
     MessageContent,
@@ -243,86 +242,3 @@ class TestAgentStatus:
 # =============================================================================
 # HITL Model Tests
 # =============================================================================
-
-
-def _hitl_identity(source: str) -> dict:
-    return {
-        "schema_version": 3,
-        "interaction_id": "interaction-1",
-        "question_index": 0,
-        "question_count": 1,
-        "application_route": "supervisor_run",
-        "public_source": source,
-        "evidence_origin": source,
-    }
-
-
-class TestHITLRequestModel:
-    """Tests for HITLRequest model."""
-
-    def test_creates_hitl_request(self):
-        """Should create HITL request with defaults."""
-        request = HITLRequest(
-            conversation_id="room-123",
-            user_message_id="msg-456",
-            **_hitl_identity("supervisor"),
-            prompt="Please clarify",
-        )
-
-        assert request.request_id is not None
-        assert request.status == HITLStatus.PENDING
-        assert request.prompt_type == HITLPromptType.TEXT
-
-    def test_hitl_request_with_choices(self):
-        """Should support choice prompt type."""
-        request = HITLRequest(
-            conversation_id="room-123",
-            user_message_id="msg-456",
-            **_hitl_identity("supervisor"),
-            prompt="Choose an option",
-            prompt_type=HITLPromptType.CHOICE,
-            choices=["Option A", "Option B", "Option C"],
-        )
-
-        assert request.prompt_type == HITLPromptType.CHOICE
-        assert len(request.choices) == 3
-
-    def test_hitl_request_agent_source(self):
-        """Should support agent as source."""
-        request = HITLRequest(
-            conversation_id="room-123",
-            user_message_id="msg-456",
-            **_hitl_identity("agent"),
-            prompt="Need more information",
-            agent_id="agent-789",
-            agent_name="TestAgent",
-        )
-
-        assert request.public_source.value == "agent"
-        assert request.agent_id == "agent-789"
-
-    def test_hitl_request_serialization(self):
-        """Should serialize to JSON-compatible dict."""
-        request = HITLRequest(
-            conversation_id="room-123",
-            user_message_id="msg-456",
-            **_hitl_identity("supervisor"),
-            prompt="Test prompt",
-        )
-
-        data = request.model_dump(mode="json")
-
-        assert isinstance(data["created_at"], str)
-        assert data["status"] == "pending"
-
-
-class TestHITLStatus:
-    """Tests for HITLStatus enum."""
-
-    def test_hitl_status_values(self):
-        """Should have expected status values."""
-        assert HITLStatus.PENDING.value == "pending"
-        assert "PROCESSING" not in HITLStatus.__members__
-        assert HITLStatus.RESPONDED.value == "responded"
-        assert HITLStatus.EXPIRED.value == "expired"
-        assert HITLStatus.CANCELED.value == "canceled"
