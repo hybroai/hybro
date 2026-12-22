@@ -13,8 +13,8 @@ uv run pytest -m core
 # Normal local suite; external-service tests are skipped unless configured
 uv run pytest
 
-# Real Redis integration contract
-HYBRO_TEST_REDIS_URL=redis://localhost:6379/0 uv run pytest -m integration
+# Tests on a real MongoDB (see below)
+HYBRO_TEST_MONGO_URL='mongodb://127.0.0.1:27018/?directConnection=true' uv run pytest -m integration
 
 # Functional suite against a disposable Hybro (opt-in; see below)
 HYBRO_API_URL=http://localhost:3100/api/v1 uv run pytest tests/functional
@@ -34,7 +34,7 @@ HYBRO_TEST_MONGO_URL='mongodb://127.0.0.1:27018/?directConnection=true' uv run p
 ```
 
 Each module starts one app with a fresh `HYBRO_HOME` and its own database,
-dropped at the end; no model provider, Redis or bundled agent runs. Without
+dropped at the end; no model provider or bundled agent runs. Without
 `HYBRO_TEST_MONGO_URL` the lane is skipped, except under `CI`, where it fails.
 The rig sets the server parameter `transactionLifetimeLimitSeconds` to 5 s
 with `setParameter`, for the whole server until it stops, so that a scenario
@@ -43,14 +43,14 @@ waiting a minute: one more reason the server must be a throwaway. The rig
 refuses to start if the server refuses the command.
 CI's `chat-scenarios` job runs it twice in a row.
 
-CI runs the core baseline first, then the complete suite with a disposable Redis
-service. A configured but unavailable Redis is a failure; an unconfigured Redis
-integration lane is skipped locally.
+CI runs the core baseline first, then the complete suite without the integration
+lane. The `chat-scenarios` job also runs the integration lane of the files that
+`.github/workflows/ci.yml` names.
 
 ## Markers
 
-- `core`: critical user journeys and the narrow execution contracts protecting
-  Direct A2A, Supervisor, Hub, HITL, cancellation, idempotency, and terminal SSE.
+- `core`: critical user journeys and the narrow contracts protecting agent calls,
+  Room chat, questions, cancellation, idempotency, and terminal SSE.
 - `integration`: requires an explicitly configured external service.
 - `functional`: calls a live Hybro and its agents. These tests are skipped
   unless `HYBRO_FORCE_FUNCTIONAL_TESTS=1` or `HYBRO_API_URL` is set; nothing

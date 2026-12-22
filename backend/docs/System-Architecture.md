@@ -5,49 +5,61 @@ backend in this repository's `backend/` directory.
 
 ## High-Level Shape
 
-The backend is a FastAPI monolith that coordinates:
+The backend is a FastAPI monolith, one process, that coordinates:
 
-- A web app API for rooms, agents, messages, HITL, files, sessions, and SSE.
+- The Client API: sessions of Steps, each Step one prompt for one agent.
 - A2A 1.0 agent communication over synchronous and streaming transports.
-  Late results arrive by `tasks/get` polling.
-- A durable orchestrator (the canonical Run) that turns a room message into
-  model turns and Agent tool calls.
-- Cross-instance SSE delivery, Execution-owned cancellation, and background
-  recovery jobs.
+  A late result is read with `tasks/get`.
+- Room chat with a bundled orchestrator, which turns a room message into model
+  turns and sends its agent calls through the Client API, as any client does.
+- The Panel's routes: agents, clients, rules, sessions, files, settings and SSE.
 
 The application entry point is `main.py`. Dependency construction is centralized
-in `container.py` and `orchestrator_composition.py`; request routers live under
-`api_gateway/routes`.
+in `container.py`; request routers live under `api_gateway/routes`.
 
 ```mermaid
 flowchart TD
-    Frontend[Next.js frontend] -->|REST room messages / room reads| FastAPI[main.py FastAPI app]
-    APIClient[Other API clients and MCP] --> FastAPI
+    Frontend[Next.js frontend] --> FastAPI[main.py FastAPI app]
+    APIClient[API clients and MCP] --> FastAPI
     FastAPI --> APIGateway[api_gateway routers]
-    APIGateway --> ChatRoutes[chat.protocols.ChatRooms / chat.ChatService]
-    APIGateway --> SessionRoutes[session.protocols.SessionAccess]
-    APIGateway --> OwnerPorts[owner protocols / facades]
-    APIGateway -->|room chat sends, cancels, cards| ChatOrchestrator[chat.orchestrator.ChatOrchestrator]
-    ChatOrchestrator -->|Client API| SessionRoutes
-    APIGateway --> Execution[execution.ExecutionFacade]
-    SessionRoutes --> Execution
-    ChatRoutes --> Chat[chat.ChatFacade]
-    ChatRoutes -->|bound message reader| Conversation
-    Chat --> Conversation[conversation.ConversationRuntime / ConversationFacade]
 
-    Container[container.py composition root] --> ExecutionPorts[Execution ports]
-    Execution -->|persist_message_to_room, run_message_preflight_to_room| Conversation
-    Execution -->|start_orchestration / schedule_orchestration| Router[DualRuntimeRouter.process_room_user_message]
-    Router --> SessionHost[RoomSessionHost]
-    SessionHost --> Kernel[OrchestratorKernel]
-    Kernel --> ToolRuntime[A2AAgentToolRuntime]
-    ToolRuntime --> A2A[a2a_adapter / remote A2A agents]
-    Kernel --> Mongo[(MongoDB)]
-    Kernel --> Delivery[delivery facade / SSE]
+    subgraph steps[The step path]
+        Session[session]
+        Policy[policy: check rules]
+        Execution[execution]
+        Approval[approval]
+        Events[events]
+        Files[files]
+    end
 
+    subgraph room[Room chat]
+        Orchestrator[chat.orchestrator]
+        Chat[chat]
+        Conversation[conversation]
+        RoomFiles[room_files]
+        Delivery[delivery / room SSE]
+    end
+
+    APIGateway -->|/sessions| Session
+    APIGateway -->|/rooms| Chat
+    APIGateway -->|room chat sends, cancels, cards| Orchestrator
+    Orchestrator -->|Client API over HTTP| APIGateway
+
+    Session --> Policy
+    Session --> Execution
+    Session --> Approval
+    Session --> Files
+    Session -->|every state change| Events
+    Execution --> A2A[a2a_adapter]
+    A2A --> Agents[remote A2A agents]
+    Events --> Mongo[(MongoDB)]
+
+    Chat --> Conversation
+    Orchestrator --> Conversation
+    Orchestrator --> Delivery
+    Conversation --> RoomFiles
     Conversation --> Mongo
-    Conversation --> RoomFiles[room_files / local filesystem]
-    Delivery --> Redis[(Redis, optional)]
+    Delivery --> Mongo
 ```
 
 ## Modules
@@ -56,25 +68,26 @@ flowchart TD
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
 | Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
-| Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
+| Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion, target scope. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
-| Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, files, and model access. |
+| Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, Room chat's event log and SSE, its files, and model access. |
 | Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; deleting a Session's log; waking readers. `session` commits every state change through it. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
 | Support | `client` | The clients that send work through the Client API: their names, token hashes, rotation and revocation, and the token check. |
 | Support | `policy` | The owner's check rules: an ordered list that answers allow, deny or ask for an agent. Asked when a Step is sent, before it is stored. |
 | Support | `account` | The owner account: the instance's one user record, its password hash, the signed-in browsers, the setup code, and the attempt limit of sign-in and setup. |
 | Support | `instance_settings` | The admin settings API: the curated field registry, validated `config.json` writes, the live log level, and the in-place service restart trigger. |
-| Infrastructure | `api_gateway`, `jobs`, `dal`, `a2a_adapter`, `common`, `models` | Routes, workers, Mongo/Redis connections and generic clients, the A2A SDK boundary, and shared contracts. |
+| Infrastructure | `api_gateway`, `jobs`, `dal`, `a2a_adapter`, `common`, `models` | Routes, background jobs, the Mongo connection and generic client, the A2A SDK boundary, and shared contracts. |
 
 Dependency rules:
 
 - Products depend on core modules; no core module imports `chat` or `session`,
-  and `session` never imports `chat`. A conversation container records its
-  owning product in `rooms.owner_product` (`chat` by default, `session` for
-  session containers).
+  and `session` never imports `chat`. `session`, `execution`, `approval`,
+  `events` and `files` import none of `conversation`, `delivery` and `chat`. A
+  room whose `rooms.owner_product` is `session` stood behind a Session of a
+  release up to 0.4.10; nothing creates one now, and chat refuses it.
 - A domain module imports another only through its package root or its
   `protocols` module. `common` and `models` import no domain module, and `dal`
   imports none outside an exact debt list. `tests/test_module_boundaries.py`
@@ -86,7 +99,7 @@ Dependency rules:
   released Sessions, `session/migration.py`, which reads the old collections and
   `core_steps` and writes its marker directly), and
   `container.py` builds each store directly over `mongo.collection(...)`. `dal`
-  keeps connection management and the generic Mongo and Redis clients.
+  keeps connection management and the generic Mongo client.
 - `a2a_adapter` owns every production import of the A2A SDK and imports nothing
   from `execution`. The `tests/test_sdk_confinement_*.py` tests enforce the SDK
   confinement.
@@ -172,10 +185,9 @@ reactivating write is conditional (`agent_status=inactive`, no
   `AgentGroupStore`, `AgentInspection`, `AgentSuggestionService`,
   `AgentCapabilityIssueStore`) to `api_gateway`; implements `AgentRegistry`,
   `AgentMatcher`, `AgentExclusionReader`, and `AgentNetworkTargetResolver`
-  (`common.protocols.agent_protocols`), `AgentCallCounter` (Execution), and
+  (`common.protocols.agent_protocols`), `AgentCallCounter` (`session`), and
   `LocalAgentWriter` (`local_agents`).
-- Consumes: `AgentCardResolver` (implemented by `a2a_adapter`), `LeaderElector`,
-  `MongoDAL`, and `AgentExclusionReader`, which the network service reads to
+- Consumes: `AgentCardResolver` (implemented by `a2a_adapter`), `MongoDAL`, and `AgentExclusionReader`, which the network service reads to
   leave excluded agents out of discovery.
 
 ### `approval`
@@ -249,23 +261,23 @@ Isolates the A2A protocol and SDK:
 - `message_factory` is the single conversion point between internal models and
   protobuf; `client_facade` sends, streams, cancels, and fetches tasks and
   returns the SDK-free `{"kind", "result", "error"}` envelope.
-- `orchestrator_direct_client.OrchestratorDirectA2AClient` is the direct
-  transport used by the orchestrator A2A runtime.
-- `webhook_payloads` parses direct-stream response payloads and push-notification
-  bodies; `translators` and `remote_task` normalize task status and artifacts.
+- `step_call` is the transport of a Step's Agent call: it fetches the live card,
+  sends one message (a stream when the card says so), reads the call's task and
+  tells the agent once that a call was stopped. It retries no send.
+- `task_text` turns a task's frames into the reply's text and files, and reads
+  the agent's own error; `webhook_payloads` parses a stream frame;
+  `translators` and `remote_task` normalize a task's status and artifacts.
 - `inspection` probes cards and dry sends; `agent_card_health` serves health
   probes.
-- `artifact_storage` materializes inline or remote file artifacts into
-  room-owned storage through the `A2AArtifactFiles` contract. For the files an
-  agent returns for a Step, `execution/files.py` uses its public-only fetch, its
-  base64 decoding and its limits, and stores nothing in a room.
+- `artifact_storage` decodes and fetches the files of an agent's reply, from
+  public addresses only and within its limits. It stores nothing.
 - `docker_host_fallback` owns the request-local Docker host fallback (below).
 - `address_policy` owns the destination rule (below); `bounded_http` applies it
   to every outbound agent connection.
 
-Writes no collections directly. Exposes: implements `AgentCardResolver`,
-`A2AArtifactFiles`, and Execution's `DirectA2AClient` / `DirectA2AStream`.
-Consumes no other package's protocols.
+Writes no collections. Exposes: `step_call`, `task_text` and `artifact_storage` to
+`execution`; implements `AgentCardResolver`. Consumes no other package's
+protocols.
 
 Owner modules never open `httpx` or SDK clients against agent URLs; they call
 adapter helpers. For backend-initiated calls the adapter may retry `localhost`,
@@ -291,8 +303,8 @@ so a third-party agent may move between public addresses, but:
   the IPv4 address they carry.
 
 The registered URL is the agent's stored `url` (the address its card was
-fetched from), which the orchestrator carries as the call's `endpoint_scope`.
-The orchestrator fetches the live card from that
+fetched from), which the call's record keeps as `agent_url`.
+`execution` fetches the live card from that
 URL before sending, so the card fetch is the call's first request; card fetches, health probes, and inspection use the URL being fetched. One
 `DestinationPolicy` serves a whole call (card fetch, card check, and send) and
 classifies the registered host once: an IP literal when the policy is built, a
@@ -305,7 +317,7 @@ name, so DNS rebinding cannot swap the address after the check; each hostname
 gets its own connection pool so a TLS connection is never reused for another
 hostname at the same IP. Before a send, `ensure_card_destinations_allowed` checks the card's
 JSON-RPC and HTTP+JSON interfaces so a refused card fails with a clear reason:
-the orchestrator records `agent_card_contract_error` without retrying (also
+the call fails `agent_address_refused` without a retry (also
 when the refusal happens at connect time during a send or stream), and inspection
 reports the reason. Artifact file URIs stay public-only through the same
 resolver. Card fetches request identity encoding and refuse compressed bodies,
@@ -332,7 +344,7 @@ dependency globals, or define `bind_*` functions.
   `diagnostics.protocols.DiagnosticsAccess`,
   `account.protocols.OwnerAccount`,
   `instance_settings.protocols.SettingsAccess`, and from `common.protocols`
-  `ExecutionEngine`, `HITLManager`, `SSERouteTransport`, `RoomRouteReader`,
+  `SSERouteTransport`, `RoomRouteReader`,
   `SSEStateReader`, `RoomOwnershipReader`, `AgentRegistry`, `AgentMatcher`,
   `AgentExclusionReader`, `FileStorage`, and `PreparedFileStream`.
 
@@ -454,36 +466,31 @@ read from the stored turn after up to 10 s),
 a shown card is all the turn waits on, the card's own Step aside), and the
 card port `pending_questions`, `answer_question` and `cancel_question`
 (see `questions` and `choices` below), plus `holds_question` (whether a
-chat turn of the room holds a card id). The rooms routes call them (B7):
+chat turn of the room holds a card id). The rooms routes call them:
 
-- `POST /rooms/{id}/messages` checks the body and the room as before, writes
-  a changed mode, and answers `accept`'s ack; it never calls
-  `engine.execute` or `schedule_orchestration`, which stay for `/sessions`.
-- `POST /sse/message/{id}/cancel` calls `cancel`; a message with no turn
-  (one sent before the switch) goes to `engine.cancel`, as before. The ack
-  maps to the route's body as an engine ack does.
+- `POST /rooms/{id}/messages` checks the body and the room, writes a changed
+  mode, and answers `accept`'s ack.
+- `POST /sse/message/{id}/cancel` calls `cancel`; a message with no turn is
+  404.
 - `GET /rooms/{id}` and `GET /rooms/{id}/active-runs` list the room's open
-  turn from `active_turns`, then its open Runs from the engine (a
-  pre-switch chat Run, a Session room's). Each read that fails is logged
-  (`active_run_lookup_failed`) and reads as empty, so the other still
-  shows. `GET /rooms` takes a room's open turn over its latest Run for the
-  list's badge; a failed turn read logs `active_turns_lookup_failed` and
-  the list keeps the Runs.
+  turn from `active_turns`. A failed read is logged
+  (`active_run_lookup_failed`) and reads as empty. `GET /rooms` takes a
+  room's open turn for the list's badge; a failed read logs
+  `active_turns_lookup_failed` and the list shows no badge.
 - `POST .../hitl/respond-batch` and `.../hitl/interactions/{id}/cancel`
-  go to the port when `holds_question(room, id)`, and to the HITL manager
-  otherwise (a Session room's Step question, a pre-switch card). A
+  go to the port when `holds_question(room, id)`, and are 404 otherwise. A
   `ChatQuestionRefused` keeps its status and fixed detail; any other port
   error is the route's fixed 500. The card cancel ignores the body's
   `client_request_id`; an answer keeps its 409 for another turn's.
-- `GET .../hitl/pending` lists the manager's rows, then the port's cards
-  (the public pending fields plus `related_message_id`; an absent time is
-  left out). A failed port read fails the list with the fixed 500.
+- `GET .../hitl/pending` lists the port's cards (the public pending fields
+  plus `related_message_id`; an absent time is left out). A failed read is
+  the fixed 500.
 
 `get_chat_orchestrator` answers 503 "Room chat is unavailable" when the app
 has no orchestrator. The composition root builds it at
 every start (`facade.build_chat_orchestrator`, as
-`app.state.chat_orchestrator`), after the canonical runtime and the
-active-Run reader exist: `ClientService.ensure_managed_client()` makes sure
+`app.state.chat_orchestrator`), after the step path has started:
+`ClientService.ensure_managed_client()` makes sure
 the managed client `hybro_orchestrator` ("Hybro Orchestrator Agent") exists,
 and is live (`chat_orchestrator_ready` logs `created`, `kept` or
 `restored`), and `issue_managed_token` gives it a new token, which goes only
@@ -492,10 +499,10 @@ client calls this backend at `http://127.0.0.1:8000` (the `create_app`
 argument `orchestrator_origin` overrides it, for tests only, as
 `llm_turn_gateway` replaces the gateway under its model runtime). It also
 takes the `room_files` service as `chat_files` (a call's attachments are
-copied from it) and today's attachment text reader as `attachment_text`.
+copied from it) and the attachment text reader as `attachment_text`.
 Startup makes no HTTP call. The backend refuses to start under gunicorn
 (`refuse_several_workers`), before anything is written: a second worker's
-token would revoke the first's. Shutdown, before Execution's, cancels each
+token would revoke the first's. Shutdown, before the step path's, cancels each
 running turn's task and closes the client; the turns stay open in MongoDB.
 The start's last step starts the recovery pass (`recovery.Recoveries`): it
 runs at once and then every `orchestrator_worker_interval_seconds`, at most
@@ -556,23 +563,21 @@ parts so far:
   and past Sessions (`DELETE /sessions/{id}`); then deletes the room's
   turns and link. Any step not done
   answers not done, and the room deletion is retried.
-- `accept`: a chat send into a turn, as `ExecutionFacade.execute` takes a
-  send today, with its texts and status frames. It refuses a mode other
+- `accept`: a chat send into a turn. It refuses a mode other
   than `direct` or `supervisor`, a missing or too long `client_request_id`,
   a missing room and a Session's room; replays a stored message (a
-  different body with the same id is 409); refuses a pending question, a
-  Run that has not ended and a room with no active epoch (a failed read is
-  503) before it inserts anything. A lost insert to an open turn that shows
+  different body with the same id is 409); and answers 503 for a room with no
+  active epoch, or whose epoch could not be read, before it inserts anything. A lost insert to an open turn that shows
   a card refuses with the pending question's text (`Room is waiting for
   your input ...`) instead of the busy one. The insert of the `accepted` turn is the
   room's claim: the partial unique index allows one open turn per room and
   one turn per `client_request_id`, and a lost insert replays, waiting up
   to 2 s when it met its own request's claim with no message yet. It then
   stores the message (a refused store, or no preflight, deletes the turn),
-  writes the message id and memory text, runs preflight with today's
+  writes the message id and memory text, runs preflight with its
   statuses (a terminal preflight ends the turn with that status), and
   starts the turn's task only while the stored turn is still `accepted`.
-  An exception after the store writes today's start-failure status, ends
+  An exception after the store writes the start-failure status, ends
   the turn `failed` `start_failed`, and is raised again. The one exception
   is the turn write after a terminal preflight's status: a failure there is
   logged and the write tried once more from a fresh read, the send keeps
@@ -649,12 +654,12 @@ parts so far:
   keeps the mentioned agents (`mention`), the room's (`room_default`), or
   every listed one (`all_agents`, and `saved_group`, whose read names the
   group). Each agent gives one tool per skill, or one whole-agent tool, named
-  by `deterministic_tool_name` and labelled and described as today's
-  assembler does; its base schema is `task` only, at most 10,000 characters
+  by `deterministic_tool_name` and labelled and described after the
+  skill; its base schema is `task` only, at most 10,000 characters
   and not blank. `ChatToolCatalog` is the `ToolCatalog` the model loop
   reads: each model turn's schema adds, from the run's resource manifest,
   `attachment_refs` and `artifact_refs` enums of the refs the agent takes
-  (the core's `resource_is_compatible`), unique, at most 10 each, with no
+  (`contracts.resources.resource_is_compatible`), unique, at most 10 each, with no
   `context_refs`; a file returned in a Session that is no longer the turn's
   is never offered (`ChatTurnHost.other_session_refs`, read at each use).
 - `task.TurnTask`: the one writer of an open turn, except its
@@ -668,7 +673,7 @@ parts so far:
   `task.LiveTurns` counts the turns this process runs.
 - `driver.run_turn`: one turn's body, run by its task. It builds the loop
   state from the stored message, room and earlier turns (no HTTP call before
-  it is written; a failure here fails the send with today's start-failure
+  it is written; a failure here fails the send with the start-failure
   status and the turn `failed` `start_failed`), writes `run_started`, opens
   the room's Session once (`chat-room:{room_id}:1`, linked in
   `chat_room_sessions`), reads discovery and freezes the catalog, then runs
@@ -676,7 +681,7 @@ parts so far:
   scope is read from preflight's envelope on the stored message
   (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
   `candidate_scope_group_id` for `saved_group`), since preflight replaces the
-  `agent_scope` the send stored. The first user message carries today's
+  `agent_scope` the send stored. The first user message carries the
   attachment blocks (each attachment's text, read once through the
   composition root's `attachment_text`; a failed read fails the start), and
   the run's resource manifest names the message's attachments and the
@@ -700,7 +705,7 @@ parts so far:
   writes the terminal state with the turn `settling`, then `run_settled` and
   the turn's terminal status, then cancels its open Steps (30 s for all). The
   provider keys it redacts are read at every use.
-- `steps`: a model turn's tool calls as Steps. The kernel's checks run
+- `steps`: a model turn's tool calls as Steps. The checks run
   first (unknown tool, schema, call budget, deadline); the accepted calls and
   their whole send bodies are stored in one write, then sent at most 3 open
   at once in `fast` and 4 in `ultimate` (1 when the profile is sequential),
@@ -762,7 +767,7 @@ parts so far:
   - or it asks the person with `request_user_input` (refused while a
     question is presented).
 
-  As in the kernel, a refused `request_user_input` or a join naming files
+  A refused `request_user_input` or a join naming files
   skips the calls the model placed after it (`skipped_due_to_prior_rejection`);
   a refused surface skips none. A model retry closes a presented question as
   a final answer does. Cards are queued and shown one at a time (`hitl_request`
@@ -816,17 +821,16 @@ parts so far:
   batch stops the reader on every exit and writes the cursor back to the
   link.
 - `memory`: the room's earlier turns of the same epoch as the model's
-  background, through today's window (the last 10 messages, each cut to
+  background, through a window (the last 10 messages, each cut to
   4,000 characters, starting with a user message), each kept turn with its
   record of the user's answers and its files, and the files of older turns
-  on the first message. The earlier files are today's selection from the
+  on the first message. The earlier files are a selection from the
   last 50 turns, newest first, at most 20: attachments, inherited files and
   returned files, labelled with their producer; a file returned in another
   Session than the link's open one is skipped before the cap, and
   attachments of earlier Sessions are still offered (they are copied again).
   Since a turn stores its files oldest first, past 20 the oldest are
-  evicted; today's router, whose manifest lists a Run's attachments first,
-  can evict the newest turn's uploads instead.
+  evicted.
 - `files`: a call's files at send. Each attachment is checked against the
   chat room (`ChatFileReader.get_for_room_file`, a ready file of the room)
   and the stored sizes together against 25 MiB (`files_too_large`) before
@@ -842,25 +846,21 @@ parts so far:
   second refusal ends the call `file_not_found`. A call ended for its files
   has its start and end frames and is stored as a refused send. A Session
   switch drops each unsent body's files and its re-copy.
-- `core_reads`: the core reads the composition root injects, each typed
+- `core_reads`: the reads the composition root injects, each typed
   by a Protocol here: `ClientRequestIdResolver` for the processing
-  statuses, `PendingQuestionReader`, `ActiveRunReader` and
-  `RoomEpochReader` for `accept`'s refusals and the turn's epoch, and
+  statuses, `RoomEpochReader` for the turn's epoch, and
   `MessageStatusReader` for the recovery's check of a terminal processing
   status in the room log.
 - `readers`: the detail route's and the quote check's reader of a turn's
-  agent calls. `TurnCallDetailReader` applies the core's rule
-  (`CanonicalAgentCallDetailService`) to the turn's loop state, so a
-  `turn_` id answers as a `run-` id does (`None` for an unknown id or
-  another room's turn); `DispatchingAgentCallReader` sends a `turn_` id
-  there and every other id to the core's reader. Each read loads the turn
+  agent calls. `TurnCallDetailReader` applies
+  `conversation.CanonicalAgentCallDetailService` to the turn's loop state
+  (`None` for an unknown id or another room's turn). Each read loads the turn
   once and lists the call's returned files with their ids, names, MIME types
   and sizes from the call's `reply_files`.
 - `frames.FrameWriter`: writes a turn's room frames (run events, the control
   and question frames, the final answer, `run_settled` and each
-  `processing_status`) with the ids, fields and parents the kernel's writers
-  use, so the snapshot fold reads the turn as it reads a kernel Run. The turn
-  id is the frames' `run_id`. It refuses a room that is not a chat room,
+  `processing_status`) with the ids, fields and parents the snapshot fold
+  reads. The turn id is the frames' `run_id`. It refuses a room that is not a chat room,
   writes one frame per room at a time, reads the parent back from the room log
   when it has none, and drops and logs any frame after the turn's
   `run_settled`. A control frame and `run_settled` take the turn's state
@@ -873,18 +873,15 @@ parts so far:
 - `loop`: the model loop, one package with one entry point, `model_loop_for`:
   the model turn (`loop.py`), `GatewayModelRuntime`, model stream assembly,
   `ContextCompiler`, and profile resolution. `resolve_chat_profiles` resolves
-  `fast` and `ultimate` once at startup, before the step that ends the old
-  path's open Runs, and returns the lookup a new turn uses, which resolves
-  again and so follows the live Provider (see
-  [Runs and profiles](#runs-and-profiles)). A bad model route, prompt or limit
-  stops the start as `OrchestratorCompositionError`.
-- `contracts`: the package's own copies of the core's types and rules, one
-  file per core file, each naming its origin, with only the names the package
-  uses. A stored type keeps every field, default and limit of the core's, so a
-  `chat_turns` document of an earlier release loads;
-  `tests/test_shared_copies.py` compares the schemas and runs the shared case
-  lists (the request fingerprint, the request summary, the tool name) on both
-  copies, and `tests/test_public_text_sanitizer.py` the redaction's.
+  `fast` and `ultimate` once at startup, and returns the lookup a new turn
+  uses, which resolves again and so follows the live Provider (see
+  [Model loop](#model-loop)). A bad model route, prompt or limit
+  stops the start.
+- `contracts`: the package's types and rules for a turn's transcript, calls and
+  frames, one file per subject. `tests/test_shared_copies.py` holds the written-out
+  cases of the rules that have more than one copy (the request fingerprint, the
+  request summary, the tool name), and `tests/test_public_text_sanitizer.py` the
+  redaction's.
 - `repository.mongo`: the turn store (`chat_turns`) and the room's Session
   link (`chat_room_sessions`). Besides the turn's status, calls and memory
   text, a turn record holds the model loop's state (`loop_state`), the
@@ -901,22 +898,85 @@ a scripted model given through `create_app(llm_turn_gateway=...)`. It
 sends, stops, lists and answers through the app's own rooms, cancel and
 HITL routes. Its test-only routes are the triggers that have no rooms
 route: a Step read as the orchestrator's client reads it, a Step question's
-expiry, a `request_user_input` card's expiry (`.../expire-ask`) and one
-HITL reconciler pass. Only the rig's `serve.py` mounts them.
+expiry, and a `request_user_input` card's expiry (`.../expire-ask`).
+Only the rig's `serve.py` mounts them.
 
 The package imports only `chat`, `common`, `conversation`, `dal`,
 `llm_gateway`, `models` and `room_files`, and only `container.py` imports it
 (`tests/test_chat_orchestrator_boundary.py`).
+
+#### Model loop
+
+The model loop (`chat.orchestrator.loop`) runs on the host's checkpoints
+(`ChatTurnHost`). There are two profiles, `fast` and `ultimate`. Their model
+routes must resolve at startup and are resolved again for each turn, so a live
+Provider change applies to the next turn. Both use the system prompt in
+`chat/orchestrator/loop/profiles.py`, with a fast strategy
+(shortest sufficient path, smallest set of calls) or an ultimate strategy
+(evidence-ordered dependencies and a bounded review-and-revision cycle). The
+prompt treats the listed tools as the closed Agent scope, calls each explicitly
+addressed Agent, decides whether a request needs an Agent at all, passes
+context through `*_refs` fields rather than copying payloads, batches only
+mutually independent calls, treats the highest comparable revision of a result
+as authoritative, and requires successful Agent evidence before claiming an
+external action. `request_user_input` asks the user the orchestrator's own
+question; `surface_agent_questions` shows an Agent's typed questions.
+
+`ContextCompiler` and the package's `BudgetPolicy` bound each turn.
+`GatewayModelRuntime` owns bounded
+retries, hard-deadline handling, typed provider failures, and per-attempt usage
+and retry accounting over the gateway's `LLMTurnGateway`. OpenAI uses native
+streamed tool calls; DeepSeek uses the locally validated structured-action
+route.
+
+Canonical Assistant IDs and internal-turn IDs are checkpointed before provider
+I/O. The first attempt identity is checkpointed before provider I/O; a
+reschedule reserves one idempotent `provider_attempt_keys` entry keyed by the
+preceding unsuccessful invocation, and loop reschedules and gateway-internal
+attempts share the persisted `BudgetState` provider retry budget. A committed
+Assistant marks a successful invocation. There is no compaction: a transcript
+that no longer fits the model's context window, or a Provider's own overflow
+error, ends the turn `budget_exhausted` ("context overflow"); a prompt, tool
+list and earlier history that alone exceed it end it `failed`
+(`context_unfit`). Exhausted provider retries fail
+the turn without waiting for its deadline. A `provider_not_configured` or
+`credential_invalid` model failure fails the turn immediately with that code as
+its reason, without retries. Such a turn's closing `message_end` and its
+`run_settled` carry the gateway's text for the code
+(`llm_gateway.provider_unavailable_message`, which directs the owner to "open
+Settings, Model provider") as their `error_summary`, and `run_settled` gives
+`failure_code` `provider_error`; any other failed turn publishes
+`internal_error` with a generic summary, and a `budget_exhausted` one
+`budget_exhausted`. An interrupted admitted invocation counts as
+unsuccessful.
+
+An Assistant response with tool calls is commentary and executes its declared
+batch. An Assistant response without tool calls is final. Before that final
+`message_end`, the loop closes every parked question and cancels its Step
+(`interaction_abandoned`). It then publishes one terminal event per
+Tool, flushes all ToolResults, closes every affected historical internal turn, and
+closes the current one with the final Assistant message and its complete Tool
+inventory.
+
+Public text uses bounded stateful look-behind, provider-loop time/size/semantic
+coalescing, UTF-8-bounded chunks, Unicode code-point offsets, and the same
+sanitized checkpoint for `message_end` and final durability. A terminal
+checkpoint must equal already assembled durable deltas; a mismatch is a protocol
+violation. Tool arguments and results use a deny-by-default summary registry: only
+the turn's catalog tools are registered, and a summary exposes `task` plus
+explicitly schema-marked scalar inputs, and accepts normalized string progress and
+results. Accepted Tool calls persist an opaque public call ID; provider call IDs
+stay private.
 
 ### `common`
 
 Cross-cutting primitives with no domain imports:
 
 - `common.dto`: immutable DTOs used by more than one module or on a shared wire
-  contract, including `ExecutionRequest`, `AgentInfo`, `DeliveryEvent`,
+  contract, including `ExecutionRequest` (a chat send), `AgentInfo`, `DeliveryEvent`,
   `AgentRouteResponse`, and the closed `turn_lifecycle` run-event family.
 - `common.protocols`: cross-module structural interfaces for facades, shared
-  repositories, delivery, execution, platform, LLM, and DAL dependencies.
+  repositories, delivery, platform, LLM, and DAL dependencies.
 - `common.config`: the configuration loader, runtime credential store, and
   setup model (see [Runtime configuration](#runtime-configuration)).
 - `common.errors`: typed domain and platform errors.
@@ -967,16 +1027,11 @@ registered on `events.CATALOG`. Code logs through
   `shutdown_started`, `provider_config_reloaded`,
   `provider_config_reload_failed`, `agent_registered`,
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
-  `local_agents_deactivated`, `job_run_completed`, `job_skipped_not_leader`,
-  `job_iteration_failed`, `recovery_cycle_completed`, `sse_subscription_refused`,
-  `orchestrator_canary_threshold_breached`, `redis_lock_operation_failed`,
+  `local_agents_deactivated`, `job_run_completed`, `job_iteration_failed`,
+  `sse_subscription_refused`,
   `client_token_not_required_on_public_listener` and `released_sessions_copied`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
-- The Redis leader election and locks emit
-  `redis_lock_operation_failed` (`operation`, `lock_kind`, the unprefixed
-  `lock_name`, `error_type`) where they return `False` or `None` on a Redis
-  error; a flapping Redis logs once per job per interval.
 - `common.middleware.request_logging` emits one `http_request_completed` per
   HTTP request with `method`, `route` (the route's template when a route
   matched; else `<unmatched>`, as for a 404 or a refusal before routing, such
@@ -995,34 +1050,24 @@ registered on `events.CATALOG`. Code logs through
   exception carries the exception fields and `error_code`; an A2A error response
   without an exception (a JSON-RPC error) carries only `error_type` and
   `error_code`.
-- `execution` failure events carry the ids in hand (`run_id`,
-  `conversation_id`, `client_request_id`, `call_record_id`, `observation_id`)
-  and the exception fields, never the exception message. A `_deferred` event
-  (`run_cancellation_reconciliation_deferred`, `hitl_answer_reconcile_deferred`,
-  `hitl_continuation_recovery_deferred`,
-  `a2a_question_repeated_failure_deferred`) marks a
-  failure that durable recovery retries; `a2a_recovery_phase_failed` (with
-  `phase`) reports one recovery-cycle phase that failed while the cycle went on.
-  After each cycle `recovery_cycle_completed` reports `failed_phases`,
-  `phase_count` and `duration_ms`: INFO when the set of failed phases changed
-  to empty, WARNING when it changed and is not empty, DEBUG when it repeats.
-  The comparison is per process, so after leadership moves between workers
-  the first cycle on the new leader compares with its own last cycle.
+- `execution` reports each ended call as `step_call_ended`, a call that ended
+  before it was sent as `step_call_not_started`, and an agent it could not tell
+  of a stop as `step_agent_not_told`.
 - `main.lifespan` emits `startup_completed` once startup bindings are verified,
   with `startup_duration_ms`, `provider_state`, `auth_mode` and `config`
   (`container.startup_summary`: an allowlist of flags, numbers and enumerated
-  names such as `redis_configured` and `orchestrator_canary_enabled`, never a
+  names such as `log_level` and `bundled_agents_configured`, never a
   URL, path, key or id). `container.shutdown_runtime` emits `shutdown_started`
   (`uptime_seconds`) before cleanup begins.
 - `delivery.sse.manager` emits `sse_subscription_refused` (`conversation_id`,
-  `reason`) when it refuses a stream: `draining` (INFO, during shutdown),
-  `subscription_limit` (the instance's room subscription limit) or
-  `subscribe_failed`, both WARNING. The stream route ends such a stream
-  without also logging `sse_connection_failed`.
-- `session.service` logs a failed read of the owner's check rules as
-  `step_read_failed` (`read` is `rules`), and an answer or an expiry that was
-  not stored as `step_write_dropped` (`change` is `answer` or `expire`). Ids go
-  through `log_id`.
+  `reason` `draining`, at INFO) when it refuses a stream during shutdown. The
+  stream route ends such a stream without also logging `sse_connection_failed`.
+- `session` logs a failed store read as `step_read_failed` (`read` names it, for
+  example `rules`), a change that was not stored as `step_write_dropped`
+  (`change`, for example `answer`, `end` or `expire`, and `why`: `lost` when
+  another write came first, or `failed`), a failed count of an agent call as
+  `agent_call_count_failed`, and the start pass as `step_start_pass_finished`. Ids
+  go through `log_id`.
 - `agent` logs a stored status change once, after the write succeeds:
   `agent_deactivated` (WARNING) and `agent_reactivated` (INFO), each with
   `agent_id` and `trigger`: `health_check`, `liveness`, `provider_gating`
@@ -1035,36 +1080,21 @@ registered on `events.CATALOG`. Code logs through
   Local discovery reports how many records a cycle deactivated as
   `local_agents_deactivated` (`deactivated_count`). The agent health
   loop uses the shared job events below with `job=agent_health_checker`.
-- `approval` names a HITL request `hitl_request_id`, never `request_id`
-  (the bound HTTP request id), and carries `interaction_id`,
-  `conversation_id` and `run_id` where in hand. The lifecycle reconciler
-  reports a failed pass as `hitl_reconciliation_pass_failed` (with
-  `reconciliation_pass`). A failed item in a pass emits that pass's
-  `_deferred` event (for example `hitl_interaction_expiry_deferred`), which
-  means the next reconciler pass retries it. Store reads and writes that
-  swallow an error emit `hitl_store_operation_failed` with `operation`.
 - The rooms routes log a failed turn read of `GET /rooms/{id}` and
   `.../active-runs` as `active_run_lookup_failed` (`conversation_id` through
   `log_id`, the error class) and of `GET /rooms` as
   `active_turns_lookup_failed` (the error class, `room_count`); a failed port
   call on a HITL route as `hitl_route_failed` with its `operation`. The send
-  logs `gateway_send_message_received` and `gateway_send_message_completed`;
-  it schedules nothing, so it logs no `gateway_send_message_background_scheduled`.
-- The startup step that ends the old path's open `fast` and `ultimate` Runs
-  logs `model_loop_run_upgrade_skipped` (warning: `run_id` through `log_id`,
-  the error class) and `model_loop_runs_ended_at_upgrade` (the counts). The
-  step that ends the Runs an older build held for the owner logs
-  `held_run_upgrade_skipped` and `held_runs_ended_at_upgrade` the same way. The
-  step after them logs `room_memory_collections_dropped`, with no fields, when it
-  dropped a collection.
+  logs `gateway_send_message_received` and `gateway_send_message_completed`.
+- The startup step that drops the room memory of releases up to 0.4.x logs
+  `room_memory_collections_dropped`, with no fields, when it dropped a collection.
 - `chat.orchestrator` logs `chat_client_api_unavailable` (`reason`:
   `probe_timeout` or `probe_failed`, once per client, or `deadline`, once per
   call), `chat_client_api_refused` (the route template, `status`, and `code`
   through `log_id`) and `chat_turn_write_conflict` (`turn_id` through
   `log_id`), never the client token or a body. Startup logs
   `chat_orchestrator_ready` (`managed_client`). `accept` logs
-  `chat_turn_accepted` (`turn_id`, `room_id`), today's
-  `pending_hitl_lookup_failed`, `active_run_lookup_failed`,
+  `chat_turn_accepted` (`turn_id`, `room_id`),
   `preflight_status_emission_failed` and `preflight_cleanup_failed`, and
   `chat_room_epoch_lookup_failed`, each with the error class and ids
   through `log_id`. A turn logs `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
@@ -1073,14 +1103,14 @@ registered on `events.CATALOG`. Code logs through
   `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
   `chat_step_read_by_id`, `chat_stream_reconnect` (`reason`) and
   `chat_stream_reader_failed` (`stage`, and a refusal's `status`), every id
-  through `log_id`. B4 adds `chat_turn_cancel` (`phase`: `requested`,
+  through `log_id`. It also logs `chat_turn_cancel` (`phase`: `requested`,
   `canceling` or `finish`), `chat_turn_recovered` (`status`, `trigger`),
   `chat_turn_recovery_failed` (the error class, `attempt`),
   `chat_turn_ended_frameless` (`cause`), `chat_recovery_pass_failed`,
   `chat_session_reopened` (`room_id`, `session_count`),
   `chat_session_delete_failed` (`session_id` through `log_id`, and the
   error class of a failure with no answer, or a refusal's `status` and
-  `code`) and `chat_room_state_deleted` (`room_id`, `done`). Its frame writer reuses
+  `code`) and `chat_room_state_deleted` (`room_id`, `done`). Its frame writer logs
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
@@ -1106,9 +1136,8 @@ registered on `events.CATALOG`. Code logs through
   `index_readiness_check_failed` with `readiness_check` and `issue_count`; the
   sample ids stay in the startup error.
 - Background jobs share `job_started` (with `interval_seconds`),
-  `job_already_started`, `job_start_skipped` (with `reason`), `job_stopped`,
-  `job_iteration_failed` and `job_skipped_not_leader`, each
-  with a `job` field holding the job's constant from `jobs/constants.py`.
+  `job_already_started`, `job_start_skipped` (with `reason`), `job_stopped`
+  and `job_iteration_failed`, each with a `job` field holding the job's constant from `jobs/constants.py`.
 - Every backend log call goes through `emit` with a catalog event;
   `EventLogger` has no stdlib-style `debug`/`info`/`warning`/`error` methods.
   `tests/test_logging_event_catalog.py` scans backend production code (every
@@ -1155,25 +1184,20 @@ when `app_env` is `development`, JSON otherwise). A `log_format` in
 
 ### `conversation`
 
-The conversation container: room and message persistence, membership,
+Room chat's room store: room and message persistence, membership,
 timeline and its public projection, attachments, user-message commit and
-preflight, quotes, deletion, and candidate scope.
+preflight, quotes, deletion, and target scope. The core does not use it.
 
 - `ConversationFacade`: canonical room and message reads and writes, history,
-  threads, ownership and lineage checks. `update_membership` writes the whole
-  agent set it read; `add_agent` adds one agent in one write
-  (`RoomRepository.add_agent_member`, a `$set` of `room_agent_set.<agent_id>`,
-  refusing an id that is not one plain field), so concurrent adds of different
-  agents all stay. Sessions use `add_agent`.
+  ownership and lineage checks.
 - `ConversationRuntime` (one instance per application lifespan, kept on
-  `app.state.conversation_runtime`): implements Execution's `RoomCenterPort`
-  (persist, preflight, discard, idempotent replay) and the chat message read. It
+  `app.state.conversation_runtime`): what a chat send needs (persist, preflight,
+  discard, idempotent replay) and the chat message read. It
   holds the startup bindings and delegates each call to a collaborator built
   from them: `message_reads.RoomMessageReader` (one cursor page of the public
   timeline), `message_sending.RoomMessageSender` (validation, quote, attachments,
   target scope, commit, replay, and fingerprint conflicts),
-  `preflight.MessagePreflight` (the orchestration envelope; `persisted_execution_mode`
-  stores `direct`, `supervisor`, or `passthrough`, anything else as `direct`),
+  `preflight.MessagePreflight` (the orchestration envelope),
   and `target_scope.TargetScopeResolver` (routing-target sanitizing, candidate
   scope, canonical mentions, explicit target groups).
 - `user_message_persistence.UserMessageCommitService`: the write lease,
@@ -1184,79 +1208,65 @@ preflight, quotes, deletion, and candidate scope.
   into safe public messages through room-scoped file-metadata and HITL readers,
   without mutating repository models.
 - `deletion.RoomDeletionService`: owner validation, file-write draining, phased
-  cleanup, orchestrator epoch deactivation and cleanup,
-  the room event log (`RoomEventLogCleanupPort`, after the owned data), and
-  final deletion. `finish_stale_deletion` implements `room_files`'s
-  `StaleRoomDeletionFinisher` over the same fenced sequence — draining file
-  writes, deactivating the room's epoch row if still active (replaying the
-  existing tombstone when already deactivated under `deletion_id`), running
-  file, room-state owner, orchestrator epoch (including HITL
-  interactions and recovery leases), and event-log cleanup, then removing the
-  `deleting` room document through `delete_room_in_deletion` while preserving
-  the epoch tombstone row. `delete_container` is the Session's port
-  (`SessionContainerDeletion`): a room that still exists goes through that
-  whole deletion; a room already removed before `delete_container` runs is
-  finished there by deactivating its epoch row under `session:{session_id}` if
-  still active (a retry replays it; a row the room's own deletion deactivated is
-  left as it is), then deleting the epoch's orchestrator data and the event log.
+  cleanup, room epoch deactivation, the room event log
+  (`RoomEventLogCleanupPort`, after the owned data), and final deletion.
+  `finish_stale_deletion` implements `room_files`'s `StaleRoomDeletionFinisher`
+  over the same fenced sequence: draining file writes, deactivating the room's
+  epoch row if still active (replaying the existing tombstone when already
+  deactivated under `deletion_id`), running the file, room-state owner and
+  event-log cleanup, then removing the `deleting` room document through
+  `delete_room_in_deletion` while preserving the epoch tombstone row.
+- `retired_collections.drop_room_memory_collections`: drops `room_memories` and
+  `conversation_content`, the room memory of releases up to 0.4.x, at every start
+  when either exists. A failed drop fails the startup.
 - `agent_call_detail.CanonicalAgentCallDetailService`: the room-authorized
   private output of one canonical Agent call (see
   [Room stream](#room-stream-and-delivery)).
 - Repositories: `conversation.repository.mongo` (`RoomMongoRepository`,
   `MessageMongoRepository`), `quote_mongo.RoomQuoteMongoRepository`,
-  `messages.ConversationMessageStore` (message reads, agent message writes,
-  HITL task-state projection, and final agent messages),
-  `rooms.ConversationRoomStore`, and
-  `client_request_ids.ClientRequestIdStore`.
+  `messages.ConversationMessageStore` (message reads and writes, and final agent
+  messages), `rooms.ConversationRoomStore`,
+  `client_request_ids.ClientRequestIdStore`, `room_epochs.MongoRoomEpochStore`,
+  and `hitl_requests.StoredHITLRequestReader` (the question rows an old message
+  points at).
 - Writes: `rooms` (sole writer, including the write-lease and deletion-fencing
   fields that `room_files` changes through `RoomLifecycleStore`),
-  `room_user_messages`, `room_agent_messages`, `room_quotes`, and the
+  `room_user_messages`, `room_agent_messages`, `room_quotes`,
+  `orchestrator_room_epochs`, and the
   `room_timeline_sort_keys_v1` document in `migration_markers`.
-- Exposes: implements `RoomRepository`, `RoomHistoryReader`,
-  `RoomOwnershipReader`, Execution's `RoomCenterPort`, `room_files`'s
-  `RoomStateOwner` and `RoomLifecycleStore` (`RoomMongoRepository`), and
-  Session's `RoomRegistry`, `RoomManagement`, and `RoomMessageStore`;
-  `conversation.protocols` publishes `ConversationMessageWriter` (guarded
-  agent-message writes: task state, HITL request id, pending-HITL projection,
-  user answer, interaction metadata, and the orchestrator's final message) and
-  `ClientRequestIdResolver`.
-- Consumes: `AgentRegistry`, `MongoDAL`, `MongoCollection`, and the deletion
-  ports it declares (`RoomEpochDeactivationPort`,
-  `OrchestratorEpochCleanupPort`) implemented by `execution`.
+- Exposes: implements `RoomRepository`, `RoomOwnershipReader`, and `room_files`'s
+  `RoomStateOwner` and `RoomLifecycleStore` (`RoomMongoRepository`);
+  `conversation.protocols` publishes `ConversationMessageWriter` (the
+  orchestrator's final message) and `ClientRequestIdResolver`.
+- Consumes: `AgentRegistry`, `MongoDAL`, and `MongoCollection`; declares the
+  deletion ports (`RoomDeletionLifecycle`, `RoomFileDeletionLifecycle`,
+  `RoomEpochDeactivationPort`, `RoomEventLogCleanupPort`).
 
 ### `dal`
 
-Connection management and generic clients:
+The Mongo connection and generic client, `dal.mongo`: `MongoDALImpl` and
+`MongoCollectionAdapter`. The adapter's list-returning `find` and `aggregate` have
+no implicit row cap: `find` is bounded only by an explicit `limit`, and `aggregate`
+only by a `$limit` stage.
 
-- `dal.mongo`: `MongoDALImpl` and `MongoCollectionAdapter`. The adapter's
-  list-returning `find` and `aggregate` have no implicit row cap: `find` is bounded
-  only by an explicit `limit`, and `aggregate` only by a `$limit` stage.
-- `dal.redis`: KV and Streams (with `is_connected` health and bounded connection
-  timeouts), Pub/Sub (the Delivery bus is its one user), leader election
-  (`LeaderElectorImpl`, with explicit TTL overrides), and room distributed locking (`RoomRedisDistributedLock`, whose
-  acquire returns `True`/`False`/`None` for acquired, contended, and Redis
-  degraded).
-
-Writes no domain collections. Implements `MongoDAL`, `MongoCollection`,
-`MongoChangeStream`, `RedisKV`, `RedisPubSub`, `LeaderElector`,
-`RoomDistributedLock`, and each job's `LeaderGate`.
-Consumes Execution's `AsyncMongoCollection` shape.
+Writes no domain collections. Implements `MongoDAL`, `MongoCollection` and
+`MongoChangeStream`. Consumes no other package's protocols.
 
 ### `delivery`
 
-`DeliveryFacade` owns SSE delivery, the durable room event log, snapshots, and
-cross-instance fan-out (see [Room stream and delivery](#room-stream-and-delivery)).
+`DeliveryFacade` owns Room chat's SSE delivery, its durable room event log and
+snapshots, in one process (see
+[Room stream and delivery](#room-stream-and-delivery)). A Session's log and stream
+are in `events` and `session`.
 
 - Writes: `room_events` and `room_event_seq`
   (`delivery.room_events.MongoRoomEventStore`).
 - Exposes: implements `DeliveryEventPublisher`, `SSERouteTransport`, and
-  `SSEConnectionLike` (`common.protocols.delivery_protocols`) and Session's
-  `ConversationEventsPort`, `ConversationWakeups` and `WakeupSubscription`
-  (the wake-up listener of the client event stream); declares `SSETransport` and `TaskRunner` for the
-  composition root.
-- Consumes: `RedisKV`, `RedisPubSub`, and `MetricsCollector`.
+  `SSEConnectionLike` (`common.protocols.delivery_protocols`); declares
+  `SSETransport` and `TaskRunner` for the composition root.
+- Consumes: `MongoCollection` and `MetricsCollector`.
 
-Delivery never calls back into Execution.
+Delivery never calls back into its producers.
 
 ### `account`
 
@@ -1383,58 +1393,34 @@ handler (`common.observability.sinks`) once its collections exist.
 
 ### `execution`
 
-Owns orchestration after a user message is accepted.
+Runs the Agent call of a Step and reports its outcome. It never decides what
+follows a result, and it writes no Step.
 
-- `ExecutionFacade`: the route-facing engine (`ExecutionEngine`,
-  `HITLManager`). `execute` replays an idempotent send, rejects a send while a
-  HITL request is pending, the room has an active Run, or this process has an
-  admitted send for the room whose orchestration task has not ended, persists the user
-  message and runs its preflight through `RoomCenterPort`, then
-  `start_orchestration` or `schedule_orchestration` hands it to the router.
-  `cancel`, HITL batch answers, pending reads, and interaction cancellation are
-  routed to the orchestrator. `step_results` reads what settled passthrough
-  Runs returned from the bound Run store (see [Sessions](#sessions)).
-  Execution asks no check rule.
-- `orchestrator_routing.DualRuntimeRouter`: `process_room_user_message`
-  freezes the candidate scope, resource manifest, and Agent tool catalog,
-  creates the Run, and prompts the room's `RoomSessionHost`; it also routes
-  cancellation, HITL answers, and observations.
-- `orchestrator/`: the provider-neutral Run lifecycle (`OrchestratorKernel`,
-  `RoomAgentSession`, `BudgetPolicy`, settlement, projection, and public
-  text/summary policies). It holds no model loop and no model-turn type;
-  `models.py` keeps the message types of `background_context`, which a stored
-  Run holds. `profiles.py` resolves `passthrough`, the one profile a new Run
-  has.
-- `resource_catalog.py`: the resources (message text, attachments, artifacts)
-  a Run's manifest lists.
-- `orchestrator/a2a_runtime/`: the A2A tool runtime (`A2AAgentToolRuntime`),
-  frozen catalog, call ledger, observation ingress, HITL continuation,
-  cancellation, recovery, and resource materialization.
-- `adapters/`: the session host, candidate sources, membership authorization
-  refresh, HITL application, and resource adapters.
-- `events.emit_room_processing_status`: room processing-status emission; it
-  accepts string `details` and normalizes them into the typed payload before
-  Delivery.
-- `ports.py`: the narrow, named-parameter contracts Execution uses for its
-  collaborators.
-- `repository/orchestrator/`: Mongo stores for runs, events, the call ledger,
-  epochs, HITL application, artifacts, and projection, plus
-  `ensure_orchestrator_indexes`. `repository.active_runs.has_settling_run`
-  tells whether a Room has a settling Run.
-- Writes: `orchestrator_runs`, `orchestrator_run_events`,
-  `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`,
-  `orchestrator_agent_calls`, `orchestrator_a2a_observations`,
-  `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, and
-  `orchestrator_hitl_interactions`; the final assistant message reaches
-  `room_agent_messages` through `ConversationMessageWriter`.
-- Exposes: implements `ExecutionEngine` and `HITLManager`, and Conversation's
-  `RoomEpochDeactivationPort` and `OrchestratorEpochCleanupPort`.
-- Consumes: `RoomCenterPort` (Conversation), `HITLServicePort` (Approval),
-  `ConversationMessageWriter`, `ClientRequestIdResolver`, `AgentRegistry`,
-  `AgentExclusionReader`, `AgentNetworkTargetResolver`, `AgentCallCounter`
-  (Agent), `RoomFileReader`, `RoomFileArtifactOwner` and
-  `ReturnedFilesKeeper` (`room_files`), `DirectA2AClient` (`a2a_adapter`), `LLMTurnGateway` (`llm_gateway`),
-  `DeliveryEventPublisher`, `RoomOwnershipReader`, and `MongoDAL`.
+- `service.Execution`: `create`, `keep_task`, `pause`, `resume`, `end` and
+  `delete` are writes inside a commit `session` opens. `start` runs a created or
+  resumed call as a task of this process: one exchange with the agent, within the
+  Step's time limit, and when that left the agent's task open, reads of the task
+  until it ends or asks. `recover` goes on with those reads for a call the last
+  process left running. `stop_call` stops a call whose record a commit ended or
+  deleted, and `cancel_remote` tells the agent once. `stop` cancels the calls'
+  tasks at shutdown; their records stay running for the next start pass.
+- `call.py`: `run_call`, one exchange from the card fetch to its outcome, and
+  `follow`, the reads of a task the agent goes on with (see
+  [Slow agents and restart](#slow-agents-and-restart)). Every end is one error
+  code with a fixed message (`MESSAGES`). The card fetch is tried three times; a
+  send is never repeated, and one that may have reached the agent, whose task
+  cannot be read, ends `delivery_uncertain`.
+- `files.py`: the files an agent returned, as bytes. `question.py`: the agent's
+  question read from its interaction metadata, and the message that answers it.
+- Writes: `core_agent_calls`, one record per call: the agent and its registered
+  URL, the skill, the agent's task and context ids, the state (`running`,
+  `waiting` or how it ended), its times, and its error. Each write has its Event
+  (record `call`), which `session` adds in the same commit.
+- Exposes: `Execution` to `session` and the composition root; declares
+  `AgentCallRepository` (implemented by `MongoAgentCallRepository`) and
+  `CallEnded` (implemented by `SessionService`: `task_named` and `call_ended`).
+- Consumes: `events.Change`, `Files`, and `a2a_adapter`'s `step_call`,
+  `task_text`, `artifact_storage` and `address_policy`.
 
 ### `instance_settings`
 
@@ -1461,11 +1447,9 @@ The owner of the Settings API behind `api_gateway/routes/settings_routes.py`
 
 ### `jobs`
 
-Leader-gated background workers, started after infrastructure and multi-worker
-safety checks pass (see [Background jobs](#background-jobs)). Jobs write only
-through the ports they are given. Each declares its own `LeaderGate`
-(implemented by `dal.redis.lock.LeaderElectorImpl`), except
-`session_close_sweep`, which uses `jobs.leader_gate`'s.
+The background job `orphaned_upload_cleaner` and the names of the background jobs
+(see [Background jobs](#background-jobs)). It writes only through the port it is
+given.
 
 ### `llm_gateway`
 
@@ -1485,7 +1469,7 @@ browser setup routes.
 - Writes no collections; setup and OAuth write `config.json` and `auth.json`
   under `HYBRO_HOME`.
 - Exposes: implements `LLMTextGateway`, `LLMStructuredGateway`,
-  `LLMStreamGateway`, and `LLMEmbeddingGateway`; declares `LLMTurnGateway` (used by Execution) and `_AgentLLMProxyPort` (used by
+  `LLMStreamGateway`, and `LLMEmbeddingGateway`; declares `LLMTurnGateway` (used by `chat`) and `_AgentLLMProxyPort` (used by
   the proxy route).
 - Consumes no other package's protocols.
 
@@ -1517,8 +1501,8 @@ miss counters are process-local, which fits the single-process backend.
 
 ### `room_files`
 
-Owns room uploads, file metadata, local content, references, download
-authorization, artifact materialization, room write leases, file-deletion
+Owns Room chat's uploads, file metadata, local content, references, download
+authorization, room write leases, file-deletion
 fencing, storage lifecycle, and recovery (see [Room files](#room-files)).
 Room-level deletion coordination belongs to `conversation.deletion`, which drives
 the `room_files` deletion lifecycle through a narrow port.
@@ -1531,7 +1515,7 @@ the `room_files` deletion lifecycle through a narrow port.
   orchestrator's `ChatFileReader`; its `LocalFileContentStore` also keeps the bytes of [`files`](#files), under a
   folder of their own; declares `RoomStateOwner`,
   which `RoomFiles.delete_room_state` calls for every bound owner (the chat
-  orchestrator's owner first, then Approval and Conversation stores), `StaleRoomDeletionFinisher`
+  orchestrator's owner first, then Conversation's stores), `StaleRoomDeletionFinisher`
   (`RoomFiles.bind_stale_room_deletion`, implemented by
   `RoomDeletionService`), and `RoomLifecycleStore` (`room_files.ports`),
   implemented by Conversation's `RoomMongoRepository`.
@@ -1557,7 +1541,7 @@ stands behind it. `SessionService`, `BoundSessionAccess`,
   `SessionRepository`, `StepRepository` and `CallRules` (implemented by
   `PolicyService`).
 - Consumes: `EventLog`, `Execution`, `Approval`, `Files`, `CallRules`,
-  `ClientRegistry` and, for the copy, `MongoDAL`.
+  `ClientRegistry`, `AgentCallCounter` (Agent) and, for the copy, `MongoDAL`.
 - Implements Approval's `QuestionExpired` and Execution's `CallEnded`.
 
 ### `client`
@@ -1577,8 +1561,7 @@ the service to `app.state.client_registry`.
   ignored. Indexes: `client_id_unique`, and `client_token_hash_unique`,
   partial on a string hash. `client_settings`, one document
   (`_id` `token_requirement`): `required`, `started_off`, `updated_at`.
-- Exposes: `ClientRegistry` to `api_gateway` and, as `ClientDirectory`, to
-  `session`; declares `ClientStore`.
+- Exposes: `ClientRegistry` to `api_gateway` and `session`; declares `ClientStore`.
 - Consumes: `MongoDAL`.
 
 A token is `hybro_client_` and 43 URL-safe characters (`secrets.token_urlsafe(32)`).
@@ -1783,8 +1766,8 @@ runtime modules (`room`, `request`, `response`, `hitl`, `agent`, `agent_group`,
 
 Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
 
-- `check_legacy_lifecycle_readiness`: read-only counts of stored data that the
-  strict readers reject (see [Deployment readiness](#deployment-readiness)).
+- `check_legacy_lifecycle_readiness`: read-only counts of data that releases
+  before 0.4 stored (see [Deployment readiness](#deployment-readiness)).
 - `delete_legacy_orchestrator_runs`: deletes schema-5 or non-canonical
   `orchestrator_runs` documents with their run events, recovery leases, Agent
   calls, and Agent tool bindings. Dry run by default; `--apply` writes. No
@@ -1797,24 +1780,18 @@ Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
 
 ### Composition roots
 
-`main.py`, `container.py`, and `orchestrator_composition.py` are the composition
-root; no package owns startup.
+`main.py` and `container.py` are the composition root; no package owns startup.
 
 - `main.py` creates the FastAPI app, configures stdout-only structured logging,
   installs request correlation/logging middleware with the path check just
   inside it, mounts `api_gateway.router`
   under the configured API prefix (`/api/v1` by default), serves `/health`, and
   delegates runtime assembly to `container.py`.
-- `container.py` builds `MongoDAL`, Redis clients, Delivery, the module-owned
-  stores, facades, owner adapters, and
+- `container.py` builds `MongoDAL`, Delivery, the module-owned stores, facades,
+  owner adapters, the step path (`create_step_path`), the chat orchestrator and
   `APIGatewayDeps`, binds the conversation runtime and chat service, owns index
-  creation (`ensure_runtime_indexes`), and starts and stops jobs. Its typed
-  dependency groups are `AgentDeps`, `RoomDeps`, `DeliveryDeps`,
-  `ExecutionDeps`, and `RedisRuntimeDeps`.
-- `orchestrator_composition.create_orchestrator_runtime` builds the
-  orchestrator: the Run, event, recovery-lease, call-ledger, binding, epoch,
-  observation, and HITL stores, the A2A tool runtime, profiles, the session host,
-  and the recovery and projection drivers.
+  creation (`ensure_runtime_indexes`), and starts and stops the background jobs.
+  Its typed groups are `AgentDeps`, `RoomDeps`, `DeliveryDeps` and `StepPath`.
 
 Entry points used by `main.py`:
 
@@ -1825,25 +1802,26 @@ Entry points used by `main.py`:
 
 Startup phases:
 
-1. Infrastructure: load the configuration snapshot and auth store; build
-   `MongoDAL`, Redis, the local file-content store, stores, facades, and owner
-   adapters; create indexes.
-2. Runtime guard and background services: start Delivery/SSE; probe the Redis
-   KV and Streams services when Redis is configured; enforce
-   `check_multi_worker_safety`; after the guard passes, start the background jobs and
-   then the step path (`start_step_path`: refuse a MongoDB without transactions, copy
-   released Sessions, run the start pass, watch the pending Questions).
-   Orchestrator composition or worker dependency failure aborts startup.
-3. Serving: `validate_runtime_bindings` aggregates Execution, API gateway, and
-   Conversation readiness. Each lifespan first resets the process-global room
-   runtime, then reports missing store, facade, cancellation, parser,
-   user-message commit, timeline, deletion, and agent-preparation bindings
-   before traffic is served; a missing runtime is reported as
-   `app.state.conversation_runtime` and missing bindings as
-   `conversation.<name>` and `chat.<name>`. Explicitly degradable attachment and
-   context capabilities do not fail startup.
+1. Infrastructure: refuse a start under gunicorn (`refuse_several_workers`),
+   before anything is written; load the configuration snapshot and auth store;
+   connect `MongoDAL`; create indexes; build Delivery, the local file-content
+   store, stores, facades, and owner adapters.
+2. Background services: start the background jobs, then the step path
+   (`start_step_path`: refuse a MongoDB without transactions, copy released
+   Sessions, run the start pass, watch the pending Questions); bind
+   `APIGatewayDeps`; resolve the chat profiles; build the chat orchestrator with a
+   new token for its managed client; and, last, start its recovery pass. A failure
+   aborts startup.
+3. Serving: `validate_runtime_bindings` checks the bindings before traffic is
+   served. A missing conversation runtime is reported as
+   `app.state.conversation_runtime`, missing bindings as `conversation.<name>`,
+   `chat.<name>` and `api_gateway.<name>`, and a missing service as
+   `app.state.<name>`.
 
-Shutdown stops jobs and in-flight execution, then Delivery/SSE, cancellation, Redis, and MongoDB. Cleanup stages are
+Shutdown stops the jobs and the chat orchestrator, drains Room chat's streams, then
+stops the step path (its call tasks are canceled and their records stay running for
+the next start pass; its streams end `restart`), Delivery, the diagnostics store, and
+MongoDB. Cleanup stages are
 failure-isolated: the first error is preserved while later owners still receive
 their close call. Startup rollback runs in reverse dependency order and bounds
 every cleanup stage to five seconds (`STARTUP_CLEANUP_STEP_SECONDS`) with owned
@@ -1851,20 +1829,14 @@ tasks plus `asyncio.wait`; a cancellation-resistant close is detached observably
 cleanup.
 
 Each repository declares the indexes for the collections it owns in an
-`ensure_indexes` method (`AgentMongoRepository`, `AgentRuntimeStore`,
-`AgentCapabilityIssueMongoRepository`, `RoomQuoteMongoRepository`,
-`RoomMongoRepository`, `MessageMongoRepository`, and the two
-`approval.repository` HITL stores, and `events.log.MongoEventLog`); the orchestrator and room-file collections
-use
-`execution.repository.orchestrator.indexes.ensure_orchestrator_indexes` and
+`ensure_indexes` method; the room epoch and room-file collections use
+`conversation.repository.room_epochs.ensure_room_epoch_indexes` and
 `room_files.ensure_room_file_indexes`. `create_index` (critical indexes abort
 startup) and `ensure_text_index` live in `common.utils.mongo_indexes`.
 `container.py::ensure_runtime_indexes` calls each owner in order and reports
 agent search-index readiness, which `/health` requires. Because MongoDB permits one text index per collection, a
 text index whose keys or weights differ from the required shape is dropped
 before its replacement is created; `/health` returns 503 if recreation fails.
-On a shared database, other replicas briefly lose text search during that
-recreation, so coordinate index-shape changes with a maintenance window.
 
 ### Collection ownership
 
@@ -1888,8 +1860,9 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `core_files` | `files.repository.MongoFileRepository` (inside a commit) |
 | `sessions` | none in this build; the Sessions of 0.2.19 to 0.4.10, which `session.migration` reads |
 | `session_steps` | none in this build; an unreleased build wrote it |
-| `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
-| `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
+| `orchestrator_runs` | none in this build; the Runs of 0.2.19 to 0.4.10, which `session.migration` reads |
+| `orchestrator_run_events`, `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_hitl_interactions` | none in this build; older builds wrote them |
+| `orchestrator_room_epochs` | `conversation.repository.room_epochs.MongoRoomEpochStore` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
 | `diagnostic_log_records` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 32 MiB) |
 | `users`, `user_sessions`, `setup_codes` | `account.repository.mongo.MongoAccountRepository` |
@@ -1902,19 +1875,12 @@ recreation, so coordinate index-shape changes with a maintenance window.
 Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every bound
 `RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
 `MessageMongoRepository`, `RoomQuoteMongoRepository`) and succeeds only if all report that no rows remain.
-`orchestrator_runs`, `orchestrator_run_events`,
-`orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`,
-`orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts` and
-`orchestrator_hitl_interactions` (by `route.room_id` and `route.room_epoch`,
-with a compound index on `route.orchestration_run_id` and `_id` for a Step's
-questions read)
-are deleted per room epoch by the orchestrator epoch cleanup, and
-`orchestrator_recovery_leases` by the Run ids of that epoch, read in batches
-of 500 before the Runs go; `orchestrator_room_epochs` keeps the deactivated
-epoch record; a room's `room_events` and its `room_event_seq` counter go
-after its owned data; `sessions`, `session_steps`, and the room, messages and Runs of a
+A room's `room_events` and its `room_event_seq` counter go after its owned data, and
+`orchestrator_room_epochs` keeps the deactivated epoch record. The other
+`orchestrator_*` collections, the `hitl_*` ones,
+`sessions`, `session_steps`, and the room, messages and Runs of a
 Session that 0.4.10 or an older release opened stay as that release left them, also
-when the Session is deleted; and `clients`, `client_settings`,
+when the Session or the room is deleted; and `clients`, `client_settings`,
 `migration_markers`, and
 `agent_capability_issues` are retained, with no deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
@@ -1927,14 +1893,12 @@ its last use; the `setup_codes` document is deleted when its code is used.
 Code, DTOs, HTTP, and SSE name the conversation `conversation_id`. Mongo stores
 it as `room_id` in every collection, including indexes, aggregation paths, and
 nested paths such as `route.room_id`; the key is mapped at the repository
-boundary. Persisted-only models (orchestrator contracts, HITL aggregates)
+boundary. Persisted-only models (`chat.orchestrator.contracts.models`, `RoomEpoch`)
 declare `common.dto.base.stored_conversation_id` and dump `room_id`;
 models that are also returned on the wire (`Room`, room messages, quotes,
 capability issues) read either key through `accepts_stored_conversation_id`, and
 their writers rename the key with `to_stored_conversation_keys`. Persisted digests
-hash the literal key `room_id`. Redis keys keep their `room:` and `sse:room:`
-prefixes. The cross-instance SSE envelope still emits
-`room_id` for rolling deploys, and readers accept `conversation_id` or `room_id`.
+hash the literal key `room_id`.
 
 ### Contracts
 
@@ -1952,8 +1916,8 @@ plus hand-verified entries where the wiring goes through FastAPI dependencies,
 attributes, tuples, or module singletons. "Callable shape" Protocols are satisfied
 by functions or callables, and "attribute shape" Protocols describe records read
 by attribute. **Boundary** names the top-level packages, other than the owner's,
-that consume or implement the Protocol; "composition root" is `container.py`,
-`orchestrator_composition.py`, or `main.py`. "Internal" Protocols are seams whose
+that consume or implement the Protocol; "composition root" is `container.py`
+or `main.py`. "Internal" Protocols are seams whose
 consumers and implementations sit in the owner's package.
 
 When adding, removing, or renaming a public method on a Protocol, repository
@@ -1980,29 +1944,29 @@ port, or facade port, update the exact method inventory in
 | `RoomFramePublisher` | `chat.orchestrator.frames` | `delivery.event_publisher.EventPublisherImpl` | crosses to `delivery` through the composition root; the frame writer's publisher |
 | `RoomFrameReader` | `chat.orchestrator.frames` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` through the composition root; the frame writer's and the host's reads of a turn's rows |
 | `ChatFileReader` | `chat.orchestrator.files` | `room_files.service.RoomFiles`, injected by the composition root | a call's attachments: the room's ready file and its bytes, copied into the Session |
-| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `execution.client_request_id.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`contracts.status_events.emit_room_processing_status`) |
-| `RoomEpochReader` | `chat.orchestrator.core_reads` | `execution.repository.orchestrator.stores.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
+| `ClientRequestIdResolver` | `chat.orchestrator.core_reads` | `conversation.client_request_ids.SSEClientRequestIdResolver`, injected by the composition root | `accept`'s and the driver's statuses (`contracts.status_events.emit_room_processing_status`) |
+| `RoomEpochReader` | `chat.orchestrator.core_reads` | `conversation.repository.room_epochs.MongoRoomEpochStore`, injected by the composition root | the turn's `room_epoch` at `accept` |
 | `MessageStatusReader` | `chat.orchestrator.core_reads` | `delivery.room_events.MongoRoomEventStore`, injected by the composition root | the recovery's check for a terminal `processing_status` of an unstarted turn's message |
-| `CancellationSignal` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.task.TurnCancelSignal` | internal to `chat`; the package's copy of the core's |
-| `IDFactory` | `chat.orchestrator.contracts.run_state` | `chat.orchestrator.contracts.run_state.UUIDFactory` | internal to `chat`; the package's copy of the core's |
+| `CancellationSignal` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.task.TurnCancelSignal` | internal to `chat` |
+| `IDFactory` | `chat.orchestrator.contracts.run_state` | `chat.orchestrator.contracts.run_state.UUIDFactory` | internal to `chat` |
 | `ModelLoop` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.loop.loop._HostModelLoop`, built by `chat.orchestrator.loop.model_loop_for` | internal to `chat` |
 | `ModelLoopHost` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.host.ChatTurnHost` | internal to `chat` |
 | `ModelRuntime` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.loop.model_runtime.GatewayModelRuntime` | internal to `chat` |
-| `ToolCatalog` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.catalog.ChatToolCatalog` | internal to `chat`; the package's copy of the core's |
+| `ToolCatalog` | `chat.orchestrator.contracts.ports` | `chat.orchestrator.catalog.ChatToolCatalog` | internal to `chat` |
 | `MetricsCollector` | `common.observability.metrics` | `common.observability.metrics.NoopMetricsCollector` | crosses to composition root; `delivery` |
 | `AgentCardResolver` | `common.protocols.a2a_protocols` | `a2a_adapter.card_resolver.AgentCardResolverImpl` | crosses to `a2a_adapter`; `agent`; composition root; `local_agents` |
 | `RoomRouteReader` | `common.protocols.a2a_protocols` | SimpleNamespace port in `container` | crosses to `api_gateway`; composition root |
 | `RoomRouteRecord` | `common.protocols.a2a_protocols` | attribute shape (records read by attribute) | internal to `common` |
 | `SSEStateReader` | `common.protocols.a2a_protocols` | SimpleNamespace port in `container` | crosses to `api_gateway`; composition root |
 | `SSEUserMessageRecord` | `common.protocols.a2a_protocols` | attribute shape (records read by attribute) | internal to `common` |
-| `AgentExclusionReader` | `common.protocols.agent_protocols` | `agent.capability_issue.CapabilityIssueExclusionReader` | crosses to `agent`; `api_gateway`; composition root; `execution` |
+| `AgentExclusionReader` | `common.protocols.agent_protocols` | `agent.capability_issue.CapabilityIssueExclusionReader` | crosses to `agent`; `api_gateway`; composition root |
 | `AgentMatcher` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway` |
-| `AgentNetworkTargetResolver` | `common.protocols.agent_protocols` | `agent.network.AgentNetworkService` | crosses to `agent`; `execution`; `session` |
-| `AgentRegistry` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway`; composition root; `conversation`; `execution` |
+| `AgentNetworkTargetResolver` | `common.protocols.agent_protocols` | `agent.network.AgentNetworkService` | crosses to `agent`; `session` |
+| `AgentRegistry` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway`; composition root; `conversation` |
 | `MongoChangeStream` | `common.protocols.dal_protocols` | the Motor change stream returned by `dal.mongo.client.MongoCollectionAdapter.watch` (third-party) | crosses to `dal` |
 | `MongoCollection` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoCollectionAdapter` | crosses to composition root; `conversation`; `dal` |
-| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `agent`; composition root; `conversation`; `dal`; `events`; `execution`; `files`; `room_files`; `session` |
-| `DeliveryEventPublisher` | `common.protocols.delivery_protocols` | `delivery.event_publisher.EventPublisherImpl` | crosses to composition root; `delivery`; `execution` |
+| `MongoDAL` | `common.protocols.dal_protocols` | `dal.mongo.client.MongoDALImpl` | crosses to `dal`, the composition root and every module with a `repository` |
+| `DeliveryEventPublisher` | `common.protocols.delivery_protocols` | `delivery.event_publisher.EventPublisherImpl` | crosses to `chat`; composition root; `delivery` |
 | `SSEConnectionLike` | `common.protocols.delivery_protocols` | `delivery.sse.connection.SSEConnection` | crosses to `delivery` |
 | `SSERouteTransport` | `common.protocols.delivery_protocols` | `delivery.facade.DeliveryFacade` | crosses to `api_gateway`; `delivery` |
 | `LLMEmbeddingGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
@@ -2014,18 +1978,18 @@ port, or facade port, update the exact method inventory in
 | `HealthCheck` | `common.protocols.platform_protocols` | `common.health_check.RuntimeHealthCheck` | crosses to composition root |
 | `PreparedFileStream` | `common.protocols.platform_protocols` | `room_files.content_store._LocalPreparedStream`, `files.service._LoggedStream` | crosses to `api_gateway`; `files`; `room_files`; `session` |
 | `RoomRepository` | `common.protocols.repository_protocols` | `conversation.repository.mongo.RoomMongoRepository` | crosses to `chat`; `conversation` |
-| `RoomOwnershipReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to `api_gateway`; composition root; `conversation`; `execution` |
+| `RoomOwnershipReader` | `common.protocols.room_protocols` | `conversation.facade.ConversationFacade` | crosses to `api_gateway`; composition root; `conversation` |
 | `AttachmentMetadataReader` | `conversation.attachments` | SimpleNamespace port in `container` | crosses to composition root |
 | `RoomDeletionLifecycle` | `conversation.deletion` | SimpleNamespace port in `container` | crosses to composition root |
 | `RoomEventLogCleanupPort` | `conversation.deletion` | `delivery.room_events.MongoRoomEventStore` | crosses to `delivery` |
-| `RoomEpochDeactivationPort` | `conversation.deletion` | `execution.repository.orchestrator.stores.MongoRoomEpochStore` | crosses to `execution` |
+| `RoomEpochDeactivationPort` | `conversation.deletion` | `conversation.repository.room_epochs.MongoRoomEpochStore` | crosses to composition root |
 | `RoomFileDeletionLifecycle` | `conversation.deletion` | SimpleNamespace port in `container` | crosses to composition root |
 | `CanonicalAgentCallReader` | `conversation.facade` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | internal to `conversation` |
 | `MessageRepository` | `conversation.facade` | `conversation.repository.mongo.MessageMongoRepository` | internal to `conversation` |
 | `AsyncMongoCollection` | `conversation.repository.room_epochs` | the raw Motor collection (`MongoCollectionAdapter.raw_collection`, third-party) | crosses to `dal` |
 | `RoomMembershipSeedSource` | `conversation.membership` | `conversation.membership_source.RepositoryRoomMembershipSeedSource` | crosses to composition root |
-| `ClientRequestIdResolver` | `conversation.protocols` | `conversation.repository.client_request_ids.ClientRequestIdStore` | crosses to `execution` |
-| `ConversationMessageWriter` | `conversation.protocols` | `conversation.repository.messages.ConversationMessageStore` | crosses to `approval`; composition root; `execution` |
+| `ClientRequestIdResolver` | `conversation.protocols` | `conversation.repository.client_request_ids.ClientRequestIdStore` | internal to `conversation` |
+| `ConversationMessageWriter` | `conversation.protocols` | `conversation.repository.messages.ConversationMessageStore` | crosses to `chat`; composition root |
 | `HITLProjectionReader` | `conversation.timeline_projection` | SimpleNamespace port in `container` | crosses to composition root |
 | `UserMessageFileLifecycle` | `conversation.user_message_persistence` | SimpleNamespace port in `container` | crosses to composition root |
 | `UserMessageWriter` | `conversation.user_message_persistence` | SimpleNamespace port in `container` | crosses to composition root |
@@ -2045,7 +2009,7 @@ port, or facade port, update the exact method inventory in
 | `SettingsAccess` | `instance_settings.protocols` | `instance_settings.service.InstanceSettings` | crosses to `api_gateway` |
 | `_AgentLLMProxyPort` | `llm_gateway.agent_proxy` | `llm_gateway.agent_proxy.AgentLLMProxy` | crosses to `api_gateway` |
 | `LLMProviderAdapter` | `llm_gateway.gateway` | `llm_gateway.providers.anthropic_provider.AnthropicProvider`, `llm_gateway.providers.deepseek_provider.DeepSeekProvider`, `llm_gateway.providers.openai_codex.OpenAICodexProvider`, `llm_gateway.providers.openai_provider.OpenAIProvider` | internal to `llm_gateway` |
-| `LLMTurnGateway` | `llm_gateway.gateway` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `execution` |
+| `LLMTurnGateway` | `llm_gateway.gateway` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `chat` |
 | `SetupAccess` | `llm_gateway.setup_api` | `llm_gateway.setup_api.BrowserSetup` | crosses to `api_gateway` |
 | `LocalAgentDiscovery` | `local_agents.protocols` | `local_agents.service.LocalAgentService` | crosses to `api_gateway` |
 | `LocalAgentWriter` | `local_agents.protocols` | `agent.facade.AgentFacade` | crosses to `agent` |
@@ -2054,7 +2018,7 @@ port, or facade port, update the exact method inventory in
 | `RoomStateOwner` | `room_files.service` | `chat.orchestrator.deletion.ChatRoomStateOwner`, `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.quote_mongo.RoomQuoteMongoRepository` | crosses to `chat`; `conversation` |
 | `StaleRoomDeletionFinisher` | `room_files.service` | `conversation.deletion.RoomDeletionService` | crosses to composition root; `conversation` |
 | `AgentCallCounter` | `session.protocols` | `agent.facade.AgentFacade` | injected into `session` by the container |
-| `CallDecision` | `session.protocols` | `policy.models.RuleDecision` | what `CallRules` returns |
+| `CallDecision` | `session.protocols` | `policy.evaluate.RuleDecision` | what `CallRules` returns |
 | `CallRules` | `session.protocols` | `policy.service.PolicyService` | injected into `session` by the container |
 | `CallerCheck` | `session.protocols` | the callable `api_gateway.client_token.get_caller_check` returns | crosses to `api_gateway` |
 | `OwnerSessionAccess` | `session.protocols` | `session.access.BoundOwnerSessionAccess` | crosses to `api_gateway` |
@@ -2289,9 +2253,9 @@ Caddy, and then run the application shutdown. A checkout's `main()` and its
 documented `uvicorn` command pass the same 5-second bound, so a stop there
 does not wait on an open stream. The services' 15-second stop wait
 covers that timeout plus the drain below. The backend's
-SSE drain then waits only while streams or client event stream listeners are
-still registered, up to `shutdown_drain_seconds` (5), so each client event
-stream can send its `stream_end` (`restart`).
+SSE drain then waits only while Room chat's streams are still registered, up to
+`shutdown_drain_seconds` (5). The step path's stop then ends each client event
+stream with `stream_end` (`restart`).
 `scripts/image_smoke.py` checks a running image through its port; the
 `Image CI` job builds the image, runs it with an empty config directory, and
 then runs `scripts/image_ci_cases.sh` for the UID 0 and existing-UID cases and
@@ -2396,9 +2360,8 @@ Start options are flags only.
   `/tmp/hybro/diagnostics.json`, never `config.json` or `auth.json`, and GETs
   `/diagnostics/snapshot` over loopback with `X-Hybro-Diagnostics-Token`, a
   10 s timeout and no proxy. It prints one line per section and then the
-  problems: provider not configured, MongoDB not connected, an expected Redis
-  connection down, a failed job, failed recovery phases, blocked projections,
-  canary breaches, the diagnostics store not ready or failing to
+  problems: provider not configured, MongoDB not connected, a failed job, the
+  diagnostics store not ready or failing to
   write, and every snapshot `errors` entry. `--json` prints the snapshot
   unchanged. Exit status 0 no problems, 1 problems, 2 the check could not run
   (usage, Docker, no or stopped container, no handoff file, API unreachable).
@@ -2968,8 +2931,8 @@ are omitted; routing still reads the stored raw Card. Activity is stored
 registry state, not proof of reachability.
 
 The other fields come from `common.utils.agent_card_skills.agent_card_skills`,
-the function a step's catalog uses (`execution.adapters.agent_candidates`), so
-discovery lists the tools the core offers. `name` and `description` are the
+the function `session` and `execution` find a Step's skill with, so discovery
+lists the skills a Step can name. `name` and `description` are the
 Card's, else the agent id and `""`. `input_modes` and `output_modes` are the
 first list among `defaultInputModes`, `default_input_modes` and `input_modes`
 (and the `Output` spellings), else `["text"]` and `[]`; a step's file check
@@ -3153,35 +3116,10 @@ from the root.
 3. `api_gateway.routes.room_routes.send_message` verifies room ownership,
    validates the contract, persists a changed mode as the room default, builds
    an `ExecutionRequest`, and answers the bundled orchestrator's
-   `ChatOrchestratorPort.accept` (see [`chat`](#chat)): it replays a stored
-   send, refuses one while a card is pending or the room has an open Run or
-   turn, stores the user message and starts the turn, which plans through the
-   Client API as a client of `/sessions`. The steps below are the path a
-   Session send takes there (`POST /sessions/messages`), the only sender of an
-   `ExecutionRequest`; `cancel_inflight_tasks` interrupts its
-   in-process tasks at graceful shutdown without terminalizing their durable
-   Runs.
-4. `ExecutionFacade.execute`:
-   - raises `UnsupportedEnvelopeError`, before any read or write, unless the
-     mode is `passthrough` and the scope is `mention`: a chat mode here is a
-     broken internal call, not an answer to a client;
-   - computes the versioned request fingerprint and looks up the normalized
-     `(conversation_id, client_request_id)` key;
-   - returns the existing `message_id` without dispatch metadata for a valid
-     replay, or a body-level `409` for a fingerprint conflict;
-   - for a new key, claims `(conversation_id, client_request_id)` in process
-     (without awaiting), so several steps of one Session run at once and a
-     concurrent send of the same request joins the claim and is deduplicated by
-     persistence. Neither a pending question nor an active Run of the room
-     refuses the send. The claim is dropped when the send does not start
-     orchestration, and otherwise when its orchestration task ends; a claim
-     whose orchestration was never scheduled is dropped after 30 seconds by the
-     next step sent to that room;
-   - persists through `RoomCenterPort.persist_message_to_room`, emits preflight
-     `processing` only when this request won the insert, runs
-     `run_message_preflight_to_room`, and emits a terminal preflight status when
-     preflight completes before orchestration starts.
-5. `ConversationRuntime.persist_message_to_room` validates the request and
+   `ChatOrchestratorPort.accept` (see [`chat`](#chat)). `accept` replays a stored
+   send, refuses one while the room has an open turn or a card is pending, stores
+   the user message, runs preflight, and starts the turn.
+4. `ConversationRuntime.persist_message_to_room` validates the request and
    size, resolves attachments, loads the room and target scope (crossing the
    persist/preflight boundary as a named `ResolvedRoutingScope`), materializes a
    quote, and commits through `UserMessageCommitService`. Only `created=True`
@@ -3189,68 +3127,10 @@ from the root.
    and the commit service releases only the loser's claims.
    `run_message_preflight_to_room` stores the orchestration envelope (mode,
    candidate agents, mentions) on the user message.
-6. `start_orchestration` (awaited) or `schedule_orchestration` (background)
-   passes the request and the persisted user message id to
-   `DualRuntimeRouter.process_room_user_message`, which freezes the candidate
-   scope (the mentioned Agents), resource manifest (the message's text and its
-   own attachments), and Agent tool catalog, creates the canonical Run, and
-   prompts it through `RoomSessionHost`. A step makes no model turn, so it
-   loads no history, no earlier files and no attachment text. Its hosted
-   session is keyed by its Run id, not the Room: several steps of one Room
-   each have one, and the host drops it when the last pass on
-   it ends, settled, suspended or raised. A suspended `passthrough` Run
-   always resumes through the run-addressed observation sink, also while its
-   session is still registered: the sink starts no pass before the first pass
-   has let the Run go. A pass the sink delivers, such as the pass that takes
-   in an Agent's late result, differs from a hosted pass in four ways:
-   - Its cancellation signal is new and nothing sets it;
-     `signal_run_cancellation` finds no session for it. A Stop still ends
-     the Run at once: `cancel_run` closes the call and the Stop route settles
-     the Run `canceled` with the Stop's cause. The pass's late outcome is
-     discarded (see the ended-Run rule under Cancellation).
-   - It takes no `session:` execution lease, so a crash during the pass is
-     recovered as a resume, not settled as `interrupted`.
-   - `RoomSessionHost.shutdown` does not settle it; the Run stays
-     non-terminal until recovery picks it up.
-   - `deliver` returns no result. An observation is refused for a Run that is
-     canceling or ended when the kernel loads it, or that turns canceling or
-     ends before the observation's checkpoint (`KernelConflict`).
-   `signal_run_cancellation` and `interrupt_run` look a hosted session up by
-   Run id; an answer is never delivered to one. The lease owner is
-   `session:room:{conversation_id}:epoch:{epoch}`; leases are filtered per
-   Run.
-   Right before the Run is created it asks the facade's `before_run_start`
-   gate, which refuses when the message was canceled first; the router then
-   drops the prepared session and creates no Run. A raise in that gate or
-   while building the prompt also drops the session, since no pass started.
-   If the task raises before a Run exists (for example `SessionConflict`, an
-   unsupported envelope, catalog preparation, or a store outage), the facade
-   emits a terminal `failed`
-   `processing_status` for the message with the request's `client_request_id`
-   and the safe detail "Message processing could not start."; once a Run
-   exists, the Run's own lifecycle reports its end. If the process stops
-   before the Run exists, `execution.unstarted_sends.UnstartedSendSweep` (run
-   by `stale_task_checker`) closes the message the same way. It reads the
-   `processing` statuses logged between one day and ten minutes ago from
-   `room_events` (partial index `processing_status_ts`), and emits the same
-   `failed` status for each send with no Run (looked up by room and user
-   message id), no terminal `processing_status` in its room, no
-   orchestration task in this process, and no `run_started` run event for it
-   in its room (`payload.user_message_id` equal to the send's `message_id`,
-   with no time bound, as for the terminal status: a started turn logs later
-   `processing` rows of its own, after `run_started` and after `run_resumed`,
-   and each is swept as an accepted send). A `run_started` frame counts as a
-   started Run, since a turn of a client of the Client API has no Run record;
-   it is asked last, so only a send that would otherwise fail pays for the
-   read.
-   The durable checks decide on their own,
-   so the sweep is safe with several workers, and the logged `failed` status
-   is how a later sweep skips the message. A retry with the same
-   `client_request_id` then replays the failed message and does not start it;
-   the client sends a new id.
-7. `OrchestratorKernel` makes the one Agent call; the final
-   message reaches the room through the projection outbox (see
-   [Orchestrator](#orchestrator)).
+5. The turn plans with the [model loop](#model-loop) and sends each agent call as a
+   Step through the Client API, as any client of `/sessions` does (see
+   [Sessions](#sessions)). It writes the room's frames, and stores the final
+   message with `ConversationMessageWriter`.
 
 `MessageMongoRepository` is the authority for unique-index arbitration, and
 `ConversationFacade` is the serializer and writer; the commit service owns only
@@ -3271,30 +3151,27 @@ effect ordering and compensation.
 `agent_ids` array and `saved_group` carries only `group_id`; each variant rejects
 extra keys. The route reads only `message`, `client_request_id`, `mode`,
 `agent_scope`, and `attachments` from the body, so no other targeting field
-reaches Execution. Room, all-Agent, and saved-group membership are expanded
+reaches the orchestrator. Room, all-Agent, and saved-group membership are expanded
 and authorized by the backend; clients never send expanded members. Mention IDs
 define the candidate scope, and naming an Agent also reaches the orchestrator as
 a platform-authored note on the user turn (`[Explicitly addressed by the user:
 <names>]`); the stored `<@agent-id|AgentName>` token is never given to the model.
 
-`ExecutionRequest.mode` accepts `direct`, `supervisor`, and `passthrough`. The
-chat route accepts only `direct` and `supervisor`, which the bundled
-orchestrator maps to its `fast` and `ultimate` profiles; only Session produces
-`passthrough`, the one mode Execution serves (`MODE_PROFILE_MAP`, see
-[the send path](#core-workflow-frontend-room-message)). The resolved mode is persisted on the user message. Before handing
-a valid, authorized send to Execution, the gateway compares its mode with
+The chat route accepts the modes `direct` and `supervisor`, which the bundled
+orchestrator maps to its `fast` and `ultimate` profiles. The resolved mode is
+persisted on the user message. Before handing a valid, authorized send to the
+orchestrator, the gateway compares its mode with
 `room.extend_info.use_supervisor` and, when they differ, atomically sets only
 that flag; a missing flag means `supervisor`. The most recent send attempt that
 changes the selector therefore becomes the room default, including a replay or an
-attempt later rejected by Execution. The request fingerprint hashes
+attempt later rejected. The request fingerprint hashes
 `mode + agent_scope`, so retries must reuse the same contract.
 
-At A2A call acceptance, `MembershipAuthorizationRefresh` re-checks live agent
-visibility. Per-turn explicit scopes (`mention`, `explicit_selection`,
-`all_active_agents`) do not require room membership; roster-derived scopes
-(`room_member`, `saved_group_member`) do. The scope kind is the required
-`authorization_kind` copied onto each Agent tool binding from the Run's required
-`candidate_scope.authorization_basis`.
+A turn's scope is what discovery lists when the turn starts: `all_agents` every
+visible active Agent, `room_default` the active room members, and explicit or
+saved-group selections their authorized members. No lexical matching runs before the
+model, which gets every skill in scope as a tool. Each Step's agent is looked up
+again when it is sent.
 
 ### Room message send idempotency
 
@@ -3304,16 +3181,13 @@ non-empty string `message_id` and `room_id`; request IDs are normalized and
 validated on a copy before insertion.
 
 User-message rows store private `idempotency_fingerprint` and
-`idempotency_fingerprint_version` fields. Version 1 is SHA-256 over canonical JSON
+`idempotency_fingerprint_version` fields. The fingerprint is SHA-256 over canonical JSON
 (`sort_keys=True`, compact separators, UTF-8) of the authenticated sender,
 message/parent semantics, attachment file IDs, structured quote inputs, mode,
 target/group fields, mentions, selections, and candidate scope. Unordered Agent ID
 sets are sorted; empty mention sets normalize to absence, while an empty
 selected-Agent set stays an explicit empty selection. Candidate group ID is
-included only for effective `saved_group` scope. A passthrough Step's named
-`skill_id` is included only when set, and so is its `time_limit_seconds`,
-as sent (not as cut to the setting), so a request without them hashes as
-before. The runtime discards
+included only for effective `saved_group` scope. The runtime discards
 client-supplied run/claim/task fields and forces user-message identity.
 Client-supplied `extend_info` is discarded. The structured `message.quote` is
 the only way to send a quote: `materialize_quote` validates the source, persists
@@ -3345,9 +3219,9 @@ A replay with the same fingerprint returns the original `message_id` with no
 schedule orchestration. A different fingerprint returns body-level `409`; a
 stored row with the key but no fingerprint takes the same path. This is
 persistent uniqueness plus retry-side-effect control, not crash-point
-exactly-once: a process failure after insertion but before
-preflight or Run creation can leave work for existing recovery or
-operator repair, and replay does not repeat those effects.
+exactly-once: a process failure after insertion but before the turn starts leaves
+the turn to the orchestrator's recovery, which ends it as a failed start, and a
+replay does not repeat its effects.
 
 ### Room history
 
@@ -3360,9 +3234,8 @@ newly saved agent messages advance `last_activity_at` with a monotonic `$max`;
 streaming status, task, and artifact updates do not rewrite the room. The read is
 a projected aggregation capped at 100 rows using the `owner_history_order`
 index, falling back to `room_created_at` when `last_activity_at` is missing.
-History status comes from one bulk active-Run query with priority
-`awaiting_input`, `processing`, then `queued`; rooms without an active Run are
-unbadged.
+History status comes from one read of the rooms' open turns: `awaiting_input` or
+`processing`. A room without an open turn is `idle` and unbadged.
 
 ### Stable Room timeline pagination
 
@@ -3405,936 +3278,6 @@ in-memory fallback. Keyset continuation fixes the page boundary at the cursor
 key; a backdated insert behind the cursor may appear on a later page. There is no
 snapshot isolation across requests.
 
-## Orchestrator
-
-The canonical orchestrator's `orchestrator_runs` aggregate is the only Run store
-and the execution source of truth. `orchestrator_composition.create_orchestrator_runtime`
-builds it at startup, and recovery and projection workers are mandatory.
-
-### Runs and profiles
-
-Every accepted orchestration request requires a nonempty `client_request_id` and
-is persisted as a schema-6 Run with `lifecycle_family="canonical"`.
-`OrchestratorRunState` accepts only such Runs. A Run persists an explicit
-`runtime_generation` (`"orchestrator"`) fixed at creation. Every lifecycle event
-awaits its listeners before the Kernel continues. A room has at most one
-non-terminal `fast` or `ultimate` Run (`orchestrator_active_room_model_loop_unique`,
-whose filter includes `canceling` and takes its profile list from
-`MODEL_LOOP_PROFILE_IDS`), which serializes chat processing per room.
-`passthrough` Runs, one per Session step, are not in that index, so a Session
-container may hold several. Startup drops the earlier
-`orchestrator_active_room_unique` and `orchestrator_active_room_unique_canceling`
-indexes before it creates this one.
-
-There are three profiles. The bundled orchestrator resolves the first two for
-its turns (`chat.orchestrator.loop.resolve_chat_profiles`); the core resolves
-`passthrough` (`execution.orchestrator.profiles.resolve_passthrough_profile`)
-for every Run it starts, at startup and from the startup settings:
-
-- `fast` and `ultimate`: model-driven profiles whose model routes must resolve
-  at startup and are resolved again for each turn, so a live Provider change
-  applies to the next turn. Both use the orchestrator system prompt in
-  `chat/orchestrator/loop/profiles.py` (prompt version `5`), with a fast strategy
-  (shortest sufficient path, smallest set of calls) or an ultimate strategy
-  (evidence-ordered dependencies and a bounded review-and-revision cycle). The
-  prompt treats the listed tools as the closed Agent scope, calls each explicitly
-  addressed Agent, decides whether a request needs an Agent at all, passes
-  context through `*_refs` fields rather than copying payloads, batches only
-  mutually independent calls, treats the highest comparable revision of a result
-  as authoritative, and requires successful Agent evidence before claiming an
-  external action. `request_user_input` asks the user a supervisor-originated
-  question; `surface_agent_questions` forwards an Agent's typed questions.
-- `passthrough`: needs no model route or prompt. The kernel advances the Run
-  without model turns: it sends the user's text as `{task}` to the first tool of
-  the single mentioned Agent (the frozen catalog keeps each Agent's tools in
-  Agent Card skill order, so this is the card's first skill), or, when the
-  Run's request names a skill (`RunRequestSnapshot.skill_id`, frozen from the
-  Step's `skill_id` and left out of the stored document when unset), to the
-  tool `deterministic_tool_name(agent_id, skill_id)` names
-  (`execution/orchestrator/tools.py`, the rule the catalog assembler names
-  each tool with). A named skill with no such tool fails the Run before
-  dispatch (`passthrough_skill_not_found`) with no Agent call; an empty
-  catalog still fails `passthrough_agent_unavailable` first. It forwards a typed
-  Agent interaction through `surface_agent_questions`, and publishes the Agent's
-  completed result as the final message through normal canonical finalization.
-  The Step's own files (the manifest's `attachment` refs of the Run's user
-  message, in order) go in the same call as `attachment_refs`, which the
-  call's frozen manifest turns into A2A file parts; a file the chosen tool's
-  `attachment_refs` enum does not list (a MIME type the Agent Card does not
-  accept) fails the Run before dispatch (`passthrough_file_not_accepted`) with
-  no Agent call. A failed, rejected, canceled, or expired result fails the Run
-  (`agent_<status>`); a scope that is not one mentioned Agent fails it before
-  dispatch. A declaration the Agent's schema refuses fails the Run
-  (`passthrough_call_rejected`) with no Agent call; a restart reads the
-  unaccepted entry, closes the turn as an error, and ends the Run the same
-  way. Each synthetic Assistant message is appended in the checkpoint that
-  opens it, so recovery resumes without a model retry. When the owner's answer
-  has closed the surface call but the Agent's continuation result has not
-  arrived, the Run moves to `waiting_external` instead of surfacing the answered
-  questions again. Limits: zero model turns, one sequential Agent call,
-  `orchestrator_passthrough_deadline_seconds` (active time only), and
-  `orchestrator_passthrough_max_transport_retries_per_call`. A Step's
-  `time_limit_seconds` replaces the deadline when it is below the setting:
-  `process_room_user_message` copies the resolved profile with
-  `deadline_seconds` set to the smaller of the two, and the Run stores that
-  frozen profile, so a restart keeps it. The deadline bounds the time before
-  the call, the loading of the Step's files and the open request, whether the
-  Agent streams or not; a task the Agent goes on with after it is bounded by the
-  call wait ceiling (see [Slow agents and restart](#slow-agents-and-restart)).
-
-`ProfileConfiguration.initial_routing` and `finalization` are frozen per Run but
-not consumed: production pins `explicit_agent_first` (the API pre-filters the
-candidate scope) and `pass_through` (the final assistant message is delivered
-unchanged). `model_select` and `synthesize` are not implemented.
-
-A Step's candidate scope is the one Agent it names: Execution refuses any
-scope but `mention`. A chat turn's scope belongs to `chat.orchestrator`:
-`all_agents` snapshots every visible active Agent, `room_default` the active
-room members, and explicit or saved-group selections their authorized members.
-It runs no lexical matching before the model; it supplies every Agent Card
-profile in scope. Lexical matching serves discovery and suggestion surfaces
-only.
-
-### Kernel
-
-`OrchestratorKernel` owns the Run lifecycle: the provider-neutral run loop, CAS
-checkpoints, atomic recoverable tool batches, two-phase tool acceptance,
-suspension, correlated observation, recovery, and terminal settlement. It calls
-no model: it has no model runtime, context compiler or model-loop argument, and
-imports no model-loop module. A `passthrough` Run is the only kind it starts and
-advances.
-
-A `fast` or `ultimate` Run is one the old chat path left; room chat runs on the
-bundled orchestrator. The kernel's guard ends such a Run when it is reached:
-after the `canceling`, terminal and pending-termination checks, a Run whose
-profile is not `passthrough` and whose status is not `finalizing` first
-publishes the checkpointed tool terminals of its batches, then ends `failed`
-`interrupted`, with no tool call. A `finalizing` Run that reaches the kernel
-goes on to `_complete`; its unprocessed context-overflow notice is left
-unprocessed. Recovery sends it there unless a session was driving it. A
-`finalizing` Run whose session's process stopped ends `failed` `interrupted` instead,
-as every Run whose driver stopped does. `tests/fixtures/model_loop_runs/` holds such Runs as releases stored them.
-
-At every start, after the Run store is bound and before the recovery job
-starts, `execution.model_loop_upgrade.end_model_loop_runs` reads each open
-`fast` or `ultimate` Run (`list_open_model_loop_runs`, an aggregate whose
-`$match` is the partial index `orchestrator_active_room_model_loop_unique`'s
-filter, paged by `room_id` 500 at a time) and asks each queued, running,
-`waiting_external` or `awaiting_user` one to cancel through Stop's durable
-CAS (`request_run_cancellation`, cause `user_requested`, no network call).
-A `canceling` Run (quarantined or not) and a `finalizing` one are left;
-recovery then ends them as a restart does, except a quarantined one, which
-waits for Stop (its CAS writes a fresh cancellation claim). A Run whose load or CAS fails is logged
-(`model_loop_run_upgrade_skipped`, warning) and skipped; the step logs
-`model_loop_runs_ended_at_upgrade` with the counts `requested`,
-`already_canceling`, `left_finalizing` and `skipped`. A failure of the read
-fails the startup.
-
-`end_held_runs`, right after it, does the same for each open Run whose call an
-older build held for the owner's answer to a check rule (`list_held_run_ids`:
-a batch entry with `rule_hold.state` `asked`, paged by `run_id`). The Session's
-Step waits for the owner now (see [Waiting for the owner](#waiting-for-the-owner)),
-so nothing resumes such a Run: its Step ends and its question closes with it. A
-call the owner had already approved is not held any more and goes on: recovery
-sends it once. `tests/fixtures/held_calls/` holds such a Run as an older build
-stored it.
-
-Cancellation recovery closes the Run's calls (a remote
-cancel for one with a task), its `approval` rows, and the call's parked
-question; unlike Stop, it leaves open an interaction outside a call's pending
-one.
-
-Right after it, `conversation.retired_collections.drop_room_memory_collections`
-drops `room_memories` and `conversation_content`, the room memory of releases
-up to 0.4.x, when either exists. Nothing writes them now, so the step is safe to
-repeat; a failed drop fails the startup and the next start finishes it.
-
-`RoomAgentSession` is an exactly-once lifecycle facade. The kernel,
-session and budget layer import none of A2A, Room, persistence, SSE, or provider
-SDK concerns.
-
-### Model loop
-
-The chat turn's model loop (`chat.orchestrator.loop`) runs on the host's
-checkpoints (`ChatTurnHost`), not on the kernel. `ContextCompiler` and the
-package's `BudgetPolicy` bound each turn. `GatewayModelRuntime` owns bounded
-retries, hard-deadline handling, typed provider failures, and per-attempt usage
-and retry accounting over the gateway's `LLMTurnGateway`. OpenAI uses native
-streamed tool calls; DeepSeek uses the locally validated structured-action
-route.
-
-Canonical Assistant IDs and internal-turn IDs are checkpointed before provider
-I/O. The first attempt identity is checkpointed before provider I/O; a
-reschedule reserves one idempotent `provider_attempt_keys` entry keyed by the
-preceding unsuccessful invocation, and loop reschedules and gateway-internal
-attempts share the persisted `BudgetState` provider retry budget. A committed
-Assistant marks a successful invocation. There is no compaction: a transcript
-that no longer fits the model's context window, or a Provider's own overflow
-error, ends the turn `budget_exhausted` ("context overflow"); a prompt, tool
-list and earlier history that alone exceed it end it `failed`
-(`context_unfit`). Exhausted provider retries fail
-the turn without waiting for its deadline or exposing parked HITL. A `provider_not_configured` or
-`credential_invalid` model failure fails the Run immediately with that code as
-its reason, without retries. Such a Run's closing `message_end` and its
-`run_settled` carry the gateway's text for the code
-(`llm_gateway.provider_unavailable_message`, which directs the owner to "open
-Settings, Model provider") as their `error_summary`, and `run_settled` gives
-`failure_code` `provider_error`; any other failed Run publishes
-`internal_error` with a generic summary, and a `budget_exhausted` one
-`budget_exhausted`. An interrupted admitted invocation counts as
-unsuccessful.
-
-An Assistant response with tool calls is commentary and executes its declared
-batch, including recovery after the Assistant/batch checkpoint but before its
-`message_end`; recovery uses only the exact active Assistant and requires
-agreement with durable public text. An Assistant response without tool calls is
-final. Before that final `message_end`, the kernel asks the A2A runtime to
-terminalize every unused exact parked child call and abandon its interaction; it
-records `interaction_abandoned` only when its local cancellation won, otherwise it
-keeps the concurrent terminal ToolResult. It then publishes one terminal event per
-Tool, flushes all ToolResults, closes every affected historical Turn, and closes
-the current Turn with the final Assistant message and its complete Tool
-inventory.
-
-Public text uses bounded stateful look-behind, provider-loop time/size/semantic
-coalescing, UTF-8-bounded chunks, Unicode code-point offsets, and the same
-sanitized checkpoint for `message_end` and final durability. A terminal
-checkpoint must equal already assembled durable deltas; a mismatch is a protocol
-violation. Tool arguments and results use a deny-by-default summary registry:
-production registers only frozen-catalog tools, keys each builder by catalog
-identity, input-schema digest, and Tool name, exposes `task` plus explicitly
-schema-marked scalar inputs, and accepts normalized string progress and results.
-Accepted Tool calls persist an opaque public call ID; provider and A2A call IDs
-stay private.
-
-### A2A tool runtime
-
-Async authorized Agent Card projection produces a frozen synchronous catalog and
-private bindings. A card with one or more usable unique skills exposes one tool
-per skill and no whole-Agent alias; a usable identity is an exact nonblank string
-`id`, otherwise an exact nonblank string `name`. A card with no usable skill keeps
-one whole-Agent tool. Malformed or duplicate entries do not change valid skill
-ordering. The frozen catalog, private bindings, and model-visible tool list share
-one deterministic cardinality, and the selected skill is carried privately in
-`hybro.ai/a2a/selected-skill` Message metadata.
-
-The call ledger enforces accept-before-dispatch, scoped task/context ownership,
-Room-epoch fences, cancellation, and leased recovery. In-flight direct dispatch
-and HITL continuation keep an active claim lease through a fenced heartbeat loop
-(`_run_fenced_dispatch` / `_run_fenced_continuation`) and suspend if lease
-ownership or the room epoch is lost. Terminal observations are recorded in the
-inbox before renewal verification, so Agent work is not lost if the lease expired
-at dispatch return. Direct and inspection evidence converges through the
-immutable observation inbox before generic `ToolObservation` delivery.
-Observation ingress resolves the frozen call or authoritative alias before the
-inbox insert, so every inbox and conflict row carries its Room ID and epoch;
-unresolvable evidence is rejected. Direct and inspection observation identities
-include the typed interaction-spec digest, and re-normalizing an unchanged
-observation excludes local `observed_at`, so it replays rather than conflicts.
-Exact-call wake queries use the denormalized `call_record_id` under a compound
-due-work index. When the sink or the kernel refuses a delivered observation
-with a `KernelConflict`, the exception's type says whose fault it is, never
-its text. `KernelRunBusy` means only that another pass holds or moved the Run:
-the inbox defers the row as pending, retried after
-`retry_backoff_initial_seconds`, without counting the attempt, so it is
-applied once that pass has ended, also when the Run has parked since. Any
-other `KernelConflict` does the same only while the Run is `running`
-(`InvocationOutcomeCheckpointReader.is_run_running`); else it counts and
-quarantines at `max_transport_attempts`.
-
-An Agent's typed question parks its call with one conditional ledger write,
-both in the pass that received the response
-(`interaction_outcome._typed_waiting`) and in the ingress. The question record
-is created first. The write then moves the call straight to `input_required` or
-`auth_required`, adds the observation id to `recent_observation_ids` and clears
-the claim. Until it lands, the pass that received the response keeps its claim
-on the call, and the observation id is not on the call. So a question's id in
-`recent_observation_ids` means that this write landed, except for a reused
-question id (below), and the ingress may complete that row as applied once the
-call has moved on. The question is activated after the write. A pass that
-received the response and lost the write to a park on the same question
-activates it too, because the winner may have stopped before it did. A pass
-that dies before the write, or loses it to another change, leaves the
-question's inbox row due, and the ingress parks the call from it. A lost park
-can leave a question record that is never activated or shown.
-
-The pass that received the response writes no park in two cases. When the
-observation is already applied, or a cancel owns the call, the stored call
-stands. When the Agent reuses the id of another stored question, the call goes
-to `continuation_pending`, with the observation id and without a park, and ends
-at its time limit; the ingress instead leaves the call as it is and defers the
-row until it is quarantined.
-
-After its park, the pass that received the response marks the row
-`ledger_applied` on the executor route (`mark_ledger_applied`). The mark reads
-the row again after a lost write, and clears the claim of a pass that held the
-row, so the row is due at once and not when that lease ends. A row that
-another pass already sent to the Run (the `observation_sink` route) is left as
-it is. A pass that fails after it lost its claim defers nothing:
-`defer_poison` gives back the row only under the claim token of that pass.
-
-A streaming Agent's frames are recorded as pending inbox rows, so a
-`working` or `artifact` frame received before the Agent's question can still
-be due after the call parks. Every park passes through the question branch of
-`ledger.apply_observation`, which sets the call's `parked_at` to the
-question's `observed_at` (it only moves forward). The ingress completes a
-`working` or `artifact` row observed at or before `parked_at` as evidence:
-right after the claim's epoch renewal, before any artifact is materialized,
-and again against a fresh ledger read just before delivery to the Run. It is
-not applied, delivered or materialized, and writes nothing to the ledger, so a
-held question stays held and an answer's continuation in flight keeps its
-claim. Its artifacts arrive again in the final `Task` snapshot. Terminal and
-question rows, and rows for a terminal call, keep their path. A call recorded
-before `parked_at` existed has none and keeps the old behavior until its next
-park.
-
-Two question rows differ. A question row of an interaction the call itself
-abandoned as `superseded_by_new_interaction`, with the same fingerprint (read
-through `HITLApplicationPort.abandonment`), is not applied: such an
-interaction can never be activated again, so a park on it would hang. When
-the row is not yet applied and the call is not parked on that interaction (a
-late stream row of the first ask, or a re-ask recorded before this rule), the
-ingress completes it as evidence and decides nothing; a real re-ask is caught
-by the next inspection of the call. When the call is already parked on it (a
-Run stuck before this rule), the ingress records a terminal failure row of its
-own, `question-repeated-<observation_id>` with `agent_question_repeated`, fails
-the call from it under the row's inbox claim, and completes the original row;
-the failure row reaches the Run through the executor-outcome branch. A
-transient error in the read or in the failure write (its record, the claim's
-renewal, the call's CAS or the outcome mark) releases the row as pending.
-
-The durable adapter boundary translates only retryable provider persistence
-failures into `RecoverableAdapterError`; checkpoint, authorization, epoch,
-resource, transport, and ambiguous-effect adapters use narrow typed subclasses.
-`ValueError`, `TypeError`, assertion failures, and unexpected failures stay
-visible. Accepted execution converts only typed outages into recoverable
-suspension or reconciliation.
-
-Direct transport capability selection (`stream`, `sync`, or `poll`) is frozen
-in the accepted dispatch snapshot, and the direct client port keeps SDK types
-behind its implementation. Every direct operation resolves and validates the
-Agent Card before its remote effect. Card fetch status `408`/`425`/`429`/`5xx`
-and recognized network failures become a sanitized `RecoverableTransportError`;
-dispatch, continuation, and cancellation return to their pre-effect state and
-reuse the frozen command/message ID under `max_transport_attempts`. Background
-`ready_to_dispatch` recovery reloads the exact invocation and re-enters
-`A2AAgentToolRuntime.execute`, so claim, attempt, receipt, observation, backoff,
-and terminal-result accounting match foreground execution. A terminal the
-runtime decides itself (exhausted transport attempts, an invalid Card, a
-rejected dispatch) is recorded as an executor-routed terminal observation
-before the ledger CAS. Recovery discards `execute`'s return value, so ingress
-delivers that observation to the suspended Run. A `401`/`403`/`404`
-or invalid Card becomes the non-retryable `AgentCardContractError` and
-terminalizes the call and its `ToolResult` together. Sanitized Card exceptions
-sever the provider exception chain. Stream events enter the same durable ingress
-before affecting lifecycle state; deadline, cancellation, and process death close
-the stream and reconcile through inspection.
-
-Every later terminal producer closes the attached interaction through
-`TerminalInteractionFinalizer` before coordinator return, terminal sink, inbox
-completion, or any terminal `ToolResult`. Replay, persisted-outcome, inline
-terminal, and competing-CAS-winner paths suspend on a typed closure failure and
-retry the durable terminal winner without repeating the transport effect.
-Activation renews and verifies the Room epoch before and after the owner effect;
-inactive-epoch cleanup closes the exact prepared or attached interaction before
-consuming the inbox. General recovery compares semantic state, attempts, result,
-and future schedule rather than lease or version churn. An acceptance the Run
-has not checkpointed is left untouched (no claim, no write) until its orphan
-TTL, since its owner may still checkpoint and claim it, and is expired at the
-TTL; dispatch failures use bounded backoff, and one record's outage cannot
-abort the recovery scan.
-
-Inbound remote artifacts use the guarded adapter with the SSRF-pinned fetch
-primitive and an epoch-fenced `RoomFilesEpochFencedArtifactOwner`, which holds
-the room write lease while checking the exact Room epoch and committing, so a
-recreated Room cannot receive an old artifact. Direct-client inline artifacts
-(for example `FileWithBytes`) are materialized under the artifact owner write
-lease `orchestrator-v3-a2a-artifact` into room file content URLs
-(`/api/v1/files/{file_id}/content`) before observations are built, which enforces
-the 256 KB observation limit; `BoundedResourceMaterializer` passes owned content
-URLs through. The write-lease owner `orchestrator-v3-a2a-artifact` and the
-`orchestrator-v3-a2a` origin-key namespace are durable data identities: they
-participate in the lease owner and the SHA-256 origin-key preimage and must not
-change.
-
-Initial direct A2A messages mark model-authored instructions and durable user
-evidence with versioned `hybro.ai/a2a/part-provenance` TextPart metadata.
-Platform-reserved metadata overrides owner collisions. If a model omits
-`context_refs`, prepared-invocation freezing includes only compatible context
-refs owned by the exact root user message; a non-empty explicit selection stays
-exact, and artifacts or attachments, including those carried from earlier turns,
-are never added implicitly. Passthrough Runs skip that implicit context, since
-their `task` is already the user's message verbatim. The frozen
-manifest and digest make this replayable. The model sees earlier calls' `task`
-arguments prefixed with `[historical plan, not evidence]`; `AgentToolInput`
-strips that label from the start of a new `task`, so a copied plan never
-forwards it to an Agent. User-uploaded files are read from the
-room file store and sent as A2A `FileContent.bytes` (decoded once to protobuf
-`Part.raw`); local paths and authenticated room-file URLs never reach agents.
-These transport fields never enter public room projection.
-
-### Push notifications
-
-Hybro asks no agent for push notifications: it reads each task to its end
-(see [Slow agents and restart](#slow-agents-and-restart)).
-`POST /a2a/push/{call_record_id}` is deprecated: it stays for one release and goes
-in the release after.
-It answers 401 `{"detail": "Push notification rejected"}` to every request, what
-v0.4.10 answers for an unknown or ended call, and reads and logs nothing of it.
-`backend.a2a_push_callback_base_url` is still validated by
-`common/config/loader.py`, and its host is still trusted; it has no other effect.
-
-### Wait semantics
-
-A Run waits in `awaiting_user` (owner input) or `waiting_external` (a remote
-Agent). Waiting is not active time:
-
-- The deadline clock stops while the status is suspended.
-  `OrchestratorKernel._checkpoint` sets `BudgetState.suspended_at` when the status
-  enters `waiting_external`/`awaiting_user` and keeps it across a move between
-  them. When the status leaves suspension, `deadline_at` is extended by the
-  suspended duration and `suspended_at` is cleared. Model turns and tool calls
-  still check the extended deadline.
-- A suspended Run has a dormant recovery schedule, `now + 10 years`
-  (`DORMANT_RECOVERY_DELAY`), never `None` (which would mean due now). The hosted
-  driver and generic recovery release suspended Runs with it. Generic recovery
-  does not re-emit `run_started` for a suspended Run; one that is due anyway is
-  re-driven once and returns to the dormant schedule. `schedule_run_recovery`
-  moves the schedule earlier for typed recoverable failures.
-- Ending a Run (`failed`, `canceled`, `budget_exhausted`) first stores the
-  decision as `pending_termination`, before the close publishes anything, then
-  closes the active turn, then commits the terminal status. The next drive of
-  the Run (`run`, `observe_tool`, or recovery's `terminalize`) that finds the
-  decision on a Run not yet terminal finishes it with the stored status and
-  reason; it never reads the closed turn as a reason to call the model again.
-  A Stop still wins: a `canceling` Run settles `canceled` with the Stop's
-  cause. A suspended Run with a stored decision waits for that next drive.
-- A result, question or answer for a suspended Run resumes it through
-  `RunAddressedToolObservationSink.deliver`, one pass at a time. A pass that
-  parks its Run makes several more writes before it releases its lease, and
-  its Run looks suspended meanwhile. So the sink enters a suspended Run only
-  when no lease is on it: it reads the Run again every 50 ms for at most 2 s,
-  then raises `KernelRunBusy`. A `running` Run with a lease, and any Run under
-  an expired lease (a pass there would be settled as interrupted), are refused
-  at once. A `canceling` or ended Run is never held back; the kernel refuses
-  it. A question or progress row goes back to the inbox, which checks the rows'
-  order again, when its call holds another question after a wait, or took that
-  question while the sink was entering.
-- Before the sink enters, it re-arms the watchdog at the extended deadline,
-  then reads the Run again. It enters only when the stored schedule is no later
-  than that deadline: a recovery pass may have claimed and released the Run in
-  between, and its release writes the dormant schedule. After four re-arms that
-  did not last it raises `KernelRunBusy`. A quarantined Run keeps its schedule
-  and is entered as it is. The re-arm raises the Run's version,
-  so it writes only to a suspended Run
-  (`schedule_run_recovery(only_suspended=True)`) and never to one that another
-  delivery has resumed. Passes through the sink hold no lease: two can still
-  meet, and one of them ends with a conflict.
-- Late results arrive by `tasks/get` polling in call recovery, every
-  `retry_backoff_max_seconds`. A `working` or
-  `continuation_pending` call with an authoritative remote task alias
-  (`a2a_task_id`) is exempt from `call_deadline_exceeded`, including after a
-  continuation returns it to `working`; it expires only after
-  `orchestrator_call_wait_ceiling_hours` (default 168) from `accepted_at`. A call
-  without the alias expires at the frozen deadline. External Agents must support
-  `tasks/get`.
-
-A suspended chat Run keeps the room's single active-Run slot until the user
-answers or cancels, or a polled call reaches its ceiling; the room shows "needs
-input" or processing meanwhile. Ordinary recovery polls do not wake an
-`awaiting_user` Run or emit periodic `processing` events.
-
-### Model-first HITL decision
-
-A typed A2A interaction (`hybro.ai/a2a/interaction`) parks the call in
-`input_required` / `auth_required`. A plain A2A `input-required` without that
-metadata is treated as one required free-text question: the adapter derives an
-interaction (`a2a-input-required:<digest of task id and status message id>`,
-question id `agent_question`) whose prompt is the status message text, and the
-answer resumes the same task as a plain A2A message: exactly the answer text,
-without `hybro.ai/a2a/interaction-answer` metadata.
-An untyped `input-required` with no status text, and an untyped
-`auth-required`, still complete as a silent tool result. A parked interaction is not immediately user-facing: the
-runtime parks the call durably without emitting `hitl_request` or
-`run_waiting_input` and returns a `ToolSuspension` carrying a private typed
-interaction inventory. The kernel writes a `tool_interaction` transcript message
-(deterministic `interaction:<call_id>:<fingerprint>`), assigns a private
-`presentation_id`, marks the batch entry `presented`, emits a redacted
-`model_decision` (`interaction_received`) event, and continues the same internal
-turn. The next step of the Run holds the question for its client or forwards it
-exactly with a synthetic `surface_agent_questions` call; the kernel never
-answers an Agent itself. (The bundled orchestrator answers a held question
-through the client's reply route, see Room chat.) The call ledger's
-`model_reply_rounds` and `model_reply_joins` retain per-question reply counts
-and invocation-to-command bindings from the old model loop, not reply content.
-The core no longer uses them. A singleton presentation
-makes the forward argument-free; several presentations expose an enum of
-current private IDs. A
-distinct continuation challenge returns through durable inbox recovery with the
-CAS-winning call record, exact interaction and fingerprint, and complete question
-inventory. Presentation IDs, interaction aliases, fingerprints, and question IDs
-never enter public payloads. `model_decision` folds into `kind:"decision"`
-activity in the Turn Trace. Once the call has its ToolResult, the model view
-labels the folded request as already answered, so a later turn does not ask the
-user the same question again. When the user answered it, the observation that
-ingress builds from the call ledger carries the `continuation_command` answers
-(choice values; sign-in results read only "Signed in"). The batch entry records
-them once per interaction round, and they are written to the call's
-`ToolResultMessage` (and to a follow-up round's `ToolInteractionMessage`). The
-model view renders them as `user_answers` on the matching request, so the model
-can tell facts the user supplied from guesses. Public projections never carry
-them.
-
-During an in-flight HITL continuation, a missing interaction spec does not take
-the untyped-complete path (the server can clear `status.message` while the state
-stays `input-required`): continuation inspection retries or stays
-`delivery_uncertain` until a new typed challenge arrives on `status.message`, and
-the answered challenge's metadata in task history is ignored. Stream status
-fallbacks preserve message metadata when rebuilding tasks.
-
-Only an explicit `surface_agent_questions` call publishes parked questions or
-moves the Run to `awaiting_user`. Publication requires the exact parked
-ledger/HITL owner and an accepted or replayed visibility write. The
-exact target is checkpointed before publication. Ambiguous visibility or
-event-append failures propagate as `RecoverableCheckpointError`; recovery retries
-the same pending entry with stable HITL identities. An answer may be captured
-before that acknowledgement, but the continuation coordinator gates
-response/resume projection and remote dispatch on the surface entry leaving
-`pending`; the Kernel is the only publication owner. After one surfaced child
-completes, its ToolResult and surface Tool close; remaining visible input keeps
-the Run `awaiting_user`; without visible input, a call still working at its
-Agent keeps it `waiting_external`.
-
-Human answers are durable typed evidence. A user continuation carries a text
-part and `hybro.ai/a2a/interaction-answer` metadata with schema version, exact
-interaction and revision, the persisted answer digest, and the full typed
-`{question_id, answer}` inventory. A published interaction remains
-recovery-eligible after answer capture, but its answered revision is excluded
-from pending projections. Exact replays are idempotent; changed identity or
-inventory is a conflict. HITL authorization proofs bind the call and Room
-identity plus interaction ID/revision, route and interaction fingerprints,
-question/challenge identity, and answer digest; consumed reference digests stay
-on the call. Answers with authorization proofs fail closed because production
-binds `FailingAuthReferenceVerification`; text and choice HITL are unaffected.
-
-Agent-originated HITL status messages pass through a bounded public-text
-sanitizer in initial dispatch and follow-up replies: after a standalone `Bearer`,
-a token of 16+ characters (not counting a sentence-final ".") containing a digit
-is redacted; after `Basic`, only padded standard base64 of `user:password` is
-redacted; a scheme word followed by whitespace is never taken as a token.
-Streaming finds tokens left to right the same way and never releases text that
-may still grow into a token. Safe concrete questions are projected to the HITL
-request; internal markers, oversized text, and control content fall back to a
-generic prompt.
-
-### Owner answers and continuation recovery
-
-- Call recovery re-schedules parked (`input_required`/`auth_required`) calls for
-  their next poll. When the owner answers, the continuation coordinator clears
-  that poll schedule before claiming the call, so the answer is dispatched at
-  once; an authorization-refresh backoff and a live claim held by another worker
-  are still honored.
-- Dispatch recovery leaves a parked call that has an applied answer but no due
-  continuation command to the continuation phase.
-- `MongoHITLApplicationStore.load_answer` restores UTC datetimes like the call
-  ledger, so `reconcile_answer` can rebuild and dispatch the continuation after a
-  crash or a lost claim. Recovery logs `hitl_answer_reconcile_deferred`,
-  `hitl_continuation_recovery_deferred`, and
-  `hitl_continuation_claim_rejected` when it waits. An answer whose
-  interaction was since closed (abandoned, for example
-  `superseded_by_new_interaction`) can never be projected, so reconciliation
-  leaves the call in its parked state instead of retrying.
-- One durable continuation command supplies the outbound A2A `message_id`, so a
-  retry cannot create a second remote command identity. Remote delivery
-  uncertainty is durable and never blindly retried; inspection that still sees
-  the answered challenge stays uncertain. A synchronous continuation response
-  proves receipt: if it returns the exact answered interaction and fingerprint,
-  the call fails with `agent_interaction_no_progress`. Continuation expiry uses
-  the reconciliation decision time.
-- A question the call already moved past (its interaction abandoned as
-  `superseded_by_new_interaction`) that the agent asks again, with the same
-  interaction and fingerprint, fails the call with `agent_question_repeated`.
-  `repeats_superseded_question` decides it from the port read
-  `HITLApplicationPort.abandonment`, wherever the observation is read: a
-  continuation's synchronous response, call recovery's or continuation
-  recovery's inspection, and the observation ingress.
-  The failure is a terminal inbox row `question-repeated-{observation_id}`
-  (status `failed`, the code and a fixed message), written with the call's
-  CAS as an expired continuation's is; no remote cancel is sent, no answer is
-  sent again, and no question record is written. If the observations phase
-  takes the failure row before its outcome mark, the site logs
-  `a2a_executor_outcome_row_taken` and goes on with the call's final state.
-  `agent_interaction_no_progress` is the answered question returned at once;
-  `agent_question_repeated` is a question the agent moved past and came back
-  to.
-- A continuation that cannot be delivered fails its call the way an expired
-  one does: through a terminal inbox row that the ingress delivers to the Run.
-  This covers an `AgentCardContractError`, exhausted transport retries
-  (`agent_card_transport_unavailable`), a denied authorization
-  (`continuation_authorization_denied`) and an exhausted authorization refresh
-  (`continuation_authorization_unavailable`). The row is
-  `continuation-failed-{command_id}` (status `failed`, the error code and a
-  fixed message, `source_kind` `inspection`); on the authorization paths no
-  command exists yet, and the key is the id the command would have had. The
-  coordinator then renews its claim, applies the row to the call and marks the
-  row's outcome; if the observations phase already holds the row, it releases
-  the call's claim and leaves the row to it. A recorded authorization failure
-  is final: `_create_or_replay_command` looks for the row after its room check
-  and finishes the failure from it, never authorizing and sending again. A
-  recorded transport or card failure is final the same way: before its expiry
-  check and any inspection, `_deliver` looks for the command's row while the
-  continuation is `dispatching` or `delivery_uncertain` and finishes the
-  failure from it, so the next owner never expires the call with a competing
-  row or inspects it again. The
-  coordinator takes the inbox store as a required constructor argument for
-  this. A passthrough Step then fails with `agent_failed` (the call's code
-  stays on the ledger record and the tool result). A client's answer that is refused still returns
-  `answered`, and the Step then reads failed. An inactive room
-  (`continuation_room_inactive`) keeps the direct CAS with no row, because the
-  ingress drops rows for an inactive epoch; the Run ends with its room. If the
-  observations phase takes the row between the call CAS and the outcome mark,
-  the coordinator logs `hitl_continuation_failure_row_taken` and returns the
-  call's final state.
-- The live executor's two terminal paths (a dispatched terminal answer, and a
-  terminal the runtime records itself, such as a rejected dispatch) treat a
-  taken row the same way: when the observations phase claims the row between
-  the call CAS and the outcome mark, the runtime logs
-  `a2a_executor_outcome_row_taken` and returns the terminal result. The
-  observations phase finishes the row: it leaves it `outcome_pending` on the
-  executor route until the Run holds the outcome, or delivers it through the
-  sink once the Run is suspended. A row already routed to the sink, or deleted
-  between the mark's read and its write, is treated and logged the same way:
-  the sink route delivers the result, and a deleted row has nothing left to
-  finish.
-- After an answer, when the Agent acknowledged the continuation with `working`
-  (the call is `working` with `continuation_state` `accepted`), the answer
-  route starts `a2a_runtime.follow_up.ContinuationFollowUps`: up to four
-  `recover_call` probes (a `GetTask` under the call's claim) at 1, 3, 7 and
-  15 s, each no earlier than the call's `next_attempt_at`. When the call
-  leaves `working`/`accepted` (terminal, a new question, or uncertain after a
-  failed inspection), the follow-up runs the answer's wake with the answered
-  interaction id and stops; a live claim held by another worker means the
-  next probe goes on; a `canceling` or ended Run stops it without the wake.
-  One follow-up per call, at most 32 in flight, nothing durable: past the last
-  probe, a restart, the cap or shutdown, the recovery cycle polls the call as
-  before. Shutdown closes it in the `orchestrator-recovery` step, before the
-  agents stop: sleeping follow-ups are canceled, and a probe in the middle of
-  an inspection finishes without running the wake. A failure logs
-  `hitl_continuation_follow_up_failed`.
-- `respond-batch` treats a new parked round on the same call (a different
-  interaction id or revision) as proof that the answer reached the Agent and
-  returns that state instead of `503 HITL_DELIVERY_UNCERTAIN`. When a
-  continuation routes terminal artifacts through the inbox, the post-answer wake
-  queries due inbox work by exact call identity and accepts a durable terminal
-  plus answer marker as delivery proof.
-
-### Cancellation
-
-User Stop for an admitted Run first performs a versioned Run-store transition
-from `queued`, `running`, `waiting_external`, or `awaiting_user` to `canceling`,
-persisting a deterministic cancellation command, request time, cause, and
-cancellation-kind recovery claim before any session, A2A, or HITL interruption.
-While `canceling`, store and settlement guards allow only an idempotent
-`canceling` update or a matching `canceled` exit; Kernel execution, late
-observations, dispatch, and HITL delivery stop after observing it. The
-process-local session signal only interrupts matching work and verifies the
-durable postcondition. Canceled Runs persist one typed cause (`user_requested`,
-`room_closed`, `shutdown`, `policy`, or `owner_refused`).
-
-Cancellation flow for `POST /api/v1/sse/message/{message_id}/cancel`:
-
-1. The route verifies message and room ownership. A message whose persisted
-   orchestration status is already terminal returns `already_terminal`.
-2. `ExecutionFacade.cancel` calls the router's
-   `route_cancellation_by_user_message`, which claims cancellation on the Run
-   with command ID `cancel:{run_id}:{cause}`. The cause is `user_requested`,
-   or `room_closed` when a session close cancels the run (the same holds for
-   `cancel_hitl_interaction`). A terminal Run, or one
-   already `canceling` under another command (for example room deletion),
-   returns its status with `cancellation_applied=False`.
-3. `A2ACancellationCoordinator.cancel_run` cancels the Run's calls locally.
-   Every caller, the two user paths (`route_cancellation_by_user_message` and
-   `cancel_hitl_interaction`) included, passes `notify_remote=True`: a call this
-   cancellation ended that has a remote task alias gets one fire-and-forget
-   `A2ADispatchPort.cancel`; failures are logged only. If any call is not yet
-   terminal, the response is `cancellation_pending` and recovery finishes later.
-4. After the calls settle, the router cancels the Run's HITL requests, runs the
-   facade's post-claim cleanup (HITL requests for the message), and asks the
-   session host to reconcile the Run to `canceled`. Any failure, or a Run not yet
-   `canceled`, leaves the durable claim and returns `cancellation_pending`. Once
-   `canceled`, the router signals the in-process session; a failure there is
-   logged.
-5. When no Run exists yet, the facade checks its in-process orchestration task
-   for the message. Before the router asked to start the Run, the cancel is
-   recorded (the run-start gate then refuses), a terminal `canceled`
-   `processing_status` is emitted with the request's `client_request_id`, and
-   the response is `canceled`; repeating it returns `canceled` again. The room
-   stays claimed until the canceled task reaches the gate, so a send in that
-   window still gets `409`; releasing earlier would let the preparing task
-   replace the next send's session. While the
-   router is creating the Run, the facade retries the durable cancellation every
-   50 ms until the Run exists or the task ends. A task that failed before its
-   Run returns `already_terminal` with status `failed`. With no Run and no task,
-   the route returns 404. Unexpected failures return 500 with a fixed detail
-   that does not include the exception text.
-
-Recovery cancellation and HITL expiry cancel the calls locally first and never
-wait on an Agent; they pass `notify_remote=True`, so each Agent with a remote
-task still gets the fire-and-forget remote cancel. When a supervisor approval
-fails or expires, `terminalize_canonical_hitl_run` cancels the Run's calls
-locally before terminalizing it as `failed`. User cancellation of an
-orchestrator HITL interaction abandons the interaction and cancels the Run. When
-the owner cancels a question and another writer changes the canceling Run while
-the cancel settles it (a recovery pass claiming it, a Stop, another
-terminalizer), the Kernel raises `KernelCancellationPending`, at a checkpoint or
-at the terminal-status write. A replayed checkpoint can return a newer Run
-than the write it acknowledges. If cancellation started during the pass or
-advanced past its intended checkpoint, the pass defers to the other writer
-rather than publishing a question or closing children from a stale plan.
-If the Run already ended, the pass returns its stored outcome without writing
-another terminal status. This holds for both inbox cancel paths: an Agent
-question's (`OrchestratorRouter.cancel_hitl_interaction`) and an approval-owned
-question's, a supervisor or check-rule question
-(`terminalize_canonical_hitl_run`). At the terminal-status write it
-raises that only while the Run is still `canceling` under the same cancellation
-command; any other conflict there stays `KernelConflict`. The cancel then
-succeeds, logs `run_cancellation_reconciliation_deferred`, and sends no session
-signal: the other writer settles and signals the Run, or the Run's cancellation
-recovery claim stays due and recovery does. Recovery does not count
-`KernelCancellationPending` toward quarantine. Late
-Agent observations remain audit evidence and cannot overwrite the canceled call,
-Tool, Turn, or Run. Generic recovery repairs missing or wrong-kind dedicated
-cancellation rows, and a canceling aggregate whose embedded claim mirror is not
-`cancellation`, before due selection; its cancellation branch terminalizes
-every local call as `canceled`, then closes Tool entries, the active Turn, and the
-root through the Kernel terminalizer. A `(updated_at, run_id)` partial index
-supports the repair scan. Active-Run reads expose `canceling` with the
-originating message identity until `canceled` settlement.
-
-An ended Run (`completed`, `failed`, `canceled`, `budget_exhausted`) takes no
-further change to its record. Both run stores' `cas_mutate` refuse, as a
-conflict, a write to an ended Run that changes any field other than its
-bookkeeping (`projection_state`, `projection_outbox`, `recovery_claim`,
-`state_version`, `updated_at`, `processed_command_ids`); the replay check runs
-first. A pass that is still running when another driver ends the Run, for
-example a sink-delivered answer pass whose Agent call returns after a Stop,
-stops quietly: the kernel checks the Run as it reaches a batch's call before
-accepting it, once more before the call is dispatched, after the Agent call
-returns, at each turn close, and when the kernel's own session
-signal or interrupted-call branches reload the Run. (The chat model loop's
-interrupted-call branch still raises `KernelConflict` for an ended Run.) It
-turns the stores' refusal of a checkpoint or of its own terminal commit into
-the same stop. It writes nothing more, returns the ended Run's outcome, and
-logs `orchestrator_ended_run_pass_stopped` with the Run's id and status and the
-ids, tools, and result statuses of the call outcomes the pass discards (no
-content). The late result stays on the call ledger. The one refusal that is
-not a quiet stop is the checkpoint that takes a new tool observation (for
-example an Agent's result): there the kernel raises
-`KernelConflict("terminal Run cannot accept a new tool observation")`, as
-when the observation finds the Run already ended. If cancellation races the
-write, the kernel checks the observation ID on the targeted call. A recorded
-observation returns the ended Run's outcome or `cancellation_pending` without
-repeating effects. An unrecorded one raises `KernelConflict`, so inbox recovery
-can defer it instead of aborting the recovery batch. No public run event
-follows the terminal commit (the session host's run-level events after a pass
-publish nothing), so the session-event listener drops a public event for an
-ended Run and logs `orchestrator_ended_run_event_dropped`. That also covers an
-event the pass emits between two of its own writes after another driver ended
-the Run. Published after `run_settled`, such an event is one the Room's
-snapshot fold skips or refuses, and a `run_started` would open a Turn that
-never settles.
-
-The listener and the `run_settled` append share one per-Run lock in the
-process (`container._RunEventOrder`). The listener loads the Run, checks it,
-and appends its event under the lock; the projection worker's
-`run_settled` append, with its parent lookup and the processing-status
-adapter, takes the same lock. A listener that loaded the Run before it ended
-therefore lands before `run_settled`, even when the ending emitted nothing and
-so never waited on the listener (a Stop before the first turn). A listener that
-takes the lock after `run_settled` sees the ended Run and drops its event. The
-lock is held across one append, never across a pass. Every projection nudge
-runs outside the lock, so it does not wait on itself: the final-answer nudge
-(`ProjectionOutboxWorker.nudge` on `run_final_answer_ready`, after the
-listener releases the lock, so a chat final answer is delivered before the
-pass returns), and the nudge after every session, sink and recovery pass and
-every direct terminalization (`reconcile_cancellation`, the HITL terminal
-failure path) that ended a Run, which runs in the pass-end hook's own task.
-The lock does not order appends made by another process, nor the room events
-that other writers append, such as the HITL control events and the final
-`agent_response`.
-
-A Run's `run_settled` comes from its projection, so a Step's ended state and
-a chat turn's end wait for it. `ProjectionOutboxWorker` runs one drain at a
-time per worker: a call to `run_once` made while a drain runs waits for it
-and is covered by one more drain, which serves every call that arrived during
-the first, so concurrent nudges cost at most two drains and never project the
-same intent twice. A drain lists due intents with one `now`, projects each
-Run's `project_terminal_run_status` intent after its siblings in the batch,
-and lists again while a full batch made progress, at most three listings;
-the rest wait for the next drain. Complete, the backoff release and block of
-a claimed intent, and the settlement CAS, are tried up to three times when
-another writer (`release_recovery` after a pass, say) bumped the Run's
-version in between, while the intent is still claimed by this worker; any
-other conflict leaves the intent to its 60 s lease and a later drain. A
-projector that calls `run_once` from its own drain gets `RuntimeError`
-(`nudge` logs it as `orchestrator_projection_nudge_failed`). Claims are not
-exclusive across processes: one backend process is the supported setup, and
-two processes on one database may still project an intent twice
-(idempotently).
-
-Every final ending closes the Run's open Agent calls. After the kernel commits
-a terminal status (`_complete` or `_terminate`, which covers completion,
-failure, an interrupted Run that graceful shutdown or recovery settles
-`failed`, the deadline and budget, and a Stop) and settles the projection, it
-hands the Run to its call closeout. The closeout is `A2ACancellationCoordinator.cancel_run` with reason
-`run_ended` and `notify_remote=True`: each open call is canceled locally and an
-Agent with a remote task gets the fire-and-forget remote cancel; the ending
-never waits for it. Paths that cancel the calls locally before they terminalize
-(a Stop, a canonical HITL interaction that fails, expires or is canceled, the
-canceling branch of generic recovery) already sent the remote cancels with
-`notify_remote=True`, and the closeout finds nothing open. A closeout that
-raises, or that leaves a call `cancel_pending`, logs `run_call_closeout_failed`
-and the Run still ends. Cancellation recovery
-(`A2ACancellationCoordinator.recover_call`) finishes a `cancel_pending` call
-and then sends its remote cancel, since every cancellation asks for one; call
-recovery closes a call the closeout did not reach. A Run that suspends, or an
-interrupted Run that recovery resumes, has no terminal status, so its calls
-stay open. Graceful shutdown settles an in-flight Run this process owns as
-`failed` with reason `interrupted`, so the closeout runs then and its remote
-cancel may be lost at process exit; a suspended Run, which shutdown does not
-settle, keeps its calls. An Agent's result that arrives after the closeout does not reopen
-the canceled call: a terminal result goes to the observation conflict audit,
-and a non-terminal frame is dropped.
-
-A call parked on an Agent's question is closed locally, with no remote cancel,
-by `abandon_parked_interaction` (reason `PARKED_CLOSEOUT_REASON`). The ending
-does this before its terminal commit, and so does a model retry of a Run that
-keeps going. The closeout first sends each such call of the Run that has a
-remote task the remote cancel
-(`A2ACancellationCoordinator.notify_parked_closeouts`), so the Agent of a call
-a model retry closed is normally told when the Run ends. If that local cancel
-was left `cancel_pending`, cancellation recovery tells the Agent when it
-finishes the cancel, which may be while the Run is still going.
-
-Call recovery closes what the closeout missed: any open call whose Run is
-terminal. When `recover_call` meets such a call, it cancels it through
-`A2ACancellationCoordinator.close_call_of_ended_run` (the same local
-cancellation, without the room epoch fence, plus the remote cancel) with reason
-`run_ended`. It logs `a2a_call_closed_for_ended_run` with the call's final
-state, which may come from another winner such as the kernel's closeout or the
-Agent's own result, or with `deleted` when room deletion removed the call
-first. The closed call leaves the due listing, so such calls no longer fill the
-recovery batch (`recovery_batch_limit`, 100). A call whose Run is `canceling`
-or missing still waits without being dispatched.
-
-The remote cancel is best-effort by design. It is sent in a task the ending
-does not await, and nothing stores that it is owed, so a send that is missed is
-not retried. A failed send logs `remote_cancellation_failed`. Known ways to
-miss it:
-- A failure or a crash between the terminal commit and the closeout (for
-  example `settle` raising): the open calls are closed later by call recovery,
-  with the remote cancel, but the parked calls the ending already closed are
-  terminal and nothing sends theirs.
-- `notify_parked_closeouts` itself failing (logged as
-  `run_call_closeout_failed`). The open calls are still canceled after it.
-- A process exit before the send task runs.
-
-An ended Run ignores late answers, so a missed remote cancel costs the Agent's
-own work, not correctness. The same cancel can also reach an Agent more than
-once (for example when two closers finish the same call), so an Agent can
-receive a cancel for a task it has already stopped.
-
-### Recovery, settlement, and shutdown
-
-An in-process driver holds a live execution lease over the Run's recovery claim,
-renewed every 20 seconds with a 60-second expiry and fenced by owner identity, so
-recovery cannot re-drive a Run a live driver owns. The lease also holds back
-deliveries to the Run, until it is released or, once it has expired, until
-recovery clears it ([Wait semantics](#wait-semantics)). Graceful shutdown
-settles the Runs this process owns as `failed` with reason `interrupted` and moves every
-interrupted nonterminal Run's recovery due time to now; if the process is
-killed, the lease lapses and recovery applies the same settlement. Shutdown
-stops lease renewal and holds the lease until settlement commits; if settlement
-fails, it keeps the lease so recovery settles the Run once the lease lapses
-instead of resuming it. Suspended Runs are unaffected: the driver releases the lease with the dormant schedule.
-
-Live Runs schedule generic recovery only at their durable deadline or watchdog
-boundary. A `RecoverableAdapterError` from hosted prompt, continuation,
-observation, or the run-addressed observation sink requests an early recovery
-wake after five seconds, including for a partial HITL publication that leaves the
-Run `running` with a pending surface. Programming failures and cancellation are
-propagated without rescheduling. `OrchestratorRunStore.schedule_recovery(run_id,
-expected_state_version, next_attempt_at)` only advances an unowned schedule and
-never replaces a claimed worker or delays an earlier wake; early scheduling is
-best-effort.
-
-Recovery leases persist in `orchestrator_recovery_leases` outside the aggregate
-version, so renewal cannot conflict with a Kernel CAS. The unique lease row
-fences claim, renewal, and release by a per-attempt owner token; an expired row
-may transfer ownership while stale tokens cannot mutate it. Once created, the row
-is authoritative for due time, lease expiry, consecutive failure count, and
-quarantine; due inventory unions never-leased aggregates with due rows and limits
-after filtering. Reads validate the aggregate with the row overlaid, except that
-a non-cancellation row on a `canceling` aggregate is treated as lagging the
-cancellation CAS. The aggregate's embedded claim is an unfenced query mirror; a
-mirror write never places a non-cancellation claim on a `canceling` aggregate.
-Due listings skip a stored Run or projection intent that still fails validation
-and log its id with a fingerprint of the error locations and types, so one bad
-document cannot block other recovery. BSON timestamps are restored to aware UTC
-before comparison.
-Three consecutive `KernelConflict` failures quarantine an irreparable history,
-exclude it from scans, and log one sanitized warning without changing the Run
-winner.
-
-Non-success termination first validates an immutable closure plan for every
-affected Turn (message owner, ordered public Tool inventory, existing canonical
-events); only then may parked HITL ownership be abandoned, Tool/Turn ends be
-published, or aggregate state change. Successful and unsuccessful terminal
-recovery sweep every incomplete durable Tool batch, converge each parked
-interaction, retain concurrent terminal child winners, attribute each public Tool
-end to its owning Turn, and close each affected Turn; successful closeout orders
-historical Turn ends before the final message. Missing or nonterminal call-ledger
-ownership fails closed; an absent HITL aggregate is an idempotent result. If HITL
-abandonment fails after the child terminal CAS, replay retries only the
-interaction closure. Accepted Tool terminals gate Run settlement until their
-public end is durable.
-
-The terminal outbox step `deliver_final_message` is complete only after the final
-`system:hybro` message is in Mongo and an idempotent `agent_response` has entered
-`room_events`. The projector writes through
-`ConversationMessageWriter.persist_final_agent_message`, which returns
-`accepted`, `replayed` (same room), or `conflict` (another room). Right after
-that write, before the room delivery, it keeps the
-completed Run's returned files: the file ids of the owned content URLs
-(`/api/v1/files/<file_id>/content`) in every call result's `artifact_refs`,
-across every tool batch, in order and without repeats, go to
-`ReturnedFilesKeeper.keep_for_message` (`RoomFiles`) for the final message.
-The keep is best-effort: a failure logs `run_files_keep_failed` (`run_id`) and
-the projection goes on, so a file-store fault never blocks settlement; those
-files may then be swept a day later. A replay adds no second claim. That event
-parents to the exact final `message_end` by durable readback, and `run_settled`
-parents to the durable final response. If an `orchestrator_run_events` insert
-wins but the outbox completion CAS is lost, the retry compares the event at BSON
-millisecond precision and completes the pending intent without duplicating it.
-
-The `orchestrator_run_events` inventory has the Mongo
-`MongoOrchestratorEventStore` and the test harness's
-`InMemoryOrchestratorEventStore`, both behind the pure `evaluate_event_append`
-ordering/idempotency evaluation; the `(event_id)` and `(run_id, sequence)` unique
-indexes classify concurrent insert losers as replay or conflict. Event identity
-canonicalizes only `created_at` to UTC BSON millisecond precision, and both
-stores normalize microsecond payloads before replay comparison.
-
-### Agent call counts
-
-Each agent's `call_count` and `call_success_count` count orchestrator agent calls
-from Chat and Sessions. `CountingAgentCallLedgerStore`
-(`execution/orchestrator/a2a_runtime/call_counting.py`) wraps the call ledger: a
-call counts once, when this process's CAS moves it from a dispatched, unfinished
-state into a terminal one (success when `completed`). Replays, updates to a
-finished call, lost races, and calls rejected or expired before dispatch do not
-count; counting is best effort and never fails the write.
-
 ## A2A Protocol Boundary
 
 The backend speaks A2A 1.0 through `a2a-sdk>=1.1.2,<2`, whose types are
@@ -4351,16 +3294,15 @@ protobuf:
   ProtoJSON renders numbers as doubles, so inbound conversion restores integral
   floats to `int`, keeping structured data and observation digests stable.
 - `FileContent.bytes` is base64 text internally; the boundary decodes it once to
-  `Part.raw` when sending and encodes once when receiving. Validation stays with
-  artifact materialization, or with `execution/files.py` for a Step.
+  `Part.raw` when sending and encodes once when receiving. `execution/files.py`
+  validates what an agent returned.
 
 A 1.0 card advertises endpoints in `supportedInterfaces` (`url` +
 `protocolBinding` + `protocolVersion`). `AgentCardSnapshot.interfaces` exposes
 them, and `AgentCardSnapshot.url` is the base the card was discovered at, which
 identity, de-duplication, and the health probe use; it is also copied into
-`raw_card`. Sending, querying, cancelling, and HITL continuation build the client
-from the same card, so a continuation lands on the binding that accepted the
-task. Two bindings are accepted, in client order: JSON-RPC, then HTTP+JSON.
+`raw_card`. Sending, reading a task, cancelling, and answering a question each build
+the client from the agent's live card. Two bindings are accepted, in client order: JSON-RPC, then HTTP+JSON.
 
 Hybro speaks A2A 1.0 natively and reaches A2A 0.3 agents through the a2a-sdk's
 compatibility transport; it keeps no second protocol implementation.
@@ -4380,48 +3322,44 @@ together.
 
 `client_facade` distinguishes a rejected request from a failed transport:
 protocol errors (`InvalidParamsError`, `TaskNotFoundError`, ...) are projected
-onto the error envelope, while transport errors are re-raised so Execution keeps
-its delivery-uncertain recovery decision.
+onto the error envelope, while transport errors are re-raised, so that `execution`
+decides whether the agent may have the message.
 
 A 1.0 stream frame carries exactly one of `task` / `statusUpdate` /
 `artifactUpdate` / `message`, with no `kind` and no `final` flag. `client_facade`
 unwraps the member and tags the body with the internal `kind`;
 `a2a_adapter.webhook_payloads` reads that tag and also accepts a raw frame keyed
-by member. This preserves remote task/context identity and typed interaction
-metadata before durable ingress. A status update keeps its message on
+by member. A status update keeps its message on
 `status.message` and does not synthesize an artifact; only a message-only
 response becomes a response artifact. Inbound `artifact-update` treats explicit
 `null` `append` and `lastChunk` as omitted.
 
-The direct stream wrapper (`DirectA2AStream`) turns each frame into one
-observation. Status and artifact updates are deltas, so it keeps the text of the
+`a2a_adapter.task_text` turns a call's frames into its reply. Status and artifact
+updates are deltas, so it keeps the text of the
 artifacts the stream has delivered: an artifact update replaces the artifact
-with its `artifactId` or, with `append`, extends it
-(`append_artifact_to_task_dict`), and a `task` or `message` frame is a snapshot
-that replaces them. The observation of a terminal status update includes that
-text, merged with the status message as for a `Task` snapshot, so an answer sent
-only in artifact updates is the call's result. File and data parts are not
-copied; their refs accumulate across frames.
+with its `artifactId` or, with `append`, extends it, and a `task` or `message` frame
+is a snapshot that replaces them. A final status without a message keeps the
+artifact text, so an answer sent only in artifact updates is the call's reply, and
+status text that repeats the artifact text is kept once. What becomes of the reply's
+files is in [Sessions](#sessions).
 
-Public A2A task projections (`common.a2a_task_projection`) never expose remote
-`Task.history`. For a completed task, agent-role `TextPart` content of
-`TaskStatus.message` becomes the public `message_text`; completed artifacts stay
-a separate output channel. Streaming text accumulated only from artifact updates
-is promoted into `message_text`. Status messages for other roles or states,
-failure details, interactive prompts, noncompleted content, and inline
-`file.bytes` are not persisted or emitted; file artifacts become addressable URIs
-or a `file_unavailable` marker. Transient storage failures retry persisting the
-decoded bytes with the same origin key and never re-dispatch the Agent; only
-lease/finalization conflicts, rate limits, and server failures are retried. A
-completed task whose advertised files all fail delivery and that has no other
-usable output is projected as `artifact_delivery_failed`, with the remote state
-kept in metadata. Agent text is stored as produced; markdown repair happens only
-in the frontend. `common/utils/a2a_helpers.py` (`prepare_terminal_agent_content`,
-`resolve_terminal_sse_content`, `sync_artifact_dicts_to_canonical_text`) resolves
-canonical text from artifacts without transforming markdown; streaming text
-parts collapse to one text part while file and data parts are preserved. The
+Public projections of a stored message's task (`common.a2a_task_projection`) never
+expose remote `Task.history`, inline `file.bytes`, or the status messages of
+noncompleted tasks. Text is stored as produced; markdown repair happens only in the
+frontend. The
 timeline projection still reads `extend_info.public_task_label` and
 `public_dispatch_text` when a stored message carries them.
+
+### Push notifications
+
+Hybro asks no agent for push notifications: it reads each task to its end
+(see [Slow agents and restart](#slow-agents-and-restart)).
+`POST /a2a/push/{call_record_id}` is deprecated: it stays for one release and goes
+in the release after.
+It answers 401 `{"detail": "Push notification rejected"}` to every request, what
+v0.4.10 answers for an unknown or ended call, and reads and logs nothing of it.
+`backend.a2a_push_callback_base_url` is still validated by
+`common/config/loader.py`, and its host is still trusted; it has no other effect.
 
 ## Room Stream and Delivery
 
@@ -4435,17 +3373,14 @@ only layer that translates them into room SSE frames:
 `ProcessingStatusEvent` supports `queued`, `processing`, `awaiting_input`,
 `completed`, `failed`, `canceled`, `rejected`, `rate_limited`, and `error`, with
 `details` as `dict | null`. `DeliveryFacade` is composed from `SSETransportImpl`
-(local connections), `EventPublisherImpl` (typed events, terminal deduplication,
-public delivery dead letters), `CrossInstanceEventBus` (Redis Pub/Sub room
-fan-out), and `TerminalStatusDeduplicator`. Routes reach it as
+(the open streams of this process), `EventPublisherImpl` (typed events, persisted
+before they are sent) and `TerminalStatusDeduplicator`. Routes reach it as
 `SSERouteTransport` through `APIGatewayDeps.sse_transport`.
 
 Frontend SSE is room-scoped (`GET /api/v1/sse/room/{conversation_id}/stream`), and
 `GET /sse/room/{conversation_id}/events?after=<seq>&limit=N` replays persisted events
 with the same auth. A client's Session event stream (see [Sessions](#sessions))
-reads the persisted log, not these frames; it registers a room listener that
-holds no frames and is only woken: by broadcasts, and by a Session's close
-or delete.
+reads the Session's own log in `events`, not these frames.
 
 ### Durable room event log
 
@@ -4457,17 +3392,13 @@ retries read back before allocating; a losing retry tombstones its burned slot,
 fallback healing persists a per-room contiguous scan cursor, and `(room_id,
 room_seq)` is unique. Deltas carry `room_seq`, `room_event_id`, and optional
 `parent_event_id` inside `data`; `connected` and heartbeats carry the latest
-`room_seq`. Canonical lifecycle listeners are awaited through persisted
-room-event acknowledgement, and terminal projection cannot overtake open
-children.
+`room_seq`.
 
-Canonical Runs use the closed `run_started`, internal-turn, Assistant-message,
+A chat turn's frames use the closed `run_started`, internal-turn, Assistant-message,
 Tool, retry, input, and `run_settled` `run_event` family. `RunEventNotification`
 accepts only these kinds, each with its typed payload and a `correlation_id`;
 the DTO boundary rejects other kinds, unknown nested fields, and contradictory
-terminal shapes. Recovery
-restores missing `turn_start` and `message_start` parents before terminal
-children.
+terminal shapes.
 
 ### Snapshots
 
@@ -4479,51 +3410,40 @@ surfaced instead of publishing a partial snapshot. The checkpoint lives in
 memory only, so the next build retries from the last valid watermark.
 
 Settlement is absorbing, and the fold skips two kinds of stored event it
-cannot place rather than failing every later snapshot of the Room. The first
-is an event for a Turn that has already settled, left by a pass that kept
-running past its Run's end: a `run_event` with the Turn's run and client root,
-or, with the Turn's exact run, client and User root, a `hitl_request` or a
-`hitl_response` for a request the Turn never held. A skipped `hitl_response` is
-still recorded in `hitl.resolved`. A late `hitl_response` for a request the
-Turn holds still closes it, in the Turn and in the room's stored prompt, so
-the prompt is not offered again. A late `hitl_request` that adds the missing
+cannot place rather than failing every later snapshot of the Room. Rows that older
+builds stored have both. The first
+is an event for a Turn that has already settled: a `run_event` with the Turn's run
+and client root, or, with the Turn's exact run, client and User root, a
+`hitl_request` or a `hitl_response` for a request the Turn never held. A skipped
+`hitl_response` is still recorded in `hitl.resolved`. A late `hitl_response` for a
+request the Turn holds still closes it, in the Turn and in the room's stored prompt,
+so the prompt is not offered again. A late `hitl_request` that adds the missing
 question of a questionnaire the Turn holds open (`awaiting_input`, a new
 request id, a question index within that count and not already held, the same
-`question_count`, fewer requests than that count) is still taken: a
-questionnaire's rows are appended one per question, and the Run can settle
-between two of them, for
-example when the HITL reconciler projects the rest of an open interaction
-after the Run settled and before the Run's questions are closed, or when that
-close failed.
-Skipping the rest would leave the questionnaire incomplete for good. A close
+`question_count`, fewer requests than that count) is still taken, since a
+questionnaire's rows are appended one per question. A close
 for a question whose request row was not yet appended is still refused. The
 second is a `run_settled` whose `run_started` never reached the
-Room: a Run stopped before its `run_started` was appended still settles. Each
-skip logs `room_snapshot_late_event_skipped` with ids only and a `reason`
+Room. Each skip logs `room_snapshot_late_event_skipped` with ids only and a `reason`
 (`turn_settled` or `turn_not_started`), once per fold of that event.
 
 `run_settled` needs closed children: no open Assistant message, no active
 internal Turn and no running or suspended Tool. A shown question is the one
-exception. A Stop or a recovery cancel of a Run parked on a published Agent
-question writes no `hitl_response` for it: the finalizer abandons the
-interaction and publishes nothing, and Stop's own HITL cleanup then finds no
-eligible interaction. So the Turn still holds its active question when
-`run_settled` arrives. A `canceled` or `failed` settlement with no other open
+exception, for rows of older builds, which wrote no `hitl_response` when a Stop ended
+a Run with a shown question. A `canceled` or `failed` settlement with no other open
 child clears the Turn's active question and settles it; the interaction stays
 `awaiting_input`, its Turn request stays `requested`, and the room's request
 row carries no response status. The fold logs
 `room_snapshot_settlement_closed_question` at INFO with ids only
 (`conversation_id`, `run_id`, `room_seq`, `interaction_id`), once per fold of
-that row: a forced refold, a checkpoint eviction or a restart logs it again. A
-`completed` settlement with an active question, and any settlement with
+that row. A `completed` settlement with an active question, and any settlement with
 another open child, is still refused. Still
 rejected: an event whose correlation does not match its Turn, an invalid
 payload (including a canonical `hitl_request` with no `interaction_id`), any
 other event before `run_started`, an event after the final
 Assistant message other than its `turn_end` and `run_settled`, and a second
 `run_settled` whose status differs from the settled one. No stored data is
-rewritten; a Room an earlier late event broke builds again on its next
-snapshot.
+rewritten.
 
 Reads page through the
 complete contiguous prefix. The snapshot holds `room_seq`, `messages`, `tasks`,
@@ -4553,121 +3473,77 @@ otherwise.
 
 ### Agent Cards and private details
 
-Each canonical A2A invocation owns one Agent Card keyed by
-`orchestrator:{run_id}:{opaque_public_call_id}`, so repeated calls stay separate
-without exposing private IDs. The private binding stores the sanitized root
+Each agent call of a turn owns one Agent Card keyed by
+`orchestrator:{run_id}:{opaque_public_call_id}` (the run id is the turn's), so repeated calls stay separate
+without exposing private IDs. The turn stores the root
 Agent Card name separately from the skill-specific Tool label, so cards show
 `Weather Agent` while Trace may show `Weather Agent - Get Current Weather`.
 Cards are not room messages: no `room_agent_messages` row is written for them,
 and no production path emits `task_submitted` / `task_update` for them. The
-frontend folds each card from the Run's canonical `run_event` tool activity,
+frontend folds each card from the turn's `run_event` tool activity,
 which carries only run/public-call identity, public Agent name, and status.
 Private agent IDs and raw content, errors, parts, and artifacts are excluded,
 and canonical HITL prompts, choices, and labels pass the configured
-secret inventory. The HITL producer resolves the accepted Tool's opaque public
-call ID and root Agent label before emitting a request; canonical frames carry
-`run_id`, the exact client/User root, and no private identity. After the ordered
-questionnaire is persisted it emits `run_waiting_input`; on answer,
-`hitl_response` frames and `run_resumed` are persisted before continuation
-dispatch, so a follow-up challenge cannot overtake the interaction it replaces.
-Full message cancellation and direct interaction cancellation publish canceled
-responses before descendant cleanup and abort the Run.
+secret inventory. A card's frames carry the exact client/User root and no private
+identity. After the ordered questionnaire is persisted the turn emits
+`run_waiting_input`; on an answer, the `hitl_response` frames and `run_resumed` are
+persisted before the turn goes on.
 
 `GET /api/v1/rooms/{conversation_id}/agent-calls/{run_id}/{public_call_id}/detail`
-returns the private Tool output of one call to the room owner
-(`CanonicalAgentCallDetailService`); it never returns provider call IDs or Agent
-profile IDs. It accepts only exact `/api/v1/files/{file_id}/content` artifact
-references, resolved through `room_files` under the exact room, and returns the
-room-file ID, display name, MIME type, and size. The A2A content sequence is a
+returns the private Tool output of one call to the room owner, read from the chat turn
+(`TurnCallDetailReader`); it never returns provider call IDs or Agent
+profile IDs. It accepts only exact `/api/v1/files/{file_id}/content` references to
+files the call returned, and returns each file's ID, display name, MIME type, and
+size. A call of a room of 0.4.x, whose Run is no chat turn, is 404. The A2A content sequence is a
 discriminated `parts` list (`{kind: "text", text}`, `{kind: "data", data}`);
 private part metadata is omitted, and external URLs ending in a local-looking
 `/files/…/content` suffix are never remapped.
 
 A quote whose `source_message_id` is a card ID is validated against the same
 call record: the source kind must be `agent`, the ID must parse as
-`orchestrator:{run_id}:inv_…`, and `CanonicalAgentCallDetailService.agent_call_exists`
-must find that public call in a Run of the quoting room. It reads no call output.
+`orchestrator:{run_id}:inv_…`, and `agent_call_exists` must find that public call
+in a turn of the quoting room. It reads no call output.
 Any failure, including a missing reader or a lookup error, returns the same 400
 `Invalid quote source`, so an unknown call and another room's call look alike.
 
 ### Fan-out, dedup, and connections
 
-Terminal processing and run-event SSE use stable delivery IDs in the frame and
-the Redis/local dedup key. Dedup is two-phase: an expiring reservation is
-`in_flight`, and only post-transport confirmation becomes `already_delivered`.
-Reservations use a short lease; confirmed markers keep the longer dedup TTL.
-Active fan-out heartbeats renew owned L1/L2 reservations until confirmation.
-After transport acceptance, a failed confirmation writes L1 first and an
-unconditional best-effort long-TTL `delivered:` Redis marker. Confirm, renewal,
-and marker commands use `terminal_redis_io_timeout_seconds` and owned background
-tasks, so a hung Redis command cannot delay an accepted result. Per-key local
-locks make fallback reservation atomic. Local broadcast reports an actual
-delivery count; zero local subscribers plus failed Redis fan-out stays pending.
-Without Redis (`redis_url` empty, so one process), the local broadcast is the
-whole transport: an accepted broadcast counts as delivered even with no
-subscriber, the way a Redis publish with no subscriber does, and clients
-replay the persisted frame on connect. This lets a Run started through MCP or
-the Sessions API, with no browser on the room, park on a HITL request.
-Terminal status claims store unique owner IDs in Redis, and failed-delivery
-release uses Lua compare-and-delete.
+Terminal processing and run-event frames use stable delivery IDs in the frame and as
+the dedup key. `TerminalStatusDeduplicator` lets each ended state reach the room's
+streams once, in this process's memory: an emit reserves the state, then marks it
+delivered once the broadcast accepted it, or releases it. The reservation is a short
+lease (`terminal_reservation_ttl_seconds`), so an emit that stops in between can be
+repeated; delivered marks stay for `terminal_dedup_ttl_seconds`. An accepted
+broadcast counts as delivered even with no open stream: clients replay the persisted
+frame on connect.
 
-Each local SSE connection has a bounded, non-blocking queue. Overflow marks the
+Each SSE connection has a bounded, non-blocking queue. Overflow marks the
 connection for resync: pending snapshot frames are evicted first so live deltas
 are never policy-dropped, and the client's gap detection re-requests a snapshot.
-Per-room admission locks serialize first-subscribe and last-unsubscribe; local
-removal is immediate, followed by a tracked cleanup task that rechecks the empty
-room before Redis unsubscribe, and shutdown drains these tasks. With Redis
-enabled, room admission waits until the Pub/Sub subscribe completes; concurrent
-admissions share one shielded readiness future, explicit unsubscribe cancels it,
-failure before readiness removes the subscription, and failures after readiness
-reconnect with backoff. Iterator unsubscribe and close are bounded. Redis-free
-mode is immediately available, with process-local broadcast.
+At shutdown new streams are refused and the open ones drain.
 
-Graceful shutdown is an infrastructure interruption: local execution tasks stop
-without emitting terminal public state, and recovery resumes the Runs after
-restart. Explicit user cancellation is the only path that marks durable Run
-state canceled.
+Graceful shutdown is an infrastructure interruption: a chat turn's task stops
+without emitting terminal public state, and recovery goes on with the turn after the
+restart. Explicit user cancellation is the only path that marks a turn canceled.
 
 ## HITL Workflow
 
-`HITLService` (`approval.service`) creates HITL requests, broadcasts
-input-required state, blocks new room messages while a request is pending,
-accepts batch answers, resumes continuation, cancels stale or superseded
-requests, and emits HITL frames with `related_message_id` when available.
-`ExecutionFacade` exposes these operations as `HITLManager`. Storage is a focused
-startup adapter over the `approval.repository` stores, the conversation message
-store, and the `client_request_id` store; `HITLService` uses store ports for
-request creation, CAS/fenced updates, interaction-application claims, and continuation
-persistence.
-
-HITL uses three durable projections: `hitl_requests` for question APIs,
-`hitl_interactions` for questionnaire, deadline, and application ownership, and
-`hitl_resume_commands`, which only older builds wrote; nothing resumes a Run from
-a stored command. Canonical Agent interactions live in
-`orchestrator_hitl_interactions` and carry no expiry. A check rule's question is
-not one of these: it is a Question of [`approval`](#approval).
-The stale-task checker's leader lease gates HITL lifecycle reconciliation, and
-HITL terminal reconciliation persists every member response and clears aggregate
-ownership before invoking the Run terminalizer.
-
-Active-Run reads use the canonical `orchestrator_runs` aggregate through
-`ExecutionFacade.bind_active_run_reader`. `awaiting_user` maps to public
-`awaiting_input`, other nonterminal states to `processing`, and the Run's User
-message is the public trigger. The same reader serves send-time exclusion, room
-settings, `GET /rooms/{conversation_id}/active-runs`, and room-history status.
+A question card in Room chat belongs to the chat turn that shows it
+(`chat.orchestrator`, see [`chat`](#chat)). A check rule's ask and an agent's question
+are Questions of a Session's Step (see [Waiting for the owner](#waiting-for-the-owner)
+and [Waiting for the client](#waiting-for-the-client)); the orchestrator is the client
+that answers the second kind, itself or by a card. Nothing writes the `hitl_*`
+collections of older builds; an old message's card is read from `hitl_requests`.
 
 Routes under `/api/v1/rooms/{conversation_id}/hitl`:
 
-- `GET /pending` uses the strict store read: persistence failures propagate as
-  an HTTP failure rather than an empty list. Refresh and reconnect recovery use it
-  with the same projection as live `hitl_request` SSE.
+- `GET /pending`: the room's open cards, in the same projection as live
+  `hitl_request` SSE. Refresh and reconnect recovery use it. A failed read is an HTTP
+  failure rather than an empty list.
 - `POST /respond-batch` requires an exact, duplicate-free answer inventory for
-  the durable interaction. A missing or stale inventory is a `409 Conflict`.
-  Answers are CAS-recorded without invoking execution; only when the aggregate
-  proves all required answers and digests exist does the application
-  coordinator claim one fenced application. Retrying a partial batch repairs the
-  same aggregate; retrying an applied batch replays idempotent projections.
-- `POST /interactions/{interaction_id}/cancel` cancels the interaction.
+  the card. A missing or stale inventory is a `409 Conflict`; a card that no turn
+  holds is 404.
+- `POST /interactions/{interaction_id}/cancel` cancels the card, and with it the turn.
 
 Prompt schemas include text, textarea, single/multi choice,
 confirmation/approval, authentication guidance, date, and file capability
@@ -4690,8 +3566,7 @@ questions. Besides `prompt`, `answer_kind`, `required`, and `choices`, each
 `A2AInteractionSpec.validate_answers` is the single answer-inventory check:
 every required question once, optional questions may be left out, and no unknown
 or repeated question IDs. UI text answers map to typed answers by matching a
-choice value first and falling back to `other`. A policy decision is answered by
-Approve or Reject (`approve`/`deny`), and a confirmation counts Confirm, Yes, or
+choice value first and falling back to `other`. A confirmation counts Confirm, Yes, or
 Approve as confirmed. Questions without presentation fields serialize unchanged,
 so persisted interaction fingerprints stay valid.
 
@@ -4701,9 +3576,7 @@ the `interaction_version` that a cancel of the card must name. Each
 `hitl_response` frame carries `answer_text`: the owner's answer as the owner
 reads it (choice labels, Yes or No, Approved or Rejected, Signed in for
 authorization results, never the reference), bounded to 1,000 characters. Skipped questions and cancellations
-carry none. A
-`responded` frame also carries `answered_by` (`owner` or `client`), and for a
-client `answered_by_client_id`; all are absent on every other status. The bundled Travel Planner asks one question per
+carry none. The bundled Travel Planner asks one question per
 missing detail with a header, two to four described choices,
 and `allow_other`.
 
@@ -4717,8 +3590,8 @@ it is not required to apply a HITL request, unlike turn-correlated frames such a
 
 A session belongs to the client that opened it, and the owner reads it in the
 Panel with the owner's sign-in. The client addresses one agent
-per message; nothing inside Hybro chooses who speaks next; every turn is recorded
-in a conversation container; when a check rule asks for the owner's
+per message; nothing inside Hybro chooses who speaks next; every message is a Step
+on its own record; when a check rule asks for the owner's
 permission, the owner approves or rejects in the Hybro app. No client can.
 
 Routes (`api_gateway/routes/session_routes.py`, tag `session`). Those up to
@@ -4749,20 +3622,17 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
-requests per worker; a full pool is 429 with `Retry-After: 1` and no message
+requests per worker; a full pool is 429 with `Retry-After: 1` and no Step
 recorded (the token check before admission still records a token client's
 last use). A request without a valid client token is refused before it takes a
 slot (see [`client`](#client)). A send returns the receipt without waiting for
-the run. `POST /sessions`
+the agent. `POST /sessions`
 is limited to 64 KiB bodies; it holds no request open, so it has no
 concurrency limit. `GET /sessions` stays the owner's list. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable`/`cursor_ahead` 409,
-`stream_limit` 429,
-`session_delete_incomplete` 503 (a delete that cannot finish yet),
-`session_events_unavailable` 503 (the event stream's slots are not set up),
-`execution_error` 500. The step routes' errors carry `session_id`
+`stream_limit` 429. The step routes' errors carry `session_id`
 and `step_id`. The errors of the two file routes carry `session_id`; the add has
 `file_too_large` 413 and `file_store_unavailable` 503, the read
 `file_not_found` 404 and `file_store_unavailable` 503. A send has
@@ -4845,43 +3715,48 @@ commit that ends the call and the Step adds the records with their Events and th
 Step's `reply_files`. When a cancel, a close or a delete committed first, the bytes are
 deleted; when the commit's result is unknown, they are kept.
 
-One Step (`SessionFacade.step_status`, `cancel_step`). Both load the session
-for the calling client (`session_not_found` otherwise), then the Step by
-`(session_id, step_id)` from `session_steps` (`step_not_found` for a Step of
-any other session, also one whose id matches a chat room's request). The read
-resolves the Step from its own `event_seq`, as `history` does. The cancel passes `ExecutionEngine.cancel` the
-stored Step's `user_message_id` only, never anything from the request, with
-the cause `user_requested`. It calls the engine only while the Step reads
-`working` or `waiting_on_owner`, its Run has not settled, no question of its
-Run was canceled (the owner's rejection, which must keep reading `rejected`),
-and the session is open; otherwise it returns the Step as it reads. A Step
-already marked is asked for again while its Run has not settled (the engine's
-cancel is idempotent and the mark is written once), so a retry recovers a
-cancel that failed after the mark. When the engine's
-`CancellationAck` says `cancellation_applied`, including a cancel before the
-Run exists and one whose agent-call cancel is still pending, the Step's
-`client_canceled_at` is set once (`SessionStore.mark_step_canceled`, a write
-conditional on the field being unset). An ack not applied leaves the Step
-unmarked. A `NotFoundError` for a Step the log has seen (nothing left to
-cancel) returns the Step as it reads. For a Step the log has not seen (no Run
-and no start yet: its send may not have scheduled it) the Step is marked
-first and the engine asked once more; a send reads its Step after scheduling
-it and, when it is marked, cancels its message with `user_requested` and
-returns the Step's state. The cancel marks then asks, the send schedules
-then reads, so one of them sees the other. A failed mark before any engine cancel is 500 `execution_error` "The step
-could not be canceled". A failed read of the session after a send scheduled
-its Step leaves the sweep a marker (a no-op while the session is open) and
-fails the send; a failed read of its Step there cancels the Step's message
-with `user_requested` and fails the send, so a Step whose send failed does
-not run on. Any other failure, and a failed mark after an applied cancel, is 500
-`execution_error` with fixed text and logs `session_step_cancel_failed`
-(`session_id`, `step_id` through `log_id`). A `step_id` may hold `/`: both
-routes take it as a path parameter. A failed mark, or a crash between the
-engine call and the mark, leaves the Step labeled by the log: a working Step
-reads the Run's `canceled:user_requested` (a retry before the Run settles
-marks it, since the engine applies the same cancel again), and a Step canceled
-before its Run reads `failed`, `run_not_started` after its grace. The owner rejecting and the client canceling
-the same Step at once can read `canceled:client_canceled`.
+Records and commits. A Session is one `core_sessions` document and a Step one
+`core_steps` document, which holds its prompt, agent, state, result and error. Each
+change of a Session is one `EventLog.commit`: the records it changes and their Events
+in one MongoDB transaction. A condition that no longer holds (`Lost`) writes nothing;
+a failed commit is 503 `step_store_unavailable` and logs `step_write_dropped`. What
+the change asks of the outside (start or stop a call, tell an agent, delete bytes)
+follows the commit. The rules a client can rely on:
+
+- `client_request_id` is required (at most 128 characters, normalized). It is the
+  Step's id, unique per client (`core_step_client_request`), and the request's
+  fingerprint is on the Step. A retry returns the stored Step's receipt and asks the
+  rules and the agent nothing; a different body under the same id is
+  `request_conflict`. An open's id is unique per client on its own
+  (`core_session_open_request_unique`), so an open and a send may use the same one.
+- Text is required, at most 10,000 characters; `data` and inline files are not
+  accepted. `client_label` is required to open a session without a client token, and
+  optional with one; a session without a label shows the client's name. The title is
+  the open's, else the first message's text, on one line, cut to 120 characters.
+- The agent is resolved (visible, active, in the optional subnet) before the commit.
+  A send without `session_id` opens the session in the same commit as its Step; its
+  receipt is `created`, every other one `accepted`.
+- Several Steps of one session run at once, with no limit. A client that needs its
+  Steps in order waits for each Step's state. Each call is a new A2A context: the
+  agent does not get the session's history.
+- A client reaches only its own sessions; any other is 404 `session_not_found`. The
+  owner's routes reach every session.
+- Cancel ends a Step that has not ended, in one commit, and returns the Step as it
+  then reads; an ended Step stays as it is. Close ends every open Step
+  (`session_closed`) and then the Session in one commit, and a send whose commit comes
+  later is `session_closed`; a second close answers the same. After the commit
+  `execution` stops the running calls and tells the agents, once, best effort.
+- Delete removes the Session, its Steps, Agent calls, Questions, Files and Events in
+  one commit, then stops its calls and deletes the bytes in the background. A session
+  already deleted is `session_not_found`.
+
+Agent call counts. When the commit that ends a call is stored and a message of the call
+may have reached the agent (`_was_sent`: it named a task, or a send mode was chosen and
+the address was not refused), `SessionService` adds one to the agent's totals through
+`AgentCallCounter` (`increment_agent_call_count`): `call_count`, and
+`call_success_count` when the Step is `done`. A cancel, a close, a delete, an expired
+question and a call that a start finds without a task id count nothing. A failed write
+is logged as `agent_call_count_failed` and changes nothing else.
 
 A Step's result is on its record. The client's history, the Step read, the cancel's
 returned Step and the `step_state` event of an ended Step read `reply`,
@@ -5045,9 +3920,9 @@ keep their tasks in memory, so after a restart of the container their Steps fail
 `interrupted`. An agent whose card has no streaming names its task only in its
 reply: a stop before it ends the Step `interrupted`.
 
-A failed Step's `error` holds Hybro's `code` and its fixed `message`
-(`MESSAGES` in `execution/call.py`; an expired Question's is in `session/service.py`, a
-copied Step's in `session/migration.py`), and the
+A failed Step's `error` holds Hybro's `code` and `message` (a fixed one: `MESSAGES` in
+`execution/call.py`, and constants in `session/service.py` and, for a copied Step,
+`session/migration.py`; or the refusal of the agent's lookup at an approval), and the
 agent's own `agent_code` and `agent_message`, sanitized and cut, when the agent
 ended the call (`agent_<status>`). The codes are documented as a list that may
 grow.
@@ -5090,354 +3965,74 @@ reads rooms or Runs.
 
 #### Client event stream and reads
 
-Client event stream (`session/events.py`, `SessionFacade.follow`). The stream
-reads the Session's durable room event log (`room_events`) by `room_seq`, not
-the broadcast frames, so a slow or reconnecting client misses nothing and the
-server holds no frames for it.
+Client event stream (`session/stream.py`, `SessionService.follow`). The stream
+reads the Session's Events in `core_events` by their number (`seq`), a page of 20 at a
+time, so a slow or reconnecting client misses nothing and the server holds no frames
+for it.
 
-- Rule: an event carries only what the other Client API routes show. Records
-  map through an allowlist (`MAPPED_RUN_EVENTS`, `MAPPED_KINDS`; every other
-  frame kind is named hidden, and a test fails on an unclassified one), and a
-  record of a request that is not a Step of this Session gives nothing.
 - Events. `step_state` (`SessionStepEvent`: `session_id`, `step_id`,
-  `client_request_id`, `state`, `reason`, `at`) has `id: <room_seq>`.
-  `run_started` and `run_resumed` give `working`, `run_waiting_input` gives
-  `waiting_on_owner`. `run_settled`, or a terminal `processing_status` of a
-  Step whose log has no `run_event`, gives the ended Step (`SessionStepEnded`
-  adds `text`, `agent_id`, `agent_name`, `reply`, `sent_at`, `replied_at`,
-  `reply_files` and `error`; other `step_state` events do not carry
-  them): the
-  Step read of `GET /sessions/{session_id}/steps/{step_id}`, its scan bounded
-  at the record that ended it (`SessionWaiter.scan(until=)`), with the record
-  re-read so a close's cancels read `closed`. `session_closed`
-  (`session_id`, `closed_at`) and `stream_end` (`reason`: `closed`, `deleted`,
-  `unauthorized`, `replaced`, `restart`) carry no `id`. The first line is
-  `retry: 3000`; a `: keep-alive` comment follows every 15 s.
+  `client_request_id`, `state`, `reason`, `at`, `question`) has `id: <seq>`. The one of
+  an ended Step is `SessionStepEnded`: the Step as
+  `GET /sessions/{session_id}/steps/{step_id}` reads it. The commit stores the frame
+  with the Event, so a replay is the live stream. `session_closed` (`session_id`,
+  `closed_at`) and `stream_end` (`reason`) carry no `id`. Events of Agent calls,
+  Questions and Files are not sent. The first line is `retry: 3000`; a `: keep-alive`
+  comment follows every 15 s.
 - Cursor. `Last-Event-ID` wins over `after`: an SSE client reconnects to its
   first URL and adds the last id it received. Both are integers from 0 to
   2^63 - 1, checked before any read; otherwise 422 `invalid_request` naming
   `after` or `Last-Event-ID` without echoing it. An empty header counts as
-  absent. A cursor past the latest `room_seq` is 409 `cursor_ahead`.
-- Holes. The stream sends only the log's contiguous prefix and re-reads after
-  0.5 s while a seq the counter passed is missing. One still missing after
-  10 s is sealed with a tombstone (`ConversationEventsPort.seal_hole`,
-  `room_event_hole_sealed`); a late writer then lands at a new seq.
-- Wake-ups. The stream listens on its container through
-  `ConversationWakeups` (the delivery transport's room listeners), which says
-  only that the log may have grown. Close (after `mark_closed` and after the
-  close's marker clears) and delete (after `mark_deleting`) wake the
-  container's streams in this process, best effort
-  (`session_events_wake_failed`); the heartbeat catches a missed one. The
-  Session record is re-read at most once a second on wake-ups, and at every
-  heartbeat.
-- End rules. A deleting or gone Session ends with `deleted` at once, nothing
-  more read. A closed one sends `session_closed` after the log read so far,
-  keeps streaming the close's cancels, and ends with `closed` once the close
-  has finished, the container has no Run, no pending start and no settling
-  Run, and the stream has read to the latest seq; a delete seen at that point
-  ends `deleted`. A settling Run is terminal with its `run_settled` not yet
-  projected (`ExecutionEngine.has_settling_runs`: `projection_state`
-  `pending`, ended within the last 2 minutes, so a Run that never settles does
-  not hold the stream open), so a canceled Step's ended event comes before
-  `stream_end`. A `replaced` or draining stream stops at once, also in the
-  middle of a long replay; draining or a refused listener ends with
-  `restart`. A failure in the loop ends the stream without `stream_end` and
-  logs `session_events_stream_failed`.
+  absent. A cursor past the latest `seq` is 409 `cursor_ahead`.
+- Wake-ups. A stream registers its wait with the `EventLog` before it reads; each
+  commit of the Session wakes it, and it reads again at every keep-alive.
+- Ends (`stream_end`). `closed`: after `session_closed`, or, for a session closed
+  before the stream opened, after the rest of the log. `deleted`: the log is gone.
+  `restart`: the process stops. `unauthorized`: below. A failure ends the stream
+  without `stream_end` and logs `session_events_stream_failed`.
 - Caller. The stream keeps the client id and the token's digest only. Each
-  heartbeat re-checks it (`ClientRegistry.is_current`, one read, no write; for
+  keep-alive checks it again (`ClientRegistry.is_current`, one read, no write; for
   "No token", `token_required()`). A caller no longer current, or three
   failed checks in a row (`session_events_caller_check_failed`), ends with
   `unauthorized`.
-- Limits (`main.py`). `SESSION_EVENTS_MAX_PER_SESSION` (4): a fifth stream of
-  a Session ends its oldest with `replaced`. `SESSION_EVENTS_MAX_STREAMS`
-  (256) per process: a new stream past it is 429 `stream_limit` with
-  `Retry-After: 5` (`session_events_stream_refused`). The slot (`StreamSlots`
-  on `app.state.session_event_slots`) is taken after the Session check and
-  released when the response ends, also on a disconnect.
+- Limit. At most 256 streams are open in one process (`StreamSlots`); one more is 429
+  `stream_limit` with `Retry-After: 5` (`session_events_stream_refused`). The slot is
+  taken after the Session check and released when the response ends, also on a
+  disconnect.
 - Logs: `session_events_stream_opened` (`session_id`, `client_id`, `after`)
   and `session_events_stream_ended` (`reason`, or `disconnected` or `failed`,
   `events_sent`, `duration_ms`). No token, digest, `Authorization` or
   `Last-Event-ID` header, or query string is logged.
-- An ended event can differ from a later `GET` of the Step in two cases, both
-  `failed`: a client cancel marked after its Run settled reads
-  `canceled:user_requested` here and `canceled:client_canceled` in `GET`; a
-  Step that never started is reported when the log records it, up to ten
-  minutes after `GET` reads it `failed`.
 
-`SessionFacade` invariants:
+States. A Step's stored state gives what its client reads (`session/state.py`):
 
-- `client_request_id` is required (at most 128 characters, normalized); text is
-  required and at most 10,000 characters; `data` and inline files are not
-  accepted, and `files` takes the ids of files of the session.
-  `client_label` is required to open a session without a client token, and
-  optional with one; a session without a label shows the client's name, as its
-  room name and the sender name of its messages. The open's `title`, else the
-  first message, on one line and shortened to 120 characters, becomes the
-  session `title` (`SessionStore.set_title_if_unset`) after its run is
-  scheduled; a failed write is logged as `session_title_set_failed` and the
-  step still runs. Sessions without one show none.
-- `POST /sessions` (`SessionFacade.open`) reserves the record under the same
-  creation index as a first send, with `opened_without_step` set, then
-  creates the container, named after the title, else the label. A retry with
-  the same `client_request_id` returns the same session with the title and
-  label of the first open and its current state, and completes a crashed
-  open. One request id
-  opens one session through one route: an open with the request id of a
-  session a first send opened, or a send without `session_id` with an open's
-  request id, is `request_conflict`. The receipt of a send is `created` only
-  for the send whose first message opened the session (its request id is the
-  `creation_request_id` and `opened_without_step` is false), so a Step sent
-  with `session_id` that reuses an open's request id is `accepted`. A send
-  without `session_id` and with another request id opens another session.
-  The first recorded Step names a session opened without a title; a session
-  from before titles keeps none.
-- The agent is resolved (visible, active, in the optional subnet) before any
-  write. A send without `session_id` reserves the record under the unique
-  `(owner_user_id, client_id, creation_request_id)` key, partial on a string
-  `creation_request_id` and a string `client_id`
-  (`session_client_creation_request`; `ensure_indexes` first drops the older
-  `session_creation_request` and `session_source_creation_request` indexes), then creates the container
-  (`owner_product="session"`, empty manual membership) and sets `conversation_id`
-  only if it is still null; a concurrent loser deletes its container. A retry
-  completes a crashed creation.
-- Several Steps of one session run at once: a send is never refused because
-  another Step is active, and there is no limit on active Steps. A client that
-  needs its Steps in order waits for each Step's state. A retry of a request id
-  the session already recorded replays through the engine (which still rejects
-  a changed request with the fingerprint conflict); a retry of an earlier
-  request records nothing new and returns that request's receipt.
-- The `ExecutionRequest` uses `mode="passthrough"` and
-  `agent_scope={"source": "mention", "agent_ids": [agent_id]}`, and carries the
-  body's `skill_id` and `time_limit_seconds` on every send, a replay's too
-  (both are part of the fingerprint); the facade never accepts a mode. The
-  fingerprint conflict is `request_conflict`. The owner's check
-  rules are asked first (see [Waiting for the owner](#waiting-for-the-owner)). An
-  accepted new send records one Step in `session_steps` (below) with an upsert
-  that writes only when the Step is new, and moves the session's
-  `last_activity_at` forward with `$max`; if a concurrent send of the same id
-  already recorded it, nothing is written and the send returns the recorded
-  Step's receipt. The Step's `event_seq` is the room event sequence read before
-  execute; a send that the engine replays but the session never recorded (its
-  first write failed) records 0, so state resolution reads the events of a run
-  that already started from the start of the log. The send whose engine call
-  created the message schedules the run of an allowed call after this session
-  write, or before raising if the write fails, so a failed write cannot leave
-  the stored message without a run. A duplicate that misses the Step on its first read
-  finds it at its own Step write and returns the recorded Step's receipt. The
-  facade starts the Run, then adds
-  the agent to the container membership with the atomic `add_agent`, so two
-  Steps to two new agents at once add both.
-- Each session stores the `client_id` that opened it, and each Step the
-  `client_id` that sent it. A client reaches only its own
-  sessions: a send, check or close of another client's session, or of one
-  stored without a `client_id` (from before clients, or under the earlier
-  field name `source_id`, which is not read; it counts as `no_token`),
-  is 404 `session_not_found`. The owner's routes reach every session.
-- Each invocation is a fresh A2A context on the agent's side; the agent does not
-  receive the session history.
-- `close` stops every Step. It first marks the session closed and sets
-  `close_pending_at` in one update, conditional on `status: open`, so later
-  sends are refused with `session_closed`. It then cancels, one after
-  another, each Step without a terminal outcome through
-  `ExecutionEngine.cancel(..., cause="room_closed")`: the Steps whose message
-  triggers an active Run, the Steps whose orchestration task is still
-  pending or that are within their start grace, without `client_canceled_at`
-  unless the Step's Run or start is still there, and the Room's Runs and pending starts that have no Step record (a send
-  whose Step write failed; Execution's
-  `pending_orchestration_message_ids(conversation_id)` gives one Room's
-  starts).
-  The cancel by message claims `cancel:{run_id}:room_closed` and cancels the
-  Run's questions with the same cause, so the
-  Run settles canceled with that code and the Steps view can tell the close's
-  cancel from an earlier Stop or rejection by the owner (`user_requested`). A
-  Step canceled before its Run exists reads `closed` at once. A Run that is
-  gone (`KeyError`, `NotFoundError`) is skipped; a Step with no Run that the
-  engine does not find (it may still be starting in another process) keeps
-  `close_pending_at` set, so the sweep reads it again after its grace. Another
-  failure logs `session_close_step_cancel_failed` (`session_id`,
-  `user_message_id`) and leaves `close_pending_at` set, as does a cancel
-  Execution reports as `cancellation_pending` (`reconciled: false`). When
-  every cancel succeeded the close clears `close_pending_at`, only while the
-  session's `close_epoch` (incremented by every write of the marker) holds
-  the value this close read, so a marker a send or another pass set
-  meanwhile stays, even at the same time. A close of a closed session
-  cancels the Steps again while `close_pending_at` is set and returns
-  `closed` either way. A send that started its Step reads the session again
-  after scheduling it; if the session is closed it cancels that Step with
-  `room_closed` (a cancel that fails or is still pending sets
-  `close_pending_at` again) and raises `session_closed`. A send whose Step
-  write fails still schedules the Step and then reads the session the same
-  way: if it is closed, the send cancels the Step with `room_closed` (a
-  cancel that fails, or a read that fails, sets `close_pending_at` again so
-  the sweep finds the Run of a Step with no record, and a read that fails
-  logs `session_close_step_cancel_failed`) and raises the write's own error. The close marks then reads the pending starts, the send
-  schedules then reads the session, so one of them sees the other. Closed
-  sessions keep their record. A Step that waits for the owner is ended by the
-  close instead ([Waiting for the owner](#waiting-for-the-owner)).
-- The close sweep (`jobs.session_close_sweep.SessionCloseSweep`, leader-held,
-  every 60 s) calls `SessionFacade.finish_closes`: it reads a page of 50
-  closed sessions whose `close_pending_at` is at least
-  `CLOSE_FINISH_AFTER_SECONDS` (60) old, oldest first, and cancels their
-  Steps again as above. A session whose close is still not finished, or
-  whose finish raises (logged as `session_close_finish_failed`), gets
-  `close_pending_at` moved to now, behind the others, and is retried in a
-  later cycle; the
-  close route logs the same event when its own finish raises and still
-  returns `closed`.
-- Delete (`SessionFacade.delete`, `DELETE /sessions/{session_id}`) reaches only
-  the calling client's session (`session_not_found` otherwise, and for a
-  session already deleted). It closes the session as above, then sets
-  `deleting_at` (kept from the first delete). From then the session reads as
-  `session_not_found` on every route but the delete, a retried open or first
-  send of its request id included, and the owner's list leaves it out. Then `_finish_delete` cancels the Steps again, and stops
-  with 503 `session_delete_incomplete` while the Room still has an active Run
-  or a pending start, or a Step's hold has work left: the container's deletion cancels nothing, so a Run
-  still going would write into a room being deleted. Otherwise it deletes the
-  container through `SessionContainerDeletion` (deletion id
-  `session:{session_id}`; a refusal is `session_delete_incomplete` too), then
-  the session's Steps, the record, and the Steps again. A deleting session
-  gets no container (`set_conversation_if_unset` is conditional on
-  `deleting_at: null`); a send that created one meanwhile deletes it, and a
-  send whose Step write (or a retry's rewrite of its recorded Step) finds the
-  record gone removes its Step, starts no Run and returns
-  `session_not_found`; one that finds it deleting returns the same and leaves
-  the Step to the delete. A retry whose message the engine stored only now
-  reads the session again before it schedules the Run. A send that reads the record gone after
-  scheduling cancels its own start. The close sweep then calls
-  `SessionFacade.finish_deletes`: a page of 50 sessions whose `deleting_at`
-  is at least `DELETE_FINISH_AFTER_SECONDS` (60) old, oldest first; one that
-  still cannot finish, or raises, is logged as `session_delete_finish_failed`
-  and gets `deleting_at` moved to now, behind the others.
-- Limit: one backend process. Cancel and close of a Step still starting are
-  exact within one backend process (the image runs one uvicorn worker, and
-  the backend refuses to start under gunicorn). Two backends sharing one
-  database can miss a start pending in the other process: Execution holds a pending orchestration start only in the
-  process that scheduled it (`ExecutionFacade._orchestrating`, read by
-  `pending_orchestration_message_ids` and the cancel before the Run), so a
-  cancel or close handled by another process finds no Run and no start
-  (`NotFoundError`). A Step cancel can then read `canceled:client_canceled`
-  while that start goes on to create the Run, and a close, or the sweep
-  after the Step's grace, can clear its marker before the Run exists, leaving
-  the Run going in a closed session. Fixing this needs a durable cancel
-  record that every Run start in Execution checks.
+| Stored | `state` | `reason` |
+|---|---|---|
+| `running` | `working` | |
+| `waiting_on_owner`, `waiting_on_client` | the same | |
+| `done` | `completed` | |
+| `failed` | `failed` | the error's code |
+| `denied` | `denied`, or `rejected` when the owner refused | the rule, for `denied` |
+| `canceled` | `failed`, or `closed` when the close ended it | `canceled:<who>`, for `failed` |
 
-A Step that a check rule denied or held is read from its stored state
-([Waiting for the owner](#waiting-for-the-owner)), not as this paragraph says.
-State resolution (`session/waiter.py`, `session/projection.py`) reads only the
-durable room event log (`app.state.room_event_store`), matching run events by
-`correlation_id` (the request's `client_request_id`) and paging after the
-recorded sequence; nothing waits for a run. A request is `completed`, `rejected`
-(a canceled settlement with `cancellation_code: owner_refused`, or a
-`hitl_response` with `status: canceled` preceded a canceled settlement for the
-same run), `denied` (a canceled settlement with `cancellation_code: policy`; the
-reason is one fixed sentence naming the settlement's `rule_id`, never text the
-owner wrote), or `failed` (the public `error_summary`) once `run_settled` arrives;
-`waiting_on_owner` while `run_waiting_input` is not yet followed by `run_resumed`
-or settlement; otherwise `working`. A Step with `client_canceled_at` reads
-`failed`, `canceled:client_canceled` before anything else, also in a closed
-session and before its Run exists (a cancel before the Run leaves nothing in
-the log), unless its Run settled another way first: a Run that completed,
-failed, or was refused by a check rule or the owner keeps its own outcome; one
-canceled with `user_requested` or `room_closed` reads the client's cancel. Then
-the close; then the log. A send that finds its Step marked after scheduling it
-and cannot cancel its Run fails with `execution_error`. A request with no correlated run event
-`session_run_start_grace_seconds` after its send reports `failed` with
-`run_not_started`, unless `ExecutionEngine.is_orchestration_pending` says this
-process still runs the message's orchestration task, which creates the run; a
-loaded backend can take longer than the grace to emit the first event, and
-reporting `failed` then would flip to `completed` later. With several workers,
-only the worker that accepted the send knows the task. A request whose send
-already logged a terminal `processing_status` with no run event before it
-reports `failed` `run_not_started` at once, without the grace or the pending
-check; a run event that follows replaces it, so the Step then reads its Run.
-`closed` takes precedence.
-Each Step resolves on its own: the grace runs from its `sent_at`. The
-session's state is `closed` when it is closed; otherwise `waiting_on_owner`
-when any resolved Step waits on the owner, else `waiting_on_client` when any
-waits for its client's answer, `working` when any is working, else
-the latest Step's state and reason. A session the open route opened reads
-`open` until its first Step; any other session without a Step (its first send
-failed) reads `failed`, `run_not_started`. The Steps resolved are the latest, those whose
-`user_message_id` triggers an active Run (one `get_runs_for_room`, or one
-`get_runs_for_rooms` for the owner's whole list) or still has its
-orchestration task running in this process
-(`ExecutionEngine.pending_orchestration_message_ids`, read before the Runs,
-so a task that ends between the two reads has created its Run), and those
-sent within the grace (`SessionStore.active_steps`, on `session_step_order`);
-a closed session resolves only its latest. They resolve in send order; a Step
-recorded after the latest was read, and sent later, comes after it. The client check picks them from the
-one read of the Steps its `history` lists, so its state and its history agree. They resolve from one pass of the log from the
-smallest `event_seq` among them (`SessionWaiter.outcomes`), each the same as
-from its own scan, so a Step and a session of one Step read the same. The
-Run's own state never sets the session's.
-The client `history` lists the session's Steps in send order, each with its
-`step_id` and resolved from one pass over the log from 0
-grouped by `correlation_id`: the client message text from its
-`user_message_id`, the target agent from the message's
-`extend_info.candidate_agent_ids` (named from the container), and the text of the
-settled run's `final_message_id`. In a closed session each Step the close
-ended reads `closed`, by the same rule as the Steps view (below); a Step that
-ended before the close keeps its state, latest or not. Agent-call rows and
-HITL frames are never read into it. `updated_at` and the owner's `last_activity_at` are the latest of the
-last send and the resolved Steps' newest event or reply. The owner record's
-`paused_agent_id` is the agent of the oldest Step waiting on the owner: its
-message's `extend_info.candidate_agent_ids` while its Run awaits the owner,
-else the Step's `agent_id`, else (a Step an unreleased build copied, with no agent)
-its message's.
+A session reads `closed` when it is closed, else `waiting_on_owner` or
+`waiting_on_client` when a Step waits, else `working` when one runs, else its latest
+Step's state and reason, and `open` with no Step. `updated_at` and `last_activity_at`
+are the time of the last commit that changed the session or a Step.
 
-Step records (`session_steps`, written only by `session`). One document per
-Step: `session_id`, `step_id` (the client's `client_request_id`),
-`user_message_id`, `agent_id` (null on a Step an unreleased build copied), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
-starts) and `client_canceled_at` (null, or when the client's cancel was
-applied). A Step's state is never stored; it is read from the room event log.
-The session record carries `close_pending_at` (null, or when a close began
-that has not yet canceled every Step) and `close_epoch` (the count of its
-writes; 0 on a record never closed), indexed by `session_close_pending`
-(partial, on records where it is a date), and `deleting_at` (null, or when a
-delete began), indexed by `session_delete_pending` (partial, the same way).
-Indexes: `session_step_unique` on `(session_id, step_id)`, unique, and
-`session_step_order` on `(session_id, sent_at, _id)`; Steps read oldest first, and
-Steps with the same `sent_at` in insert order, in pages of 200 to the end.
-Every write of a Step, including a repeat of a stored one, moves the session's
-`last_activity_at` to the stored Step's `sent_at` with `$max`, so a send that
-stored its Step but failed before moving the session is repaired by its retry.
+Reads. The client's session read lists its Steps as `history`, in send order. The owner's
+list and record read a summary of each Step; `paused_agent_id` is the agent of the
+oldest Step that waits for the owner, and `conversation_id` is null. The owner's Steps
+(`steps_for_owner`) are read in `seq` order, with `started_at` and the call's end from
+`core_agent_calls`; `duration_ms` leaves out the time a Step waited for answers, and is
+null without a call. `limit` and `since` select on `core_step_session_seq`, and
+`total_steps` counts them all. `questions` lists the Step's Questions: `asked_by`
+`system` (a check rule, answered `Approve` or `Reject`) or `agent`, with `prompt_type`,
+`items`, the status as `outcome`, `resolved_at`, and `answers`: `Approve` or `Reject`,
+the text, or each item's answer under its header. A sign-in's answer is not stored, so
+an answered sign-in has none. `answered_by` is `owner` or `client`, with
+`answered_by_client_id` for a client.
 
-Steps (`session/steps.py`, `SessionFacade.steps_for_owner`). A Step is one
-recorded request: `step_id` (its `client_request_id`), `client_id`, `prompt`
-(the client message text), `agent_id` and `agent_name` (as in `history`),
-`skill` (the called agent's tool label, `Agent - skill`, after the agent's
-room name and ` - `; none when the label does not start with that name),
-`chosen_by` (`named`), `state` and `reason` (the same resolution as
-`history`; in a closed session a Step the close ended is
-`closed`: every Step that has not settled, and a Step that settled canceled
-with the code `room_closed`. A Step the owner stopped or rejected before the
-close, and every other settled Step, keeps its state), `result` (the final
-reply),
-`sent_at`, `started_at` (`run_started`), `finished_at` and `duration_ms` (the
-`run_settled` payload's `settled_at` and `duration_ms`), and `questions`. It is
-built from the same single pass over the room event log as `history`; it
-never reads Execution's records. `GET /sessions/{session_id}/steps` with no
-parameter returns every Step, and its pass starts at the start of the log.
-With `limit` (1 to 200) it returns the newest `limit` Steps, read backwards
-on `session_step_order`; with `since` (a step id) the Step and every later one
-in `(sent_at, _id)` order, after one read of the anchor on
-`session_step_unique` (404 `step_not_found` when the session has no such Step,
-checked after the owner check). Either way the pass starts at the oldest
-selected Step's `event_seq` and reads to the end of the log, since a Step's
-records can follow later Steps' records; an empty selection makes no pass and
-no message or question read. `total_steps` counts the session's Steps, read
-after the page; the Steps a response leaves out are older than the ones it
-holds. For a check rule's ask, `questions` holds the stored Question: `asked_by`
-`system`, `prompt_type` `approval`, its status as `outcome`, and the answer
-`Approve` or `Reject`. An agent's question is its stored Question too:
-`asked_by` `agent`, `prompt_type` its `kind` (`information`, `permission` or
-`sign_in`), `items` its text and then each item's header and prompt, its
-status as `outcome`, `ended_at` as `resolved_at`, and `answers`: `Approve` or
-`Reject`, the text, or each item's answer under its header. A sign-in's
-answer is not stored, so an answered sign-in has no `answers`. `answered_by`
-is `client`, and `answered_by_client_id` the Step's client.
-
-Chat guard: chat writes refuse session containers with 409 (`require_chat_room`
+Chat guard: chat writes refuse the rooms of Sessions that 0.4.x opened with 409 (`require_chat_room`
 in `api_gateway/errors.py`): message sends, room rename/pin, pinned order, room
 delete, `/sse/message/{id}/cancel`, and `/files/upload`. Chat read routes, the
 active-runs read, the room SSE stream, and the HITL routes stay open. The owner's
@@ -5453,62 +4048,37 @@ External agent contract: publish a standard Agent Card and be registered; return
 `hybro.ai/a2a/error` in `status.message.metadata` (code
 `[A-Za-z][A-Za-z0-9_.:-]{0,63}`, message capped at 500 characters); support
 `tasks/get`; accept a best-effort remote cancel meaning "stop; this request will
-not proceed", sent when the Run ends or is canceled while the call is still
-open (including a completed Run's sibling calls that are still working).
+not proceed", sent when Hybro ends a call whose task may still run.
 
 A failed call's `hybro.ai/a2a/error` code and message are stored apart from
-Hybro's own: the adapter puts them in `agent_error_code` and
-`agent_error_message` of the observation, and the call ledger, the
-`ToolResult` and the `ToolResultMessage` copy them (each field is omitted when
-empty, so a record without an agent error serializes and digests as before).
-`error_code` and `error_message` hold only Hybro's codes and messages. Before
-it is stored, the message is made public by the `agent_error_text` callable
-that `create_orchestrator_runtime` builds from a live secret-values getter
-(combining startup settings, handoff tokens, and the current plus recently
-replaced credentials held by `ProviderRuntime`) and
-injects into `OrchestratorDirectA2AClient` (the adapter never holds the
-values): a message over 32,000 characters once stripped is dropped (the
-agent's code is still stored); any other is sanitized whole with the one-shot
-`sanitize_public_text`, then cut once to 500 characters
-(`public_text.public_agent_error_text`). They reach the model transcript
-(`[agent error code: …]`, reading `agent_error_code or error_code`) and the
-public `tool_execution_end` payload and snapshot Tool row as optional
-`error_code`/`error_message` (failed outcome only; both `tool_execution_completed`
-payloads set `result_error_code` and `result_error_message` from the agent's
-fields, else Hybro's; the message passes the public-text sanitizer). A Session
-reads them as `error.agent_code` and `error.agent_message` (see
-[Sessions](#sessions)). When a tool result references a
-room file (`/api/v1/files/…`), the model transcript adds a platform note that
-Hybro has not read the file's contents, so the model describes it only from what
-the Agent reported.
+Hybro's own, as `agent_code` and `agent_message` of the Step's `error`; `code` and
+`message` hold only Hybro's. `execution` makes the message public before it is stored
+(`public_text.public_agent_error_text`): one over 32,000 characters once stripped is
+dropped (the agent's code is still stored); any other is sanitized whole, with the
+secret values that `container.py` hands it (startup settings, handoff tokens, and the
+current and recently replaced credentials of `ProviderRuntime`), then cut to 500
+characters. A chat turn gives its model the agent's code, else Hybro's, and shows both
+on the call's card.
 
 ## Room Files
 
 MongoDB stores `room_files` metadata while `LocalFileContentStore` stores bytes
 beneath `hybro_file_dir` (or the platform user-data directory). Other modules use
 the `FileContentStore` and `FileStorage` contracts and never construct paths.
-Every instance connected to the same MongoDB must mount the same persistent
-`hybro_file_dir`. A local content miss is non-destructive: reads return
-unavailable without changing metadata, because the bytes may exist on another
-instance.
+A local content miss is non-destructive: reads return
+unavailable without changing metadata.
 
-Agent artifact writes acquire an atomic room-scoped write lease before content is
-stored. Lease acquisition and release mutate only `rooms.write_leases`, through
-Conversation's `RoomMongoRepository` behind `RoomLifecycleStore`; general
-room snapshots exclude lease, lifecycle, and deletion-fencing fields, so stale
-room updates cannot erase active ownership. A lease conflict is a retryable
-persistence failure, and there is no lease-free artifact write path.
-Finalization verifies the same lease before promoting metadata to `ready`, so
-deletion fencing always wins. An interrupted agent-artifact write resumes by its
-deterministic origin key.
+A room's deletion and its writes exclude each other through a write lease on
+`rooms.write_leases`, which only Conversation's `RoomMongoRepository` changes, behind
+`RoomLifecycleStore`; general room snapshots exclude the lease, lifecycle, and
+deletion fields, so stale room updates cannot erase them.
 
 `RoomFiles.recover`, run by `orphaned_upload_cleaner`, compensates stale pending
 writes, finishes pending file deletions, hands rooms stuck in `deleting` for
 more than five minutes (`list_stale_deletions`) to
 `RoomDeletionService.finish_stale_deletion` (which runs the full room-deletion
 sequence: write-lease drain, epoch deactivation from the room's epoch row if
-still active, file and room-state owner cleanup, epoch-scoped orchestrator
-cleanup including HITL interactions and recovery leases, room event-log
+still active, file and room-state owner cleanup, room event-log
 deletion, and compare-and-set removal of the `deleting` room document while
 keeping the epoch row), deletes ready uploads that nothing references, deletes
 superseded agent artifacts, and removes local content that has no metadata. It
@@ -5523,41 +4093,25 @@ version compare-and-set that also requires no committed claim, so a claim that
 lands before it leaves the file in place, and one that lands after it finds the
 file already being deleted. What an agent returns in Room chat is a File of the
 turn's Session, kept in [`files`](#files) and not here, so nothing calls
-`RoomFiles.keep_for_message` any more.
+`RoomFiles.store_agent_artifact`: the agent artifacts are those of older builds.
 
 ## Background Jobs
 
-Jobs start only after infrastructure and multi-worker safety checks pass;
-leader election prevents duplicate execution across workers.
+- `orphaned_upload_cleaner` (`jobs/cleanup_orphaned_uploads.py`): `RoomFiles.recover`.
+- `agent_health_checker` (`agent.health.AgentHealthService`): periodic agent health and
+  liveness.
 
-- `orchestrator_workers.OrchestratorRecoveryJob` and
-  `OrchestratorProjectionJob`: mandatory Run recovery and projection outbox
-  workers, polling every `orchestrator_worker_interval_seconds`. The
-  projection job and the recovery cycle's projection phase share the one
-  single-flight `ProjectionOutboxWorker` with the nudges, so their drains
-  never run at once.
-- `orchestrator_workers.OrchestratorCanaryJob`: a canary threshold watcher,
-  started only when `orchestrator_canary_enabled` is set.
-- `stale_task_checker`: the HITL lifecycle reconciliation passes, then the
-  unstarted-send sweep; each pass runs even when the other fails.
-- `session_close_sweep`: finishes Session closes, then Session deletes
-  (`SessionFacade.finish_closes` and `finish_deletes`; a failed pass still lets
-  the next one run; see [Sessions](#sessions)).
-- `orphaned_upload_cleaner`: `RoomFiles.recover`.
-- `AgentHealthService`: periodic agent health and liveness.
+The step path has no job: timers and one start pass end what waits or was cut (see
+[Sessions](#sessions)). Room chat's recovery pass is its own task, every
+`orchestrator_worker_interval_seconds` (see [`chat`](#chat)).
 
-Every job records its runs in `common.observability.job_runs.job_runs`, a
-process-wide `JobRunRecorder` with one `JobRunState` per job (running flag,
-interval, job start time, last outcome `ok`, `failed` or
-`skipped_not_leader`, last completion and skip times, last duration, counters, consecutive failures and
-the last error type). A successful iteration emits `job_run_completed` (`job`,
-`duration_ms`); `job_skipped_not_leader` and `job_run_completed` are INFO when
-the job's last outcome changed and DEBUG while it repeats, so the INFO record
-marks a transition. The canary logs `orchestrator_canary_threshold_breached`
-at WARNING when a metric starts to breach and at DEBUG while it stays
-breached. `stale_task_checker` and `AgentHealthService` catch their own pass
-failures (and the checker its unbound dependencies, as `deps_unbound`), record
-them as `failed`, and emit no `job_run_completed` for that pass.
+Each job records its runs in `common.observability.job_runs.job_runs`, a process-wide
+`JobRunRecorder` with one `JobRunState` per job (running flag, interval, start time,
+last outcome `ok` or `failed`, last completion, last duration, counters, consecutive
+failures and the last error type). A successful iteration emits `job_run_completed`
+(`job`, `duration_ms`), INFO when the job's last outcome changed and DEBUG while it
+repeats, so the INFO record marks a transition; a failed one emits
+`job_iteration_failed` each time.
 
 ## Observability
 
@@ -5577,8 +4131,8 @@ registered `LogSink`. Sinks run on the emitting thread and must only buffer.
 Two sinks exist:
 
 - `RingBufferSink`: the last 2,000 entries of this process at every level that
-  reaches the root handlers (the `httpx`, `httpcore`, `pymongo`, `motor` and
-  `redis` loggers are pinned at WARNING), in memory, read by
+  reaches the root handlers (the `httpx`, `httpcore`, `pymongo` and
+  `motor` loggers are pinned at WARNING), in memory, read by
   `/diagnostics/logs?source=memory`.
 - `diagnostics.store_sink.StoreSink`: system events at INFO and above and
   every record at WARNING and above, written to the capped collections (see
@@ -5591,12 +4145,10 @@ produced inside the request, found with `trace_id=<request id>`. An unhandled
 exception's `uvicorn.error` record is logged after the request context ends
 and carries no id.
 
-**System events.** The 18 system events and their marker are listed under
-"Logging events"; the INFO-on-change, DEBUG-while-repeating rule of the jobs,
-the recovery cycle and the canary is described under "Background Jobs" and
-"Logging events". For those events the store holds transitions, not one record
-per tick; failure events such as `job_iteration_failed` and `a2a_recovery_phase_failed` are logged on every
-occurrence. `startup_completed` carries an allowlisted configuration summary
+**System events.** The 14 system events and their marker are listed under
+"Logging events". For the jobs the store holds transitions, not one record per tick
+(see "Background Jobs"); `job_iteration_failed` is logged on every occurrence.
+`startup_completed` carries an allowlisted configuration summary
 and the provider state; `shutdown_started` carries the uptime.
 
 **Store.** The capped collections, their documents, limits and behaviour
@@ -5614,12 +4166,9 @@ snapshot's `store` section reports the queue, drops and write failures.
 | Bundled agents | no: plain text that can carry prompts | no |
 | mongod, frontend | no: not produced by the redacting formatter | no |
 
-The image runs one backend worker, and the backend refuses to start under
-gunicorn. Two backends sharing one MongoDB each have their own handler, ring buffer, `job_runs` and flush task and writes to the same
-capped collections with its `instance_id`; `/events` and `/logs` span every
-worker sharing the MongoDB and can be filtered by `instance_id`, while the snapshot and
-`source=memory` describe the worker that served the request
-(`service.instance_id`).
+`instance_id` names the backend process that wrote a record: `/events` and `/logs`
+span restarts and can be filtered by it, while the snapshot and `source=memory`
+describe the running process (`service.instance_id`).
 
 **Diagnostics API.** `GET {api_prefix}/diagnostics/snapshot`, `/events` and
 `/logs` (`api_gateway/routes/diagnostics_routes.py`, behaviour in
@@ -5628,9 +4177,8 @@ worker sharing the MongoDB and can be filtered by `instance_id`, while the snaps
 
 - `snapshot` returns live state in sections: service, health (the flags
   `/health` reads plus a Mongo ping), provider, agents, jobs, leader, SSE, recovery, canary and store. Each async source and each store query
-  is bounded at 3 s (health probes at 2 s each), and the canary reading, which
-  scans three collections, is shared by concurrent requests and cached for
-  30 s. A section whose source fails is `null` with an `errors` entry
+  is bounded at 3 s (health probes at 2 s each). The released fields of what this build
+  no longer has stay: `leader` is constant, `recovery` and `canary` are null. A section whose source fails is `null` with an `errors` entry
   (`section`, `error_type`); the route never fails because one subsystem is
   down.
 - `events` and `logs` page newest first (`limit` 1 to 500, `before` cursor
@@ -5672,75 +4220,46 @@ the sink pipeline.
 
 ## Deployment Modes
 
-Single-process development:
+Hybro runs as one backend process: the image runs one uvicorn worker, and the backend
+refuses to start under gunicorn. SSE broadcast, agent calls, timers and the event
+stream's wake-ups live in that process, so two backends must not share a database.
 
-- `uvicorn main:app --timeout-graceful-shutdown 5` (and `python main.py`,
-  which passes the same bound); Redis is optional and SSE broadcast is
-  process-local. Without the bound, an open event stream holds a stop until
-  it ends; with it, a stop ends within 5 seconds plus the application
-  shutdown.
-- Single-process starts do not probe MongoDB; with a standalone server, room
-  events use the non-transactional fallback and `/health` does not report it.
-
-Multi-worker production:
-
-- `check_multi_worker_safety` fails startup if Redis Pub/Sub, Redis KV, or the
-  DAL Redis runtime is missing, or if MongoDB cannot run transactions (probed
-  with `hello`: a replica set or `mongos`). Without Redis, SSE broadcast would be
-  process-local, jobs would run in every worker, and room locks would not
-  coordinate.
-- MongoDB 4.2 or newer is required for aggregation update pipelines
-  (the image embeds MongoDB 7.0).
+- A checkout runs `uvicorn main:app --timeout-graceful-shutdown 5` (or
+  `python main.py`, which passes the same bound). Without the bound, an open event
+  stream holds a stop until it ends; with it, a stop ends within 5 seconds plus the
+  application shutdown.
+- MongoDB must be a replica set (or `mongos`): the step path commits in transactions,
+  and `start_step_path` refuses another server. The image embeds a MongoDB 7.0
+  replica set.
 
 ### Deployment readiness
 
-Stored-data readers are strict. Before deploying against a database written by
-an older release, run from `backend/`:
+An upgrade needs no step before it. Each start copies the Sessions of 0.2.19 to 0.4.10
+(see [Sessions](#sessions)). Of the other old records this build reads only
+`hitl_requests`, for the cards of old messages.
 
-```bash
-uv run python -m scripts.check_legacy_lifecycle_readiness
-```
-
-It only counts, and every count must be zero. The checks cover first-generation
-run documents (`orchestration_runs`), non-canonical or schema-5
-`orchestrator_runs`, pending cancellation markers, `a2a_resume` HITL
-interactions, requests, and resume commands, `pending_continuation` message
-fields, tracked non-terminal tasks and untracked working cards, webhook token
-hashes, `turn_completion_kind` on user messages, agents missing a normalized URL
-or `is_public`, `processing` HITL requests, user messages missing
-an idempotency fingerprint, orchestrator HITL interactions missing `published`,
-rooms with `applied_from_group` but no `source_group_id` or with
-`membership_origin_status: active`, tool bindings missing
-`authorization_kind`, Runs missing `authorization_basis`, and stored
-non-canonical `run_event` rows (`non_canonical_run_events`; those old turns keep
-their messages but have no trace). The corresponding
-invariants: HITL requests have no `processing` status; orchestrator HITL
-interactions carry `published`; Agents carry `is_public`; every candidate scope
-carries an `authorization_basis` and every Agent tool binding its
-`authorization_kind`; rooms read provenance only from `source_group_id`, and
-`membership_origin_status` is `manual`, `seeded_never_edited`, or
-`seeded_edited`.
-
-Non-canonical Runs are removed with
-`uv run python -m scripts.delete_legacy_orchestrator_runs` (dry run), then again
-with `--apply`. Timeline keys are backfilled with
-`scripts.migrate_room_timeline_sort_keys`.
+`uv run python -m scripts.check_legacy_lifecycle_readiness` still counts, read-only, what
+releases before 0.4 left behind, and
+`uv run python -m scripts.delete_legacy_orchestrator_runs` still removes the
+non-canonical Runs it finds (a dry run without `--apply`). Neither is needed. Timeline
+keys are backfilled with `scripts.migrate_room_timeline_sort_keys`.
 
 ## Error and Recovery Model
 
-- Request idempotency (`(conversation_id, client_request_id)` plus fingerprint) prevents
-  duplicate orchestration of a send.
-- The active-room unique index allows one non-terminal `fast` or `ultimate` Run
-  per room; `passthrough` Runs (Session steps) are not limited by it.
-- The canonical `orchestrator_runs` aggregate, its recovery leases, and the
-  mandatory recovery and projection workers provide lifecycle tracking and
-  recovery.
-- Cancellation is persisted on the Run before any interruption and broadcast
-  through settlement.
-- The stale-task checker reconciles HITL state.
+- A repeated request does its work once: a chat send by
+  `(conversation_id, client_request_id)`, a Step by the client and its
+  `client_request_id`, both with a fingerprint.
+- A room has one open chat turn at a time. A Session's Steps are not limited.
+- The step path commits a change before it acts on it. A stop leaves calls running on
+  their record, and the next start's pass follows each one whose agent named a task
+  and ends the others `interrupted`.
+- A chat turn goes on after a restart from its own record: `ChatOrchestrator`'s
+  recovery pass (see [`chat`](#chat)).
+- A failure that Hybro cannot repair is stored as a fixed code and message, and
+  logged.
 
-Terminal states seen by clients: `completed`, `failed`, `canceled`, `rejected`,
-`rate_limited`, and `error`.
+Terminal states of a chat message seen by the browser: `completed`, `failed`,
+`canceled`, `rejected`, `rate_limited`, and `error`.
 
 ## Testing and Verification
 
@@ -5760,17 +4279,19 @@ Focused tests are organized by module and workflow:
 - `tests/test_agent_*`: agent registry, matching, and facade behavior.
 - `tests/test_room_*` and `tests/test_chat_service.py`: conversation container,
   membership, and chat room settings.
-- `tests/test_orchestrator_*` and `tests/test_execution_*`: the orchestrator,
-  A2A runtime, and execution flows.
-- `tests/test_hitl*` and `tests/test_session*`: HITL and sessions.
+- `tests/test_step_*`, `tests/test_session_*`, `tests/test_events_commit.py` and
+  `tests/test_approval_records.py`: Sessions and Steps, on
+  a fake MongoDB and, in the integration lane, on a real one.
+- `tests/test_chat_orchestrator_*`, `tests/test_orchestrator_*` and
+  `tests/chat_scenarios/`: the bundled orchestrator; `tests/test_hitl*`: its cards.
 - `tests/test_account_*`, `tests/test_api_auth.py`, `tests/test_api_machine.py`,
   `tests/test_cross_site_check.py` and `tests/test_trusted_host.py`: the owner
   account, its routes, the cross-site check and the trusted-host check.
-- `tests/test_delivery_*`: SSE, event bus, delivery protocols.
+- `tests/test_delivery_*`: SSE and delivery protocols.
 - `tests/test_module_boundaries.py`, `tests/test_module_protocol_inventory.py`,
   `tests/test_protocol_inventory_doc.py`, and `tests/test_sdk_confinement_*.py`:
   import rules, protocol inventories, and SDK confinement.
-- `tests/test_legacy_lifecycle_readiness.py`: the readiness gate.
+- `tests/test_legacy_lifecycle_readiness.py`: the readiness counts.
 
 See `tests/README.md` for test lanes and cleanup conventions. Run the closest
 focused tests first, then the full suite.

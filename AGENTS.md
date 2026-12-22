@@ -67,7 +67,7 @@ Do not inspect or treat paths outside this repository as product source unless t
 - Move toward the target only through the roadmap phase in progress. Do not restructure other modules toward it in passing.
 - Do not add planning or prompt rewriting to the core, and do not give the bundled orchestrator a private path into it.
 - Hybro is open core. Enterprise code lives in folders named `enterprise/`, one inside each part of the code it extends, under a commercial license; everything else is community code under Apache 2.0. Code outside an `enterprise/` folder never imports from one. Put a small hook in the community code and the logic in the `enterprise/` folder. `docs/design.md` lists which features are in which edition.
-- Keep existing public routes and MCP tools working. Add the new path first, mark the old one as deprecated in one release, and remove it in a later release. Two exceptions had no deprecated release, because no release contained them: the rename of the concept Source to Client (#276) (its routes, the `hybro source` command, its response fields and its error codes), and what phase 5 lists under 'Removed with no deprecated release'. `docs/roadmap.md` records both.
+- Keep existing public routes and MCP tools working. Add the new path first, mark the old one as deprecated in one release, and remove it in a later release. `docs/roadmap.md` records each exception with its reason. The two largest are the rename of the concept Source to Client (#276) and what phase 5 lists under 'Removed with no deprecated release'.
 - Update `docs/roadmap.md` when a phase starts or finishes, and `docs/design.md` when the target itself changes.
 
 ## Commands
@@ -123,7 +123,7 @@ Contracts (see Architecture Contracts, Configuration and Secrets, and Design Dir
 - `default_agents/agents.yaml`, the agent uv workspace, or the root `Dockerfile` changes alone. Check that the other two match and `default_agents/tests/test_manifest_in_sync.py` still passes. Must fix.
 - A new `os.environ`/`process.env` read of a user setting, a dotenv load, a `.env.local` requirement, or a direct read of `config.json` or `auth.json` outside the configuration loader and the entrypoint. Must fix.
 - A file outside an `enterprise/` folder imports from one. Must fix.
-- A public route or MCP tool is removed or renamed without a deprecated release in between. Must fix. The rename of Source to Client (#276) and phase 5's 'Removed with no deprecated release' are the two exceptions, recorded in `docs/roadmap.md`.
+- A public route or MCP tool is removed or renamed without a deprecated release in between. Must fix. The only exceptions are those that `docs/roadmap.md` records.
 - A dependency manifest changes without its lockfile, or a lockfile changes without a manifest change. Check that `backend/uv.lock` was produced by the same uv version the image uses. Should fix.
 - Routes, schemas, data flow, streaming, persistence, or module boundaries change without an update to the matching `docs/System-Architecture.md`. Should fix.
 

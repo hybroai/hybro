@@ -120,16 +120,14 @@ does not change.
     product, and hybro.ai is a separate site
 - Deprecated in the next release and removed in a later one, in its own
   change: running several backend workers, which is not a supported setup.
-  This covers `gunicorn`, `Settings.is_gunicorn`, `check_multi_worker_safety`,
-  the unused Redis Streams client, the Redis settings that prove unused when
-  the change is written (the key-value client may stay as an optional cache),
-  and the direct `sse-starlette` dependency. Phase 4's release refuses a
+  This covers `gunicorn`, `Settings.is_gunicorn`, the Redis settings, and the
+  direct `sse-starlette` dependency. Phase 4's release refuses a
   start under gunicorn (stage B's first turn change), without
   a deprecated release: one process was always the supported setup, and the
   orchestrator's per-start token needs it. The rest of this item stays.
-  Phase 5 removes the Redis clients and the cross-instance event bus with the
-  old step path; the Redis settings stay accepted until the release that
-  removes them.
+  Phase 5 removed the Redis clients, the cross-instance event bus and
+  `check_multi_worker_safety` with the old step path; the Redis settings stay
+  accepted, without effect, until the release that removes them.
 - In the next major release. Open question: which version is the oldest
   supported upgrade.
   - `REMOVED_FIELDS`, `strip_removed_fields`, `RETIRED_SERVICE_KEYS` and the
@@ -751,8 +749,8 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 8 are done. The decisions below were
-settled on 2026-12-18.
+**Status.** In progress; pieces 0 to 8 are done. Piece 9 is built; its check on
+the dev instance comes next. The decisions below were settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
 to read and to change.
@@ -896,6 +894,14 @@ against a scripted A2A agent.
   of the Session, also one an agent returned. A file stays until its Session is
   deleted. A file an agent returns that Hybro cannot keep, or a reply over the
   transport's cap (about 135 MiB), fails the Step `agent_file_unusable`.
+- Hybro connects to no Redis. `backend.redis_*` and `redis_url` have no effect,
+  the Redis fields of `GET /health` are always `false`, and a Redis that is down
+  no longer makes it answer 503. `hybro doctor` has no Redis, recovery and canary
+  lines. The other settings that lost their effect are in
+  [Deprecated settings](configuration.md#deprecated-settings) and in the rows
+  that say so.
+- An agent's call count no longer includes calls that a cancel, a close or an
+  expired question ended, or that a start finds without a task id.
 
 **Removed with no deprecated release.** An exception to the deprecation rule
 in "How we move", for the reason phase 3 gave for the rename of Source to

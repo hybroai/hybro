@@ -265,11 +265,11 @@ Waits for the owner or for a remote Agent:
 }
 ```
 
-A Run waiting for an answer or a remote Agent does not count that time against
-its profile deadline, so it can wait as long as these limits allow. While it
-waits it keeps the room's single active-Run slot.
+A chat turn waiting for an answer or a remote Agent does not count that time
+against its profile deadline, so it can wait as long as these limits allow.
+While it waits it keeps the room's single active-turn slot.
 
-Passthrough Runs (session sends, no orchestrator model turns):
+Steps (`POST /sessions/messages`):
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -286,7 +286,7 @@ Background passes:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.orchestrator_worker_interval_seconds` | `30` | Seconds between passes of the core's Run recovery, projection and canary workers, and of the chat orchestrator's recovery pass, which runs at least every 300 seconds whatever this value. Must be greater than 0. |
+| `backend.orchestrator_worker_interval_seconds` | `30` | Seconds between passes of the chat orchestrator's recovery pass, which runs at least every 300 seconds whatever this value. Must be greater than 0. |
 
 Local agent discovery (the image scans the Docker host for A2A Agents):
 
@@ -309,8 +309,9 @@ configuration fields.
 
 ## Deprecated settings
 
-The owner account is the only sign-in. These settings are still accepted, so
-no configuration file fails to load, and are removed in a later release:
+These settings are still accepted, so no configuration file fails to load, and
+are removed in a later release. The owner account is the only sign-in, one
+backend process is the supported setup, and Hybro connects to no Redis:
 
 | Field | Now |
 |---|---|
@@ -318,6 +319,10 @@ no configuration file fails to load, and are removed in a later release:
 | `backend.admin_user_ids` | Read only with `backend.auth_mode` set to `clerk`, as above. The admin rule is the signed-in owner. |
 | `clerk_secret_key`, `clerk_webhook_secret` (in `auth.json`) | Ignored. A Clerk token opens nothing. |
 | `frontend.clerk_*`, `frontend.enable_waitlist` | Ignored. |
+| `backend.redis_*`, `redis_url` (in `auth.json`) | Ignored. A `redis_url` in both files is still refused. |
+| `backend.terminal_redis_io_timeout_seconds`, `backend.dead_letter_memory_maxlen` | Ignored. |
+| `backend.delivery_started_ttl_seconds`, `backend.delivery_started_cache_maxsize` | Ignored. |
+| `backend.orchestrator_canary_*` | Ignored. |
 
 `hybro --insecure-no-auth` is deprecated too: it prints a notice and changes
 nothing, because a public listener needs no flag. `frontend.server_url` is not

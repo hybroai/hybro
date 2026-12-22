@@ -683,7 +683,7 @@ Live buffer text is derived via `extractStreamTextFromArtifacts`, which concaten
 
 - **I1** — One live ingest pipeline. All live streaming text flows through `streaming-store.append(message_id, …)`. `agent_response_partial` first creates a correlation-preserving message shell, then maps `content_delta` to a synthetic artifact and calls the same append; a live buffer is never left without a renderable turn entity.
 - **I2** — Live buffer key is always `message_id`. `client_request_id` is correlation/cleanup metadata, never a buffer key or display merge dimension.
-- **I3** — Live text equals persisted text. `extractStreamTextFromArtifacts` over the live artifact list equals backend `extract_parts_from_artifacts` over the persisted artifact list at terminal.
+- **I3** — Live text equals persisted text. `extractStreamTextFromArtifacts` over the live artifact list equals the text of the persisted artifact list at terminal.
 - **I4** — Detail pane content for terminal entities comes from `message-store`, never from the live buffer (strict terminal guard in `selectAgentResponseDetail`).
 - **I5** — Per-agent terminal SSE clears that message's buffer only. For turns without a canonical root, turn-level clear is owned by terminal `processing_status`; canonical Turns do not use that frame for lifecycle or content.
 - **I6** — `streaming-store/append` does not import `mergeArtifacts` from `message-store/upsert`. Live merge is `mergeStreamArtifacts` (disjoint-segment push, prefix-relation replace).
@@ -731,6 +731,8 @@ src/hooks/room/sse-handlers/
 - Turn and task updates: `processing_status`, `task_submitted`, `task_update`, `artifact_update`.
 - Agent output: `agent_response_partial`, `agent_response`.
 - HITL and orchestration: `hitl_request`, `hitl_response`.
+
+Of these the backend now emits `connected`, `heartbeat`, `run_event`, `processing_status`, `agent_response`, `hitl_request` and `hitl_response`. The others are handled for the rows that older builds stored.
 
 `user_message`, `turn_event`, `hitl_input_requested`, and `hitl_status_update` frames are not part of the handled room SSE contract. Unknown frame types are ignored after a debug log.
 
@@ -1781,14 +1783,14 @@ type AgentScopeInput =
 ```
 
 Fast maps to `direct`; Ultimate maps to `supervisor`. The canonical
-`run_started` payload also accepts `passthrough`, the model-free mode the
-backend uses for session sends; the chat composer never sends it. Changing the selector remains
+`run_started` payload also accepts `passthrough`, which only rows that older
+builds stored carry. Changing the selector remains
 local until the user sends a message. `SendMessage` emits `mode` and `agent_scope`;
-before handing a valid, authorized send attempt to Execution, the backend atomically
+before handing a valid, authorized send attempt to the bundled orchestrator, the backend atomically
 persists a changed mode as `room.extend_info.use_supervisor` without replacing other
-room metadata. The mode write completes before any Execution acknowledgement, so a
+room metadata. The mode write completes before the send is acknowledged, so a
 hard refresh initializes the selector from the most recent send attempt, even when
-that attempt is an idempotent replay or is later rejected by Execution. A missing
+that attempt is an idempotent replay or is later rejected. A missing
 flag defaults to Ultimate. Saved-team member IDs are expanded and authorized
 by the backend. `client_request_id` drives optimistic-message replacement.
 

@@ -142,11 +142,11 @@ module.
 
 | Name | What it is | Written by | Name in today's code |
 |---|---|---|---|
-| Session | One piece of work: its steps and everything that follows from them. It holds its own history, and no room stands behind it. | `session` | a session with a room behind it (`sessions`, `rooms`) |
-| Step | One prompt from a client for one agent, stored once, with its result. It can point at an earlier result or a file in the same Session. | `session` | a `/sessions` message with its `client_request_id` (`session_steps`); its prompt and its reply are room messages |
-| Agent call | One attempt to send a step to an agent. A retry adds another. | `execution` | run, agent call (`orchestrator_runs`, `orchestrator_agent_calls`) |
-| Question | Something that must be answered before the work continues. Who asked decides who answers: the owner for a check rule's ask, the client for an agent's question. | `approval` | HITL (`hitl_requests`, `hitl_interactions`) |
-| Event | One line in a Session's log. Every part of the path adds one, and a client reads its reply from here. | `events` | room event (`room_events`), in the room behind the Session |
+| Session | One piece of work: its steps and everything that follows from them. It holds its own history, and no room stands behind it. | `session` | session (`core_sessions`) |
+| Step | One prompt from a client for one agent, stored once, with its result. It can point at an earlier result or a file in the same Session. | `session` | step (`core_steps`); its id is the `client_request_id` of its `/sessions` message |
+| Agent call | One attempt to send a step to an agent. A retry adds another. | `execution` | agent call (`core_agent_calls`) |
+| Question | Something that must be answered before the work continues. Who asked decides who answers: the owner for a check rule's ask, the client for an agent's question. | `approval` | question (`core_questions`) |
+| Event | One line in a Session's log. Every part of the path adds one, and a client reads its reply from here. | `events` | event (`core_events`) |
 | File | One file of a Session: one that a client added, or one that an agent returned. It never changes, and goes with its Session. | `files` | file (`core_files`) |
 | Score | The outcome of one Standard on one Step: pass or fail. | `evaluation` | new |
 | Agent | An agent Hybro can reach: its card, address and protocol. | `agent` | agent (`agents`) |
@@ -204,8 +204,8 @@ Four more words:
 Naming rules:
 
 - New code, new routes and new documents use these names.
-- The step path takes these names when phase 5 replaces it: `session`,
-  `execution`, `approval`, `events` and `files`, with their records.
+- The step path uses these names: `session`, `execution`, `approval`, `events`
+  and `files`, with their records.
 - Other existing code keeps its names until a change of its own renames it.
   There is no single large rename.
 
@@ -748,8 +748,7 @@ Each module in today's code has one of three statuses:
 - **Stable:** it stays as it is. Contribute freely.
 - **Changing:** the target differs from today. Open an issue before a larger
   change.
-- **Frozen:** phase 5 replaces it, or it moves out of the core. Bug fixes
-  only.
+- **Frozen:** it moves out of the core. Bug fixes only.
 
 | Today's code | Status | In the target |
 |---|---|---|
@@ -761,18 +760,16 @@ Each module in today's code has one of three statuses:
 | `account` | Stable | `account` |
 | `client` | Stable | `client` |
 | `policy` | Stable | `policy`; it holds the check rules, and route and access rules are new |
-| `MCP/server.py` | Stable | A client that uses the Client API; its `answer_question` tool then answers an agent's question |
+| `session`, `execution`, `approval`, `events`, `files` | Stable | The step path, under the same names |
+| `MCP/server.py` | Stable | A client that uses the Client API |
 | `default_agents` | Stable | The bundled agents |
 | `api_gateway` | Changing | Hosts the routes of the Client API and the Panel, and the checks on who may call them |
 | `chat` | Changing | Room chat with the bundled orchestrator (`chat.orchestrator`, which holds the model loop), a bundled client |
 | `llm_gateway` | Changing | `llm`, the helper |
-| `jobs` | Changing | `scheduler`; its workers and sweeps for today's step path go with it |
-| `room_files` | Changing | Room chat's file store: a person's uploads. It belongs to the bundled orchestrator. The core's `files` is new, and a file there belongs to a Session, not to a room |
-| `session` | Frozen | Replaced in phase 5 by `session`, which keeps each Session and Step with its own history |
-| `execution`: Run lifecycle, cancellation, recovery, the `passthrough` profile | Frozen | Replaced in phase 5 by `execution`, which runs one Agent call and has no Run |
-| `approval` | Frozen | Replaced in phase 5 by `approval`, with one Question for each ask |
+| `jobs` | Changing | `scheduler` |
+| `room_files` | Changing | Room chat's file store: a person's uploads. It belongs to the bundled orchestrator. A file in the core's `files` belongs to a Session, not to a room |
 | `conversation` | Frozen | The room store of Room chat. It leaves the core and belongs to the bundled orchestrator |
-| `delivery` | Frozen | The room store's event log and live stream. It leaves the core with `conversation`; the core's `events` is new |
+| `delivery` | Frozen | The room store's event log and live stream. It leaves the core with `conversation`; a Session's log is in `events` |
 
 Where each of today's modules goes:
 
@@ -782,7 +779,9 @@ flowchart LR
         t_api["api_gateway"]
         t_session["session"]
         t_conv["conversation"]
-        t_run["execution: run lifecycle and agent calls"]
+        t_exec["execution"]
+        t_events["events"]
+        t_sfiles["files"]
         t_delivery["delivery"]
         t_llm["llm_gateway"]
         t_jobs["jobs"]
@@ -799,8 +798,8 @@ flowchart LR
         n_api["Client API"]
         n_session["session"]
         n_exec["execution"]
-        n_events["events: new"]
-        n_files["files: new"]
+        n_events["events"]
+        n_files["files"]
         n_llm["llm"]
         n_sched["scheduler"]
         n_settings["settings"]
@@ -817,11 +816,11 @@ flowchart LR
     end
 
     t_api --> n_api
-    t_session --> n_api
     t_session --> n_session
-    t_session --> n_events
     t_conv --> o_rooms
-    t_run --> n_exec
+    t_exec --> n_exec
+    t_events --> n_events
+    t_sfiles --> n_files
     t_delivery --> o_rooms
     t_files --> o_rooms
     t_llm --> n_llm
@@ -835,9 +834,6 @@ flowchart LR
 ```
 
 No release removes something before its replacement is in the same release.
-Phase 5 replaces the step path in one release: on that phase's branch the old
-code is deleted first, and the branch is released when the new path is
-complete.
 
 ## Open questions
 

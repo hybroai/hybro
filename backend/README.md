@@ -39,28 +39,22 @@ install; Clerk sign-in and the `?token=` query parameter are gone, and
 [configuration](../docs/configuration.md#deprecated-settings)). The owner
 account is created through the setup link or `hybro owner create`, which use
 the machine-only routes of the image; see CONTRIBUTING.md for a checkout.
-Redis is optional for a single-process local server; cross-process delivery
-and locking require it.
-
-### Production upgrade note
-
-Releases that introduce terminal task writer fencing must not be deployed with a
-rolling mixed-version writer fleet. Coordinately drain or stop all old backend
-writers, deploy the new version to every replica, and only then resume traffic.
-An older writer does not apply the MongoDB terminal winner fences and can undo the
-new version's guarantees.
+Hybro runs as one backend process and needs only MongoDB.
 
 ## Project layout
 
 - `main.py`: FastAPI application and lifespan entry point.
 - `container.py`: runtime composition root.
 - `api_gateway/`: the only HTTP route package.
-- `agent/`, `room/`, `execution/`, `delivery/`: domain modules.
+- `session/`, `execution/`, `approval/`, `events/`, `files/`, `policy/`: the step
+  path, which runs, gates and records each step.
+- `chat/`, `conversation/`, `delivery/`: Room chat with the bundled orchestrator,
+  a client of the step path.
+- `agent/`, `client/`, `account/`: the agents, the clients and the owner's account.
 - `a2a_adapter/`: A2A SDK boundary.
 - `llm_gateway/`: LLM provider boundary.
 - `local_agents/`: Docker-host A2A Agent discovery and lifecycle coordination.
-- `dal/`: MongoDB and Redis adapters.
-- `files/`: the files of a session, those a client added and those an agent returned.
+- `dal/`: the MongoDB connection.
 - `room_files/`: room-owned file metadata and local content storage.
 - `tests/`: unit, boundary, and workflow tests.
 
@@ -75,7 +69,7 @@ runtime architecture.
 
 These read-only endpoints let an authenticated client discover visible
 registered agents and choose one. Work is sent to an agent through a session
-(see [Sessions API](#sessions-api)). The frontend's **Access > API**
+(see [Sessions](docs/System-Architecture.md#sessions)). The frontend's **Access > API**
 (`/connect/api`) page provides copyable request examples; existing room chat continues to use its
 authenticated REST/SSE workflow.
 
@@ -358,24 +352,21 @@ before answering again. The answer to a sign-in request is never stored. The
 agent may ask again: each ask is a new question, up to 20 in a step. An
 unanswered question expires after `backend.approval_deadline_hours`, and the
 step fails `question_expired`. A request a check rule denied reads `denied`; one the owner
-refused at a check rule's ask reads `rejected`. A request with no run event within
-`backend.session_run_start_grace_seconds` (10) of its send reports `failed`
-with `run_not_started`, unless the backend is still running the task that starts
-the run. Text is limited to 10,000 characters; `data` and files
-are not accepted. Retrying with the same `client_request_id`, including an
+refused at a check rule's ask reads `rejected`. Text is limited to 10,000
+characters. A step's `files` name files of its session: one added with
+`POST /sessions/{session_id}/files`, or one an agent returned. Retrying with the same `client_request_id`, including an
 earlier request's, returns that request's receipt without sending it again.
 
 The owner-only routes (`GET /sessions`, `GET /sessions/{session_id}/record`,
 `POST /sessions/{session_id}/record/close`) and the room routes behind
 `conversation_id` need the owner's sign-in. The MCP adapter
-calls only the client routes. Agents run in passthrough mode:
-no orchestrator model turns, one call to the named agent, and a fresh A2A
-context per message (the agent does not receive the session history).
+calls only the client routes. A step is one call to the named agent, with no
+model turns, in a fresh A2A context (the agent does not receive the session
+history).
 
 An agent that takes part in sessions must publish a standard Agent Card and be
-registered; return `input-required` with the typed `hybro.ai/a2a/interaction`
-metadata to ask the owner (an untyped `input-required` completes as an ordinary
-reply); support `tasks/get`, since late results arrive by polling; and accept a
+registered; return `input-required`, best with the typed
+`hybro.ai/a2a/interaction` metadata, to ask the step's client; support `tasks/get`, since late results arrive by polling; and accept a
 best-effort remote cancel meaning "stop; this request will not proceed", sent
 on owner reject and on client close.
 
@@ -586,13 +577,8 @@ uv run pytest -m core
 uv run pytest
 ```
 
-Real Redis integration tests are explicit:
-
-```sh
-HYBRO_TEST_REDIS_URL=redis://localhost:6379/0 uv run pytest -m integration
-```
-
-See [`tests/README.md`](tests/README.md) for test lanes and cleanup conventions.
+See [`tests/README.md`](tests/README.md) for test lanes, the MongoDB that the
+integration lane needs, and cleanup conventions.
 
 ## Cleanup reports
 
