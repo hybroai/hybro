@@ -18,17 +18,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
-import pytest
-
 FINAL_AGENT_ID = "system:hybro"
-
-
-# The new records give a Session no room of its own (conversation_id null),
-# so this scenario's premise is gone for good; piece 9 removes or rewrites it.
-NEEDS_SESSION_ROOM = pytest.mark.skip(
-    reason="a Session has no room of its own on the new records; piece 9 of "
-    "the step path replacement removes or rewrites this test"
-)
 
 
 def with_message(task: str, message: str) -> str:

@@ -95,7 +95,6 @@ async def test_golden_delete_history_and_ownership_behaviors():
         "message_created_at": NOW,
     }
 
-    assert await facade.verify_room_agent_membership("r1", "a1") is True
     assert [
         message.message_id for message in await facade.get_messages_for_room("r1")
     ] == [

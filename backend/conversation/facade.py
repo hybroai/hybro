@@ -7,10 +7,8 @@ from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 from common.dto import (
-    AgentInfo,
     AgentMessageInput,
     CreateRoomRequest,
-    MembershipUpdateRequest,
     RoomInfo,
     RoomMessageInfo,
     SavedUserMessage,
@@ -173,10 +171,6 @@ class ConversationFacade:
             return None
         return room_info_from_doc(doc) if doc is not None else None
 
-    async def get_room_agents(self, conversation_id: str) -> list[str]:
-        room = await self.get_room(conversation_id)
-        return list(room.agent_ids) if room is not None else []
-
     async def get_room_owner(self, conversation_id: str) -> str | None:
         doc = await self._repository.get_by_id(conversation_id)
         return _owner_id_from_doc(doc)
@@ -249,65 +243,6 @@ class ConversationFacade:
             raise ValueError(f"Unknown room update keys: {sorted(unknown)}")
         updated = await self._repository.update_fields(conversation_id, dict(updates))
         return room_info_from_doc(updated) if updated is not None else None
-
-    async def update_membership(
-        self, conversation_id: str, request: MembershipUpdateRequest
-    ) -> RoomInfo:
-        doc = await self._repository.get_by_id(conversation_id)
-        if doc is None:
-            raise ValueError("Room not found")
-
-        room = room_info_from_doc(doc)
-        agent_set = dict(room.agent_set)
-        for agent_id in request.remove_agent_ids or []:
-            agent_set.pop(agent_id, None)
-
-        additions = await self._resolve_agent_ids_for_update(
-            list(request.add_agent_ids or []),
-            requesting_user_id=room.owner_id,
-        )
-        agent_set.update(additions)
-
-        origin, status = _edited_membership_origin(room)
-
-        updated = await self._repository.set_membership(
-            conversation_id,
-            agent_set=agent_set,
-            membership_origin=origin,
-            membership_origin_status=status,
-            source_group_id=room.source_group_id,
-            source_group_name=room.source_group_name,
-        )
-        if updated is None:
-            raise ValueError("Room not found")
-        return room_info_from_doc(updated)
-
-    async def add_agent(self, conversation_id: str, agent_id: str) -> RoomInfo:
-        """Add one agent to the Room's membership in one atomic write.
-
-        Unlike ``update_membership``, which writes the whole set it read, two
-        concurrent adds of different agents both stay.
-        """
-        doc = await self._repository.get_by_id(conversation_id)
-        if doc is None:
-            raise ValueError("Room not found")
-        room = room_info_from_doc(doc)
-        if agent_id in room.agent_set:
-            return room
-        additions = await self._resolve_agent_ids_for_update(
-            [agent_id], requesting_user_id=room.owner_id
-        )
-        origin, status = _edited_membership_origin(room)
-        updated = await self._repository.add_agent_member(
-            conversation_id,
-            agent_id=agent_id,
-            agent_name=additions[agent_id],
-            membership_origin=origin,
-            membership_origin_status=status,
-        )
-        if updated is None:
-            raise ValueError("Room not found")
-        return room_info_from_doc(updated)
 
     async def delete_room_owned_messages(self, conversation_id: str) -> dict[str, int]:
         return await self._message_repository.delete_for_room(conversation_id)
@@ -781,11 +716,6 @@ class ConversationFacade:
             for doc in await self._message_repository.get_thread(parent_message_id)
         ]
 
-    async def verify_room_agent_membership(
-        self, conversation_id: str, agent_id: str
-    ) -> bool:
-        return agent_id in await self.get_room_agents(conversation_id)
-
     def _validate_create_room_request(self, request: CreateRoomRequest) -> None:
         if not request.owner_id:
             raise ValueError("owner_id is required")
@@ -794,52 +724,11 @@ class ConversationFacade:
         if not request.room_name:
             raise ValueError("room_name is required")
 
-    async def _resolve_agent_ids_for_update(
-        self,
-        agent_ids: list[str],
-        *,
-        requesting_user_id: str | None,
-    ) -> dict[str, str]:
-        if not agent_ids:
-            return {}
-        agents = await self._agent_registry.get_agents_by_ids(agent_ids)
-        agents_by_id = {agent.agent_id: agent for agent in agents}
-        missing = [agent_id for agent_id in agent_ids if agent_id not in agents_by_id]
-        if missing:
-            raise ValueError(f"Unknown or deleted agent IDs: {', '.join(missing)}")
-
-        inaccessible: list[str] = []
-        inactive: list[str] = []
-        for agent in agents:
-            if agent.status != "active":
-                inactive.append(agent.agent_id)
-            elif not _is_visible(agent, requesting_user_id):
-                inaccessible.append(agent.agent_id)
-
-        if inaccessible:
-            raise ValueError(
-                f"Access denied to private agents: {', '.join(inaccessible)}"
-            )
-        if inactive:
-            raise ValueError(f"Inactive agent IDs: {', '.join(inactive)}")
-        return {agent.agent_id: agent.name or agent.agent_id for agent in agents}
-
     async def _require_room(self, conversation_id: str) -> dict:
         doc = await self._repository.get_by_id(conversation_id)
         if doc is None:
             raise ValueError("Room not found")
         return doc
-
-
-def _edited_membership_origin(room: RoomInfo) -> tuple[str, str]:
-    """The membership provenance once the owner or a session edits the set."""
-    if room.membership_origin in {"saved_group", "all_current_agents"}:
-        return room.membership_origin, "seeded_edited"
-    return "manual", "manual"
-
-
-def _is_visible(agent: AgentInfo, user_id: str | None) -> bool:
-    return agent.is_public or (user_id is not None and agent.provider_id == user_id)
 
 
 def _owner_id_from_doc(doc: dict | None) -> str | None:

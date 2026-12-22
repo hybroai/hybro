@@ -1,4 +1,4 @@
-"""C5 step 2: HITL writes to agent messages go through a conversation port."""
+"""The final message of a turn is stored through a conversation port."""
 
 from __future__ import annotations
 
@@ -8,14 +8,6 @@ from pathlib import Path
 from tests.test_module_protocol_inventory import EXPECTED_METHODS
 
 BACKEND = Path(__file__).resolve().parents[1]
-WRITER_METHODS = {
-    "persist_final_agent_message",
-    "persist_hitl_interaction_metadata",
-    "persist_hitl_request_id_on_message",
-    "persist_hitl_user_answer",
-    "persist_pending_hitl_on_agent_message",
-    "update_agent_message_task_state",
-}
 
 
 def test_conversation_protocols_publish_the_writer_and_resolver_ports():
@@ -26,7 +18,7 @@ def test_conversation_protocols_publish_the_writer_and_resolver_ports():
             "resolve_client_request_id_for_agent_message",
             "resolve_client_request_id_for_message_id",
         },
-        "ConversationMessageWriter": WRITER_METHODS,
+        "ConversationMessageWriter": {"persist_final_agent_message"},
     }
     assert set(protocols.__all__) == {
         "ClientRequestIdResolver",

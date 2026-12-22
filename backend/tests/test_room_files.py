@@ -818,111 +818,16 @@ async def test_sweep_still_removes_agent_artifact_with_only_a_pending_claim():
     assert await content_store.read(file_id, max_bytes=6) is None
 
 
-async def test_keep_for_message_adds_one_committed_claim_per_file():
-    now = datetime(2026, 7, 23, tzinfo=UTC)
-    first, second = "a" * 32, "b" * 32
-    collection = InMemoryCollection()
-    collection.docs.extend(
-        [
-            _agent_artifact_doc(first, now=now),
-            _agent_artifact_doc(
-                second,
-                now=now,
-                claims=[
-                    {
-                        "message_id": "step-message",
-                        "state": "committed",
-                        "claimed_at": now - timedelta(hours=1),
-                    }
-                ],
-            ),
-        ]
-    )
-    files = RoomFiles(
-        metadata=collection, content=MemoryFileContentStore(), now=lambda: now
-    )
-
-    await files.keep_for_message("room-1", "final-1", [first, second])
-
-    for doc in collection.docs:
-        assert [
-            claim
-            for claim in doc["reference_claims"]
-            if claim["message_id"] == "final-1"
-        ] == [{"message_id": "final-1", "state": "committed", "claimed_at": now}]
-        assert doc["version"] == 3
-        assert doc["updated_at"] == now
-    # The step's own claim on the second file is left as it was.
-    assert collection.docs[1]["reference_claims"][0]["message_id"] == "step-message"
-
-
-async def test_keep_for_message_is_idempotent():
-    now = datetime(2026, 7, 23, tzinfo=UTC)
-    file_id = "a" * 32
-    collection = InMemoryCollection()
-    collection.docs.append(_agent_artifact_doc(file_id, now=now))
-    later = now + timedelta(minutes=5)
-    clock = iter([now, later])
-    files = RoomFiles(
-        metadata=collection,
-        content=MemoryFileContentStore(),
-        now=lambda: next(clock),
-    )
-
-    await files.keep_for_message("room-1", "final-1", [file_id])
-    await files.keep_for_message("room-1", "final-1", [file_id])
-
-    [doc] = collection.docs
-    assert doc["reference_claims"] == [
-        {"message_id": "final-1", "state": "committed", "claimed_at": now}
-    ]
-    # The second call matched nothing, so it neither bumped nor touched it.
-    assert doc["version"] == 3
-    assert doc["updated_at"] == now
-
-
-async def test_keep_for_message_ignores_files_that_are_not_ready_in_the_room():
-    now = datetime(2026, 7, 23, tzinfo=UTC)
-    ready, pending, other_room = "a" * 32, "b" * 32, "c" * 32
-    collection = InMemoryCollection()
-    collection.docs.extend(
-        [
-            _agent_artifact_doc(ready, now=now),
-            _agent_artifact_doc(pending, now=now, status="pending"),
-            _agent_artifact_doc(other_room, now=now, room_id="room-2"),
-        ]
-    )
-    before = deepcopy(collection.docs[1:])
-    files = RoomFiles(
-        metadata=collection, content=MemoryFileContentStore(), now=lambda: now
-    )
-
-    await files.keep_for_message(
-        "room-1", "final-1", [ready, pending, other_room, "f" * 32]
-    )
-
-    assert [
-        claim["message_id"] for claim in collection.docs[0]["reference_claims"]
-    ] == ["final-1"]
-    assert collection.docs[1:] == before
-
-
-async def test_keep_for_message_with_no_ids_writes_nothing():
-    collection = SimpleNamespace(update_many=AsyncMock(return_value=0))
-    files = RoomFiles(metadata=collection, content=MemoryFileContentStore())
-
-    await files.keep_for_message("room-1", "final-1", [])
-
-    collection.update_many.assert_not_awaited()
+def _store_claim(doc) -> None:
+    """What a message that takes the file writes while the sweep runs."""
+    doc["reference_claims"].append({"message_id": "final-1", "state": "committed"})
+    doc["version"] += 1
 
 
 class _KeepDuringSweepCollection(InMemoryCollection):
-    """Keeps the file right before the sweep's delete CAS lands."""
+    """Stores a claim right before the sweep's delete CAS lands."""
 
-    def __init__(self, files_factory):
-        super().__init__()
-        self._files_factory = files_factory
-        self.kept = False
+    kept = False
 
     async def update_one(self, query, update, *, array_filters=None):
         if (
@@ -931,17 +836,14 @@ class _KeepDuringSweepCollection(InMemoryCollection):
             and query.get("source") == "agent_artifact"
         ):
             self.kept = True
-            await self._files_factory().keep_for_message(
-                query["room_id"], "final-1", [query["file_id"]]
-            )
+            _store_claim(self.docs[0])
         return await super().update_one(query, update, array_filters=array_filters)
 
 
 async def test_keep_between_sweep_read_and_delete_leaves_the_file():
     now = datetime(2026, 7, 23, tzinfo=UTC)
     file_id = "c" * 32
-    files: RoomFiles | None = None
-    collection = _KeepDuringSweepCollection(lambda: files)
+    collection = _KeepDuringSweepCollection()
     collection.docs.append(_agent_artifact_doc(file_id, now=now))
     content_store = MemoryFileContentStore()
     await content_store.write(file_id, b"result", "text/csv")
@@ -973,10 +875,9 @@ async def test_keep_before_the_sweep_rereads_the_file_leaves_it():
     collection.docs.append(_agent_artifact_doc(file_id, now=now))
     content_store = MemoryFileContentStore()
     await content_store.write(file_id, b"result", "text/csv")
-    files: RoomFiles | None = None
 
     async def keep_while_checking_messages(_query, **_kwargs):
-        await files.keep_for_message("room-1", "final-1", [file_id])
+        _store_claim(collection.docs[0])
         return None
 
     files = RoomFiles(
@@ -995,53 +896,6 @@ async def test_keep_before_the_sweep_rereads_the_file_leaves_it():
     assert doc["status"] == "ready"
     assert doc["version"] == 3
     assert await content_store.read(file_id, max_bytes=6) == b"result"
-
-
-async def test_get_for_room_files_returns_only_ready_files_of_the_room():
-    ids = iter(["a" * 32, "b" * 32, "c" * 32, "d" * 32])
-    collection = InMemoryCollection()
-    files = RoomFiles(
-        metadata=collection,
-        content=MemoryFileContentStore(),
-        file_id_factory=lambda: next(ids),
-    )
-    mine = await files.upload(
-        file_bytes=b"one",
-        filename="one.csv",
-        owner_id="user-1",
-        conversation_id="room-1",
-        content_type="text/csv",
-    )
-    second = await files.upload(
-        file_bytes=b"two!",
-        filename="two.txt",
-        owner_id="user-1",
-        conversation_id="room-1",
-        content_type="text/plain",
-    )
-    pending = await files.upload(
-        file_bytes=b"three",
-        filename="three.txt",
-        owner_id="user-1",
-        conversation_id="room-1",
-        content_type="text/plain",
-    )
-    collection.docs[2]["status"] = "pending"
-    other_room = await files.upload(
-        file_bytes=b"four",
-        filename="four.txt",
-        owner_id="user-1",
-        conversation_id="room-2",
-        content_type="text/plain",
-    )
-
-    found = await files.get_for_room_files(
-        "room-1",
-        [second.file_id, pending.file_id, other_room.file_id, mine.file_id, "e" * 32],
-    )
-
-    assert sorted(found, key=lambda info: info.file_id) == [mine, second]
-    assert await files.get_for_room_files("room-1", []) == []
 
 
 async def test_recover_fails_closed_when_stale_room_deletion_finisher_is_unbound():

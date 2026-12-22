@@ -45,7 +45,6 @@ from common.protocols.repository_protocols import (
     RoomRepository,
 )
 from common.protocols.room_protocols import (
-    RoomHistoryReader,
     RoomOwnershipReader,
 )
 
@@ -74,7 +73,6 @@ __all__ = [
     "MongoDAL",
     "RedisKV",
     "RedisPubSub",
-    "RoomHistoryReader",
     "RoomDistributedLock",
     "RoomOwnershipReader",
     "RoomRepository",

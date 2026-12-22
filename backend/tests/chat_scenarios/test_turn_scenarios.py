@@ -15,7 +15,6 @@ import pytest
 
 from llm_gateway.errors import ProviderNotConfigured
 from tests.chat_scenarios.checks import (
-    NEEDS_SESSION_ROOM,
     finished,
     marker,
     tool_results,
@@ -527,39 +526,6 @@ async def test_a_scope_with_no_listed_agent_runs_the_model_with_no_tools(rig):
     (request,) = done.requests
     assert [tool["name"] for tool in request["tools"]] == ["request_user_input"]
     assert done.turn["tool_targets"] == []
-
-
-@NEEDS_SESSION_ROOM
-async def test_a_room_that_is_not_a_chat_room_is_refused(rig):
-    agent_id, _agent = await rig.add_agent()
-    room_id = await rig.create_room([agent_id])
-    tag = marker("one_call")
-    request_id, _ack = await _send(rig, room_id, f"open {tag}")
-    done = await finished(rig, room_id, request_id, tag)
-    response = await rig.owner.get(
-        f"{rig.api_url}/sessions/{done.turn['session_id']}/record"
-    )
-    session_room = response.json()["conversation_id"]
-
-    response = await rig.owner.post(
-        f"{rig.api_url}/rooms/{session_room}/messages",
-        json={
-            "message": {
-                "room_id": session_room,
-                "message_id": secrets.token_hex(8),
-                "message_type": "user",
-                "message_content": {"message_text": "hello"},
-            },
-            "client_request_id": secrets.token_hex(8),
-            "mode": "direct",
-            "agent_scope": {"source": "room_default"},
-        },
-    )
-
-    assert response.status_code == 409, response.text
-    from api_gateway.errors import SESSION_CONVERSATION_READ_ONLY
-
-    assert response.json() == {"detail": SESSION_CONVERSATION_READ_ONLY}
 
 
 # -- history and quotes ----------------------------------------------------------------

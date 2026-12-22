@@ -201,51 +201,6 @@ class RoomMongoRepository:
             {"$max": {"last_activity_at": activity_at}},
         )
 
-    async def set_membership(
-        self,
-        conversation_id: str,
-        *,
-        agent_set: dict[str, str],
-        membership_origin: str,
-        membership_origin_status: str,
-        source_group_id: str | None = None,
-        source_group_name: str | None = None,
-    ) -> dict | None:
-        return await self.update_fields(
-            conversation_id,
-            {
-                "room_agent_set": dict(agent_set),
-                "membership_origin": membership_origin,
-                "membership_origin_status": membership_origin_status,
-                "source_group_id": source_group_id,
-                "source_group_name": source_group_name,
-            },
-        )
-
-    async def add_agent_member(
-        self,
-        conversation_id: str,
-        *,
-        agent_id: str,
-        agent_name: str,
-        membership_origin: str,
-        membership_origin_status: str,
-    ) -> dict | None:
-        """Add one agent to the set in one write, so concurrent adds all stay.
-
-        The agent id becomes a field name, so it must be one plain field.
-        """
-        if not agent_id or "." in agent_id or "\x00" in agent_id or agent_id[0] == "$":
-            raise ValueError("Invalid agent ID")
-        return await self.update_fields(
-            conversation_id,
-            {
-                f"room_agent_set.{agent_id}": agent_name,
-                "membership_origin": membership_origin,
-                "membership_origin_status": membership_origin_status,
-            },
-        )
-
     async def delete(self, conversation_id: str) -> bool:
         return await self._rooms.delete_one({"room_id": conversation_id})
 

@@ -41,12 +41,6 @@ TERMINAL_STATES = {
     CommonTaskState.REJECTED,
     CommonTaskState.EXPIRED,
 }
-FAILURE_STATES = {
-    CommonTaskState.FAILED,
-    CommonTaskState.CANCELED,
-    CommonTaskState.REJECTED,
-    CommonTaskState.EXPIRED,
-}
 NON_TERMINAL_STATES = PENDING_STATES | INTERACTIVE_STATES
 
 
@@ -73,7 +67,6 @@ def normalize_task_state_value(value: Any) -> str | None:
 
 __all__ = [
     "CommonTaskState",
-    "FAILURE_STATES",
     "HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY",
     "HYBRO_A2A_INTERACTION_METADATA_KEY",
     "HYBRO_A2A_SELECTED_SKILL_METADATA_KEY",

@@ -55,10 +55,6 @@ class RoomEpochDeactivationPort(Protocol):
     ) -> tuple[str, Any | None]: ...
 
 
-class OrchestratorEpochCleanupPort(Protocol):
-    async def delete_by_epoch(self, conversation_id: str, room_epoch: int) -> int: ...
-
-
 class RoomEventLogCleanupPort(Protocol):
     """The room's delivery event log (``room_events`` and its sequence)."""
 
@@ -75,12 +71,10 @@ class RoomDeletionService:
         file_lifecycle: RoomFileDeletionLifecycle,
         event_log: RoomEventLogCleanupPort,
         epoch_store: RoomEpochDeactivationPort | None = None,
-        orchestrator_epoch_cleanup: OrchestratorEpochCleanupPort | None = None,
     ) -> None:
         self._room_lifecycle = room_lifecycle
         self._file_lifecycle = file_lifecycle
         self._epoch_store = epoch_store
-        self._orchestrator_epoch_cleanup = orchestrator_epoch_cleanup
         self._event_log = event_log
 
     async def delete_room_by_room_id(
@@ -107,52 +101,6 @@ class RoomDeletionService:
         return await self._delete_room_with_file_lifecycle(
             conversation_id, actual_owner_id
         )
-
-    async def delete_container(self, conversation_id: str, *, deletion_id: str) -> bool:
-        """Delete a Session's container and all its data; True once done.
-
-        A room that still exists goes through the whole room deletion. A room
-        already removed before this sweep runs is finished here: its epoch row
-        is deactivated under ``deletion_id`` if still active, then the epoch's
-        orchestrator data and the event log go. The caller has found no active
-        Run, so nothing still needs the epoch.
-        """
-        owner_id = await self._room_lifecycle.get_room_owner(conversation_id)
-        if owner_id is not None:
-            response = await self._delete_room_with_file_lifecycle(
-                conversation_id, owner_id
-            )
-            return response.success
-        return await self._finish_removed_room(conversation_id, deletion_id)
-
-    async def _finish_removed_room(
-        self, conversation_id: str, deletion_id: str
-    ) -> bool:
-        epoch: int | None = None
-        if self._epoch_store is not None:
-            try:
-                record = await self._epoch_store.read(conversation_id)
-            except Exception as exc:
-                logger.emit(
-                    E.ROOM_DELETION_STEP_FAILED,
-                    exc=exc,
-                    conversation_id=conversation_id,
-                    deletion_id=deletion_id,
-                    deletion_step="epoch_read",
-                )
-                return False
-            if record is not None:
-                if record.active:
-                    ok, epoch = await self._deactivate_room_epoch(
-                        conversation_id, deletion_id
-                    )
-                    if not ok:
-                        return False
-                else:
-                    # Deactivated by the room's own deletion; left as it is.
-                    epoch = int(record.epoch)
-        ok = await self._delete_orchestrator_epoch(conversation_id, deletion_id, epoch)
-        return await self._delete_event_log(conversation_id, deletion_id) and ok
 
     async def finish_stale_deletion(
         self, conversation_id: str, deletion_id: str
@@ -206,12 +154,7 @@ class RoomDeletionService:
             )
 
         # Epoch deactivation is the primary fence for the exact incarnation.
-        # Non-terminal calls are not cancelled here; the A2A recovery cycle
-        # expires them via `room_epoch_gone`.
-        deactivation_ok, epoch = await self._deactivate_room_epoch(
-            conversation_id, deletion_id
-        )
-        if not deactivation_ok:
+        if not await self._deactivate_room_epoch(conversation_id, deletion_id):
             return RoomCenterRoomSettingResponse(
                 conversation_id=conversation_id,
                 room=None,
@@ -224,7 +167,7 @@ class RoomDeletionService:
             conversation_id, deletion_id, "cleaning"
         )
         cleanup_ok = await self._delete_room_owned_data(
-            conversation_id, deletion_id=deletion_id, epoch=epoch
+            conversation_id, deletion_id=deletion_id
         )
         if not cleanup_ok:
             return RoomCenterRoomSettingResponse(
@@ -256,9 +199,9 @@ class RoomDeletionService:
 
     async def _deactivate_room_epoch(
         self, conversation_id: str, deletion_id: str
-    ) -> tuple[bool, int | None]:
+    ) -> bool:
         if self._epoch_store is None:
-            return True, None
+            return True
         try:
             record = await self._epoch_store.read(conversation_id)
         except Exception as exc:
@@ -269,9 +212,9 @@ class RoomDeletionService:
                 deletion_id=deletion_id,
                 deletion_step="epoch_read",
             )
-            return False, None
+            return False
         if record is None:
-            return True, None
+            return True
         epoch = int(record.epoch)
         try:
             outcome, _ = await self._epoch_store.deactivate(
@@ -286,7 +229,7 @@ class RoomDeletionService:
                 deletion_step="epoch_deactivation",
                 room_epoch=epoch,
             )
-            return False, epoch
+            return False
         if outcome == "conflict":
             logger.emit(
                 E.ROOM_EPOCH_DEACTIVATION_CONFLICT_DETECTED,
@@ -294,11 +237,11 @@ class RoomDeletionService:
                 deletion_id=deletion_id,
                 room_epoch=epoch,
             )
-            return False, epoch
-        return True, epoch
+            return False
+        return True
 
     async def _delete_room_owned_data(
-        self, conversation_id: str, *, deletion_id: str, epoch: int | None
+        self, conversation_id: str, *, deletion_id: str
     ) -> bool:
         file_lifecycle = self._file_lifecycle
         ok = True
@@ -318,11 +261,6 @@ class RoomDeletionService:
                 deletion_step="file_cleanup",
             )
 
-        if not await self._delete_orchestrator_epoch(
-            conversation_id, deletion_id, epoch
-        ):
-            ok = False
-
         try:
             await self._room_lifecycle.cleanup_room_owned_data(conversation_id)
         except Exception as exc:
@@ -337,27 +275,6 @@ class RoomDeletionService:
         if not await self._delete_event_log(conversation_id, deletion_id):
             ok = False
         return ok
-
-    async def _delete_orchestrator_epoch(
-        self, conversation_id: str, deletion_id: str, epoch: int | None
-    ) -> bool:
-        if epoch is None or self._orchestrator_epoch_cleanup is None:
-            return True
-        try:
-            await self._orchestrator_epoch_cleanup.delete_by_epoch(
-                conversation_id, epoch
-            )
-        except Exception as exc:
-            logger.emit(
-                E.ROOM_DELETION_STEP_FAILED,
-                exc=exc,
-                conversation_id=conversation_id,
-                deletion_id=deletion_id,
-                deletion_step="orchestrator_epoch_cleanup",
-                room_epoch=epoch,
-            )
-            return False
-        return True
 
     async def _delete_event_log(self, conversation_id: str, deletion_id: str) -> bool:
         """Delete the room's event log; its stream has no reader once the

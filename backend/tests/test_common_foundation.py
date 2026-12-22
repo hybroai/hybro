@@ -535,15 +535,7 @@ def test_protocol_methods_match_design_doc():
         protocols.AgentMatcher: {"match_agents"},
         protocols.AgentNetworkTargetResolver: {"resolve_target"},
         protocols.AgentExclusionReader: {"get_excluded_agent_ids"},
-        protocols.RoomHistoryReader: {
-            "get_messages_for_room",
-            "get_messages_by_ids",
-            "get_message_thread",
-        },
-        protocols.RoomOwnershipReader: {
-            "get_room_owner",
-            "verify_room_agent_membership",
-        },
+        protocols.RoomOwnershipReader: {"get_room_owner"},
         protocols.RoomRouteReader: {"get_room_by_room_id"},
         protocols.SSEStateReader: {"get_room_user_message_by_message_id"},
         protocols.EventPublisher: {"emit", "emit_checked"},
@@ -624,8 +616,6 @@ def test_protocol_methods_match_design_doc():
             "update",
             "update_fields",
             "touch_activity",
-            "set_membership",
-            "add_agent_member",
             "delete",
         },
     }

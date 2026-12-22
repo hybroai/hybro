@@ -14,7 +14,6 @@ from common.dto import (
     HITLResolvedEvent,
     LLMResponse,
     MembershipSeed,
-    MembershipUpdateRequest,
     MessageRecord,
     ProcessingStatusEvent,
     RoomInfo,
@@ -42,7 +41,6 @@ def test_common_dtos_can_be_instantiated():
         created_at=now,
     )
     seed = MembershipSeed(mode="manual", agent_ids=["a1"])
-    MembershipUpdateRequest(add_agent_ids=["a2"], remove_agent_ids=["a1"])
     RoomInfo(
         conversation_id="r1",
         room_name="Room",

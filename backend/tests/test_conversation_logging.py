@@ -155,55 +155,6 @@ _STORE_CASES = [
         {"message_id": "msg-1"},
         False,
     ),
-    (
-        "reset_last_notified_state",
-        lambda s: s.reset_last_notified_state("msg-1"),
-        {"message_id": "msg-1"},
-        False,
-    ),
-    (
-        "update_agent_message_task_state",
-        lambda s: s.update_agent_message_task_state("msg-1", "working"),
-        {"message_id": "msg-1"},
-        False,
-    ),
-    (
-        "persist_hitl_request_id_on_message",
-        lambda s: s.persist_hitl_request_id_on_message("msg-1", "req-1"),
-        {"message_id": "msg-1", "hitl_request_id": "req-1"},
-        False,
-    ),
-    (
-        "persist_pending_hitl_on_agent_message",
-        lambda s: s.persist_pending_hitl_on_agent_message(
-            "msg-1",
-            request_id="req-1",
-            prompt=SECRET,
-            prompt_type="text",
-            choices=None,
-            a2a_task_id="task-1",
-            a2a_context_id="ctx-1",
-            interaction_id="int-1",
-            question_count=1,
-            question_index=0,
-        ),
-        {"message_id": "msg-1", "hitl_request_id": "req-1", "interaction_id": "int-1"},
-        False,
-    ),
-    (
-        "persist_hitl_user_answer",
-        lambda s: s.persist_hitl_user_answer("msg-1", SECRET),
-        {"message_id": "msg-1"},
-        False,
-    ),
-    (
-        "persist_hitl_interaction_metadata",
-        lambda s: s.persist_hitl_interaction_metadata(
-            "msg-1", interaction_id="int-1", question_count=1, question_index=0
-        ),
-        {"message_id": "msg-1", "interaction_id": "int-1"},
-        False,
-    ),
 ]
 
 
@@ -606,7 +557,7 @@ async def test_uncommitted_quote_deletion_failure_emits_quote_deletion_failed(ca
 # ── deletion ──
 
 
-def _deletion(*, epoch_store=None, files=None, room=None, orchestrator=None):
+def _deletion(*, epoch_store=None, files=None, room=None):
     return RoomDeletionService(
         room_lifecycle=room
         or SimpleNamespace(cleanup_room_owned_data=AsyncMock(return_value={})),
@@ -616,7 +567,6 @@ def _deletion(*, epoch_store=None, files=None, room=None, orchestrator=None):
             delete_room_state=AsyncMock(return_value=True),
         ),
         epoch_store=epoch_store,
-        orchestrator_epoch_cleanup=orchestrator,
         event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
     )
 
@@ -625,9 +575,12 @@ async def test_epoch_read_failure_emits_deletion_step_failed(caplog):
     caplog.set_level(logging.DEBUG)
     epoch_store = SimpleNamespace(read=AsyncMock(side_effect=_Failed(SECRET)))
 
-    assert await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
-        "room-1", "deletion-1"
-    ) == (False, None)
+    assert (
+        await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
+            "room-1", "deletion-1"
+        )
+        is False
+    )
 
     record = _one(caplog, "room_deletion_step_failed")
     _assert_failure(record, logging.WARNING)
@@ -649,9 +602,12 @@ async def test_epoch_deactivation_failure_emits_deletion_step_failed(caplog):
         deactivate=AsyncMock(side_effect=_Failed(SECRET)),
     )
 
-    assert await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
-        "room-1", "deletion-1"
-    ) == (False, 3)
+    assert (
+        await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
+            "room-1", "deletion-1"
+        )
+        is False
+    )
 
     record = _one(caplog, "room_deletion_step_failed")
     _assert_failure(record, logging.WARNING)
@@ -674,9 +630,12 @@ async def test_epoch_deactivation_conflict_emits_conflict_detected(caplog):
         deactivate=AsyncMock(return_value=("conflict", None)),
     )
 
-    assert await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
-        "room-1", "deletion-1"
-    ) == (False, 3)
+    assert (
+        await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
+            "room-1", "deletion-1"
+        )
+        is False
+    )
 
     record = _one(caplog, "room_epoch_deactivation_conflict_detected")
     assert record.levelno == logging.WARNING
@@ -699,14 +658,6 @@ async def test_epoch_deactivation_conflict_emits_conflict_detected(caplog):
             },
         ),
         (
-            "orchestrator_epoch_cleanup",
-            {
-                "orchestrator": SimpleNamespace(
-                    delete_by_epoch=AsyncMock(side_effect=_Failed(SECRET))
-                )
-            },
-        ),
-        (
             "owned_data_cleanup",
             {
                 "room": SimpleNamespace(
@@ -723,7 +674,7 @@ async def test_owned_data_cleanup_failure_emits_deletion_step_failed(
 
     assert (
         await _deletion(**kwargs)._delete_room_owned_data(
-            "room-1", deletion_id="deletion-1", epoch=3
+            "room-1", deletion_id="deletion-1"
         )
         is False
     )

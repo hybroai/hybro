@@ -245,30 +245,17 @@ async def test_room_repository_uses_rooms_collection_and_query_shapes():
 
 
 @pytest.mark.asyncio
-async def test_room_repository_create_update_update_fields_set_membership_and_delete():
+async def test_room_repository_create_update_update_fields_and_delete():
     repo, _, rooms = _room_repo([{"room_id": "r1", "room_name": "Old"}])
 
     created_id = await repo.create({"room_id": "r2", "room_name": "New"})
     updated = await repo.update("r1", {"room_name": "Changed"})
     updated_doc = await repo.update_fields("r1", {"pin_order": 2.0})
-    membership_doc = await repo.set_membership(
-        "r1",
-        agent_set={"a1": "Agent One"},
-        membership_origin="saved_group",
-        membership_origin_status="seeded_never_edited",
-        source_group_id="g1",
-        source_group_name="Group One",
-    )
     deleted = await repo.delete("r2")
 
     assert created_id == "r2"
     assert updated is True
     assert updated_doc["pin_order"] == 2.0
-    assert membership_doc["room_agent_set"] == {"a1": "Agent One"}
-    assert membership_doc["membership_origin"] == "saved_group"
-    assert membership_doc["membership_origin_status"] == "seeded_never_edited"
-    assert membership_doc["source_group_id"] == "g1"
-    assert membership_doc["source_group_name"] == "Group One"
     assert deleted is True
     assert rooms.insert_one_calls == [{"room_id": "r2", "room_name": "New"}]
     assert rooms.update_one_calls[0] == (
@@ -1186,71 +1173,3 @@ def _unset_dotted(doc: dict[str, Any], key: str) -> None:
         if not isinstance(current, dict):
             return
     current.pop(parts[-1], None)
-
-
-@pytest.mark.asyncio
-async def test_add_agent_member_sets_one_field_of_the_agent_set():
-    from types import SimpleNamespace
-
-    from tests._in_memory_mongo import collection
-
-    rooms = collection("rooms")
-    await rooms.insert_one(
-        {
-            "room_id": "r1",
-            "room_agent_set": {"a1": "Agent One"},
-            "membership_origin": "manual",
-            "membership_origin_status": "manual",
-        }
-    )
-    repo = RoomMongoRepository(mongo=SimpleNamespace(collection=lambda _: rooms))
-
-    first = await repo.add_agent_member(
-        "r1",
-        agent_id="a2",
-        agent_name="Agent Two",
-        membership_origin="manual",
-        membership_origin_status="manual",
-    )
-    second = await repo.add_agent_member(
-        "r1",
-        agent_id="a3",
-        agent_name="Agent Three",
-        membership_origin="manual",
-        membership_origin_status="manual",
-    )
-    missing = await repo.add_agent_member(
-        "r2",
-        agent_id="a2",
-        agent_name="Agent Two",
-        membership_origin="manual",
-        membership_origin_status="manual",
-    )
-
-    assert first["room_agent_set"] == {"a1": "Agent One", "a2": "Agent Two"}
-    assert second["room_agent_set"] == {
-        "a1": "Agent One",
-        "a2": "Agent Two",
-        "a3": "Agent Three",
-    }
-    assert missing is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("agent_id", ["", "a.b", "$a", "a\x00b"])
-async def test_add_agent_member_refuses_an_id_that_is_not_one_field(agent_id):
-    from types import SimpleNamespace
-
-    from tests._in_memory_mongo import collection
-
-    rooms = collection("rooms")
-    repo = RoomMongoRepository(mongo=SimpleNamespace(collection=lambda _: rooms))
-
-    with pytest.raises(ValueError, match="Invalid agent ID"):
-        await repo.add_agent_member(
-            "r1",
-            agent_id=agent_id,
-            agent_name="Agent",
-            membership_origin="manual",
-            membership_origin_status="manual",
-        )
