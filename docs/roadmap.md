@@ -751,9 +751,8 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 7 are done. Piece 8 is built; its check on a
-v0.4.10 volume on the dev instance comes next. The decisions below were settled
-on 2026-12-18.
+**Status.** In progress; pieces 0 to 8 are done. The decisions below were
+settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
 to read and to change.

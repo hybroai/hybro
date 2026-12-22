@@ -553,9 +553,10 @@ When you upgrade again, sessions you opened on 0.4.10 are copied; what you do th
 a session that was already copied is not. A message sent again on the other version may
 run again.
 
-On 0.4.10, a session you deleted after the upgrade is still there, and a question
-that waited at the upgrade can still be answered. 0.4.10 may still show what the
-upgrade could not read (`released_session_unreadable` in the log).
+On 0.4.10, a session you deleted after the upgrade is still there, and so is a
+question that waited at the upgrade. The agent gets your answer to it, but the session,
+or the chat turn, may stay `working` until the next message. 0.4.10 may still show what
+the upgrade could not read (`released_session_unreadable` in the log).
 
 ### Upgrading from 0.3
 
