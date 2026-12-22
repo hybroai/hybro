@@ -141,8 +141,7 @@ does not change.
     the kernel's guard against a model-loop Run (Phase 4). Phase 4 removes
     `scripts/migrate_conversation_history.py` (stage B's removal change).
     Phase 5 deletes the kernel with its guard, and the startup step with the
-    old `execution`; what a chat Run left open by 0.4.x then needs is open in
-    phase 5
+    old `execution`; a chat Run left open by 0.4.x then needs nothing (phase 5)
 
 Items that belong to a later phase are listed in that phase.
 
@@ -752,8 +751,9 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 7 are done. The decisions below were
-settled on 2026-12-18.
+**Status.** In progress; pieces 0 to 7 are done. Piece 8 is built; its check on a
+v0.4.10 volume on the dev instance comes next. The decisions below were settled
+on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
 to read and to change.
@@ -783,7 +783,9 @@ it. So this phase departs from "How we move" in three ways:
 
 - **Records.** Session, Step, Agent call, Question, Event and File, as
   `design.md` defines them. A Session holds its own history. The step path
-  has no room, chat message, Run or turn.
+  has no room, chat message, Run or turn. One exception: the copy of released
+  Sessions (`session/migration.py`) reads the old rooms, messages and Runs, until it
+  goes with the support for upgrades from 0.4.x.
 - **One backend process.** It is the one supported setup (see phase 1's
   carried items), and the new code relies on it.
   [What the core guarantees](design.md#what-the-core-guarantees) lists what
@@ -817,12 +819,24 @@ against a scripted A2A agent.
 - The migration runs by itself at the first start on the new image. There is
   no migration command: `hybro upgrade` restarts a running install on the new
   image, and a stopped install migrates at its next `hybro start`.
-- It follows the pattern Hybro already uses for a migration at start: it runs
-  before the routes serve and records a marker in `migration_markers`, so it
-  is safe to run again.
-- It copies the Sessions a v0.4.10 install stored into the new records.
+- It runs before the routes serve and is safe to run again. Its marker in
+  `migration_markers` is a position, not a "done" flag: a Session that v0.4.10
+  opened after going back is copied by the next upgrade, and one deleted after
+  the upgrade does not come back.
+- It copies the Sessions of every release that stored them, v0.2.19 to v0.4.10,
+  into the new records: each request becomes an ended Step. An agent's old
+  questions and answers are not copied, nor are the Sessions of an install with
+  Clerk, nor those that an unreleased build wrote.
+- What cannot be read does not stop the start: such a request becomes a Step that
+  `failed` with `record_unreadable`, such a Session is not copied, and the log
+  names both. A failure of MongoDB stops the start, and the next one goes on.
 - The old collections stay for one release, so that a user can go back. The
-  release notes say how.
+  README and the release notes say how.
+- The next release keeps the copy, since a user may skip this one. At start, right
+  after the copy, it drops `sessions`, `session_steps`, the `orchestrator_*` and `hitl_*`
+  collections that nothing else reads, and the Sessions' rooms with their rows,
+  among them those of deleted rooms. What the copy could not read goes too. The copy
+  itself goes with the support for upgrades from 0.4.x.
 - It is tested on a v0.4.10 volume on the dev instance before it is released.
 - Room chat's rooms and messages are not touched.
 
@@ -860,7 +874,25 @@ against a scripted A2A agent.
 - In Room chat an agent's question still shows as a card, and the
   orchestrator answers it as the client. A check rule's ask has no card: the
   chat says that it waits for the owner's decision, with a link to the Inbox.
-- Sessions that v0.4.10 stored appear on the Sessions page after the upgrade.
+- Sessions that v0.4.10 stored appear on the Sessions page after the upgrade, under
+  the client "No token" with their label. For a client, `reason` is the error's code,
+  as for every new Step; the last request of a closed Session, which v0.4.10 always
+  called `closed`, now reads so only if its Run was canceled or still open, and else
+  `completed` or `failed`; `updated_at` is the last send, or the close of a closed
+  Session; `agents` also has the agent of a request that never started; an agent's
+  old questions are gone.
+- A request that waited for the owner at the upgrade, or was cut off by a crash, reads
+  `failed` with `interrupted`. The agent is not told.
+- Sent again after the upgrade, a copied request returns its receipt and does not
+  reach the agent. One that names a `subnet_id`, which v0.4.10 did not store, gets
+  `request_conflict`, and so does one whose old message could not be read. A request id is now unique for a client and no longer in one
+  Session, and all old Sessions have the client "No token". So a client that counts
+  "1", "2" in each Session gets `request_conflict` for its next "1", or the old
+  receipt for the same message. When two old Sessions both had a "1", the Step of one
+  has another id. A client that uses a token since the upgrade is another client: it
+  cannot read the old Sessions, and what it sends again runs again. So does a request
+  of a Session that was not copied, and the second "1" once the Session with the first
+  is deleted.
 - A client can add files to a Session, point a Step at them, and read any file
   of the Session, also one an agent returned. A file stays until its Session is
   deleted. A file an agent returns that Hybro cannot keep, or a reply over the
@@ -908,7 +940,7 @@ and what its client reads carries no question.
   Events replace it.
 - From phase 1: the guard that skips run events of retired kinds in
   `room_events` (`delivery/snapshot.py`) stays until those old rows are
-  deleted. Piece 8 decides whether to delete them.
+  deleted. Settled by piece 8: they are Room chat's, so they stay, with the guard.
 - From phase 1: the re-exports in `execution/orchestrator/__init__.py` and
   `execution/orchestrator/a2a_runtime/__init__.py` go with the old
   `execution`.
@@ -936,10 +968,11 @@ Step runs; else its latest Step's state; *`open`* with none.
   `/rooms/{conversation_id}/hitl/...` routes stay as they are, for Room chat's
   own cards only.
 - **Chat Runs left open by 0.4.x.** A startup step in the old `execution`
-  ends them today. Piece 8 decides what an upgrade from v0.4.10 still needs
-  once there is no Run.
+  ended them before piece 1. Settled by piece 8: nothing is needed. The room reads
+  as idle and takes a new message; an old question card may stay, and answering it
+  gives 404.
 - **Sessions that an unreleased build wrote.** The rename in phase 3 did not
-  move such data. Piece 8 decides whether the migration does.
+  move such data. Settled by piece 8: the migration does not either.
 - The open questions of `design.md`. Piece 5 settled the `error` status: a
   Question has none. Piece 6 settled Room chat's attachments: they stay in the
   room store (`room_files`), and a step that needs one gets a copy in its Session.
@@ -953,7 +986,8 @@ old code stays readable at the commit before piece 1.
 **Done when.**
 
 - Every piece's own line in the table holds.
-- The step path has no room, chat message, Run, turn or tool call. A boundary
+- The step path has no room, chat message, Run, turn or tool call, except what the
+  copy of released Sessions reads. A boundary
   test keeps `session`, `execution`, `approval`, `events` and `files` from
   importing `conversation`, `delivery` or `chat`.
 - A running v0.4.10 install upgraded with `hybro upgrade` shows its Sessions,

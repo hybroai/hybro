@@ -55,7 +55,7 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, and the start pass that takes up the calls a stopped process left running. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
+| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Core | `conversation` | The conversation container: rooms, messages, membership, timeline, attachments, user-message commit and preflight, quotes, deletion, candidate scope. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
@@ -82,7 +82,9 @@ Dependency rules:
   `tests/test_module_protocol_inventory.py` pins module-local protocols.
 - Cross-module contracts live in `common`; a DTO or Protocol used by one module
   lives in that module.
-- Each module's persistence lives in its own `repository/` package, and
+- Each module's persistence lives in its own `repository/` package (except the copy of
+  released Sessions, `session/migration.py`, which reads the old collections and
+  `core_steps` and writes its marker directly), and
   `container.py` builds each store directly over `mongo.collection(...)`. `dal`
   keeps connection management and the generic Mongo and Redis clients.
 - `a2a_adapter` owns every production import of the A2A SDK and imports nothing
@@ -968,7 +970,7 @@ registered on `events.CATALOG`. Code logs through
   `local_agents_deactivated`, `job_run_completed`, `job_skipped_not_leader`,
   `job_iteration_failed`, `recovery_cycle_completed`, `sse_subscription_refused`,
   `orchestrator_canary_threshold_breached`, `redis_lock_operation_failed`,
-  `client_token_not_required_on_public_listener` and `session_steps_copied`.
+  `client_token_not_required_on_public_listener` and `released_sessions_copied`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
 - The Redis leader election and locks emit
@@ -1544,14 +1546,18 @@ stands behind it. `SessionService`, `BoundSessionAccess`,
 
 - Writes: `core_sessions` and `core_steps`, always inside a commit it opens with
   `EventLog.commit`; the same commit holds what `approval`, `execution` and
-  `files` write for the change.
+  `files` write for the change. The copy of released Sessions also writes its position,
+  `core_sessions_copy` in `migration_markers`, outside a commit.
+- Reads, for that copy only: the old `sessions`, `rooms`, `room_user_messages` and
+  `orchestrator_runs` (see
+  [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
 - Exposes: `SessionAccess` (the client's open, send, reads, answer, cancel, close,
   delete, and add and read of a file), `OwnerSessionAccess` (the owner's list,
   record, Steps, answer and close) and `SessionService` to `api_gateway`; declares
   `SessionRepository`, `StepRepository` and `CallRules` (implemented by
   `PolicyService`).
-- Consumes: `EventLog`, `Execution`, `Approval`, `Files`, `CallRules` and
-  `ClientRegistry`.
+- Consumes: `EventLog`, `Execution`, `Approval`, `Files`, `CallRules`,
+  `ClientRegistry` and, for the copy, `MongoDAL`.
 - Implements Approval's `QuestionExpired` and Execution's `CallEnded`.
 
 ### `client`
@@ -1824,7 +1830,9 @@ Startup phases:
    adapters; create indexes.
 2. Runtime guard and background services: start Delivery/SSE; probe the Redis
    KV and Streams services when Redis is configured; enforce
-   `check_multi_worker_safety`; start background jobs after the guard passes.
+   `check_multi_worker_safety`; after the guard passes, start the background jobs and
+   then the step path (`start_step_path`: refuse a MongoDB without transactions, copy
+   released Sessions, run the start pass, watch the pending Questions).
    Orchestrator composition or worker dependency failure aborts startup.
 3. Serving: `validate_runtime_bindings` aggregates Execution, API gateway, and
    Conversation readiness. Each lifespan first resets the process-global room
@@ -1868,7 +1876,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `rooms` | `conversation.repository` (lease and deletion fields through `room_files.ports.RoomLifecycleStore`) |
 | `room_user_messages`, `room_agent_messages` | `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.messages.ConversationMessageStore` |
 | `room_quotes` | `conversation.repository.quote_mongo.RoomQuoteMongoRepository` |
-| `migration_markers` | `conversation.repository.indexes` (timeline marker), `session.repository.mongo.MongoSessionRepository` (session step copy marker) |
+| `migration_markers` | `conversation.repository.indexes` (timeline marker), `session.migration` (`core_sessions_copy`, the position of the copy of released Sessions) |
 | `room_files` | `room_files.service.RoomFiles` |
 | `hitl_requests`, `hitl_interactions`, `hitl_resume_commands` | none in this build; older builds wrote them |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
@@ -1878,7 +1886,8 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `core_agent_calls` | `execution.repository.MongoAgentCallRepository` (inside a commit) |
 | `core_questions` | `approval.repository.MongoQuestionRepository` (inside a commit) |
 | `core_files` | `files.repository.MongoFileRepository` (inside a commit) |
-| `sessions`, `session_steps` | none in this build; v0.4.10's records, which piece 8 of phase 5 copies |
+| `sessions` | none in this build; the Sessions of 0.2.19 to 0.4.10, which `session.migration` reads |
+| `session_steps` | none in this build; an unreleased build wrote it |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
@@ -1903,8 +1912,9 @@ are deleted per room epoch by the orchestrator epoch cleanup, and
 `orchestrator_recovery_leases` by the Run ids of that epoch, read in batches
 of 500 before the Runs go; `orchestrator_room_epochs` keeps the deactivated
 epoch record; a room's `room_events` and its `room_event_seq` counter go
-after its owned data; `sessions` and `session_steps` go with a Session's
-delete (`DELETE /sessions/{session_id}`); and `clients`, `client_settings`,
+after its owned data; `sessions`, `session_steps`, and the room, messages and Runs of a
+Session that 0.4.10 or an older release opened stay as that release left them, also
+when the Session is deleted; and `clients`, `client_settings`,
 `migration_markers`, and
 `agent_capability_issues` are retained, with no deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
@@ -5056,10 +5066,49 @@ keep their tasks in memory, so after a restart of the container their Steps fail
 reply: a stop before it ends the Step `interrupted`.
 
 A failed Step's `error` holds Hybro's `code` and its fixed `message`
-(`MESSAGES` in `execution/call.py`; an expired Question's is in `session`), and the
+(`MESSAGES` in `execution/call.py`; an expired Question's is in `session/service.py`, a
+copied Step's in `session/migration.py`), and the
 agent's own `agent_code` and `agent_message`, sanitized and cut, when the agent
 ended the call (`agent_<status>`). The codes are documented as a list that may
 grow.
+
+#### Sessions of 0.2.19 to 0.4.10
+
+`copy_released_sessions` (`session/migration.py`) runs at each start, before the start
+pass and before the routes serve. It reads the old `sessions` of the local owner,
+their `rooms`, `room_user_messages` and `orchestrator_runs`, and writes none of them.
+No other code of the step path (`session`, `execution`, `approval`, `events`, `files`)
+reads rooms or Runs.
+
+- Order. Old Sessions are read by `_id`, 50 at a time, and the requests of one 10 at a
+  time. Each page of requests is one `EventLog.commit`: the first writes the `open` Event,
+  every one its Steps with their Events, and the last the `closed` Event of a closed
+  Session and the `core_sessions` record. After each page of Sessions the marker
+  `core_sessions_copy` keeps the last `_id`.
+- After a crash the next start goes on. A Session with a record is complete; for one
+  without, its Event counter says how many requests are copied.
+- A Step takes its prompt and agent from the message, its agent's name from the room,
+  and its end from the Run: `completed` is `done` with the final message's text;
+  `failed` and `budget_exhausted` are `failed` (`internal_error`, `budget_exhausted`); a
+  canceled or open last Run of a closed Session is `canceled` (`session_closed`); a
+  refused question is `denied` (`refused_by_owner`); another canceled Run is `canceled`
+  with its cause; a Run still open is `failed` (`interrupted`); and no Run is `failed`
+  (`run_not_started`). It has no Agent call, Question or File, so the start pass never
+  meets it and its duration is null.
+- Request ids. The client is `no_token`, and the Step has the fingerprint that a send
+  of the same body has, so a retry gets the receipt and never runs. When `no_token`
+  already has the id, the Step's id is the old `user_message_id`.
+- What cannot be read. The models are strict and read only the fields the copy uses. A request
+  whose message or Run does not fit becomes a `failed` Step (`record_unreadable`), with
+  the prompt when the message was read; without it, `agent_id` is null and the
+  fingerprint empty, so a retry is `request_conflict`. A Session record that does not
+  fit is not copied. `released_session_unreadable` names the Session and its `_id`, with
+  the number of such requests of a page, null for the record itself, and the error's
+  class. A failed read or commit is no such case: it stops the start.
+- A Session without requests, or of another owner (a Clerk install), is not copied and
+  not logged. `released_sessions_copied` counts what this start copied.
+
+#### Client event stream and reads
 
 Client event stream (`session/events.py`, `SessionFacade.follow`). The stream
 reads the Session's durable room event log (`room_events`) by `room_seq`, not
@@ -5353,12 +5402,12 @@ HITL frames are never read into it. `updated_at` and the owner's `last_activity_
 last send and the resolved Steps' newest event or reply. The owner record's
 `paused_agent_id` is the agent of the oldest Step waiting on the owner: its
 message's `extend_info.candidate_agent_ids` while its Run awaits the owner,
-else the Step's `agent_id`, else (a copied Step with no agent) its message's.
+else the Step's `agent_id`, else (a Step an unreleased build copied, with no agent)
+its message's.
 
 Step records (`session_steps`, written only by `session`). One document per
 Step: `session_id`, `step_id` (the client's `client_request_id`),
-`user_message_id`, `agent_id` (null on a Step copied from before Steps had
-one), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
+`user_message_id`, `agent_id` (null on a Step an unreleased build copied), `client_id`, `sent_at`, `event_seq` (where reading the Step's events
 starts) and `client_canceled_at` (null, or when the client's cancel was
 applied). A Step's state is never stored; it is read from the room event log.
 The session record carries `close_pending_at` (null, or when a close began
@@ -5372,23 +5421,6 @@ Steps with the same `sent_at` in insert order, in pages of 200 to the end.
 Every write of a Step, including a repeat of a stored one, moves the session's
 `last_activity_at` to the stored Step's `sent_at` with `$max`, so a send that
 stored its Step but failed before moving the session is repaired by its retry.
-
-The startup copy. Releases before Steps kept them on the session record, in
-`requests[]` with the latest request in `last_client_request_id`,
-`last_user_message_id`, `last_accepted_agent_id` and `last_send_event_seq`.
-In lifespan startup, after its indexes and before any route serves,
-`MongoSessionRepository.copy_requests_to_steps` reads the sessions that still
-have `requests` in `_id` pages of 100, upserts one Step per request (the latest
-keeps the record's sequence and accepted agent, the others get `event_seq` 0
-and no agent, as the history always read them from the start of the log), and
-then removes those five fields from that session. When no session has
-`requests` left it writes the `session_steps_copy` marker (`version` 1,
-`status` `complete`) in `migration_markers` and logs `session_steps_copied`
-with the sessions read and the Steps this pass wrote; a later start reads only the marker, and a fresh install
-writes it at once. A crash or a second process continues the copy: Steps are
-upserted under the unique index and a session's fields are removed only after
-its Steps are written. If sessions still hold `requests` after a pass, startup
-fails. There is no downgrade: an older release does not read Steps.
 
 Steps (`session/steps.py`, `SessionFacade.steps_for_owner`). A Step is one
 recorded request: `step_id` (its `client_request_id`), `client_id`, `prompt`

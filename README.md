@@ -508,7 +508,8 @@ changes these for every install:
 
 - Sign-in is required on every install. The first visit after the upgrade
   needs the setup link that `hybro` prints, once; no data moves, and the new
-  account keeps the chats, sessions and settings of the install.
+  account keeps the chats, sessions and settings of the install. The sessions of
+  an install that used Clerk sign-in are not copied.
 - Connected clients (MCP clients and scripts on the Client API) are refused
   with 503 `no_account` until the account exists.
 - Clerk sign-in and the `?token=` query parameter on the event stream stop
@@ -528,6 +529,33 @@ changes these for every install:
 - An install reached by a name (a domain, a LAN or a MagicDNS name) must set
   `frontend.server_url` to that address, or every request on it is refused with 421 `unknown_host`.
   Loopback names and IP addresses need no setting.
+
+### Going back to 0.4.10
+
+The first start after the upgrade copies your sessions and keeps the old ones for
+this release, so you can go back:
+
+1. `hybro stop`.
+2. Take out of `~/.hybro/config.json` any setting you added after the upgrade,
+   such as `backend.proxy_hops`; 0.4.10 does not start with one it does not know.
+3. Install the 0.4.10 command: `npm install -g @hybroai/cli@0.4.10`, or put
+   `https://github.com/hybroai/hybro/releases/download/v0.4.10/hybro` in place of
+   your `hybro` file and make it executable (`chmod 755`).
+4. `hybro start`, with your `--port` and `--listen` if you used them. You may have to
+   choose the model again.
+
+0.4.10 does not show sessions from after the upgrade, nor what was sent in a session
+after it, and its room chat has lost its memory of earlier turns. Unless you used
+Clerk, it has no sign-in and refuses a `--listen` address that other machines reach
+unless you add `--insecure-no-auth`; anyone who reaches the port then controls Hybro.
+
+When you upgrade again, sessions you opened on 0.4.10 are copied; what you do there in
+a session that was already copied is not. A message sent again on the other version may
+run again.
+
+On 0.4.10, a session you deleted after the upgrade is still there, and a question
+that waited at the upgrade can still be answered. 0.4.10 may still show what the
+upgrade could not read (`released_session_unreadable` in the log).
 
 ### Upgrading from 0.3
 
