@@ -87,15 +87,10 @@ def _failing() -> MagicMock:
         "get_by_id",
         "get_by_owner",
         "get_user_message_by_id",
-        "get_user_messages_for_room",
         "get_agent_message_by_id",
-        "get_agent_messages_for_room",
-        "get_agent_messages_by_related_message_id",
         "save_agent_message",
         "save_user_message",
         "update_user_message",
-        "update_agent_message",
-        "update_agent_message_if_not_terminal",
         "find_one",
         "find_one_and_update",
         "update_one",
@@ -192,12 +187,6 @@ async def test_message_store_failure_emits_store_operation_failed(
             {"conversation_id": "room-1"},
             None,
         ),
-        (
-            "get_rooms_by_room_owner_id",
-            lambda s: s.get_rooms_by_room_owner_id("owner-1"),
-            {"user_id": "owner-1"},
-            [],
-        ),
     ],
 )
 async def test_room_store_failure_emits_store_operation_failed(
@@ -229,18 +218,6 @@ _INVALID_AGENT_DOC = {
 }
 
 
-def _facade_parse_user(doc):
-    from conversation.facade import _safe_parse_user_message as parse
-
-    return parse(doc)
-
-
-def _facade_parse_agent(doc):
-    from conversation.facade import _safe_parse_agent_message as parse
-
-    return parse(doc)
-
-
 @pytest.mark.parametrize(
     ("parse", "doc", "document_kind", "ids"),
     [
@@ -258,18 +235,6 @@ def _facade_parse_agent(doc):
         ),
         (
             _safe_parse_agent_message,
-            _INVALID_AGENT_DOC,
-            "room_agent_message",
-            {"conversation_id": "room-1", "message_id": "msg-1"},
-        ),
-        (
-            _facade_parse_user,
-            _INVALID_USER_DOC,
-            "room_user_message",
-            {"conversation_id": "room-1", "message_id": "msg-1"},
-        ),
-        (
-            _facade_parse_agent,
             _INVALID_AGENT_DOC,
             "room_agent_message",
             {"conversation_id": "room-1", "message_id": "msg-1"},
@@ -312,49 +277,6 @@ def _facade(
         now=lambda: NOW,
         epoch_store=epoch_store,
     )
-
-
-@pytest.mark.parametrize(
-    ("operation", "call", "ids", "fallback"),
-    [
-        (
-            "update_agent_message",
-            lambda f: f.update_agent_message("msg-1", _agent_message()),
-            {"message_id": "msg-1"},
-            False,
-        ),
-        (
-            "get_user_messages_for_room",
-            lambda f: f.get_user_messages_for_room("room-1"),
-            {"conversation_id": "room-1"},
-            [],
-        ),
-        (
-            "get_agent_messages_for_room",
-            lambda f: f.get_agent_messages_for_room("room-1"),
-            {"conversation_id": "room-1"},
-            [],
-        ),
-        (
-            "get_agent_messages_by_related_message_id",
-            lambda f: f.get_agent_messages_by_related_message_id("msg-1"),
-            {"related_message_id": "msg-1"},
-            [],
-        ),
-    ],
-)
-async def test_facade_read_failure_emits_store_operation_failed(
-    caplog, operation, call, ids, fallback
-):
-    caplog.set_level(logging.DEBUG)
-
-    assert await call(_facade()) == fallback
-
-    record = _one(caplog, "conversation_store_operation_failed")
-    _assert_failure(record, logging.ERROR)
-    assert record.operation == operation
-    _assert_ids(record, ids)
-    _assert_no_secret(caplog)
 
 
 async def test_facade_persist_failure_emits_store_operation_failed(caplog):

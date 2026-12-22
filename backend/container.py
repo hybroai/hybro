@@ -66,7 +66,6 @@ from common.protocols import (
 from common.public_text import SecretValuesSource, resolve_secret_values
 from common.utils.time import utcnow
 from conversation import ConversationFacade, MessageMongoRepository, RoomMongoRepository
-from conversation.attachments import AttachmentMetadataReader
 from conversation.client_request_ids import SSEClientRequestIdResolver
 from conversation.membership import RoomMembershipSeedSource
 from conversation.membership_source import RepositoryRoomMembershipSeedSource
@@ -488,7 +487,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         if await mongo_dal.ping():
             from a2a_adapter import AgentCardResolverImpl
-            from a2a_adapter import artifact_storage as a2a_artifact_storage
             from agent.capability_issue import (
                 CapabilityIssueExclusionReader,
             )
@@ -500,7 +498,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             from agent.selection_service import AgentSelectionService
             from chat.service import chat_service
             from common.config.runtime_store import current_store
-            from common.utils.a2a_helpers import bind_a2a_artifact_files
             from conversation.deletion import RoomDeletionService
             from conversation.runtime import ConversationRuntime
             from conversation.timeline_projection import RoomTimelineProjector
@@ -541,8 +538,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 content_url_prefix=f"{runtime.settings.api_prefix.rstrip('/')}/files",
             )
 
-            a2a_artifact_storage.bind_artifact_files(file_storage)
-            bind_a2a_artifact_files(a2a_artifact_storage)
             index_readiness = await ensure_runtime_indexes(mongo=mongo_dal)
             app.state.agent_search_index_ready = index_readiness[
                 "agent_search_index_ready"
@@ -753,7 +748,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 mongo=mongo_dal,
                 agent_registry=_agent_deps.agent_registry,
                 membership_source=membership_source,
-                attachment_metadata_reader=file_storage,
                 epoch_store=require_room_epoch_store(),
             )
             _room_facade = _room_deps.room_registry
@@ -1728,7 +1722,6 @@ def create_room_deps(
     mongo: MongoDAL,
     agent_registry: AgentRegistry,
     membership_source: RoomMembershipSeedSource,
-    attachment_metadata_reader: AttachmentMetadataReader | None = None,
     epoch_store: Any | None = None,
 ) -> RoomDeps:
     repository = RoomMongoRepository(mongo=mongo)
@@ -1740,7 +1733,6 @@ def create_room_deps(
         agent_registry=agent_registry,
         membership_source=membership_source,
         quote_repository=quote_repository,
-        attachment_metadata_reader=attachment_metadata_reader,
         id_factory=lambda: uuid4().hex,
         now=utcnow,
         epoch_store=epoch_store,

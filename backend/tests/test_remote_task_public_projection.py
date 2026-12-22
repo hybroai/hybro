@@ -6,6 +6,7 @@ from common.a2a_constants import HYBRO_A2A_INTERACTION_METADATA_KEY
 from common.a2a_task_projection import public_persisted_task_data
 from common.types import (
     Artifact,
+    DataPart,
     FileContent,
     FilePart,
     Message,
@@ -79,6 +80,47 @@ def test_remote_task_sanitizer_drops_non_agent_status_and_all_metadata():
     assert _status_text(persisted) == "Task failed"
     assert persisted["metadata"] is None
     assert private_sentinel not in json.dumps(persisted)
+
+
+def test_a_stored_delivery_failure_keeps_only_the_files_it_names_as_unavailable():
+    """What v0.4.10 stored when a completed task's files could not be kept."""
+    unavailable = {
+        "type": "file_unavailable",
+        "file_name": "report.pdf",
+        "mime_type": "application/pdf",
+        "reason": "storage_failed",
+    }
+    task = Task(
+        id="remote-task",
+        context_id="remote-context",
+        status=TaskStatus(state=TaskState.failed),
+        artifacts=[
+            Artifact(
+                artifact_id="files",
+                parts=[
+                    Part(root=TextPart(text="  ")),
+                    Part(root=DataPart(data=unavailable)),
+                ],
+            ),
+            Artifact(artifact_id="text", parts=[Part(root=TextPart(text="half"))]),
+        ],
+        metadata={
+            "output_failure_code": "artifact_delivery_failed",
+            "remote_task_state": "completed",
+            "prompt": "private",
+        },
+    )
+
+    persisted = public_persisted_task_data(task)
+
+    [artifact] = persisted["artifacts"]
+    assert artifact["artifactId"] == "files"
+    [part] = artifact["parts"]
+    assert part.get("root", part)["data"] == unavailable
+    assert persisted["metadata"] == {
+        "output_failure_code": "artifact_delivery_failed",
+        "remote_task_state": "completed",
+    }
 
 
 def test_completed_remote_task_sanitizer_drops_status_message():

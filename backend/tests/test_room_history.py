@@ -128,33 +128,6 @@ async def test_saving_messages_touches_durable_room_activity():
     )
 
 
-@pytest.mark.asyncio
-async def test_streaming_agent_message_updates_do_not_touch_room_activity():
-    room_repository = SimpleNamespace(touch_activity=AsyncMock(return_value=True))
-    message_repository = SimpleNamespace(
-        update_agent_message=AsyncMock(return_value=True)
-    )
-    facade = ConversationFacade(
-        repository=room_repository,
-        message_repository=message_repository,
-        agent_registry=AsyncMock(),
-        membership_source=AsyncMock(),
-        id_factory=lambda: "m1",
-        now=lambda: datetime(2026, 8, 10, tzinfo=UTC),
-    )
-    message = SimpleNamespace(
-        conversation_id="r1",
-        model_dump=lambda **_kwargs: {"room_id": "r1", "message_content": {}},
-    )
-
-    assert await facade.update_agent_message("m1", message) is True
-
-    message_repository.update_agent_message.assert_awaited_once_with(
-        "m1", {"room_id": "r1", "message_content": {}}
-    )
-    room_repository.touch_activity.assert_not_awaited()
-
-
 def _user(user_id: str = "owner") -> ClerkUser:
     return ClerkUser(user_id=user_id, session_id="session", claims={})
 

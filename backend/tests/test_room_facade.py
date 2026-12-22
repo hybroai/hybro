@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -16,7 +15,6 @@ from common.dto import (
     MembershipSeed,
     UserMessageInput,
 )
-from common.types import Task, TaskState, TaskStatus
 from conversation import ConversationFacade
 from conversation.dto import SavedAgentGroupSnapshot, UserMessageInsertResult
 from conversation.idempotency import IdempotencyConflictError
@@ -25,7 +23,6 @@ from models.request import RoomCenterUserMessageRequest
 from models.room import (
     MessageContent,
     Room,
-    RoomAgentMessage,
     RoomUserMessage,
     UserAttachment,
 )
@@ -373,7 +370,7 @@ async def test_save_agent_message_verifies_room_and_preserves_metadata():
 
 
 @pytest.mark.asyncio
-async def test_status_and_history_methods_delegate_and_translate_results():
+async def test_messages_are_read_by_id_in_the_order_asked():
     facade, _, messages, _, _ = _facade()
     messages.user_messages["u1"] = {
         "room_id": "r1",
@@ -393,154 +390,12 @@ async def test_status_and_history_methods_delegate_and_translate_results():
         "message_created_at": NOW,
     }
 
-    assert await facade.update_agent_message_status(
-        "a1", "completed", task_updated_at=NOW
-    )
-    assert messages.status_updates == [("a1", "completed", {"task_updated_at": NOW})]
-
     user = await facade.get_message("u1")
-    history = await facade.get_messages_for_room("r1")
     by_ids = await facade.get_messages_by_ids(["a1", "missing", "u1"])
-    thread = await facade.get_message_thread("u1")
 
     assert user is not None
     assert user.message_id == "u1"
-    assert [message.message_id for message in history] == ["u1", "a1"]
     assert [message.message_id for message in by_ids] == ["a1", "u1"]
-    assert [message.message_id for message in thread] == ["a1"]
-
-
-@pytest.mark.asyncio
-async def test_update_agent_message_does_not_rehydrate_existing_task_metadata():
-    private_sentinel = "PRIVATE_SENTINEL_facade_existing_task_metadata"
-    facade, _, messages, _, _ = _facade()
-    messages.agent_messages["a1"] = {
-        "room_id": "r1",
-        "message_id": "a1",
-        "message_type": "agent",
-        "agent_id": "agent",
-        "related_message_id": "u1",
-        "message_content": {
-            "message_text": "old",
-            "message_task": {
-                "id": "task-1",
-                "contextId": "ctx-1",
-                "status": {"state": "working"},
-                "metadata": {"remote_private": private_sentinel},
-            },
-        },
-        "message_created_at": NOW,
-    }
-    incoming = RoomAgentMessage(
-        conversation_id="r1",
-        message_id="a1",
-        agent_id="agent",
-        related_message_id="u1",
-        message_content=MessageContent(
-            message_text="updated",
-            message_task=Task(
-                id="task-1",
-                contextId="ctx-1",
-                status=TaskStatus(state=TaskState.completed),
-                metadata=None,
-            ),
-        ),
-    )
-
-    assert await facade.update_agent_message("a1", incoming)
-
-    stored_task = messages.agent_messages["a1"]["message_content"]["message_task"]
-    assert stored_task.get("metadata") is None
-    assert private_sentinel not in json.dumps(
-        messages.agent_messages["a1"], default=str
-    )
-
-
-@pytest.mark.asyncio
-async def test_auto_fail_stale_skips_orchestrator_managed_working_messages():
-    facade, _, messages, _, _ = _facade(ids=["orchestrator-working-message"])
-    messages.agent_messages["a1"] = {
-        "room_id": "r1",
-        "message_id": "orchestrator:run-test:call-1",
-        "message_type": "agent",
-        "agent_id": "agent",
-        "related_message_id": "u1",
-        "message_content": {
-            "message_text": "Generate a travel plan",
-            "message_task": {
-                "id": "orchestrator-task-call-1",
-                "kind": "task",
-                "status": {"state": "working"},
-            },
-        },
-        "extend_info": {"orchestrator_run_id": "run-test"},
-        "message_created_at": NOW,
-    }
-
-    returned = await facade.get_agent_messages_for_room("r1")
-
-    assert len(returned) == 1
-    stored_task = messages.agent_messages["a1"]["message_content"]["message_task"]
-    assert stored_task["status"]["state"] == "working"
-
-
-@pytest.mark.asyncio
-async def test_auto_fail_stale_does_not_fail_working_messages_without_task_timestamps():
-    facade, _, messages, _, _ = _facade(ids=["working-without-timestamps"])
-    messages.agent_messages["a1"] = {
-        "room_id": "r1",
-        "message_id": "a1",
-        "message_type": "agent",
-        "agent_id": "agent",
-        "related_message_id": "u1",
-        "message_content": {
-            "message_task": {
-                "id": "task-1",
-                "status": {"state": "working"},
-            },
-        },
-        "has_task_tracking": True,
-        "message_created_at": NOW,
-    }
-
-    returned = await facade.get_agent_messages_for_room("r1")
-
-    assert len(returned) == 1
-    stored_task = messages.agent_messages["a1"]["message_content"]["message_task"]
-    assert stored_task["status"]["state"] == "working"
-
-
-@pytest.mark.asyncio
-async def test_auto_fail_ignores_durable_orchestrator_projection():
-    facade, _, messages, _, _ = _facade(ids=["unused-id"])
-    messages.agent_messages["orchestrator-card"] = {
-        "room_id": "r1",
-        "message_id": "orchestrator-card",
-        "message_type": "agent",
-        "agent_id": "weather-agent",
-        "related_message_id": "u1",
-        "message_created_at": NOW,
-        "message_content": {
-            "message_text": "Checking weather",
-            "message_task": {
-                "id": "orchestrator-task-call-1",
-                "kind": "task",
-                "status": {"state": "working"},
-                "artifacts": [],
-            },
-        },
-        "has_task_tracking": False,
-        "extend_info": {"orchestrator_run_id": "run-1"},
-    }
-
-    returned = await facade.get_agent_messages_for_room("r1")
-
-    assert len(returned) == 1
-    assert returned[0].message_content.message_task.status.state == TaskState.working
-    stored_task = messages.agent_messages["orchestrator-card"]["message_content"][
-        "message_task"
-    ]
-    assert stored_task["status"]["state"] == "working"
 
 
 @pytest.mark.asyncio
@@ -602,10 +457,8 @@ async def test_facade_persists_internal_fingerprint_and_returns_typed_outcome():
     assert "idempotency_fingerprint" not in user_message.model_dump()
 
 
-@pytest.mark.asyncio
-async def test_internal_idempotency_fields_are_not_exposed_by_user_message_models():
-    facade, _, messages, _, _ = _facade()
-    messages.user_messages["message-1"] = {
+def test_internal_idempotency_fields_are_not_exposed_by_user_message_models():
+    document = {
         "room_id": "r1",
         "message_id": "message-1",
         "message_type": "user",
@@ -617,9 +470,7 @@ async def test_internal_idempotency_fields_are_not_exposed_by_user_message_model
         "idempotency_fingerprint_version": 1,
     }
 
-    message = await facade.get_user_message_model("message-1")
-
-    assert message is not None
+    message = RoomUserMessage.model_validate(document)
     serialized = message.model_dump(mode="json")
     assert "idempotency_fingerprint" not in serialized
     assert "idempotency_fingerprint_version" not in serialized
@@ -1057,7 +908,6 @@ class FakeMessageRepository:
         self.deleted_rooms: list[str] = []
         self.user_messages: dict[str, dict] = {}
         self.agent_messages: dict[str, dict] = {}
-        self.status_updates: list[tuple[str, str, dict]] = []
 
     async def save_user_message(self, message: dict) -> str:
         self.user_messages[message["message_id"]] = deepcopy(message)
@@ -1107,14 +957,6 @@ class FakeMessageRepository:
         doc = self.user_messages.get(message_id) or self.agent_messages.get(message_id)
         return deepcopy(doc) if doc is not None else None
 
-    async def get_user_message_by_id(self, message_id: str) -> dict | None:
-        doc = self.user_messages.get(message_id)
-        return deepcopy(doc) if doc is not None else None
-
-    async def get_agent_message_by_id(self, message_id: str) -> dict | None:
-        doc = self.agent_messages.get(message_id)
-        return deepcopy(doc) if doc is not None else None
-
     async def get_by_ids(self, message_ids: list[str]) -> list[dict]:
         out = []
         for message_id in message_ids:
@@ -1125,71 +967,9 @@ class FakeMessageRepository:
                 out.append(deepcopy(doc))
         return out
 
-    async def get_for_room(
-        self, conversation_id: str, limit: int, before: datetime | None = None
-    ) -> list[dict]:
-        docs = [
-            *[
-                deepcopy(doc)
-                for doc in self.user_messages.values()
-                if doc.get("room_id") == conversation_id
-            ],
-            *[
-                deepcopy(doc)
-                for doc in self.agent_messages.values()
-                if doc.get("room_id") == conversation_id
-            ],
-        ]
-        return docs[:limit]
-
-    async def get_thread(self, parent_message_id: str) -> list[dict]:
-        return [
-            deepcopy(doc)
-            for doc in self.agent_messages.values()
-            if doc.get("related_message_id") == parent_message_id
-            or doc.get("parent_message_id") == parent_message_id
-        ]
-
-    async def update_status(self, message_id: str, status: str, **fields) -> bool:
-        self.status_updates.append((message_id, status, deepcopy(fields)))
-        return message_id in self.agent_messages
-
-    async def update_agent_message(self, message_id: str, updates: dict) -> bool:
-        if message_id not in self.agent_messages:
-            return False
-        self.agent_messages[message_id].update(deepcopy(updates))
-        return True
-
     async def delete_for_room(self, conversation_id: str) -> dict[str, int]:
         self.deleted_rooms.append(conversation_id)
         return {"user_messages": 0, "agent_messages": 0}
-
-    async def get_user_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[dict]:
-        return [
-            deepcopy(doc)
-            for doc in self.user_messages.values()
-            if doc.get("room_id") == conversation_id
-        ][:limit]
-
-    async def get_agent_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[dict]:
-        return [
-            deepcopy(doc)
-            for doc in self.agent_messages.values()
-            if doc.get("room_id") == conversation_id
-        ][:limit]
-
-    async def get_agent_messages_by_related_message_id(
-        self, related_message_id: str
-    ) -> list[dict]:
-        return [
-            deepcopy(doc)
-            for doc in self.agent_messages.values()
-            if doc.get("related_message_id") == related_message_id
-        ]
 
 
 class FakeQuoteRepository:

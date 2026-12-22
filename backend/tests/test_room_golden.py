@@ -64,7 +64,7 @@ async def test_golden_user_message_dispatch_root_matches_message_id():
 
 
 @pytest.mark.asyncio
-async def test_golden_delete_history_and_ownership_behaviors():
+async def test_golden_delete_and_ownership_behaviors():
     facade, _, messages, _, _ = _facade(
         room_docs=[
             {
@@ -95,12 +95,6 @@ async def test_golden_delete_history_and_ownership_behaviors():
         "message_created_at": NOW,
     }
 
-    assert [
-        message.message_id for message in await facade.get_messages_for_room("r1")
-    ] == [
-        "u1",
-        "a1",
-    ]
     assert await facade.delete_room("r1", "not-owner") is False
     assert await facade.delete_room("r1", "owner") is True
     assert messages.deleted_rooms == ["r1"]

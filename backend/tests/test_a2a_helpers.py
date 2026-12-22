@@ -1,7 +1,7 @@
 """Tests for common/utils/a2a_helpers.py.
 
 Covers sanitize_artifact_parts (write-path defense), extract_parts,
-extract_parts_from_artifacts, and append_artifact_to_task_dict.
+and append_artifact_to_task_dict.
 """
 
 from unittest.mock import MagicMock

@@ -35,22 +35,6 @@ A2A_CALL_COMPLETED = define(
 
 # a2a_adapter
 
-ARTIFACT_MATERIALIZATION_FAILED = define(
-    "artifact_materialization_failed",
-    WARNING,
-    required={
-        "conversation_id",
-        "message_id",
-        "artifact_ref",
-        "part_slot",
-        "failure_code",
-    },
-)
-ARTIFACT_MATERIALIZATION_STORE_RETRIED = define(
-    "artifact_materialization_store_retried",
-    WARNING,
-    required={"conversation_id", "message_id", "attempt", "max_attempts"},
-)
 A2A_DOCKER_HOST_FALLBACK_SELECTED = define(
     "a2a_docker_host_fallback_selected",
     DEBUG,

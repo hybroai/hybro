@@ -1,93 +1,19 @@
 """Shared utilities for extracting content from A2A Task/Message objects.
 
-These are stateless, pure functions used by both WorkflowCenter
-and the execution path.
+These are stateless, pure functions.
 """
 
 import logging
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, Protocol
+from typing import Any
 
 from common.observability import events as E
 from common.types import MessageRole
 from common.utils.logger import get_logger
 
 logger = get_logger(__name__)
-
-
-class A2AArtifactFiles(Protocol):
-    async def materialize_inline_file_parts(
-        self,
-        parts: list[dict],
-        conversation_id: str,
-        message_id: str,
-        *,
-        converted_so_far: int = 0,
-        budget: dict[str, Any] | None = None,
-        artifact_slot: str | None = None,
-        report: dict[str, Any] | None = None,
-    ) -> int: ...
-
-    async def materialize_artifacts(
-        self,
-        artifacts: list,
-        conversation_id: str,
-        message_id: str,
-        *,
-        converted_so_far: int = 0,
-        report: dict[str, Any] | None = None,
-    ) -> int: ...
-
-    async def delete_superseded_agent_artifacts(
-        self,
-        *,
-        conversation_id: str,
-        message_id: str,
-        file_ids: set[str],
-    ) -> int: ...
-
-
-a2a_artifact_storage: A2AArtifactFiles | None = None
-
-
-def bind_a2a_artifact_files(storage: A2AArtifactFiles) -> None:
-    global a2a_artifact_storage
-
-    a2a_artifact_storage = storage
-
-
-def _require_a2a_artifact_storage() -> A2AArtifactFiles:
-    if a2a_artifact_storage is None:
-        raise RuntimeError("A2A artifact storage dependency has not been bound")
-    return a2a_artifact_storage
-
-
-def _parts_need_artifact_storage(parts: list[dict]) -> bool:
-    for part in parts:
-        if part.get("kind") != "file":
-            continue
-        file_info = part.get("file")
-        if not isinstance(file_info, dict):
-            continue
-        if file_info.get("bytes") or file_info.get("uri"):
-            return True
-    return False
-
-
-def _artifacts_need_artifact_storage(artifacts: list) -> bool:
-    for artifact in artifacts:
-        for part in getattr(artifact, "parts", []) or []:
-            root = getattr(part, "root", part)
-            if getattr(root, "kind", None) != "file":
-                continue
-            file_info = getattr(root, "file", None)
-            if file_info and (
-                getattr(file_info, "bytes", None) or getattr(file_info, "uri", None)
-            ):
-                return True
-    return False
 
 
 @dataclass
@@ -153,19 +79,6 @@ def _part_dict(root: Any) -> dict[str, Any]:
     return data
 
 
-def extract_parts_from_artifacts(artifacts: list) -> ExtractedParts:
-    """Extract parts from a list of A2A artifacts."""
-    result = ExtractedParts()
-    for artifact in artifacts:
-        if not artifact.parts:
-            continue
-        artifact_parts = extract_parts(artifact.parts)
-        result.text_parts.extend(artifact_parts.text_parts)
-        result.file_parts.extend(artifact_parts.file_parts)
-        result.data_parts.extend(artifact_parts.data_parts)
-    return result
-
-
 def get_message_from_task(task: Any) -> Any | None:
     """Extract message from a Task object.
 
@@ -218,12 +131,6 @@ def get_text_from_message(message: Any | None) -> str:
     if message is None:
         return ""
     return extract_parts(message.parts).text
-
-
-def extract_text_from_artifacts(artifacts: list) -> str | None:
-    """Extract text content from A2A artifacts via ``extract_parts``."""
-    text = extract_parts_from_artifacts(artifacts).text
-    return text if text else None
 
 
 def _normalize_part_root(root: dict) -> dict | None:
@@ -443,190 +350,3 @@ def append_artifact_to_task_dict(
         existing_artifacts.append(new_artifact)
 
     return existing_artifacts
-
-
-async def materialize_inline_file_parts(
-    parts: list[dict],
-    conversation_id: str,
-    message_id: str,
-    *,
-    converted_so_far: int = 0,
-    budget: dict[str, Any] | None = None,
-    artifact_slot: str | None = None,
-    report: dict[str, Any] | None = None,
-) -> int:
-    if not _parts_need_artifact_storage(parts):
-        return converted_so_far
-
-    storage = _require_a2a_artifact_storage()
-    return await storage.materialize_inline_file_parts(
-        parts,
-        conversation_id,
-        message_id,
-        converted_so_far=converted_so_far,
-        budget=budget,
-        artifact_slot=artifact_slot,
-        report=report,
-    )
-
-
-async def delete_superseded_agent_artifacts(
-    *,
-    conversation_id: str,
-    message_id: str,
-    file_ids: set[str],
-) -> int:
-    if not file_ids:
-        return 0
-    return await _require_a2a_artifact_storage().delete_superseded_agent_artifacts(
-        conversation_id=conversation_id,
-        message_id=message_id,
-        file_ids=file_ids,
-    )
-
-
-async def materialize_artifacts(
-    artifacts: list,
-    conversation_id: str,
-    message_id: str,
-    *,
-    converted_so_far: int = 0,
-    report: dict[str, Any] | None = None,
-) -> int:
-    if not _artifacts_need_artifact_storage(artifacts):
-        return converted_so_far
-
-    storage = _require_a2a_artifact_storage()
-    return await storage.materialize_artifacts(
-        artifacts,
-        conversation_id,
-        message_id,
-        converted_so_far=converted_so_far,
-        report=report,
-    )
-
-
-def _state_value(state: Any) -> str:
-    value = getattr(state, "value", state)
-    return str(value)
-
-
-def _part_dict_is_text(part: dict) -> bool:
-    root = part.get("root", part)
-    if isinstance(root, dict):
-        kind = root.get("kind")
-        if kind == "text":
-            return True
-        if "text" in root and kind not in ("file", "data"):
-            return True
-    kind = part.get("kind") if isinstance(part, dict) else None
-    if kind == "text":
-        return True
-    if isinstance(part, dict) and "text" in part and kind not in ("file", "data"):
-        return True
-    return False
-
-
-def prepare_terminal_agent_content(
-    *,
-    message_text: str | None = None,
-    artifacts: list[dict] | None = None,
-    task_data: dict | None = None,
-) -> tuple[str | None, list[dict] | None, dict | None]:
-    """Resolve terminal message_text and sync artifact text parts (no markdown transform).
-
-    Terminal contract: one canonical text part holds the full display body per
-    artifact. Streaming chunks are collapsed; file/data parts are preserved.
-    """
-    import copy
-
-    resolved_text = message_text
-    if (not resolved_text or not resolved_text.strip()) and artifacts:
-        resolved_text = extract_text_from_artifact_dicts(artifacts)
-
-    resolved_artifacts = artifacts
-    if resolved_text and resolved_artifacts:
-        resolved_artifacts = sync_artifact_dicts_to_canonical_text(
-            resolved_artifacts,
-            resolved_text,
-        )
-
-    resolved_task = task_data
-    if resolved_task is not None and resolved_artifacts is not None:
-        resolved_task = copy.deepcopy(task_data)
-        resolved_task["artifacts"] = resolved_artifacts
-
-    return resolved_text, resolved_artifacts, resolved_task
-
-
-def extract_text_from_artifact_dicts(artifacts: list[dict] | None) -> str | None:
-    """Concatenate text parts from serialized artifact dicts."""
-    if not artifacts:
-        return None
-    chunks: list[str] = []
-    for artifact in artifacts:
-        for part in artifact.get("parts") or []:
-            root = part.get("root", part)
-            if isinstance(root, dict):
-                text = root.get("text")
-            else:
-                text = part.get("text") if isinstance(part, dict) else None
-            if isinstance(text, str) and text:
-                chunks.append(text)
-    combined = "".join(chunks)
-    return combined if combined else None
-
-
-def sync_artifact_dicts_to_canonical_text(
-    artifacts: list[dict],
-    canonical_text: str,
-) -> list[dict]:
-    """Align artifact text payload with canonical terminal display text.
-
-    Collapses multi-part streaming text into a single text part and removes
-    empty text slots. Non-text parts (file, data) are preserved as-is.
-    """
-    import copy
-
-    if not canonical_text.strip():
-        return artifacts
-
-    out = copy.deepcopy(artifacts)
-    canonical_written = False
-
-    for artifact in out:
-        parts = artifact.get("parts") or []
-        non_text_parts = [part for part in parts if not _part_dict_is_text(part)]
-        if not canonical_written:
-            non_text_parts.insert(0, {"kind": "text", "text": canonical_text})
-            canonical_written = True
-        artifact["parts"] = non_text_parts
-
-    if canonical_written:
-        return out
-
-    first = (
-        out[0] if out else {"artifactId": "response", "name": "response", "parts": []}
-    )
-    if not out:
-        out = [first]
-    first.setdefault("parts", []).insert(0, {"kind": "text", "text": canonical_text})
-    return out
-
-
-def resolve_terminal_sse_content(
-    state: Any,
-    *,
-    message_text: str | None,
-    artifact_text: str | None,
-) -> str | None:
-    """Pick terminal content for SSE (message_text wins on completed)."""
-    from common.a2a_constants import CommonTaskState
-
-    stored = message_text.strip() if message_text and message_text.strip() else None
-    extracted = (
-        artifact_text.strip() if artifact_text and artifact_text.strip() else None
-    )
-    if _state_value(state) == CommonTaskState.COMPLETED.value and stored:
-        return stored
-    return stored or extracted

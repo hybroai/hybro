@@ -20,7 +20,6 @@ from common.observability import events as E
 from common.protocols import AgentRegistry, RoomRepository
 from common.utils.a2a_helpers import sanitize_task_dict
 from common.utils.logger import get_logger
-from conversation.attachments import AttachmentMetadataReader
 from conversation.dto import (
     RoomTimelineEntry,
     RoomTimelinePage,
@@ -87,19 +86,9 @@ class MessageRepository(Protocol):
     ) -> UserMessageInsertResult: ...
     async def save_agent_message(self, message: dict) -> str: ...
     async def get_by_id(self, message_id: str) -> dict | None: ...
-    async def get_user_message_by_id(self, message_id: str) -> dict | None: ...
-    async def get_agent_message_by_id(self, message_id: str) -> dict | None: ...
 
     async def update_user_message(self, message_id: str, updates: dict) -> bool: ...
-    async def update_agent_message(self, message_id: str, updates: dict) -> bool: ...
-    async def update_agent_message_if_not_terminal(
-        self, message_id: str, updates: dict, terminal_states: list[str]
-    ) -> bool: ...
-    async def count_agent_messages(self, query: dict) -> int: ...
     async def get_by_ids(self, message_ids: list[str]) -> list[dict]: ...
-    async def get_for_room(
-        self, conversation_id: str, limit: int, before: datetime | None = None
-    ) -> list[dict]: ...
     async def get_timeline_page(
         self,
         conversation_id: str,
@@ -107,18 +96,7 @@ class MessageRepository(Protocol):
         limit: int,
         before: TimelinePosition | None,
     ) -> RoomTimelinePage: ...
-    async def get_thread(self, parent_message_id: str) -> list[dict]: ...
-    async def update_status(self, message_id: str, status: str, **fields) -> bool: ...
     async def delete_for_room(self, conversation_id: str) -> dict[str, int]: ...
-    async def get_user_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[dict]: ...
-    async def get_agent_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[dict]: ...
-    async def get_agent_messages_by_related_message_id(
-        self, related_message_id: str
-    ) -> list[dict]: ...
 
 
 _ALLOWED_ROOM_UPDATE_KEYS = frozenset(
@@ -143,7 +121,6 @@ class ConversationFacade:
         agent_registry: AgentRegistry,
         membership_source: RoomMembershipSeedSource,
         quote_repository: Any | None = None,
-        attachment_metadata_reader: AttachmentMetadataReader | None = None,
         id_factory: Callable[[], str],
         now: Callable[[], datetime],
         tracer: Any | None = None,
@@ -154,7 +131,6 @@ class ConversationFacade:
         self._agent_registry = agent_registry
         self._membership_source = membership_source
         self._quote_repository = quote_repository
-        self._attachment_metadata_reader = attachment_metadata_reader
         self._id_factory = id_factory
         self._now = now
         self._tracer = tracer or NoopTracingProvider()
@@ -244,21 +220,10 @@ class ConversationFacade:
         updated = await self._repository.update_fields(conversation_id, dict(updates))
         return room_info_from_doc(updated) if updated is not None else None
 
-    async def delete_room_owned_messages(self, conversation_id: str) -> dict[str, int]:
-        return await self._message_repository.delete_for_room(conversation_id)
-
     async def delete_room_quote(self, quote_id: str) -> bool:
         if self._quote_repository is None:
             return False
         return bool(await self._quote_repository.delete_by_id(quote_id))
-
-    async def get_attachment_for_room_file(
-        self, conversation_id: str, file_id: str
-    ) -> dict | None:
-        reader = self._attachment_metadata_reader
-        if reader is None:
-            return None
-        return await reader.get_for_room_file(conversation_id, file_id)
 
     async def cleanup_room_owned_data(self, conversation_id: str) -> dict[str, int]:
         result: dict[str, int] = await self._message_repository.delete_for_room(
@@ -374,45 +339,9 @@ class ConversationFacade:
                 conversation_id=conversation_id,
             )
 
-    async def update_agent_message(
-        self, message_id: str, message: RoomAgentMessage
-    ) -> bool:
-        try:
-            update_data = _strip_unset_task_tracking_fields(
-                to_stored_conversation_keys(
-                    message.model_dump(exclude_unset=True, mode="json")
-                )
-            )
-            return bool(
-                await self._message_repository.update_agent_message(
-                    message_id,
-                    update_data,
-                )
-            )
-        except Exception as exc:
-            logger.emit(
-                E.CONVERSATION_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="update_agent_message",
-                message_id=message_id,
-            )
-            return False
-
-    async def update_agent_message_status(
-        self, message_id: str, status: str, **kwargs: Any
-    ) -> bool:
-        return await self._message_repository.update_status(
-            message_id, status, **kwargs
-        )
-
     async def get_message(self, message_id: str) -> RoomMessageInfo | None:
         doc = await self._message_repository.get_by_id(message_id)
         return message_info_from_doc(doc) if doc is not None else None
-
-    async def get_user_message_model(self, message_id: str) -> RoomUserMessage | None:
-        getter = getattr(self._message_repository, "get_user_message_by_id", None)
-        doc = await getter(message_id) if getter is not None else None
-        return _safe_parse_user_message(doc)
 
     async def get_user_message_by_idempotency_key(
         self,
@@ -423,54 +352,6 @@ class ConversationFacade:
             conversation_id,
             client_request_id,
         )
-
-    async def get_agent_message_model(self, message_id: str) -> RoomAgentMessage | None:
-        getter = getattr(self._message_repository, "get_agent_message_by_id", None)
-        doc = await getter(message_id) if getter is not None else None
-        return _safe_parse_agent_message(doc)
-
-    async def get_user_messages_for_room(
-        self, conversation_id: str
-    ) -> list[RoomUserMessage]:
-        try:
-            docs = await self._message_repository.get_user_messages_for_room(
-                conversation_id
-            )
-            return [
-                message
-                for doc in docs
-                if (message := _safe_parse_user_message(doc)) is not None
-            ]
-        except Exception as exc:
-            logger.emit(
-                E.CONVERSATION_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="get_user_messages_for_room",
-                conversation_id=conversation_id,
-            )
-            return []
-
-    async def get_agent_messages_for_room(
-        self, conversation_id: str
-    ) -> list[RoomAgentMessage]:
-        try:
-            docs = await self._message_repository.get_agent_messages_for_room(
-                conversation_id
-            )
-            messages = [
-                message
-                for doc in docs
-                if (message := _safe_parse_agent_message(doc)) is not None
-            ]
-            return messages
-        except Exception as exc:
-            logger.emit(
-                E.CONVERSATION_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="get_agent_messages_for_room",
-                conversation_id=conversation_id,
-            )
-            return []
 
     async def get_timeline_page(
         self,
@@ -511,39 +392,6 @@ class ConversationFacade:
             has_more=page.has_more,
             next_position=page.next_position,
         )
-
-    async def get_agent_messages_by_related_message_id(
-        self, related_message_id: str
-    ) -> list[RoomAgentMessage]:
-        try:
-            docs = (
-                await self._message_repository.get_agent_messages_by_related_message_id(
-                    related_message_id
-                )
-            )
-            return [
-                message
-                for doc in docs
-                if (message := _safe_parse_agent_message(doc)) is not None
-            ]
-        except Exception as exc:
-            logger.emit(
-                E.CONVERSATION_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="get_agent_messages_by_related_message_id",
-                related_message_id=related_message_id,
-            )
-            return []
-
-    async def get_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[RoomMessageInfo]:
-        return [
-            message_info_from_doc(doc)
-            for doc in await self._message_repository.get_for_room(
-                conversation_id, limit, before
-            )
-        ]
 
     async def get_messages_by_ids(
         self, message_ids: list[str]
@@ -710,12 +558,6 @@ class ConversationFacade:
             )
             return False
 
-    async def get_message_thread(self, parent_message_id: str) -> list[RoomMessageInfo]:
-        return [
-            message_info_from_doc(doc)
-            for doc in await self._message_repository.get_thread(parent_message_id)
-        ]
-
     def _validate_create_room_request(self, request: CreateRoomRequest) -> None:
         if not request.owner_id:
             raise ValueError("owner_id is required")
@@ -754,43 +596,6 @@ def _parse_timeline_agent_message(doc: Any) -> RoomAgentMessage:
     return RoomAgentMessage.model_validate(doc)
 
 
-def _log_message_parse_failure(
-    document_kind: str, doc: dict, exc: BaseException
-) -> None:
-    logger.emit(
-        E.CONVERSATION_DOCUMENT_PARSE_FAILED,
-        exc=exc,
-        document_kind=document_kind,
-        conversation_id=doc.get("room_id", doc.get("conversation_id")),
-        message_id=doc.get("message_id"),
-    )
-
-
-def _safe_parse_user_message(doc: dict | None) -> RoomUserMessage | None:
-    if doc is None:
-        return None
-    try:
-        return RoomUserMessage.model_validate(doc)
-    except Exception as exc:
-        _log_message_parse_failure("room_user_message", doc, exc)
-        return None
-
-
-def _safe_parse_agent_message(doc: dict | None) -> RoomAgentMessage | None:
-    if doc is None:
-        return None
-    try:
-        content = doc.get("message_content")
-        if content and isinstance(content, dict):
-            task = content.get("message_task")
-            if task and isinstance(task, dict):
-                sanitize_task_dict(task)
-        return RoomAgentMessage.model_validate(doc)
-    except Exception as exc:
-        _log_message_parse_failure("room_agent_message", doc, exc)
-        return None
-
-
 def _strip_file_urls(doc: dict) -> None:
     target = doc.get("$set", doc)
     content = target.get("message_content")
@@ -798,19 +603,3 @@ def _strip_file_urls(doc: dict) -> None:
         return
     for attachment in content.get("attachments") or []:
         attachment.pop("file_url", None)
-
-
-def _strip_unset_task_tracking_fields(update_data: dict[str, Any]) -> dict[str, Any]:
-    task_tracking_fields = {
-        "last_notified_state",
-        "agent_url",
-        "task_created_at",
-        "task_updated_at",
-        "task_content",
-    }
-    for field in task_tracking_fields:
-        if update_data.get(field) is None:
-            update_data.pop(field, None)
-    if update_data.get("has_task_tracking") is False:
-        update_data.pop("has_task_tracking", None)
-    return update_data
