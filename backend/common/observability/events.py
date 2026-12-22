@@ -1095,9 +1095,18 @@ CLIENT_TOKEN_NOT_REQUIRED_ON_PUBLIC_LISTENER = define(
 
 # session
 
-# Once, at the first start of the release that stores session steps apart.
-SESSION_STEPS_COPIED = define(
-    "session_steps_copied", INFO, required={"sessions", "steps"}, system=True
+# At each start: the Sessions of 0.2.19 to 0.4.10 that this one copied, and the
+# requests it copied of them.
+RELEASED_SESSIONS_COPIED = define(
+    "released_sessions_copied", INFO, required={"sessions", "requests"}, system=True
+)
+# Once for a page of a Session's requests: how many could not be read. Each is a
+# failed Step now. ``requests`` is null when the Session's own record could not be
+# read: it is not copied. ``stored_id`` is the old record's ``_id``.
+RELEASED_SESSION_UNREADABLE = define(
+    "released_session_unreadable",
+    ERROR,
+    required={"session_id", "stored_id", "requests"},
 )
 SESSION_ORPHAN_CONTAINER_DELETE_FAILED = define(
     "session_orphan_container_delete_failed",

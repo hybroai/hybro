@@ -34,7 +34,7 @@ SYSTEM_EVENTS = frozenset(
         "orchestrator_canary_threshold_breached",
         "redis_lock_operation_failed",
         "client_token_not_required_on_public_listener",
-        "session_steps_copied",
+        "released_sessions_copied",
     }
 )
 

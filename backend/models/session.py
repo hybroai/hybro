@@ -206,8 +206,6 @@ class SessionStepError(BaseModel):
     question, or another of Hybro's codes when Hybro could not complete the
     call. The list may grow:
     treat an unknown ``code`` as a failure with no special meaning.
-    One exception: a Step run on Hybro 0.4.10 or earlier may carry the agent's
-    own code in ``code``, with Hybro's fixed message and no ``agent_code``.
     """
 
     code: str

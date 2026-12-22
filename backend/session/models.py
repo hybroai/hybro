@@ -78,7 +78,8 @@ class StepRecord:
     client_id: str
     opened_session: bool
     prompt: str
-    agent_id: str
+    # None only for a copied request whose message could not be read.
+    agent_id: str | None
     agent_name: str | None
     subnet_id: str | None
     skill_id: str | None
@@ -162,7 +163,7 @@ class StepRecord:
 class StepSummary:
     """What a Session's state and agents need of a Step: no prompt or reply."""
 
-    agent_id: str
+    agent_id: str | None
     agent_name: str | None
     state: StepState
     error_code: str | None

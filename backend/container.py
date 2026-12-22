@@ -112,7 +112,12 @@ from jobs.constants import AGENT_HEALTH_CHECKER, ALL_JOB_NAMES
 from models.room import UserAttachment
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
-from session import MongoSessionRepository, MongoStepRepository, SessionService
+from session import (
+    MongoSessionRepository,
+    MongoStepRepository,
+    SessionService,
+    copy_released_sessions,
+)
 from session.protocols import CallRules
 
 if TYPE_CHECKING:
@@ -1487,14 +1492,15 @@ async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
 
 
 async def start_step_path(step_path: StepPath, *, mongo: MongoDAL) -> None:
-    """Refuse a MongoDB without transactions, then run the start pass and watch
-    the pending Questions."""
+    """Refuse a MongoDB without transactions, copy the Sessions of 0.4.10 and
+    earlier, then run the start pass and watch the pending Questions."""
     if not await mongo.supports_transactions():
         raise RuntimeError(
             "Hybro needs MongoDB as a replica set (or mongos) for transactions. "
             "Start mongod with --replSet and run rs.initiate(); the Hybro image "
             "does this for its embedded MongoDB."
         )
+    await copy_released_sessions(mongo, step_path.events)
     await step_path.sessions.start_pass()
     await step_path.approval.start()
 
