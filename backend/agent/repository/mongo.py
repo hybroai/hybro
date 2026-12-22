@@ -59,6 +59,14 @@ class AgentMongoRepository:
             limit=limit,
         )
 
+    async def find_by_bridge_harness_id(self, harness_id: str) -> dict | None:
+        return await self._agents.find_one(
+            {"bridge.kind": "harness", "bridge.harness_id": harness_id}
+        )
+
+    async def list_by_bridge(self) -> list[dict]:
+        return await self._agents.find({"bridge.kind": "harness"})
+
     async def list_active_agents(
         self, agent_ids: list[str] | None = None
     ) -> list[dict]:

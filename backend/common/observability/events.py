@@ -854,6 +854,9 @@ A2A_PUSH_INGRESS_FAILED = define(
 A2A_RECOVERY_PHASE_FAILED = define(
     "a2a_recovery_phase_failed", ERROR, required={"phase"}
 )
+A2A_BRIDGE_UNCONFIGURED = define("a2a_bridge_unconfigured", WARNING)
+A2A_BRIDGE_RECONCILE_FAILED = define("a2a_bridge_reconcile_failed", WARNING)
+A2A_BRIDGE_WORKER_TICK_FAILED = define("a2a_bridge_worker_tick_failed", ERROR)
 RECOVERY_CYCLE_COMPLETED = define(
     "recovery_cycle_completed",
     INFO,

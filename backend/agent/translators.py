@@ -50,12 +50,14 @@ def registration_doc_from_card(
     is_public: bool = True,
     rate_limit_per_user_per_hour: int | None = None,
     rate_limit_system_per_hour: int | None = None,
+    source: str = "cloud",
+    bridge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_card = dict(card.raw_card)
     raw_card.setdefault("name", card.name)
     raw_card.setdefault("description", card.description)
     raw_card.setdefault("url", card.url)
-    return {
+    doc = {
         "agent_id": agent_id,
         "provider_id": provider_id,
         "agent_card": raw_card,
@@ -63,7 +65,7 @@ def registration_doc_from_card(
         "public_url": public_url,
         "agent_status": "active",
         "is_public": is_public,
-        "source": "cloud",
+        "source": source,
         "capabilities": list(card.capabilities),
         "rate_limit_per_user_per_hour": rate_limit_per_user_per_hour,
         "rate_limit_system_per_hour": rate_limit_system_per_hour,
@@ -71,6 +73,9 @@ def registration_doc_from_card(
         "created_at": now,
         "updated_at": now,
     }
+    if bridge is not None:
+        doc["bridge"] = dict(bridge)
+    return doc
 
 
 def _card(doc: dict[str, Any]) -> dict[str, Any]:

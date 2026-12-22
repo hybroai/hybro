@@ -261,6 +261,7 @@ SERVICE_KEYS = frozenset(
         "mongodb_url",
         "redis_url",
         "default_agent_llm_token",
+        "harnessrouter_api_key",
     }
 )
 

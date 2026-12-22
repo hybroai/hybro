@@ -42,6 +42,8 @@ def route_group_for_path(path: str) -> str:
         return "llm_proxy"
     if matches("/a2a/push"):
         return "a2a_push"
+    if matches("/a2a/bridge"):
+        return "a2a_bridge"
     if matches("/local-agents"):
         return "agent"
     if matches("/agentGroups"):

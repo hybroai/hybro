@@ -528,6 +528,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     _browser_setup = None
     _diagnostics_sink = None
     _collect_canary = None
+    _a2a_bridge_worker = None
+    _a2a_bridge_client = None
     _bg_started = False
     agent_health_service = None
     redis_kv_ready = False
@@ -1457,6 +1459,57 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
         )
 
+        if runtime.settings.a2a_bridge_enabled and _agent_deps is not None:
+            from a2a_bridge import (
+                A2ABridgeWorker,
+                BridgeService,
+                HarnessRouterClient,
+            )
+            from a2a_bridge.registration import A2ABridgeRegistrar
+            from a2a_bridge.repository import A2ABridgeRepository
+
+            if (
+                runtime.settings.harnessrouter_base_url
+                and runtime.settings.harnessrouter_api_key
+            ):
+                bridge_base_url = runtime.settings.a2a_bridge_base_url or (
+                    f"http://127.0.0.1:8000"
+                    f"{runtime.settings.api_prefix.rstrip('/')}/a2a/bridge"
+                )
+                _a2a_bridge_client = HarnessRouterClient.from_settings(runtime.settings)
+                bridge_repository = A2ABridgeRepository(mongo_dal)
+                await bridge_repository.ensure_indexes()
+                bridge_service = BridgeService(
+                    bridge_repository,
+                    _agent_deps.agent_repository,
+                    _a2a_bridge_client,
+                    require_loopback=runtime.settings.a2a_bridge_require_loopback,
+                    blocking_timeout_seconds=(
+                        runtime.settings.a2a_bridge_blocking_timeout_seconds
+                    ),
+                    poll_interval_seconds=(
+                        runtime.settings.a2a_bridge_poll_interval_seconds
+                    ),
+                )
+                _a2a_bridge_worker = A2ABridgeWorker(
+                    repository=bridge_repository,
+                    service=bridge_service,
+                    client=_a2a_bridge_client,
+                    registrar=A2ABridgeRegistrar(
+                        _agent_deps.agent_repository,
+                        bridge_base_url=bridge_base_url,
+                    ),
+                    poll_interval_seconds=(
+                        runtime.settings.a2a_bridge_poll_interval_seconds
+                    ),
+                    reconcile_interval_seconds=(
+                        runtime.settings.a2a_bridge_reconcile_interval_seconds
+                    ),
+                )
+                app.state.a2a_bridge_service = bridge_service
+            else:
+                logger.emit(E.A2A_BRIDGE_UNCONFIGURED)
+
         _bg_started = True
         if _provider_runtime is not None:
             await _provider_runtime.start()
@@ -1473,6 +1526,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         await compaction_sweep.start()
         await orphaned_upload_cleaner.start()
+        if _a2a_bridge_worker is not None:
+            await _a2a_bridge_worker.start()
 
         # Sessions bind to the conversation container, Execution (engine and
         # approvals), and the durable room event log for the bounded wait.
@@ -2102,6 +2157,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     ("stale-task-checker", stale_task_checker.stop),
                 ]
             )
+            if _a2a_bridge_worker is not None:
+                startup_steps.append(("a2a-bridge", _a2a_bridge_worker.stop))
             if _local_agent_service is not None:
                 startup_steps.append(("local-agent", _local_agent_service.stop))
             if _bundled_agents is not None:
@@ -2131,6 +2188,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
         if _delivery_facade is not None:
             startup_steps.append(("delivery", _delivery_facade.stop))
+        if _a2a_bridge_client is not None:
+            startup_steps.append(("a2a-bridge-client", _a2a_bridge_client.aclose))
         if _diagnostics_sink is not None:
             startup_steps.append(("diagnostics-store", _diagnostics_sink.stop))
         if _mongo_dal is not None:
@@ -2145,6 +2204,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.mongo_dal = None
         app.state.agent_llm_proxy = None
         app.state.diagnostics_access = None
+        app.state.a2a_bridge_service = None
         raise
 
     # ── Phase 3: Serve + Normal Shutdown ──
@@ -2185,6 +2245,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
             ]
         )
+        if _a2a_bridge_worker is not None:
+            shutdown_steps.append(("a2a-bridge", _a2a_bridge_worker.stop))
         if agent_health_service is not None:
             shutdown_steps.append(("agent-health", agent_health_service.stop))
         if _local_agent_service is not None:
@@ -2217,6 +2279,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         shutdown_steps.append(
             ("redis-runtime", lambda: close_redis_runtime_deps(_redis_runtime))
         )
+        if _a2a_bridge_client is not None:
+            shutdown_steps.append(("a2a-bridge-client", _a2a_bridge_client.aclose))
         if _diagnostics_sink is not None:
             shutdown_steps.append(("diagnostics-store", _diagnostics_sink.stop))
         if _mongo_dal is not None:
@@ -2229,6 +2293,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.mongo_dal = None
         app.state.agent_llm_proxy = None
         app.state.diagnostics_access = None
+        app.state.a2a_bridge_service = None
         if cleanup_error is not None and body_error is None:
             raise cleanup_error
 

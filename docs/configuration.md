@@ -222,6 +222,20 @@ Local agent discovery (the image scans the Docker host for A2A Agents):
 | `backend.local_agent_discovery_port_start` | `9000` | First `host.docker.internal` port scanned for an Agent Card. From 1 to 65535. |
 | `backend.local_agent_discovery_port_end` | `9999` | Last port scanned. From 1 to 65535 and not below `local_agent_discovery_port_start`. An Agent on a port outside the range is not discovered, and one discovered earlier is marked inactive after three scans without it; widen the range or register the Agent manually. |
 
+HarnessRouter A2A bridge (exposes HarnessRouter `kimi` harnesses as Hybro
+Agents through a loopback-only A2A endpoint):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `backend.harnessrouter_base_url` | `""` (bridge disabled) | HarnessRouter API base URL, for example `https://c1.example.com/api/harness`. Must be `https`; plain `http` is accepted only for loopback, `host.docker.internal`, or a private RFC 1918 address. |
+| `backend.harnessrouter_api_key` | `""` | HarnessRouter Bearer token. A credential: keep it in `auth.json` under `services`, not in `config.json`. |
+| `backend.a2a_bridge_enabled` | `false` | Turn on the bridge. Requires both HarnessRouter fields above; without them the backend logs `a2a_bridge_unconfigured` and serves nothing. |
+| `backend.a2a_bridge_require_loopback` | `true` | Accept bridge card and JSON-RPC requests only from loopback (`127.0.0.1`, `::1`), which is how Hybro calls its own bridge. Set `false` only when a reverse proxy you control fronts the bridge. |
+| `backend.a2a_bridge_base_url` | `http://127.0.0.1:8000/api/v1/a2a/bridge` when empty | Base URL written into each bridged Agent Card and registered as the Agent's `public_url`. Same URL rules as `harnessrouter_base_url`. |
+| `backend.a2a_bridge_blocking_timeout_seconds` | `30` | Longest a `message/send` request waits for the HarnessRouter response before returning a `working` task. Must be greater than 0. |
+| `backend.a2a_bridge_poll_interval_seconds` | `1` | Time between bridge worker passes (task dispatch, response refresh, registration reconcile). Must be greater than 0. |
+| `backend.a2a_bridge_reconcile_interval_seconds` | `300` | Longest time between bridging HarnessRouter's harness list into the Agent registry. Must be greater than 0. |
+
 Logging:
 
 | Field | Default | Meaning |

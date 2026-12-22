@@ -153,6 +153,17 @@ class Settings(BaseModel):
     # push-notification config with Agents whose card advertises
     # pushNotifications; polling remains the fallback. Empty disables push.
     a2a_push_callback_base_url: str = ""
+    # HarnessRouter A2A bridge. When enabled, kimi harnesses listed by the
+    # HarnessRouter gateway are registered as Hybro agents whose cards and
+    # JSON-RPC endpoints are served locally at a2a_bridge_base_url.
+    harnessrouter_base_url: str = ""
+    harnessrouter_api_key: str = Field(default="", repr=False)
+    a2a_bridge_enabled: bool = False
+    a2a_bridge_require_loopback: bool = True
+    a2a_bridge_base_url: str = ""
+    a2a_bridge_blocking_timeout_seconds: float = Field(default=30.0, gt=0)
+    a2a_bridge_poll_interval_seconds: float = Field(default=1.0, gt=0)
+    a2a_bridge_reconcile_interval_seconds: float = Field(default=300.0, gt=0)
     # Supervisor ask_user approval deadline; None means no deadline.
     approval_deadline_hours: float | None = Field(default=None, gt=0, le=87600)
 
@@ -361,6 +372,34 @@ class Settings(BaseModel):
             )
         return value.rstrip("/")
 
+    @field_validator("harnessrouter_base_url", "a2a_bridge_base_url")
+    @classmethod
+    def validate_bridge_url(cls, value: str, info) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or "\\" in value
+            or any(char.isspace() or ord(char) < 32 for char in value)
+        ):
+            raise ValueError(
+                f"{info.field_name} must be an HTTP(S) URL with a hostname "
+                "and no credentials, query, or fragment"
+            )
+        if parsed.scheme == "http" and not _is_private_push_host(parsed.hostname):
+            raise ValueError(
+                f"{info.field_name} must use https unless the host is "
+                "loopback, host.docker.internal, or a private RFC 1918 address"
+            )
+        return value.rstrip("/")
+
     @field_validator("log_level", mode="before")
     @classmethod
     def validate_log_level(cls, value):
@@ -488,6 +527,7 @@ PRIVATE_FIELDS = frozenset(
         "gemini_api_key",
         "clerk_secret_key",
         "default_agent_llm_token",
+        "harnessrouter_api_key",
         "diagnostics_handoff_file",
         "instance_runtime_file",
     }

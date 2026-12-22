@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+from a2a_bridge.harnessrouter_client import HarnessRouterClient, HarnessRouterError
+from a2a_bridge.models import (
+    STATE_CANCELED,
+    STATE_COMPLETED,
+    STATE_FAILED,
+    STATE_SUBMITTED,
+    STATE_WORKING,
+    TERMINAL_TASK_STATES,
+)
+from a2a_bridge.protocols import A2ABridgeForbiddenError
+from a2a_bridge.repository import A2ABridgeRepository
+from common.protocols import JsonValue
+from common.utils.time import utcnow
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+_JSONRPC_VERSION = "2.0"
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+AGENT_NOT_FOUND = -32001
+TASK_NOT_FOUND = -32001
+
+
+class BridgeService:
+    """JSON-RPC surface and HarnessRouter task tracking for bridged agents."""
+
+    def __init__(
+        self,
+        repository: A2ABridgeRepository,
+        agent_repository: Any,
+        client: HarnessRouterClient,
+        *,
+        require_loopback: bool = True,
+        blocking_timeout_seconds: float = 30.0,
+        poll_interval_seconds: float = 1.0,
+    ) -> None:
+        self._repository = repository
+        self._agents = agent_repository
+        self._client = client
+        self._require_loopback = require_loopback
+        self._blocking_timeout_seconds = blocking_timeout_seconds
+        self._poll_interval_seconds = poll_interval_seconds
+
+    async def get_card(self, agent_id: str) -> dict[str, JsonValue] | None:
+        doc = await self._bridge_agent(agent_id)
+        if doc is None:
+            return None
+        return dict(doc.get("agent_card") or {})
+
+    async def handle_jsonrpc(
+        self,
+        agent_id: str,
+        body: dict[str, JsonValue],
+        *,
+        client_host: str | None = None,
+    ) -> dict[str, JsonValue]:
+        if self._require_loopback and client_host not in _LOOPBACK_HOSTS:
+            raise A2ABridgeForbiddenError("A2A bridge is only reachable from loopback")
+        request_id, envelope_error, method, params = _parse_request(body)
+        if envelope_error is not None:
+            return _error(request_id, envelope_error[0], envelope_error[1])
+        if method == "message/send":
+            result = await self._message_send(agent_id, params)
+        elif method == "tasks/get":
+            result = await self._tasks_get(agent_id, params)
+        elif method == "tasks/cancel":
+            result = await self._tasks_cancel(agent_id, params)
+        else:
+            return _error(request_id, METHOD_NOT_FOUND, "Method not found")
+        if isinstance(result, tuple):
+            code, message = result
+            return _error(request_id, code, message)
+        return _success(request_id, result)
+
+    async def _bridge_agent(self, agent_id: str) -> dict[str, Any] | None:
+        doc = await self._agents.get_by_id(agent_id)
+        if not isinstance(doc, dict):
+            return None
+        if doc.get("agent_status") != "active":
+            return None
+        bridge = doc.get("bridge")
+        if not isinstance(bridge, dict) or bridge.get("kind") != "harness":
+            return None
+        if not isinstance(bridge.get("harness_id"), str) or not bridge["harness_id"]:
+            return None
+        return doc
+
+    async def _message_send(
+        self, agent_id: str, params: dict[str, Any]
+    ) -> dict[str, Any] | tuple[int, str]:
+        doc = await self._bridge_agent(agent_id)
+        if doc is None:
+            return (AGENT_NOT_FOUND, "Agent not found")
+        message = params.get("message")
+        text = _extract_message_text(message)
+        if text is None:
+            return (INVALID_PARAMS, "Invalid params")
+        context_id = _context_id(params, message)
+        if context_id is None:
+            return (INVALID_PARAMS, "Invalid params")
+        existing = await self._repository.get_context(context_id)
+        if existing is not None and existing.get("agent_id") != agent_id:
+            return (INVALID_PARAMS, "Context belongs to another agent")
+        harness_id = str(doc["bridge"]["harness_id"])
+        if existing is None:
+            await self._repository.create_context(
+                context_id,
+                agent_id=agent_id,
+                harness_id=harness_id,
+            )
+        seq = await self._repository.bump_seq(context_id)
+        task_id = uuid4().hex
+        now = utcnow()
+        document = {
+            "task_id": task_id,
+            "seq": seq,
+            "context_id": context_id,
+            "agent_id": agent_id,
+            "harness_id": harness_id,
+            "message_text": text,
+            "state": STATE_SUBMITTED,
+            "c1_response_id": None,
+            "cancel_requested": False,
+            "result_text": None,
+            "error": None,
+            "attempts": 0,
+            "not_before": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        await self._repository.create_task(document)
+        if _blocking(params):
+            task = await self._wait_for_task(task_id)
+        else:
+            task = document
+        return _task_view(task)
+
+    async def _wait_for_task(self, task_id: str) -> dict[str, Any]:
+        deadline = time.monotonic() + self._blocking_timeout_seconds
+        task: dict[str, Any] | None = None
+        while True:
+            task = await self._repository.get_task(task_id)
+            if task is None:
+                break
+            if task.get("state") in TERMINAL_TASK_STATES:
+                break
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(self._poll_interval_seconds)
+        return task or {"task_id": task_id, "state": STATE_FAILED}
+
+    async def _owned_task(
+        self, agent_id: str, params: dict[str, Any]
+    ) -> dict[str, Any] | tuple[int, str]:
+        task_id = params.get("id") or params.get("taskId")
+        if not isinstance(task_id, str) or not task_id:
+            return (INVALID_PARAMS, "Invalid params")
+        task = await self._repository.get_task(task_id)
+        if task is None or task.get("agent_id") != agent_id:
+            return (TASK_NOT_FOUND, "Task not found")
+        return task
+
+    async def _tasks_get(
+        self, agent_id: str, params: dict[str, Any]
+    ) -> dict[str, Any] | tuple[int, str]:
+        task = await self._owned_task(agent_id, params)
+        if isinstance(task, tuple):
+            return task
+        refreshed = await self.refresh_task(task)
+        return _task_view(refreshed)
+
+    async def _tasks_cancel(
+        self, agent_id: str, params: dict[str, Any]
+    ) -> dict[str, Any] | tuple[int, str]:
+        task = await self._owned_task(agent_id, params)
+        if isinstance(task, tuple):
+            return task
+        if task.get("state") in TERMINAL_TASK_STATES:
+            return _task_view(task)
+        now = utcnow()
+        response_id = task.get("c1_response_id")
+        if task.get("state") == STATE_SUBMITTED or not response_id:
+            updated = await self._update_task(
+                task,
+                {
+                    "state": STATE_CANCELED,
+                    "cancel_requested": True,
+                    "error": "Canceled",
+                    "updated_at": now,
+                },
+            )
+            return _task_view(updated)
+        updated = await self._update_task(
+            task, {"cancel_requested": True, "updated_at": now}
+        )
+        try:
+            await self._client.cancel_response(str(response_id))
+        except HarnessRouterError:
+            refreshed = await self.refresh_task(updated)
+            return _task_view(refreshed)
+        canceled = await self._update_task(
+            updated,
+            {
+                "state": STATE_CANCELED,
+                "error": "Canceled",
+                "updated_at": utcnow(),
+            },
+        )
+        return _task_view(canceled)
+
+    async def refresh_task(self, task: dict[str, Any]) -> dict[str, Any]:
+        if task.get("state") in TERMINAL_TASK_STATES:
+            return task
+        response_id = task.get("c1_response_id")
+        if not response_id:
+            return task
+        try:
+            response = await self._client.get_response(str(response_id))
+        except HarnessRouterError as exc:
+            if exc.status_code == 404:
+                return await self._update_task(
+                    task,
+                    {
+                        "state": STATE_FAILED,
+                        "error": "HarnessRouter response not found",
+                        "updated_at": utcnow(),
+                    },
+                )
+            return task
+        updates = _response_updates(task, response)
+        if not updates:
+            return task
+        return await self._update_task(task, updates)
+
+    async def _update_task(
+        self, task: dict[str, Any], updates: dict[str, Any]
+    ) -> dict[str, Any]:
+        task_id = str(task["task_id"])
+        await self._repository.update_task(task_id, updates)
+        return {**task, **updates}
+
+
+def _parse_request(
+    body: Any,
+) -> tuple[Any, tuple[int, str] | None, str, dict[str, Any]]:
+    if not isinstance(body, dict):
+        return None, (INVALID_REQUEST, "Invalid Request"), "", {}
+    request_id = body.get("id")
+    if body.get("jsonrpc") != _JSONRPC_VERSION:
+        return request_id, (INVALID_REQUEST, "Invalid Request"), "", {}
+    method = body.get("method")
+    if not isinstance(method, str):
+        return request_id, (INVALID_REQUEST, "Invalid Request"), "", {}
+    raw_params = body.get("params")
+    if raw_params is None:
+        return request_id, None, method, {}
+    if not isinstance(raw_params, dict):
+        return request_id, (INVALID_PARAMS, "Invalid params"), method, {}
+    return request_id, None, method, raw_params
+
+
+def _success(request_id: JsonValue, result: Any) -> dict[str, JsonValue]:
+    return {"jsonrpc": _JSONRPC_VERSION, "id": request_id, "result": result}
+
+
+def _error(request_id: JsonValue, code: int, message: str) -> dict[str, JsonValue]:
+    return {
+        "jsonrpc": _JSONRPC_VERSION,
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return bool(value)
+
+
+def _blocking(params: dict[str, Any]) -> bool:
+    if _truthy(params.get("blocking")):
+        return True
+    configuration = params.get("configuration")
+    return isinstance(configuration, dict) and _truthy(configuration.get("blocking"))
+
+
+def _extract_message_text(message: Any) -> str | None:
+    if not isinstance(message, dict):
+        return None
+    parts = message.get("parts")
+    if not isinstance(parts, list):
+        return None
+    pieces: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("kind") != "text" and part.get("type") != "text":
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            pieces.append(text)
+    joined = "\n".join(pieces)
+    return joined if joined.strip() else None
+
+
+def _context_id(params: dict[str, Any], message: Any) -> str | None:
+    raw: Any = None
+    if isinstance(message, dict) and message.get("contextId") is not None:
+        raw = message.get("contextId")
+    elif params.get("contextId") is not None:
+        raw = params.get("contextId")
+    if raw is None:
+        return uuid4().hex
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return raw
+
+
+def _extract_output_text(response: dict[str, Any]) -> str | None:
+    output = response.get("output")
+    if not isinstance(output, list):
+        return None
+    blocks: list[str] = []
+    for item in output:
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        pieces: list[str] = []
+        for piece in content:
+            if not isinstance(piece, dict):
+                continue
+            if piece.get("type") not in {"output_text", "text"}:
+                continue
+            text = piece.get("text")
+            if isinstance(text, str):
+                pieces.append(text)
+        block = "".join(pieces)
+        if block:
+            blocks.append(block)
+    joined = "\n\n".join(blocks)
+    return joined or None
+
+
+def _extract_error(response: dict[str, Any]) -> str:
+    error = response.get("error")
+    if isinstance(error, dict):
+        message = error.get("message") or error.get("code")
+        if message:
+            return str(message)
+    if isinstance(error, str) and error.strip():
+        return error
+    return "HarnessRouter response failed"
+
+
+def _response_updates(task: dict[str, Any], response: dict[str, Any]) -> dict[str, Any]:
+    status = str(response.get("status") or "").lower()
+    now = utcnow()
+    if status == "completed":
+        return {
+            "state": STATE_COMPLETED,
+            "result_text": _extract_output_text(response),
+            "error": None,
+            "updated_at": now,
+        }
+    if status in {"failed", "incomplete"}:
+        return {
+            "state": STATE_FAILED,
+            "error": _extract_error(response),
+            "updated_at": now,
+        }
+    if status in {"cancelled", "canceled"}:
+        return {
+            "state": STATE_CANCELED,
+            "error": "Canceled",
+            "updated_at": now,
+        }
+    if task.get("state") == STATE_WORKING:
+        return {}
+    return {"state": STATE_WORKING, "updated_at": now}
+
+
+def _timestamp(task: dict[str, Any]) -> str:
+    value = task.get("updated_at")
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value) if value is not None else ""
+
+
+def _task_view(task: dict[str, Any]) -> dict[str, Any]:
+    state = str(task.get("state") or STATE_SUBMITTED)
+    task_id = str(task.get("task_id") or "")
+    status: dict[str, Any] = {"state": state, "timestamp": _timestamp(task)}
+    error = task.get("error")
+    if error and state in {STATE_FAILED, STATE_CANCELED}:
+        status["message"] = {
+            "kind": "message",
+            "messageId": f"{task_id}-m1",
+            "role": "agent",
+            "parts": [{"kind": "text", "text": str(error)}],
+        }
+    view: dict[str, Any] = {
+        "kind": "task",
+        "id": task_id,
+        "contextId": task.get("context_id"),
+        "status": status,
+    }
+    result = task.get("result_text")
+    if result is not None:
+        view["artifacts"] = [
+            {
+                "artifactId": f"{task_id}-a1",
+                "name": "response",
+                "parts": [{"kind": "text", "text": str(result)}],
+            }
+        ]
+    return view

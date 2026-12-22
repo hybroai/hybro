@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
 
+from a2a_bridge.protocols import A2ABridgeService
 from agent.network import AgentNetworkService
 from agent.protocols import (
     AgentCapabilityIssueStore,
@@ -194,6 +195,17 @@ def get_a2a_push_receiver(request: Request) -> A2APushNotificationReceiver:
 A2APushReceiverDependency = Annotated[
     A2APushNotificationReceiver, Depends(get_a2a_push_receiver)
 ]
+
+
+def get_a2a_bridge(request: Request) -> A2ABridgeService:
+    """Loopback A2A bridge, bound when the bridge is enabled at startup."""
+    bridge = getattr(request.app.state, "a2a_bridge_service", None)
+    if bridge is None:
+        raise HTTPException(status_code=503, detail="A2A bridge is unavailable")
+    return bridge
+
+
+A2ABridgeDependency = Annotated[A2ABridgeService, Depends(get_a2a_bridge)]
 
 
 def get_agent_network(

@@ -46,6 +46,7 @@ SESSION_MESSAGE_MAX_CONCURRENT = 4
 # Remote Agents post A2A push notifications without a user session; admission
 # bounds how many bodies one worker reads at once.
 A2A_PUSH_MAX_CONCURRENT = 8
+A2A_BRIDGE_MAX_CONCURRENT = 8
 
 
 class _RequestLoggingFastAPI(FastAPI):
@@ -187,6 +188,12 @@ def create_app(
         RequestConcurrencyLimitMiddleware,
         path=f"{settings.api_prefix}/a2a/push",
         max_concurrent=A2A_PUSH_MAX_CONCURRENT,
+        include_subpaths=True,
+    )
+    app.add_middleware(
+        RequestConcurrencyLimitMiddleware,
+        path=f"{settings.api_prefix}/a2a/bridge",
+        max_concurrent=A2A_BRIDGE_MAX_CONCURRENT,
         include_subpaths=True,
     )
 

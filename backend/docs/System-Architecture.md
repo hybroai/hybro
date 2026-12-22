@@ -12,6 +12,12 @@ The backend is a FastAPI monolith that coordinates:
   Late results arrive by `tasks/get` polling; when
   `backend.a2a_push_callback_base_url` is set, dispatch also registers a per-call
   push-notification config with Agents that advertise `pushNotifications`.
+- A loopback-only HarnessRouter A2A bridge (see
+  [HarnessRouter A2A bridge](#harnessrouter-a2a-bridge)). When
+  `backend.a2a_bridge_enabled` is set, HarnessRouter `kimi` harnesses are
+  reconciled into `agents` as `source="cloud"` records whose card URL points at
+  `/api/v1/a2a/bridge/{agent_id}`, and each message is relayed to the harness
+  through the HarnessRouter session API.
 - A durable orchestrator (the canonical Run) that turns a room message into
   model turns and Agent tool calls.
 - Context memory projection and compaction.
@@ -66,6 +72,7 @@ flowchart TD
 | Support | `agent`, `local_agents`, `delivery`, `context_memory`, `room_files`, `llm_gateway` | Agent directory, local discovery, SSE delivery, room memory, files, and model access. |
 | Support | `diagnostics` | The local store of system events and warnings (two capped collections). |
 | Support | `instance_settings` | The admin settings API: the curated field registry, validated `config.json` writes, the live log level, and the in-place service restart trigger. |
+| Support | `a2a_bridge` | The HarnessRouter A2A bridge: bridged Agent Cards, harness registration reconcile, the context map and task queue, the JSON-RPC service, and the worker that relays tasks to HarnessRouter. |
 | Infrastructure | `api_gateway`, `jobs`, `dal`, `a2a_adapter`, `common`, `models` | Routes, workers, Mongo/Redis connections and generic clients, the A2A SDK boundary, and shared contracts. |
 
 Dependency rules:
@@ -218,6 +225,48 @@ connection-style failure. The rewrite is request-local: registered card URLs are
 never changed. The direct agent-network send disables this fallback to keep its
 one-attempt contract.
 
+### `a2a_bridge`
+
+Serves HarnessRouter `kimi` harnesses to Hybro as A2A agents without the A2A
+SDK: cards and JSON-RPC bodies are plain dicts.
+
+- `cards.build_harness_card` derives the bridged Agent Card and
+  `harness_agent_id` (a UUID5 of the harness id under
+  `hybro.kimi-harness-bridge`) from a HarnessRouter harness record.
+- `registration.A2ABridgeRegistrar.reconcile` upserts one `agents` record per
+  harness whose `base` is `kimi` (through `registration_doc_from_card`, with
+  `source="cloud"`, `is_public=True`, and `bridge={"kind": "harness",
+  "harness_id"}`), keeps `created_at` and `call_count` on update, and marks
+  bridge records whose harness disappeared inactive.
+- `repository.A2ABridgeRepository` owns the context map and the FIFO task queue.
+- `service.BridgeService` is the JSON-RPC surface: card lookup, `message/send`
+  admission, `tasks/get` refresh, and `tasks/cancel` (see
+  [HarnessRouter A2A bridge](#harnessrouter-a2a-bridge)).
+- `worker.A2ABridgeWorker` drains submitted tasks through HarnessRouter and
+  triggers the reconcile.
+- `harnessrouter_client.HarnessRouterClient` is the only outbound caller to the
+  HarnessRouter session API: `GET /v1/harnesses`, `POST /v1/responses` with
+  `{input, background: true, metadata: {harness_id}, previous_response_id?}`,
+  `GET /v1/responses/{id}` (the id is percent-encoded), and
+  `POST /v1/responses/{id}/cancel`, all under `Authorization: Bearer` with
+  `backend.harnessrouter_api_key`. A 409 becomes `SessionBusyError`.
+
+`container.py` builds the bridge only when `backend.a2a_bridge_enabled` is set
+and both `backend.harnessrouter_base_url` and `backend.harnessrouter_api_key`
+are present; otherwise it logs `a2a_bridge_unconfigured`. The card URL base is
+`backend.a2a_bridge_base_url` or `http://127.0.0.1:8000{api_prefix}/a2a/bridge`.
+
+- Writes: `a2a_bridge_contexts`, `a2a_bridge_tasks`
+  (`a2a_bridge.repository.A2ABridgeRepository`); bridge `agents` records through
+  the `agent` repository.
+- Exposes: `a2a_bridge.protocols.A2ABridgeService` (implemented by
+  `a2a_bridge.service.BridgeService`, bound as `app.state.a2a_bridge_service`
+  and consumed by `api_gateway`).
+- Consumes: the `agent` repository (`agent.repository.mongo.AgentMongoRepository`,
+  passed as the module-local `a2a_bridge.registration.BridgeAgentRepository`
+  port and read by id in `BridgeService`), `registration_doc_from_card` from
+  the `agent` package root, and `MongoDAL` (`common.protocols`).
+
 ### `api_gateway`
 
 Thin HTTP adapters. `api_gateway/router.py` registers the route modules;
@@ -236,7 +285,8 @@ dependency globals, or define `bind_*` functions.
   `llm_gateway.agent_proxy._AgentLLMProxyPort`,
   `llm_gateway.setup_api.SetupAccess`,
   `diagnostics.protocols.DiagnosticsAccess`,
-  `instance_settings.protocols.SettingsAccess`, and from `common.protocols`
+  `instance_settings.protocols.SettingsAccess`, `a2a_bridge.protocols.A2ABridgeService`
+  (through the `get_a2a_bridge` provider, 503 when unbound), and from `common.protocols`
   `ExecutionEngine`, `HITLManager`, `SSERouteTransport`, `RoomRouteReader`,
   `SSEStateReader`, `RoomOwnershipReader`, `AgentRegistry`, `AgentMatcher`,
   `FileStorage`, and `PreparedFileStream`.
@@ -262,6 +312,10 @@ Route groups:
   `/internal/llm`.
 - `a2a_push_routes.py`: `POST /a2a/push/{call_record_id}`, the A2A
   push-notification ingress (see [Push notifications](#push-notifications)).
+- `a2a_bridge_routes.py`: `GET /a2a/bridge/{agent_id}/.well-known/agent-card.json`
+  (and the `.well-known/agent.json` alias) and `POST /a2a/bridge/{agent_id}`
+  JSON-RPC for bridged HarnessRouter harnesses (see
+  [HarnessRouter A2A bridge](#harnessrouter-a2a-bridge)).
 - `setup_routes.py`: `/setup` browser model-provider setup (see
   [Browser setup API](#browser-setup-api)).
 - `settings_routes.py`: admin-only `/settings` instance settings and
@@ -913,6 +967,7 @@ recreation, so coordinate index-shape changes with a maintenance window.
 | `hitl_interactions`, `hitl_resume_commands` | `approval.repository.HITLLifecycleStore` |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
 | `sessions` | `session.repository.mongo.MongoSessionRepository` |
+| `a2a_bridge_contexts`, `a2a_bridge_tasks` | `a2a_bridge.repository.A2ABridgeRepository` |
 | `orchestrator_runs`, `orchestrator_run_events`, `orchestrator_recovery_leases` | `execution.repository.orchestrator` (run store, event store) |
 | `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_room_epochs`, `orchestrator_hitl_interactions` | `execution.repository.orchestrator.stores` and `.hitl` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
@@ -928,7 +983,8 @@ Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every boun
 deleted per room epoch by the orchestrator epoch cleanup;
 `orchestrator_room_epochs` keeps the deactivated epoch record; and
 `orchestrator_hitl_interactions`, `orchestrator_recovery_leases`, `room_events`,
-`room_event_seq`, `sessions`, `migration_markers`, and `agent_capability_issues`
+`room_event_seq`, `sessions`, `migration_markers`, `agent_capability_issues`,
+`a2a_bridge_contexts`, and `a2a_bridge_tasks`
 are retained, with no deletion or TTL. `diagnostic_system_events` and
 `diagnostic_log_records` are capped: MongoDB evicts their oldest documents by
 size.
@@ -982,6 +1038,8 @@ port, or facade port, update the exact method inventory in
 | `_ContinuationCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
 | `_DispatchCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
 | `_ModelReplyCommand` | `a2a_adapter.orchestrator_direct_client` | attribute shape (records read by attribute) | internal to `a2a_adapter` |
+| `A2ABridgeService` | `a2a_bridge.protocols` | `a2a_bridge.service.BridgeService` | crosses to `api_gateway`; composition root |
+| `BridgeAgentRepository` | `a2a_bridge.registration` | `agent.repository.mongo.AgentMongoRepository` | crosses to `agent`; composition root |
 | `AgentRepository` | `agent.facade` | `agent.repository.mongo.AgentMongoRepository` | crosses to composition root |
 | `AgentHealthRepositoryPort` | `agent.health` | `agent.repository.mongo.AgentMongoRepository` | internal to `agent` |
 | `AgentHealthProbe` | `agent.liveness` | `agent.health.AgentHealthService` | internal to `agent` |
@@ -1149,7 +1207,11 @@ is rejected, because MCP is always `{origin}/mcp`. `auth.json` service keys
 follow the same rule through `runtime_store.RETIRED_SERVICE_KEYS`
 (`mongodb_password`, `webhook_signing_key`).
 Credentials stay in `auth.json`; its `services` mapping holds scoped service
-secrets separately from Provider credentials. Setup edits and OAuth rotations
+secrets separately from Provider credentials. The HarnessRouter A2A bridge's
+switch and limits (`backend.harnessrouter_base_url` and the `backend.a2a_bridge_*`
+fields) are `backend` JSON fields, while `backend.harnessrouter_api_key` is read
+from the `auth.json` `services` mapping (`runtime_store.SERVICE_KEYS`), never
+from `config.json`. Setup edits and OAuth rotations
 preserve unrelated fields. The Provider selection and its credential reload
 live, and so does `backend.log_level` saved through the Settings API; every
 other field applies after a restart, which the Settings API can run in place
@@ -2772,6 +2834,70 @@ canonical text from artifacts without transforming markdown; streaming text
 parts collapse to one text part while file and data parts are preserved. The
 timeline projection still reads `extend_info.public_task_label` and
 `public_dispatch_text` when a stored message carries them.
+
+### HarnessRouter A2A bridge
+
+When `backend.a2a_bridge_enabled` is set and the HarnessRouter base URL and API
+key are configured, `a2a_bridge` exposes every reconciled `kimi` harness as an
+A2A 1.0 JSON-RPC agent. The endpoints under `api_prefix` (default
+`/api/v1`):
+
+- `GET /a2a/bridge/{agent_id}/.well-known/agent-card.json` and the
+  `.well-known/agent.json` alias return the stored card (404 `Agent card not
+  found` for an unknown, inactive, or non-bridge agent). Cards advertise
+  `protocolVersion: "1.0"`, `capabilities` `streaming`, `pushNotifications`,
+  and `stateTransitionHistory` all `false`, `defaultInputModes` and
+  `defaultOutputModes` `["text"]`, and one `converse` skill.
+- `POST /a2a/bridge/{agent_id}` accepts a JSON-RPC 2.0 object. Bodies are
+  capped at 1 MiB (`Content-Length` non-numeric → 400; declared or streamed
+  overflow → 413); unparseable or non-object bodies return `-32700` or
+  `-32600`. The ingress is loopback-only by default
+  (`backend.a2a_bridge_require_loopback`): a non-loopback `client_host`
+  returns 403 `A2A bridge is only reachable from loopback`. The route is 503
+  `A2A bridge is unavailable` when the bridge is not built.
+
+Methods:
+
+- `message/send` takes `params.message.parts` text parts (`kind` or `type` is
+  `text`, joined with newlines) and a context id from `message.contextId` or
+  `params.contextId` (a new hex id when absent; a context owned by another
+  agent returns `-32602`). It creates a `submitted` task with the next per-context
+  `seq`. With a truthy `params.blocking` or
+  `params.configuration.blocking`, the request polls until the task is terminal
+  or `backend.a2a_bridge_blocking_timeout_seconds` elapses, then returns the task
+  view; otherwise it returns the `submitted` view immediately. A task view is
+  `{"kind": "task", "id", "contextId", "status": {"state", "timestamp",
+  "message"?}, "artifacts"?: [{"artifactId", "name": "response", "parts"}]}`.
+  Failed and canceled tasks carry the error text as an agent status message;
+  completed tasks put `result_text` in one text artifact.
+- `tasks/get` accepts `params.id` (or `taskId`) and refreshes the task from
+  HarnessRouter before returning its view. `tasks/cancel` cancels a `submitted`
+  task or a task with no response id immediately, otherwise sets
+  `cancel_requested`, calls `POST /v1/responses/{id}/cancel`, and marks the task
+  `canceled` (a failed cancel call falls back to a refresh).
+- Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method
+  not found, `-32602` invalid params, and `-32001` for an unknown agent or
+  task (including a task owned by another agent).
+
+Task states are `submitted`, `working`, `completed`, `failed`, and `canceled`
+(the last three are terminal). The `A2ABridgeWorker` loop reconciles harnesses
+on start and every `backend.a2a_bridge_reconcile_interval_seconds` (listing
+`GET /v1/harnesses` and keeping `base == "kimi"`), refreshes every `working` task via
+`GET /v1/responses/{id}`, and claims `submitted` tasks FIFO (skipping contexts
+that already have a `working` task and tasks whose `not_before` is in the
+future). A 409 from `POST /v1/responses` returns the task to `submitted` with
+`attempts + 1` and `not_before` after `min(10, 2^(attempts - 1))` seconds; other
+HarnessRouter errors fail the task. On start, `working` tasks without a
+`c1_response_id` return to `submitted`. Context is sticky: the worker passes
+`a2a_bridge_contexts.last_response_id` as `previous_response_id`, and records
+the new response id after acceptance. Response status maps `completed` to
+`completed` (text collected from `output[].content[]`), `failed`/`incomplete`
+to `failed`, `cancelled`/`canceled` to `canceled`, and a 404 to `failed`.
+
+`container.py` starts the worker with the other background loops and stops it
+and closes the `HarnessRouterClient` on shutdown. Startup without the bridge URL
+or key logs `a2a_bridge_unconfigured`; reconcile and worker tick failures log
+`a2a_bridge_reconcile_failed` and `a2a_bridge_worker_tick_failed`.
 
 ## Room Stream and Delivery
 

@@ -1,5 +1,59 @@
 [
   {
+    "path": "/api/v1/a2a/bridge/{agent_id}",
+    "methods": [
+      "POST"
+    ],
+    "name": "receive_a2a_bridge_jsonrpc",
+    "endpoint_module": "api_gateway.routes.a2a_bridge_routes",
+    "declared_owner": "api_gateway.routes.a2a_bridge_routes",
+    "tags": [
+      "a2a_bridge"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_a2a_bridge"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/a2a/bridge/{agent_id}/.well-known/agent-card.json",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_a2a_bridge_card",
+    "endpoint_module": "api_gateway.routes.a2a_bridge_routes",
+    "declared_owner": "api_gateway.routes.a2a_bridge_routes",
+    "tags": [
+      "a2a_bridge"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_a2a_bridge"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/a2a/bridge/{agent_id}/.well-known/agent.json",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_a2a_bridge_card_alias",
+    "endpoint_module": "api_gateway.routes.a2a_bridge_routes",
+    "declared_owner": "api_gateway.routes.a2a_bridge_routes",
+    "tags": [
+      "a2a_bridge"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_a2a_bridge"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/a2a/push/{call_record_id}",
     "methods": [
       "POST"

@@ -161,6 +161,7 @@ py-modules = [
     "diagnostics_cli",
 ]
 packages = [
+    "a2a_bridge",
     "agent",
     "approval",
     "approval.repository",
