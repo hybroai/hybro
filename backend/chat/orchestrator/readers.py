@@ -3,29 +3,16 @@
 A turn's agent call shows in the room as a card whose run id is the turn's
 id (``turn_...``). ``TurnCallDetailReader`` answers the detail route and the
 quote check for those ids with the core's own rule
-(``CanonicalAgentCallDetailService``) over the turn's loop state;
-``DispatchingAgentCallReader`` sends every other id to the core's reader.
+(``CanonicalAgentCallDetailService``) over the turn's loop state.
 """
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any
 
 from chat.orchestrator.repository import MongoChatTurnStore
-from chat.orchestrator.turns import TURN_ID_PREFIX, ChatTurn
+from chat.orchestrator.turns import ChatTurn
 from conversation import CanonicalAgentCallDetail, CanonicalAgentCallDetailService
-
-
-class CoreAgentCallReader(Protocol):
-    """The core's detail and quote reader of ``run-`` ids."""
-
-    async def get(
-        self, *, conversation_id: str, run_id: str, public_call_id: str
-    ) -> CanonicalAgentCallDetail | None: ...
-
-    async def agent_call_exists(
-        self, *, conversation_id: str, run_id: str, public_call_id: str
-    ) -> bool: ...
 
 
 class _TurnStates:
@@ -108,40 +95,6 @@ class TurnCallDetailReader:
         )
 
 
-class DispatchingAgentCallReader:
-    """One reader for the detail route and the quote check: a turn's id goes
-    to the orchestrator's reader, any other id to the core's."""
-
-    def __init__(
-        self, *, core: CoreAgentCallReader, turns: TurnCallDetailReader
-    ) -> None:
-        self._core = core
-        self._turns = turns
-
-    def _for(self, run_id: str) -> CoreAgentCallReader | TurnCallDetailReader:
-        return self._turns if run_id.startswith(TURN_ID_PREFIX) else self._core
-
-    async def get(
-        self, *, conversation_id: str, run_id: str, public_call_id: str
-    ) -> CanonicalAgentCallDetail | None:
-        return await self._for(run_id).get(
-            conversation_id=conversation_id,
-            run_id=run_id,
-            public_call_id=public_call_id,
-        )
-
-    async def agent_call_exists(
-        self, *, conversation_id: str, run_id: str, public_call_id: str
-    ) -> bool:
-        return await self._for(run_id).agent_call_exists(
-            conversation_id=conversation_id,
-            run_id=run_id,
-            public_call_id=public_call_id,
-        )
-
-
 __all__ = [
-    "CoreAgentCallReader",
-    "DispatchingAgentCallReader",
     "TurnCallDetailReader",
 ]

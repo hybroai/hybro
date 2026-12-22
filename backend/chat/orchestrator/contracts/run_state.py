@@ -411,13 +411,7 @@ def _terminal_closure_is_complete(run: OrchestratorRunState) -> bool:
         batch.results_flushed
         and all(
             entry.state == "terminal"
-            and (
-                (entry.acceptance is None and entry.opaque_public_call_id is None)
-                or (
-                    entry.opaque_public_call_id is not None
-                    and entry.public_terminal_emitted
-                )
-            )
+            and (entry.opaque_public_call_id is None or entry.public_terminal_emitted)
             for entry in batch.entries
         )
         for batch in run.tool_batches
@@ -461,10 +455,6 @@ def _terminal_closure_plan(
         if not batch.results_flushed:
             incomplete_turns.add(owner)
         for entry in sorted(batch.entries, key=lambda item: item.source_index):
-            if entry.acceptance is not None and entry.opaque_public_call_id is None:
-                raise KernelConflict(
-                    "accepted Tool child has no canonical public identity"
-                )
             if entry.opaque_public_call_id is not None:
                 if entry.opaque_public_call_id in public_owner:
                     raise KernelConflict("canonical public Tool identity is duplicated")

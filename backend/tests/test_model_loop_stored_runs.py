@@ -32,15 +32,48 @@ def test_every_frozen_document_is_found():
     )
 
 
-# The fields piece 5 removed. No release stored a chat turn, so there is no
+# The fields removed since the documents were written. No release stored a chat turn, so there is no
 # migration: an older checkout's turn that holds one no longer loads, and the
 # recovery pass ends an open one ``failed`` at its cap.
 REMOVED = {
     ("calls", "reply_id"),
+    ("loop_state", "budget", "compactions_used"),
+    ("loop_state", "budget", "parallel_calls_active"),
+    ("loop_state", "budget", "transport_retries_used"),
+    ("loop_state", "candidate_scope", "authorization_basis", "checked_at"),
+    ("loop_state", "candidate_scope", "agents"),
+    ("loop_state", "candidate_scope", "group_version"),
+    ("loop_state", "candidate_scope", "resolved_at"),
+    ("loop_state", "candidate_scope", "revision"),
+    ("loop_state", "candidate_scope", "room_membership_version"),
+    ("loop_state", "compaction_baseline_tokens"),
+    ("loop_state", "compaction_summary"),
+    ("loop_state", "recovery_claim", "failure_count"),
+    ("loop_state", "recovery_claim", "lease_expires_at"),
+    ("loop_state", "recovery_claim", "owner_id"),
+    ("loop_state", "recovery_claim", "quarantine_reason"),
+    ("loop_state", "recovery_claim", "quarantined_at"),
     ("loop_state", "request", "client_question_kinds"),
+    ("loop_state", "request", "quoted_message_id"),
+    ("loop_state", "runtime_generation"),
+    ("loop_state", "tool_batches", "entries", "acceptance"),
     ("loop_state", "tool_batches", "entries", "client_question_round"),
+    ("loop_state", "tool_batches", "entries", "denied_by_rule"),
+    ("loop_state", "tool_batches", "entries", "held_interaction_id"),
+    ("loop_state", "tool_batches", "entries", "invocation"),
+    ("loop_state", "tool_batches", "entries", "rule_deferred"),
+    ("loop_state", "tool_batches", "entries", "rule_hold"),
+    ("loop_state", "tool_batches", "entries", "surfaced_round"),
     ("questions", "kind"),
     ("questions", "round"),
+}
+# Only a settling turn has closing frames that wait to be sent.
+REMOVED_FROM_THE_OUTBOX = {
+    ("loop_state", "projection_outbox", "attempt_count"),
+    ("loop_state", "projection_outbox", "blocked_reason"),
+    ("loop_state", "projection_outbox", "claim_expires_at"),
+    ("loop_state", "projection_outbox", "claim_owner"),
+    ("loop_state", "projection_outbox", "next_attempt_at"),
 }
 
 
@@ -61,6 +94,8 @@ def test_an_older_turn_is_refused_only_for_a_removed_field(name):
 
     if name == "chat_turn_accepted":
         assert refused is None
+    elif name == "chat_turn_settling":
+        assert refused == REMOVED | REMOVED_FROM_THE_OUTBOX
     else:
         assert refused == REMOVED
 

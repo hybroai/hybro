@@ -408,8 +408,6 @@ async def test_a_denied_call_is_not_a_declaration_failure():
     assert call.result is not None
     assert call.result["status"] == "rejected"
     assert call.result["error_code"] == AGENT_CALL_DENIED
-    entry = (await wired.stored()).loop_state.tool_batches[0].entries[0]
-    assert entry.denied_by_rule is None or entry.denied_by_rule is False
 
 
 # -- 9.1: checks before sending ----------------------------------------------------

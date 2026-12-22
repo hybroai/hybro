@@ -324,11 +324,7 @@ async def _execute(  # noqa: C901
             # A resumed batch's surface or ``request_user_input`` entry (B5
             # 4.4, "Recovery"): it waits in the turn wait.
             continue
-        if (
-            entry.state == "terminal"
-            and entry.acceptance is None
-            and entry.buffered_terminal_result is not None
-        ):
+        if entry.state == "terminal" and entry.buffered_terminal_result is not None:
             code = entry.buffered_terminal_result.error_code
             if code == "invalid_tool_call":
                 recoverable_declaration_failed = True

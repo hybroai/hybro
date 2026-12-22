@@ -5,7 +5,7 @@ Copied from ``execution/orchestrator/models.py``; the package may not import it.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -200,29 +200,6 @@ class ResolvedTool(ContractModel):
     binding: ToolBindingRef
 
 
-class ToolInvocation(ContractModel):
-    invocation_id: str
-    run_id: str
-    expected_run_version: int = Field(ge=0)
-    assistant_message_id: str
-    source_index: int = Field(ge=0)
-    causation_id: str
-    idempotency_key: str
-    tool: ResolvedTool
-    arguments: dict[str, object]
-    deadline_at: datetime
-
-
-class ToolAcceptance(ContractModel):
-    acceptance_id: str
-    invocation_id: str
-    idempotency_key: str
-    accepted_at: datetime
-
-
-ToolSuspensionStatus = Literal["waiting_external", "input_required", "auth_required"]
-
-
 class ToolInteractionQuestion(ContractModel):
     """Typed question inventory carried in the private model transcript."""
 
@@ -248,64 +225,13 @@ class ToolInteractionAnswers(ContractModel):
     answers: list[ToolInteractionAnswer] = Field(default_factory=list)
 
 
-class ToolSuspension(ContractModel):
-    invocation_id: str
-    status: ToolSuspensionStatus
-    observation_cursor: str | None = None
-    # Model-reply continuation discriminator. ``accepted`` means the Agent
-    # acknowledged the reply and is still working (the response observation
-    # arrives later via the parent call's inbox/poll path and must NOT be
-    # re-sent). ``transport_uncertain`` means delivery may not have reached the
-    # Agent and the idempotent command is safe to re-dispatch. ``None`` for
-    # non-model-reply suspensions.
-    delivery_state: Literal["accepted", "transport_uncertain"] | None = None
-    # Interaction parking metadata carried by input_required/auth_required
-    # suspensions so the kernel can present a tool_interaction message and
-    # route model-driven replies without reading the runtime ledger.
-    call_record_id: str | None = None
-    interaction_id: str | None = None
-    interaction_fingerprint: str | None = None
-    questions: list[ToolInteractionQuestion] = Field(default_factory=list)
-    # Set only when the observation carries a client reply's cursor: the
-    # round of the question the Agent asks in answer to that reply.
-    reply_round: int | None = Field(default=None, ge=1)
-
-
-ToolExecutionOutcome = ToolResult | ToolSuspension
-
-
-class ClientQuestionAction(ContractModel):
-    """A client's action on a question its Session holds for it.
-
-    Only Execution builds it; it is an observation outcome, never an
-    ``execute`` result. ``interaction_revision`` is part of the action's
-    durable identity: a pass on and the answer's own pass on of one question
-    share it.
-    """
-
-    kind: Literal["client_question_action"] = "client_question_action"
-    interaction_id: str
-    interaction_revision: int = Field(ge=1)
-
-
 class ToolObservation(ContractModel):
     observation_id: str
     invocation_id: str
-    outcome: ToolExecutionOutcome | ClientQuestionAction
+    outcome: ToolResult
     observed_at: datetime
     # The user's answers to the interaction this call was last resumed with.
     interaction_answers: ToolInteractionAnswers | None = None
-
-
-class RuleHold(ContractModel):
-    """Stored by an older build: a check rule held the call for the owner.
-
-    The Session's Step waits for the owner now, so nothing writes a hold. A
-    Run still ``asked`` ends at startup (``end_held_runs``).
-    """
-
-    rule_id: str | None = None
-    state: Literal["asked", "approved", "refused"]
 
 
 ToolBatchEntryState = Literal[
@@ -331,8 +257,6 @@ class ToolBatchEntry(ContractModel):
     source_index: int = Field(ge=0)
     tool_name: str
     state: ToolBatchEntryState = "pending"
-    invocation: ToolInvocation | None = None
-    acceptance: ToolAcceptance | None = None
     buffered_terminal_result: ToolResult | None = None
     public_update_index: int = Field(default=0, ge=0)
     # The room shows this call as waiting for the owner's decision on a check
@@ -353,20 +277,6 @@ class ToolBatchEntry(ContractModel):
     # this mark. A restart before the call is decided goes on to acceptance
     # instead of reserving, and failing, a second unit.
     budget_reserved: bool = False
-    # A check rule refused this call at acceptance. Only that refusal sets it;
-    # the ``agent_call_denied`` error code alone is no proof, because a remote
-    # Agent's own error code is copied into accepted, joined and surface
-    # entries' results.
-    denied_by_rule: bool = False
-    # A check rule asked the owner about this call before acceptance. Every
-    # decision about a held call reads this flag, never an error code.
-    rule_hold: RuleHold | None = None
-    # This call waits ``pending`` and unasked because another owner Question
-    # of the batch was open: a check rule asked about it, or it is a valid
-    # ``request_user_input`` call. It is a new call: the next pass sends it to
-    # the rule again, never as a reply to an Agent, and an ask_user call is
-    # not refused for an Agent question presented while it waited.
-    rule_deferred: bool = False
     # Parent call a ``surface_agent_questions`` entry forwards to the user.
     # Closed by ``observe_tool`` when that parent resolves, because the user's
     # answer flows through the parent continuation, not the surface entry.
@@ -380,14 +290,6 @@ class ToolBatchEntry(ContractModel):
     interaction_questions: list[ToolInteractionQuestion] = Field(default_factory=list)
     # User answers per interaction round, written to the model transcript.
     interaction_answers: list[ToolInteractionAnswers] = Field(default_factory=list)
-    # The interaction this entry holds for its Session's client, while it waits
-    # there. Keyed by interaction: reset with ``presented`` on a new round, so a
-    # new question is not held until the kernel holds it.
-    held_interaction_id: str | None = None
-    # On a ``surface_agent_questions`` entry: the round its presentation was
-    # shown to the owner in, written only after a successful publish. None
-    # when the publication was refused, or for a Run stored before it existed.
-    surfaced_round: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _entry_state_is_consistent(self) -> ToolBatchEntry:
@@ -397,8 +299,6 @@ class ToolBatchEntry(ContractModel):
             raise ValueError("processed observation IDs must be unique")
         if self.state == "terminal" and self.buffered_terminal_result is None:
             raise ValueError("terminal tool entry requires buffered result")
-        if self.acceptance is not None and self.invocation is None:
-            raise ValueError("tool acceptance requires an invocation")
         if self.public_terminal_emitted and self.state != "terminal":
             raise ValueError("public Tool terminal requires terminal durable state")
         return self
@@ -664,7 +564,6 @@ class RunRequestSnapshot(ContractModel):
     room_epoch: int = Field(ge=1)
     requesting_subject_id: str = Field(min_length=1, max_length=256)
     user_message_id: str
-    quoted_message_id: str | None = None
     attachment_refs: list[str] = Field(default_factory=list)
     # The skill a passthrough Step names, chosen from the frozen catalog at
     # dispatch. Left out of the dump when None, so a Run without one stores
@@ -674,21 +573,7 @@ class RunRequestSnapshot(ContractModel):
 
 class RecoveryClaim(ContractModel):
     kind: Literal["execution", "cancellation"] = "execution"
-    owner_id: str | None = None
-    lease_expires_at: datetime | None = None
     next_attempt_at: datetime | None = None
-    # Consecutive KernelConflict count; non-invariant adapter failures reset it.
-    failure_count: int = Field(default=0, ge=0)
-    quarantined_at: datetime | None = None
-    quarantine_reason: Literal["terminal_invariant_conflict"] | None = None
-
-    @model_validator(mode="after")
-    def _quarantine_fields_are_paired(self) -> RecoveryClaim:
-        if (self.quarantined_at is None) != (self.quarantine_reason is None):
-            raise ValueError("recovery quarantine timestamp and reason must be paired")
-        if self.quarantined_at is not None and self.owner_id is not None:
-            raise ValueError("quarantined recovery cannot retain an owner")
-        return self
 
 
 ProjectionIntentStatus = Literal["pending", "claimed", "completed", "blocked"]
@@ -705,23 +590,15 @@ class ProjectionIntent(ContractModel):
     causation_id: str
     payload: dict[str, object]
     status: ProjectionIntentStatus
-    blocked_reason: str | None = None
-    claim_owner: str | None = None
-    claim_expires_at: datetime | None = None
-    attempt_count: int = Field(default=0, ge=0)
-    next_attempt_at: datetime | None = None
 
 
 class BudgetState(ContractModel):
     model_turns_used: int = Field(default=0, ge=0)
     grace_turns_used: int = Field(default=0, ge=0)
     agent_calls_used: int = Field(default=0, ge=0)
-    parallel_calls_active: int = Field(default=0, ge=0)
     provider_retries_used: int = Field(default=0, ge=0)
     provider_attempt_keys: list[str] = Field(default_factory=list)
     usage_by_attempt: dict[str, UsageRecord] = Field(default_factory=dict)
-    transport_retries_used: int = Field(default=0, ge=0)
-    compactions_used: int = Field(default=0, ge=0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     deadline_at: datetime
@@ -749,34 +626,14 @@ class AuthorizationBasis(ContractModel):
     conversation_id: str | None = stored_conversation_id(None)
     group_id: str | None = None
     selected_by_user_id: str | None = None
-    checked_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-
-class CandidateAgentSnapshot(ContractModel):
-    agent_id: str
-    name: str | None = None
-    role: str | None = None
-    capability_summary: str = ""
-    status: str | None = None
-    source: str | None = None
-    capabilities: list[str] = Field(default_factory=list)
-    input_modes: list[str] = Field(default_factory=lambda: ["text"])
-    output_modes: list[str] = Field(default_factory=list)
-    supports_file_upload: bool = False
-    success_rate: float | None = None
 
 
 class CandidateScopeSnapshot(ContractModel):
     snapshot_id: str
-    revision: int = Field(default=1, ge=1)
     source: str
     conversation_id: str = stored_conversation_id()
     group_id: str | None = None
     agent_ids: list[str]
-    agents: list[CandidateAgentSnapshot] = Field(default_factory=list)
-    room_membership_version: str | None = None
-    group_version: str | None = None
-    resolved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     authorization_basis: AuthorizationBasis
 
 
@@ -817,13 +674,6 @@ class OrchestratorRunState(ContractModel):
     schema_version: Literal[6] = 6
     lifecycle_family: Literal["canonical"] = "canonical"
     run_id: str
-    # Explicit persisted execution-engine ownership, fixed at Run creation and
-    # never re-evaluated afterwards (production cutover invariant). Runs owned by
-    # the legacy executor are identified by their absence from this store, so
-    # this schema only ever persists the "orchestrator" generation today; the
-    # discriminator exists so future runtime generations can be routed the same
-    # way without guessing from store identity.
-    runtime_generation: Literal["orchestrator"] = "orchestrator"
     session_id: str
     conversation_id: str = stored_conversation_id()
     client_request_id: str | None
@@ -838,8 +688,6 @@ class OrchestratorRunState(ContractModel):
     tool_batches: list[ToolCallBatch] = Field(default_factory=list)
     artifact_refs: list[str]
     budget: BudgetState
-    compaction_summary: str | None = None
-    compaction_baseline_tokens: int | None = Field(default=None, ge=0)
     active_internal_turn_id: str | None = None
     active_assistant_message_id: str | None = None
     active_attempt: int | None = Field(default=None, ge=1)
@@ -916,12 +764,6 @@ class OrchestratorRunState(ContractModel):
             raise ValueError(
                 "cancellation metadata is valid only for canceling or canceled Runs"
             )
-        for batch in self.tool_batches:
-            for entry in batch.entries:
-                if entry.acceptance is not None and not entry.opaque_public_call_id:
-                    raise ValueError(
-                        "accepted canonical tool entries require a public call ID"
-                    )
         if self.greatest_public_text_offset != len(self.active_public_text):
             raise ValueError(
                 "canonical public offset must match active text checkpoint"

@@ -82,30 +82,7 @@ def pair(index):
     ]
 
 
-def test_context_compaction_is_deterministic_non_destructive_and_pair_safe():
-    run = make_chat_run(context_window=500, max_output_tokens=100)
-    transcript = [user_message("original"), *pair(1), *pair(2), *pair(3)]
-    run = run.model_copy(update={"transcript": transcript})
-    original = run.model_dump_json()
-    compiler = ContextCompiler()
-
-    first = compiler.compile(run, tools=[], summary="prior facts")
-    second = compiler.compile(run, tools=[], summary="prior facts")
-
-    assert first == second
-    assert first.kind == "ready" and first.compacted is True
-    assert (
-        first.estimated_input_tokens + first.reserved_output_tokens
-        <= run.profile.model.context_window
-    )
-    retained = set(first.retained_transcript_indexes)
-    for index in (1, 3, 5):
-        assert (index in retained) == (index + 1 in retained)
-    assert run.model_dump_json() == original
-    assert len(first.messages) < len(transcript) + 1
-
-
-def test_oversized_transcript_requires_explicit_compaction_without_silent_tail():
+def test_oversized_transcript_does_not_fit_and_is_not_cut_silently():
     run = make_chat_run(context_window=500, max_output_tokens=100)
     transcript = [user_message("original"), *pair(1), *pair(2), *pair(3)]
     run = run.model_copy(update={"transcript": transcript})
@@ -113,17 +90,7 @@ def test_oversized_transcript_requires_explicit_compaction_without_silent_tail()
     compiled = ContextCompiler().compile(run, tools=[])
 
     assert compiled.kind == "needs_compaction"
-    assert compiled.retained_transcript_indexes == tuple(range(len(transcript)))
-
-
-def test_compacted_view_requires_first_user_request_to_fit():
-    run = make_chat_run(context_window=300, max_output_tokens=100)
-    run = run.model_copy(update={"transcript": [user_message("x" * 1_000)]})
-
-    compiled = ContextCompiler().compile(run, tools=[], summary="summary")
-
-    assert compiled.kind == "context_unfit"
-    assert compiled.retained_transcript_indexes == ()
+    assert len(compiled.messages) == len(transcript)
 
 
 def test_context_rejects_unresolved_tool_calls():
@@ -133,7 +100,7 @@ def test_context_rejects_unresolved_tool_calls():
         ContextCompiler().compile(run, tools=[])
 
 
-def test_context_compaction_with_multi_round_interactions():
+def test_context_with_multi_round_interactions():
     run = make_chat_run(context_window=4000, max_output_tokens=100)
 
     agent_call = AssistantMessage(
@@ -232,20 +199,17 @@ def test_context_compaction_with_multi_round_interactions():
     ]
 
     run = run.model_copy(update={"transcript": transcript})
-    compiled = ContextCompiler().compile(run, tools=[], summary="Previous summary")
+    compiled = ContextCompiler().compile(run, tools=[])
     assert compiled.kind == "ready"
-    assert compiled.compacted is True
-    # Verify summary message is first and all parts of the multi-round interaction are preserved
-    assert len(compiled.messages) == 4
-    assert compiled.messages[0].role == "user"
-    assert "[summary] Previous summary" in compiled.messages[0].content[0].text
-    assert compiled.messages[1].role == "user"
-    assert "Plan trip" in compiled.messages[1].content[0].text
-    assert compiled.messages[2].role == "assistant"
-    assert compiled.messages[3].role == "tool"
+    assert [message.role for message in compiled.messages] == [
+        "user",
+        "assistant",
+        "tool",
+    ]
+    assert "Plan trip" in compiled.messages[0].content[0].text
 
 
-def test_context_compaction_with_terminal_flush_order():
+def test_context_with_terminal_flush_order():
     run = make_chat_run(context_window=4000, max_output_tokens=100)
 
     parent_assistant = AssistantMessage(
@@ -326,7 +290,6 @@ def test_context_compaction_with_terminal_flush_order():
     ]
 
     run = run.model_copy(update={"transcript": transcript})
-    compiled = ContextCompiler().compile(run, tools=[], summary="Previous summary")
+    compiled = ContextCompiler().compile(run, tools=[])
     assert compiled.kind == "ready"
-    assert compiled.compacted is True
-    assert len(compiled.messages) == 4
+    assert len(compiled.messages) == 3

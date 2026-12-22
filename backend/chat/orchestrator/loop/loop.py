@@ -235,12 +235,9 @@ class _HostModelLoop:
                     run,
                     tools=tools,
                     background=run.background_context,
-                    summary=run.compaction_summary,
                 )
             else:
-                compiled = self._host.context_compiler.compile(
-                    run, tools=tools, summary=run.compaction_summary
-                )
+                compiled = self._host.context_compiler.compile(run, tools=tools)
         except UnresolvedToolBatchError:
             return await self._host._terminate(
                 run, status="failed", reason="unresolved tool batch"

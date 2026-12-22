@@ -137,7 +137,6 @@ def parked_update(step_id: str, question: SessionQuestion) -> dict[str, object]:
         "interaction_questions": interaction_questions(question),
         "presented": False,
         "presentation_id": None,
-        "held_interaction_id": None,
     }
 
 
