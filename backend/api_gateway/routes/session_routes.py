@@ -263,14 +263,6 @@ router.add_api_route(
 )
 
 
-@router.post(
-    "/sessions",
-    responses={
-        413: {"description": "Request body exceeds 64 KiB"},
-        **_ERRORS,
-        **_CLIENT_AUTH,
-    },
-)
 async def open_session(
     request: SessionOpenRequest, sessions: SessionAccessDependency
 ) -> SessionOpened:
@@ -291,6 +283,19 @@ async def open_session(
         return await sessions.open(request)
     except AppError as exc:
         raise _http_error(exc, client_request_id=request.client_request_id) from exc
+
+
+router.add_api_route(
+    "/sessions",
+    open_session,
+    methods=["POST"],
+    responses={
+        413: {"description": "Request body exceeds 64 KiB"},
+        **_ERRORS,
+        **_CLIENT_AUTH,
+    },
+    route_class_override=_BodyRoute,
+)
 
 
 _OWNER_READ_FIELD_HINTS = {

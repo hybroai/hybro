@@ -331,6 +331,22 @@ async def test_a_body_that_is_not_json_is_422_naming_the_body(make_rig):
     await _nothing_stored(rig)
 
 
+async def test_a_bad_open_is_422_without_echo(make_rig):
+    rig = await make_rig()
+    async with rig.client() as client:
+        bad_label = await client.post(
+            "/sessions",
+            json={"client_request_id": "open-1", "client_label": "private " * 50},
+        )
+        not_json = await client.post("/sessions", content=b'{"title": "private"')
+    assert (bad_label.status_code, not_json.status_code) == (422, 422)
+    detail = bad_label.json()["detail"]
+    assert (detail["code"], detail["fields"]) == ("invalid_request", ["client_label"])
+    assert not_json.json()["detail"]["fields"] == ["body"]
+    assert "private" not in bad_label.text + not_json.text
+    await _nothing_stored(rig)
+
+
 async def test_agent_questions_is_an_unknown_field(make_rig):
     rig = await make_rig()
     async with rig.client() as client:
