@@ -67,14 +67,6 @@ AGENT_CARD_HEALTH_PROBE_FAILED = define(
 AGENT_CARD_RESOLUTION_FAILED = define(
     "agent_card_resolution_failed", WARNING, required={"agent_url"}
 )
-TASK_ARTIFACTS_MATERIALIZATION_FAILED = define(
-    "task_artifacts_materialization_failed",
-    ERROR,
-    required={"operation", "call_record_id", "task_id"},
-)
-REMOTE_TASK_FETCH_FAILED = define(
-    "remote_task_fetch_failed", ERROR, required={"task_id"}
-)
 
 # agent
 
@@ -235,134 +227,6 @@ MESSAGE_CANCELLATION_FAILED = define(
     "message_cancellation_failed", ERROR, required={"message_id"}
 )
 
-# approval
-
-HITL_STORE_OPERATION_FAILED = define(
-    "hitl_store_operation_failed", ERROR, required={"operation"}
-)
-PENDING_HITL_REQUEST_CONFLICT_DETECTED = define(
-    "pending_hitl_request_conflict_detected",
-    ERROR,
-    required={
-        "lookup",
-        "conversation_id",
-        "display_message_id",
-        "continuation_message_id",
-        "display_request_id",
-        "continuation_request_id",
-    },
-)
-PENDING_HITL_DUPLICATE_READBACK_FAILED = define(
-    "pending_hitl_duplicate_readback_failed",
-    ERROR,
-    required={
-        "conversation_id",
-        "hitl_request_id",
-        "display_message_id",
-        "continuation_message_id",
-    },
-)
-HITL_REQUEST_REJECTED = define(
-    "hitl_request_rejected",
-    ERROR,
-    required={
-        "conversation_id",
-        "interaction_id",
-        "run_id",
-        "public_source",
-        "reason",
-    },
-)
-HITL_ROUND_LIMIT_REACHED = define(
-    "hitl_round_limit_reached",
-    WARNING,
-    required={
-        "conversation_id",
-        "interaction_id",
-        "run_id",
-        "continuation_message_id",
-        "round_count",
-        "max_round_count",
-    },
-)
-HITL_REQUEST_PERSIST_FAILED = define(
-    "hitl_request_persist_failed",
-    ERROR,
-    required={
-        "conversation_id",
-        "interaction_id",
-        "run_id",
-        "hitl_request_id",
-        "public_source",
-    },
-)
-REUSED_HITL_REQUEST_REPAIR_FAILED = define(
-    "reused_hitl_request_repair_failed",
-    ERROR,
-    required={"conversation_id", "interaction_id", "run_id", "hitl_request_id"},
-)
-HITL_DISPLAY_PROJECTION_FAILED = define(
-    "hitl_display_projection_failed",
-    WARNING,
-    required={"conversation_id", "hitl_request_id", "display_message_id"},
-)
-HITL_RUN_STATE_READ_FAILED = define(
-    "hitl_run_state_read_failed", WARNING, required={"run_id"}
-)
-HITL_ANSWER_APPLICATION_FAILED = define(
-    "hitl_answer_application_failed",
-    ERROR,
-    required={"interaction_id", "conversation_id", "run_id", "client_request_id"},
-)
-HITL_INPUT_RECEIVED_EMISSION_FAILED = define(
-    "hitl_input_received_emission_failed",
-    WARNING,
-    required={"hitl_request_id", "interaction_id", "conversation_id"},
-)
-HITL_RECONCILIATION_PASS_FAILED = define(
-    "hitl_reconciliation_pass_failed", ERROR, required={"reconciliation_pass"}
-)
-HITL_MATERIALIZATION_RESUME_DEFERRED = define(
-    "hitl_materialization_resume_deferred",
-    WARNING,
-    required={"interaction_id", "conversation_id", "run_id"},
-)
-HITL_INTERACTION_EXPIRY_DEFERRED = define(
-    "hitl_interaction_expiry_deferred",
-    ERROR,
-    required={"interaction_id", "conversation_id", "run_id"},
-)
-HITL_ANSWER_REFS_REPAIR_DEFERRED = define(
-    "hitl_answer_refs_repair_deferred",
-    WARNING,
-    required={"interaction_id", "conversation_id", "run_id"},
-)
-HITL_APPLICATION_RESUME_DEFERRED = define(
-    "hitl_application_resume_deferred",
-    WARNING,
-    required={"interaction_id", "conversation_id", "run_id"},
-)
-HITL_RESUME_COMMAND_RECONCILE_DEFERRED = define(
-    "hitl_resume_command_reconcile_deferred",
-    WARNING,
-    required={"command_id", "interaction_id", "run_id"},
-)
-HITL_TERMINAL_INTERACTION_RECONCILE_DEFERRED = define(
-    "hitl_terminal_interaction_reconcile_deferred",
-    WARNING,
-    required={"interaction_id", "conversation_id", "run_id"},
-)
-HITL_TERMINAL_REQUEST_RECONCILE_DEFERRED = define(
-    "hitl_terminal_request_reconcile_deferred",
-    WARNING,
-    required={"hitl_request_id", "interaction_id", "conversation_id"},
-)
-HITL_OPEN_PROJECTION_RECOVERY_DEFERRED = define(
-    "hitl_open_projection_recovery_deferred",
-    WARNING,
-    required={"interaction_id", "conversation_id", "run_id"},
-)
-
 # chat
 
 # The bundled orchestrator's client of the Client API cannot reach it. reason
@@ -509,23 +373,12 @@ INDEX_CREATION_FAILED = define(
     WARNING,
     required={"collection_name", "index_name", "critical"},
 )
-INDEX_CONFLICT_DETECTED = define(
-    "index_conflict_detected",
-    WARNING,
-    required={"collection_name", "index_name", "critical"},
-)
-INDEX_RECREATION_FAILED = define(
-    "index_recreation_failed",
-    ERROR,
-    required={"collection_name", "index_name", "critical"},
-)
 SEARCH_INDEX_CREATION_FAILED = define(
     "search_index_creation_failed", WARNING, required={"index_name"}
 )
 
 # container
 
-MULTI_WORKER_SAFETY_CHECK_PASSED = define("multi_worker_safety_check_passed", INFO)
 RUNTIME_CLEANUP_TASK_FAILED = define(
     "runtime_cleanup_task_failed", WARNING, required={"cleanup_step"}
 )
@@ -548,20 +401,6 @@ SHUTDOWN_STARTED = define(
 RESYNC_SNAPSHOT_BUILD_FAILED = define(
     "resync_snapshot_build_failed", WARNING, required={"conversation_id"}
 )
-REDIS_DISABLED = define("redis_disabled", INFO)
-REDIS_KV_CONNECTED = define("redis_kv_connected", INFO)
-REDIS_KV_CONNECTION_FAILED = define("redis_kv_connection_failed", WARNING)
-REDIS_STREAMS_CONNECTED = define("redis_streams_connected", INFO)
-REDIS_STREAMS_CONNECTION_FAILED = define("redis_streams_connection_failed", WARNING)
-LEADER_ELECTION_ENABLED = define("leader_election_enabled", INFO)
-ORCHESTRATOR_PROJECTION_NUDGE_FAILED = define(
-    "orchestrator_projection_nudge_failed", WARNING
-)
-ORCHESTRATOR_RUNTIME_COMPOSED = define("orchestrator_runtime_composed", INFO)
-ORCHESTRATOR_INGRESS_ADAPTER_BOUND = define("orchestrator_ingress_adapter_bound", INFO)
-SHUTDOWN_EXECUTION_TASKS_CANCELLED = define(
-    "shutdown_execution_tasks_cancelled", INFO, required={"cancelled_tasks"}
-)
 
 # jobs
 
@@ -570,69 +409,21 @@ JOB_STOPPED = define("job_stopped", INFO, required={"job"})
 JOB_ITERATION_FAILED = define(
     "job_iteration_failed", ERROR, required={"job"}, system=True
 )
-JOB_SKIPPED_NOT_LEADER = define(
-    "job_skipped_not_leader", DEBUG, required={"job"}, system=True
-)
 JOB_RUN_COMPLETED = define(
     "job_run_completed", INFO, required={"job", "duration_ms"}, system=True
 )
 JOB_ALREADY_STARTED = define("job_already_started", WARNING, required={"job"})
 JOB_START_SKIPPED = define("job_start_skipped", INFO, required={"job", "reason"})
-ORCHESTRATOR_CANARY_THRESHOLD_BREACHED = define(
-    "orchestrator_canary_threshold_breached",
-    WARNING,
-    required={"metric", "threshold", "observed"},
-    system=True,
-)
-HITL_RECONCILIATION_SKIPPED = define(
-    "hitl_reconciliation_skipped", WARNING, required={"reason"}
-)
 ORPHANED_UPLOADS_CLEANED = define(
     "orphaned_uploads_cleaned", INFO, required={"deleted_uploads"}
 )
 
 # orchestrator_composition
 
-ORCHESTRATOR_RUN_RECOVERY_QUARANTINED = define(
-    "orchestrator_run_recovery_quarantined",
-    WARNING,
-    required={"run_id", "quarantine_reason", "failure_count"},
-)
-ORCHESTRATOR_RUN_RECOVERY_CONFLICT_RETRIED = define(
-    "orchestrator_run_recovery_conflict_retried",
-    DEBUG,
-    required={"run_id", "failure_count"},
-)
-ORCHESTRATOR_RUN_RECOVERY_FAILED = define(
-    "orchestrator_run_recovery_failed",
-    ERROR,
-    required={"run_id", "failure_count"},
-)
-# A pass that found its Run ended stopped without writing; ids and statuses only.
-ORCHESTRATOR_ENDED_RUN_PASS_STOPPED = define(
-    "orchestrator_ended_run_pass_stopped",
-    INFO,
-    required={"run_id", "conversation_id", "run_status"},
-)
 ORCHESTRATOR_ENDED_RUN_EVENT_DROPPED = define(
     "orchestrator_ended_run_event_dropped",
     WARNING,
     required={"run_id", "conversation_id", "event_type", "run_status"},
-)
-
-# dal
-
-REDIS_LOCK_OPERATION_FAILED = define(
-    "redis_lock_operation_failed",
-    WARNING,
-    required={"operation", "lock_kind"},
-    system=True,
-)
-
-OBSOLETE_INDEX_DROP_FAILED = define(
-    "obsolete_index_drop_failed",
-    WARNING,
-    required={"collection_name", "index_name"},
 )
 
 # conversation
@@ -801,9 +592,6 @@ HITL_PROJECTION_VERIFICATION_FAILED = define(
     WARNING,
     required={"conversation_id", "message_id", "hitl_request_id"},
 )
-ARTIFACT_APPEND_SKIPPED = define(
-    "artifact_append_skipped", WARNING, required={"message_id", "reason"}
-)
 
 # diagnostics
 
@@ -821,44 +609,19 @@ DIAGNOSTICS_STORE_UNAVAILABLE = define(
 
 # delivery
 
-# The client event stream found a seq still missing after its wait and filled
-# it with a skipped tombstone; a writer that still arrives appends again.
-ROOM_EVENT_HOLE_SEALED = define(
-    "room_event_hole_sealed", WARNING, required={"conversation_id", "room_seq"}
-)
-
-DELIVERY_COMPLETED = define(
-    "delivery_completed",
-    INFO,
-    required={
-        "conversation_id",
-        "message_id",
-        "outcome",
-        "terminal_kind",
-        "duration_ms",
-    },
-)
 CANONICAL_FINAL_CONFLICT_IGNORED = define(
     "canonical_final_conflict_ignored", WARNING, required={"message_id", "run_id"}
 )
-# reason is "draining", "subscription_limit" or "subscribe_failed".
+# reason is "draining".
 SSE_SUBSCRIPTION_REFUSED = define(
     "sse_subscription_refused",
     WARNING,
     required={"conversation_id", "reason"},
     system=True,
 )
-TERMINAL_DEDUP_REDIS_OPERATION_TIMED_OUT = define(
-    "terminal_dedup_redis_operation_timed_out",
-    WARNING,
-    required={"operation", "timeout_seconds"},
-)
 
 # execution
 
-PENDING_HITL_LOOKUP_FAILED = define(
-    "pending_hitl_lookup_failed", WARNING, required={"conversation_id"}
-)
 PREFLIGHT_STATUS_EMISSION_FAILED = define(
     "preflight_status_emission_failed",
     WARNING,
@@ -867,192 +630,12 @@ PREFLIGHT_STATUS_EMISSION_FAILED = define(
 PREFLIGHT_CLEANUP_FAILED = define(
     "preflight_cleanup_failed", WARNING, required={"conversation_id"}
 )
-ORCHESTRATION_TASK_FAILED = define(
-    "orchestration_task_failed", ERROR, required={"message_id"}
-)
-ROOM_CLAIM_DROPPED = define(
-    "room_claim_dropped", WARNING, required={"conversation_id", "user_message_id"}
-)
-UNSTARTED_SEND_FAILED = define(
-    "unstarted_send_failed", WARNING, required={"conversation_id", "user_message_id"}
-)
-UNSTARTED_SEND_CHECK_FAILED = define(
-    "unstarted_send_check_failed",
-    WARNING,
-    required={"conversation_id", "user_message_id"},
-)
-# The startup step that cancels the chat Runs a model loop still holds open
-# could not cancel one Run; the step goes on with the others.
-MODEL_LOOP_RUN_UPGRADE_SKIPPED = define(
-    "model_loop_run_upgrade_skipped", WARNING, required={"run_id", "error_class"}
-)
-MODEL_LOOP_RUNS_ENDED_AT_UPGRADE = define(
-    "model_loop_runs_ended_at_upgrade",
-    INFO,
-    required={"requested", "already_canceling", "left_finalizing", "skipped"},
-)
-HELD_RUN_UPGRADE_SKIPPED = define(
-    "held_run_upgrade_skipped", WARNING, required={"run_id", "error_class"}
-)
-HELD_RUNS_ENDED_AT_UPGRADE = define(
-    "held_runs_ended_at_upgrade", INFO, required={"requested", "skipped"}
-)
 ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
-ORCHESTRATION_FAILURE_RUN_LOOKUP_FAILED = define(
-    "orchestration_failure_run_lookup_failed", WARNING, required={"message_id"}
-)
-ORCHESTRATION_STATUS_EMISSION_FAILED = define(
-    "orchestration_status_emission_failed",
-    WARNING,
-    required={"message_id", "status"},
-)
 CLIENT_REQUEST_ID_RESOLUTION_FAILED = define(
     "client_request_id_resolution_failed", WARNING, required={"message_id"}
 )
-ORCHESTRATOR_LIFECYCLE_LISTENER_FAILED = define(
-    "orchestrator_lifecycle_listener_failed", WARNING
-)
-RUN_CANCELLATION_RECONCILIATION_DEFERRED = define(
-    "run_cancellation_reconciliation_deferred",
-    WARNING,
-    required={"run_id", "conversation_id"},
-)
-RUN_CANCELLATION_CLEANUP_FAILED = define(
-    "run_cancellation_cleanup_failed",
-    WARNING,
-    required={"run_id", "conversation_id"},
-)
-HITL_WAKE_OBSERVATION_READ_FAILED = define(
-    "hitl_wake_observation_read_failed", WARNING, required={"call_record_id"}
-)
-HITL_WAKE_OBSERVATION_PROCESSING_FAILED = define(
-    "hitl_wake_observation_processing_failed",
-    WARNING,
-    required={"call_record_id", "observation_id"},
-)
-INTERRUPTED_RUN_SETTLEMENT_FAILED = define(
-    "interrupted_run_settlement_failed", WARNING, required={"run_id"}
-)
-ORCHESTRATOR_PROJECTION_FAILED = define(
-    "orchestrator_projection_failed",
-    WARNING,
-    required={"run_id", "conversation_id", "intent_id", "intent_kind"},
-)
-# The final message projection could not keep a completed Run's returned files
-# for its message; the projection goes on, and the daily sweep may remove them.
-RUN_FILES_KEEP_FAILED = define("run_files_keep_failed", WARNING, required={"run_id"})
-# A stored passthrough Run whose projected step result does not parse; it is
-# left out of the step results read.
-STEP_RESULT_PARSE_FAILED = define(
-    "step_result_parse_failed", WARNING, required={"run_id"}
-)
-INVALID_RUN_DOCUMENT_SKIPPED = define(
-    "invalid_run_document_skipped",
-    ERROR,
-    required={
-        "document_kind",
-        "run_id",
-        "validation_fingerprint",
-        "validation_errors",
-    },
-)
 AGENT_CALL_COUNT_FAILED = define(
     "agent_call_count_failed", WARNING, required={"agent_id", "state"}
-)
-REMOTE_CANCELLATION_FAILED = define(
-    "remote_cancellation_failed", WARNING, required={"call_record_id"}
-)
-HITL_ANSWER_RECONCILE_DEFERRED = define(
-    "hitl_answer_reconcile_deferred", WARNING, required={"call_record_id"}
-)
-HITL_CONTINUATION_RECOVERY_DEFERRED = define(
-    "hitl_continuation_recovery_deferred", WARNING, required={"call_record_id"}
-)
-# Writing or finalizing the failure of a call whose Agent asked again a
-# question the call moved past (#332) met a recoverable checkpoint error;
-# call recovery releases the call for a later pass. Only the exception's
-# class name is logged.
-A2A_QUESTION_REPEATED_FAILURE_DEFERRED = define(
-    "a2a_question_repeated_failure_deferred",
-    WARNING,
-    required={"call_record_id", "error_type"},
-)
-# The observations phase took a refused continuation's failure row between
-# the call's failure CAS and its outcome mark; it delivers the row.
-HITL_CONTINUATION_FAILURE_ROW_TAKEN = define(
-    "hitl_continuation_failure_row_taken",
-    WARNING,
-    required={"call_record_id", "observation_id"},
-)
-# The observations phase took a terminal row between the call CAS and its
-# outcome mark: a terminal answer's row in the live executor, or a repeated
-# question's failure row (#332) at any site that writes one; it finishes the
-# row.
-A2A_EXECUTOR_OUTCOME_ROW_TAKEN = define(
-    "a2a_executor_outcome_row_taken",
-    WARNING,
-    required={"call_record_id", "observation_id"},
-)
-HITL_CONTINUATION_CLAIM_REJECTED = define(
-    "hitl_continuation_claim_rejected",
-    WARNING,
-    required={"call_record_id", "state_version", "current_state_version"},
-)
-RUN_RECOVERY_SCHEDULE_FAILED = define(
-    "run_recovery_schedule_failed", ERROR, required={"run_id", "conversation_id"}
-)
-RUN_QUESTION_CLOSEOUT_FAILED = define(
-    "run_question_closeout_failed",
-    WARNING,
-    required={"run_id", "conversation_id"},
-)
-# The closeout of a Run that ended failed: an open Agent call stayed open
-# (call recovery closes it), or the remote cancels of the parked calls the
-# ending closed could not be sent (they are not retried).
-RUN_CALL_CLOSEOUT_FAILED = define(
-    "run_call_closeout_failed",
-    WARNING,
-    required={"run_id", "conversation_id"},
-)
-# Call recovery met an open call whose Run had already ended and closed it.
-# ``call_state`` is the call's final state, which a concurrent winner may have
-# written first.
-A2A_CALL_CLOSED_FOR_ENDED_RUN = define(
-    "a2a_call_closed_for_ended_run",
-    INFO,
-    required={"call_record_id", "run_id", "run_status", "call_state"},
-)
-# A follow-up after an acknowledged answer failed; the recovery cycle polls
-# the call as before.
-HITL_CONTINUATION_FOLLOW_UP_FAILED = define(
-    "hitl_continuation_follow_up_failed", WARNING, required={"call_record_id"}
-)
-# A client's reply is committed on the Agent call; its kick sends it.
-REPLY_COMMITTED = define(
-    "reply_committed",
-    INFO,
-    required={"conversation_id", "interaction_id", "reply_id", "call_record_id"},
-)
-# A reply's kick failed to send or to deliver the response; continuation
-# recovery or the observations phase finishes the call.
-REPLY_KICK_FAILED = define("reply_kick_failed", WARNING, required={"call_record_id"})
-# A reply's kick was not started (one is queued for its command, too many are
-# queued, or shutdown began), or it found the reply already sent. Continuation
-# recovery sends, or inspects, the reply.
-REPLY_KICK_SKIPPED = define(
-    "reply_kick_skipped", INFO, required={"call_record_id", "reason"}
-)
-RUN_PASS_END_HOOK_FAILED = define(
-    "run_pass_end_hook_failed", WARNING, required={"run_id", "conversation_id"}
-)
-A2A_RECOVERY_PHASE_FAILED = define(
-    "a2a_recovery_phase_failed", ERROR, required={"phase"}
-)
-RECOVERY_CYCLE_COMPLETED = define(
-    "recovery_cycle_completed",
-    INFO,
-    required={"failed_phases", "phase_count", "duration_ms"},
-    system=True,
 )
 
 # llm_gateway
@@ -1108,109 +691,6 @@ RELEASED_SESSION_UNREADABLE = define(
     ERROR,
     required={"session_id", "stored_id", "requests"},
 )
-SESSION_ORPHAN_CONTAINER_DELETE_FAILED = define(
-    "session_orphan_container_delete_failed",
-    WARNING,
-    required={"session_id", "conversation_id"},
-)
-SESSION_MEMBER_ADD_FAILED = define(
-    "session_member_add_failed", WARNING, required={"session_id", "agent_id"}
-)
-# The close could not cancel one of its steps; the close stays pending.
-SESSION_CLOSE_STEP_CANCEL_FAILED = define(
-    "session_close_step_cancel_failed",
-    WARNING,
-    required={"session_id", "user_message_id"},
-)
-# The close sweep could not finish one session's close; it retries next cycle.
-SESSION_CLOSE_FINISH_FAILED = define(
-    "session_close_finish_failed", WARNING, required={"session_id"}
-)
-# The first step could not name its untitled session; the step still runs.
-SESSION_TITLE_SET_FAILED = define(
-    "session_title_set_failed", WARNING, required={"session_id"}
-)
-# The sweep could not finish one session's delete; it retries next cycle.
-SESSION_DELETE_FINISH_FAILED = define(
-    "session_delete_finish_failed", WARNING, required={"session_id"}
-)
-# A client's file could not be stored in its Session, or its container could
-# not be created first; the client gets file_store_unavailable.
-SESSION_FILE_ADD_FAILED = define(
-    "session_file_add_failed", WARNING, required={"session_id"}
-)
-# The engine failed to cancel a step its client canceled.
-SESSION_STEP_CANCEL_FAILED = define(
-    "session_step_cancel_failed", WARNING, required={"session_id", "step_id"}
-)
-# The check rules could not be read for a step; the step ends failed and no
-# agent is called.
-SESSION_RULE_CHECK_FAILED = define(
-    "session_rule_check_failed",
-    ERROR,
-    required={"session_id", "client_request_id", "agent_id"},
-)
-# The owner's question of a waiting step was not created, or not withdrawn;
-# the sweep tries again.
-SESSION_RULE_ASK_FAILED = define(
-    "session_rule_ask_failed",
-    ERROR,
-    required={"session_id", "client_request_id"},
-)
-# The start or the end of a step the owner's rules held failed; the sweep
-# tries again.
-SESSION_OWNER_WAIT_FAILED = define(
-    "session_owner_wait_failed",
-    WARNING,
-    required={"session_id", "client_request_id"},
-)
-# A client answered a question of its session.
-SESSION_QUESTION_ANSWERED = define(
-    "session_question_answered",
-    INFO,
-    required={"session_id", "question_id", "client_id"},
-)
-# Execution could not deliver or apply a client's answer.
-SESSION_CLIENT_ANSWER_FAILED = define(
-    "session_client_answer_failed",
-    WARNING,
-    required={"conversation_id", "interaction_id"},
-)
-SESSION_QUESTION_ANSWER_FAILED = define(
-    "session_question_answer_failed",
-    WARNING,
-    required={"session_id", "question_id", "client_id"},
-)
-# A reply could not be committed or recorded; the client gets 503.
-SESSION_QUESTION_REPLY_FAILED = define(
-    "session_question_reply_failed",
-    WARNING,
-    required={"conversation_id", "interaction_id"},
-)
-SESSION_QUESTION_STATUS_UNKNOWN = define(
-    "session_question_status_unknown",
-    WARNING,
-    required={"question_id", "status"},
-)
-SESSION_EVENTS_QUESTION_READ_FAILED = define(
-    "session_events_question_read_failed",
-    WARNING,
-    required={"session_id"},
-)
-SESSION_QUESTIONS_READ_FAILED = define(
-    "session_questions_read_failed", WARNING, required={"session_id"}
-)
-# A step's results (its returned files and error) could not be read.
-SESSION_RESULTS_READ_FAILED = define(
-    "session_results_read_failed", WARNING, required={"session_id"}
-)
-# A file a step's agent returned is no longer in the file store (the daily
-# sweep may have removed it); debug, since every later read meets it again.
-SESSION_REPLY_FILE_MISSING = define(
-    "session_reply_file_missing",
-    DEBUG,
-    required={"session_id", "step_id", "file_id"},
-)
 # The client event stream. ``after`` is the integer cursor; ``reason`` of an
 # end is the stream_end reason, ``disconnected`` or ``failed``.
 SESSION_EVENTS_STREAM_OPENED = define(
@@ -1232,11 +712,6 @@ SESSION_EVENTS_CALLER_CHECK_FAILED = define(
     "session_events_caller_check_failed",
     WARNING,
     required={"session_id", "client_id"},
-)
-# A close's or delete's wake-up of the Session's streams raised; their next
-# heartbeat sees it.
-SESSION_EVENTS_WAKE_FAILED = define(
-    "session_events_wake_failed", WARNING, required={"session_id"}
 )
 # The stream failed, or its wake-up listener failed to close as it ended.
 SESSION_EVENTS_STREAM_FAILED = define(
