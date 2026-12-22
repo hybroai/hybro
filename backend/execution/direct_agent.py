@@ -39,6 +39,7 @@ class DirectAgentExecution:
                         request.message,
                         timeout=_SEND_TIMEOUT_SECONDS,
                         allow_docker_host_fallback=False,
+                        bearer_token=target.bearer_token,
                     )
                     if not _has_message_or_task(response):
                         raise UpstreamError(

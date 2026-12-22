@@ -26,9 +26,17 @@ class AgentCatalogService:
         self._facade = facade
         self._liveness_checker = liveness_checker
 
-    async def register(self, *, agent_url: str, provider_id: str) -> AgentRouteResponse:
+    async def register(
+        self,
+        *,
+        agent_url: str,
+        provider_id: str,
+        bearer_token: str | None = None,
+    ) -> AgentRouteResponse:
         try:
-            info = await self._facade.register_agent(agent_url, provider_id)
+            info = await self._facade.register_agent(
+                agent_url, provider_id, bearer_token=bearer_token
+            )
         except AgentRegistrationConflict as exc:
             return AgentRouteResponse(
                 success=False,

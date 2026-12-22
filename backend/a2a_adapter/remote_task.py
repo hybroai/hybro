@@ -11,7 +11,7 @@ from common.observability import events as E
 from common.observability import get_logger
 from common.types import Task
 
-from .bounded_http import bounded_client
+from .bounded_http import bearer_headers, bounded_client
 from .card_data import build_agent_card
 from .constants import SUPPORTED_BINDINGS
 from .docker_host_fallback import with_docker_host_fallback
@@ -25,6 +25,7 @@ async def fetch_remote_task(
     task_id: str,
     *,
     timeout: float = 30.0,
+    bearer_token: str | None = None,
 ) -> Task | None:
     """Fetch a task from a remote A2A agent and return an internal task.
 
@@ -33,7 +34,9 @@ async def fetch_remote_task(
     """
     try:
         card = build_agent_card(agent_card_data)
-        async with bounded_client(timeout=timeout) as client:
+        async with bounded_client(
+            timeout=timeout, headers=bearer_headers(bearer_token)
+        ) as client:
             config = ClientConfig(
                 streaming=False,
                 httpx_client=client,

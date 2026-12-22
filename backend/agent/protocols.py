@@ -31,7 +31,11 @@ class AgentNetworkAccess(AgentNetworkTargetResolver, Protocol):
 @runtime_checkable
 class AgentCatalog(Protocol):
     async def register(
-        self, *, agent_url: str, provider_id: str
+        self,
+        *,
+        agent_url: str,
+        provider_id: str,
+        bearer_token: str | None = None,
     ) -> AgentRouteResponse: ...
     async def list_for_provider(self, *, provider_id: str) -> AgentRouteResponse: ...
     async def delete(

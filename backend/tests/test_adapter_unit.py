@@ -333,7 +333,7 @@ async def test_remote_task_returns_none_for_protocol_errors(monkeypatch):
     from a2a_adapter import remote_task
 
     @asynccontextmanager
-    async def _bounded_client(*, timeout: float = 0.0):
+    async def _bounded_client(*, timeout: float = 0.0, headers=None):
         yield SimpleNamespace()
 
     class _Client:

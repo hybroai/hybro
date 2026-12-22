@@ -85,7 +85,9 @@ class TestRegisterAgent:
 
         assert response.agent.agent_id == "agent-1"
         patch_agent_deps.register.assert_awaited_once_with(
-            agent_url="https://agent.example", provider_id=mock_user.user_id
+            agent_url="https://agent.example",
+            provider_id=mock_user.user_id,
+            bearer_token=None,
         )
 
     @pytest.mark.asyncio

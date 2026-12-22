@@ -24,6 +24,7 @@ def agent_info_from_doc(doc: dict[str, Any]) -> AgentInfo:
         rate_limit_system_per_hour=doc.get("rate_limit_system_per_hour"),
         call_count=doc.get("call_count", 0),
         raw_card=dict(card),
+        bearer_token=(doc.get("auth") or {}).get("bearer_token"),
     )
 
 
@@ -52,6 +53,7 @@ def registration_doc_from_card(
     rate_limit_system_per_hour: int | None = None,
     source: str = "cloud",
     bridge: dict[str, Any] | None = None,
+    bearer_token: str | None = None,
 ) -> dict[str, Any]:
     raw_card = dict(card.raw_card)
     raw_card.setdefault("name", card.name)
@@ -72,6 +74,9 @@ def registration_doc_from_card(
         "call_count": 0,
         "created_at": now,
         "updated_at": now,
+        # Written whole on every registration so a re-registered record never
+        # keeps a previous token.
+        "auth": {"bearer_token": bearer_token},
     }
     if bridge is not None:
         doc["bridge"] = dict(bridge)

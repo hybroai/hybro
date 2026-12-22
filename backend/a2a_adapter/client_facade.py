@@ -31,7 +31,7 @@ from google.protobuf.json_format import ParseError
 from common.observability import events as E
 from common.observability import get_logger
 
-from .bounded_http import bounded_client, event_bounded_client
+from .bounded_http import bearer_headers, bounded_client, event_bounded_client
 from .card_data import build_agent_card
 from .constants import (
     AGENT_CARD_WELL_KNOWN_PATH,
@@ -105,8 +105,11 @@ async def fetch_agent_card_with_fallback(
     agent_url: str,
     *,
     timeout: float = 30.0,
+    bearer_token: str | None = None,
 ) -> dict[str, Any]:
-    async with bounded_client(timeout=timeout) as client:
+    async with bounded_client(
+        timeout=timeout, headers=bearer_headers(bearer_token)
+    ) as client:
         return await with_docker_host_url_fallback(
             str(agent_url),
             lambda candidate_url: _fetch_agent_card_from_url(client, candidate_url),
@@ -123,6 +126,7 @@ async def send_message(
     blocking: bool = True,
     timeout: float = 600.0,
     allow_docker_host_fallback: bool = True,
+    bearer_token: str | None = None,
 ) -> dict[str, Any]:
     """Send once, optionally retrying through the Docker-host URL fallback."""
     started_at = time.perf_counter()
@@ -141,7 +145,9 @@ async def send_message(
             push_notification_config=push_notification_config,
             blocking=blocking,
         )
-        async with bounded_client(timeout=timeout) as client:
+        async with bounded_client(
+            timeout=timeout, headers=bearer_headers(bearer_token)
+        ) as client:
             config = _client_config(
                 client=client,
                 streaming=False,
@@ -206,6 +212,7 @@ async def stream_message(
     accepted_output_modes: list[str] | None = None,
     push_notification_config: dict[str, Any] | None = None,
     timeout: float = 600.0,
+    bearer_token: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     started_at = time.perf_counter()
     card: AgentCard | None = None
@@ -220,7 +227,9 @@ async def stream_message(
             push_notification_config=push_notification_config,
             blocking=False,
         )
-        async with event_bounded_client(timeout=timeout) as client:
+        async with event_bounded_client(
+            timeout=timeout, headers=bearer_headers(bearer_token)
+        ) as client:
             config = _client_config(
                 client=client,
                 streaming=True,
@@ -304,12 +313,15 @@ async def cancel_remote_task(
     task_id: str,
     *,
     timeout: float = 5.0,
+    bearer_token: str | None = None,
 ) -> bool:
     started_at = time.perf_counter()
     card: AgentCard | None = None
     try:
         card = _build_card(agent_card_data)
-        async with bounded_client(timeout=timeout) as client:
+        async with bounded_client(
+            timeout=timeout, headers=bearer_headers(bearer_token)
+        ) as client:
             config = _client_config(client=client, streaming=False)
             await with_docker_host_fallback(
                 card,

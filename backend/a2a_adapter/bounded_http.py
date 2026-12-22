@@ -123,23 +123,36 @@ class EventBoundedAsyncTransport(httpx.AsyncBaseTransport):
         await self._transport.aclose()
 
 
-def bounded_client(*, timeout: float) -> httpx.AsyncClient:
+def bearer_headers(token: str | None) -> dict[str, str] | None:
+    """Headers that authenticate Hybro to one registered agent, or None."""
+    if not token or not token.strip():
+        return None
+    return {"Authorization": f"Bearer {token.strip()}"}
+
+
+def bounded_client(
+    *, timeout: float, headers: dict[str, str] | None = None
+) -> httpx.AsyncClient:
     parameters = inspect.signature(httpx.AsyncClient).parameters
     if "transport" not in parameters or "trust_env" not in parameters:
-        return httpx.AsyncClient(timeout=timeout)
+        return httpx.AsyncClient(timeout=timeout, headers=headers)
     return httpx.AsyncClient(
         timeout=timeout,
+        headers=headers,
         transport=BoundedAsyncTransport(),
         trust_env=False,
     )
 
 
-def event_bounded_client(*, timeout: float) -> httpx.AsyncClient:
+def event_bounded_client(
+    *, timeout: float, headers: dict[str, str] | None = None
+) -> httpx.AsyncClient:
     parameters = inspect.signature(httpx.AsyncClient).parameters
     if "transport" not in parameters or "trust_env" not in parameters:
-        return httpx.AsyncClient(timeout=timeout)
+        return httpx.AsyncClient(timeout=timeout, headers=headers)
     return httpx.AsyncClient(
         timeout=timeout,
+        headers=headers,
         transport=EventBoundedAsyncTransport(),
         trust_env=False,
     )

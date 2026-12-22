@@ -14,6 +14,7 @@ wiring, wrong types, import failures) propagate unchanged.
 from __future__ import annotations
 
 import asyncio
+import functools
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
+from a2a_adapter.card_data import agent_card_dict
 from a2a_adapter.client_facade import (
     cancel_remote_task as sdk_cancel_remote_task,
 )
@@ -371,6 +373,49 @@ async def _run_with_recovery_lease(
         raise
 
 
+def bind_agent_credentials(
+    send: Callable[..., Any],
+    agent_registry: Any,
+    *,
+    url_from_argument: bool = False,
+) -> Callable[..., Any]:
+    """Attach a registered agent's bearer token to one outbound A2A call.
+
+    The registry is consulted per call, so a token registered or rotated later
+    is used without a restart. A registry without ``get_agent_by_url`` leaves
+    the call untouched, and an explicit ``bearer_token`` always wins.
+    """
+    lookup = getattr(agent_registry, "get_agent_by_url", None)
+    if lookup is None:
+        return send
+
+    @functools.wraps(send)
+    async def bound(*args: Any, **kwargs: Any) -> Any:
+        if url_from_argument:
+            url = args[0] if args else kwargs.get("agent_url")
+        else:
+            url = _outbound_card_url(args[0] if args else kwargs.get("agent_card_data"))
+        token = None
+        if url:
+            info = await lookup(str(url))
+            token = getattr(info, "bearer_token", None)
+        if token:
+            kwargs.setdefault("bearer_token", token)
+        return await send(*args, **kwargs)
+
+    return bound
+
+
+def _outbound_card_url(card: Any) -> str | None:
+    data = agent_card_dict(card)
+    url = data.get("url")
+    if not url:
+        interfaces = data.get("supportedInterfaces") or []
+        if interfaces and isinstance(interfaces[0], dict):
+            url = interfaces[0].get("url")
+    return str(url) if url else None
+
+
 def create_orchestrator_runtime(  # noqa: C901
     *,
     mongo: Any,
@@ -502,11 +547,15 @@ def create_orchestrator_runtime(  # noqa: C901
         }
 
     direct_client = OrchestratorDirectA2AClient(
-        send_message=sdk_send_message,
-        stream_message=sdk_stream_message,
-        cancel_remote_task=sdk_cancel_remote_task,
-        fetch_remote_task=sdk_fetch_remote_task,
-        fetch_agent_card=sdk_fetch_agent_card,
+        send_message=bind_agent_credentials(sdk_send_message, agent_registry),
+        stream_message=bind_agent_credentials(sdk_stream_message, agent_registry),
+        cancel_remote_task=bind_agent_credentials(
+            sdk_cancel_remote_task, agent_registry
+        ),
+        fetch_remote_task=bind_agent_credentials(sdk_fetch_remote_task, agent_registry),
+        fetch_agent_card=bind_agent_credentials(
+            sdk_fetch_agent_card, agent_registry, url_from_argument=True
+        ),
         receipt_factory=A2ADispatchReceipt,
         observation_factory=NormalizedA2AObservation,
         recoverable_transport_error_factory=RecoverableTransportError,

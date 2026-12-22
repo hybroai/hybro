@@ -119,6 +119,17 @@ the requester with `source=cloud`). Any other existing record returns HTTP 409
 with `detail: {"code", "message"}`, where `code` is `already_registered` (the
 requester owns it), `owned_by_another_provider`, or `active_local_discovery`.
 
+The registration body may carry an optional `bearer_token`: a string Hybro
+sends as `Authorization: Bearer <token>` on every outbound call to that one
+agent (card fetch, send, stream, poll, cancel, on both the direct
+`/agents/messages` path and the orchestrator path). It is stored on the agent's
+own registry record under `auth.bearer_token`, written whole on every
+registration so a re-registered record never keeps a previous token, read back
+on each call so a rotated token applies without a restart, and never appears in
+any agent view or route response. A non-string value is HTTP 400. Because an
+owned agent cannot be re-registered in place, changing a token means deleting
+and re-registering the agent, which gives it a new `agent_id`.
+
 #### Bundled agents
 
 The backend registers the bundled sample agents itself (`agent.bundled`); there

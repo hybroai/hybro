@@ -311,6 +311,7 @@ class AgentFacade:
             is_public=kwargs.get("is_public", True),
             rate_limit_per_user_per_hour=kwargs.get("rate_limit_per_user_per_hour"),
             rate_limit_system_per_hour=kwargs.get("rate_limit_system_per_hour"),
+            bearer_token=kwargs.get("bearer_token"),
         )
         if existing is not None:
             doc["inactive_since"] = None

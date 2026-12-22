@@ -50,7 +50,9 @@ async def test_register_returns_view_without_transport_url():
     assert response.success is True
     assert response.agent.agent_id == "a1"
     assert "private.example" not in response.model_dump_json()
-    facade.register_agent.assert_awaited_once_with("https://private.example", "owner")
+    facade.register_agent.assert_awaited_once_with(
+        "https://private.example", "owner", bearer_token=None
+    )
 
 
 @pytest.mark.parametrize(

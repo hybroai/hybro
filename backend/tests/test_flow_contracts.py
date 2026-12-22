@@ -297,7 +297,7 @@ class TestAgentLifecycleFlow:
         reg_resp = await register_agent(req1, flow_user, catalog=catalog)
         assert reg_resp.agent.agent_id == agent_id
         facade.register_agent.assert_awaited_once_with(
-            "https://flow-agent.example.com", flow_user.user_id
+            "https://flow-agent.example.com", flow_user.user_id, bearer_token=None
         )
 
         query_resp = await get_agent(agent_id, user=flow_user, catalog=catalog)

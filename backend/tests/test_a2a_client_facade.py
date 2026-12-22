@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from a2a_adapter import client_facade, inspection, remote_task
+from a2a_adapter import bounded_http, client_facade, inspection, remote_task
 from a2a_adapter.card_data import build_agent_card
 from a2a_adapter.translators import a2a_card_to_snapshot, facade_result_to_model
 from common.types import AgentCard, Message, MessageRole, Task, TaskState
@@ -75,7 +75,8 @@ def _agent_client(
     client = httpx.AsyncClient(transport=transport)
 
     @contextlib.asynccontextmanager
-    async def _bounded(*, timeout: float):
+    async def _bounded(*, timeout: float, headers: dict[str, str] | None = None):
+        client.headers = httpx.Headers(headers or {})
         yield client
 
     monkeypatch.setattr(client_facade, "bounded_client", _bounded)
@@ -389,6 +390,113 @@ async def test_fetch_remote_task_returns_none_when_agent_reports_missing(monkeyp
     )
 
     assert task is None
+
+
+# ---------------------------------------------------------------------------
+# Registered agent credentials
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_bounded_clients_apply_bearer_headers_only_when_given():
+    assert bounded_http.bearer_headers("tok") == {"Authorization": "Bearer tok"}
+    assert bounded_http.bearer_headers(None) is None
+    assert bounded_http.bearer_headers("   ") is None
+
+    async with bounded_http.bounded_client(
+        timeout=1, headers={"Authorization": "Bearer t"}
+    ) as c:
+        assert c.headers["Authorization"] == "Bearer t"
+    async with bounded_http.bounded_client(timeout=1) as c:
+        assert "Authorization" not in c.headers
+    async with bounded_http.event_bounded_client(
+        timeout=1, headers={"Authorization": "Bearer e"}
+    ) as c:
+        assert c.headers["Authorization"] == "Bearer e"
+
+
+@pytest.mark.asyncio
+async def test_fetch_agent_card_sends_bearer_token(monkeypatch):
+    stub = A2A10AgentStub(card=make_agent_card(name="Private Agent"))
+    _agent_client(monkeypatch, stub.app)
+
+    card = await client_facade.fetch_agent_card_with_fallback(
+        "http://agent.test", timeout=1, bearer_token="card-tok"
+    )
+
+    assert card["name"] == "Private Agent"
+    assert stub.card_request_headers[-1]["authorization"] == "Bearer card-tok"
+
+
+@pytest.mark.asyncio
+async def test_send_message_sends_bearer_token_only_when_given(monkeypatch):
+    stub = A2A10AgentStub(send_result={"task": completed_task_payload(text="ok")})
+    _agent_client(monkeypatch, stub.app)
+    card = make_agent_card(url="http://agent.test/")
+
+    await client_facade.send_message(
+        card, _user_message(), timeout=1, bearer_token="send-tok"
+    )
+    assert stub.request_headers[-1]["authorization"] == "Bearer send-tok"
+
+    await client_facade.send_message(card, _user_message(), timeout=1)
+    assert "authorization" not in stub.request_headers[-1]
+
+
+@pytest.mark.asyncio
+async def test_stream_message_sends_bearer_token(monkeypatch):
+    stub = A2A10AgentStub(
+        frames=[
+            {"task": completed_task_payload()},
+            {"statusUpdate": text_status_update(state="TASK_STATE_COMPLETED")},
+        ]
+    )
+    _agent_client(monkeypatch, stub.app)
+
+    frames = [
+        frame
+        async for frame in client_facade.stream_message(
+            make_agent_card(url="http://agent.test/", capabilities={"streaming": True}),
+            _user_message(),
+            timeout=1,
+            bearer_token="stream-tok",
+        )
+    ]
+
+    assert frames
+    assert stub.request_headers[-1]["authorization"] == "Bearer stream-tok"
+
+
+@pytest.mark.asyncio
+async def test_cancel_remote_task_sends_bearer_token(monkeypatch):
+    stub = A2A10AgentStub(task_payload=completed_task_payload())
+    _agent_client(monkeypatch, stub.app)
+
+    acknowledged = await client_facade.cancel_remote_task(
+        make_agent_card(url="http://agent.test/"),
+        "task-1",
+        timeout=1,
+        bearer_token="cancel-tok",
+    )
+
+    assert acknowledged is True
+    assert stub.request_headers[-1]["authorization"] == "Bearer cancel-tok"
+
+
+@pytest.mark.asyncio
+async def test_fetch_remote_task_sends_bearer_token(monkeypatch):
+    stub = A2A10AgentStub(task_payload=completed_task_payload(text="finished"))
+    _agent_client(monkeypatch, stub.app)
+
+    task = await remote_task.fetch_remote_task(
+        make_agent_card(url="http://agent.test/"),
+        "task-1",
+        timeout=1,
+        bearer_token="poll-tok",
+    )
+
+    assert task is not None and task.id == "task-1"
+    assert stub.request_headers[-1]["authorization"] == "Bearer poll-tok"
 
 
 # ---------------------------------------------------------------------------

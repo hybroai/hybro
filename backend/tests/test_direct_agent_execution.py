@@ -57,8 +57,10 @@ def _request(**message_fields: Any) -> AgentMessageRequest:
 
 def _transport(monkeypatch, transport: httpx.AsyncBaseTransport) -> None:
     @asynccontextmanager
-    async def bounded(*, timeout: float):
-        async with httpx.AsyncClient(transport=transport, timeout=timeout) as client:
+    async def bounded(*, timeout: float, headers=None):
+        async with httpx.AsyncClient(
+            transport=transport, timeout=timeout, headers=headers
+        ) as client:
             yield client
 
     monkeypatch.setattr(client_facade, "bounded_client", bounded)
@@ -97,6 +99,25 @@ async def test_completed_task_preserves_raw_artifacts_history_and_metadata(monke
     assert stub.last_message()["messageId"] == request.message.message_id
     assert [item["method"] for item in stub.requests] == ["SendMessage"]
     assert stub.card_requests == []
+    assert "authorization" not in stub.request_headers[-1]
+
+
+@pytest.mark.asyncio
+async def test_send_forwards_the_registered_bearer_token(monkeypatch):
+    stub = A2A10AgentStub(send_result={"task": completed_task_payload(text="ok")})
+    _agent(monkeypatch, stub)
+    network = _Network()
+    network.target = AgentInfo(
+        agent_id="private-agent",
+        is_public=False,
+        bearer_token="registry-token",
+        raw_card=MessageToDict(make_agent_card()),
+    )
+
+    response = await DirectAgentExecution(network).send(_request())
+
+    assert response.result["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert stub.request_headers[-1]["authorization"] == "Bearer registry-token"
 
 
 @pytest.mark.asyncio

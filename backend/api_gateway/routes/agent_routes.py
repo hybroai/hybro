@@ -54,12 +54,18 @@ async def register_agent(
     agent_url = request_data.get("agent_url")
     # we should use current user's clerk id as provider_id
     provider_id = user.user_id
+    bearer_token = request_data.get("bearer_token")
 
     if not agent_url:
         raise HTTPException(status_code=400, detail="agent_url is required")
+    if bearer_token is not None and not isinstance(bearer_token, str):
+        raise HTTPException(
+            status_code=400, detail="bearer_token must be a string when provided"
+        )
     response = await catalog.register(
         agent_url=agent_url,
         provider_id=provider_id,
+        bearer_token=(bearer_token or "").strip() or None,
     )
 
     if not response.success and response.status_code == 409:

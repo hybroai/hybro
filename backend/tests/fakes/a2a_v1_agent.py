@@ -60,6 +60,7 @@ class A2A10AgentStub:
         self.requests: list[dict[str, Any]] = []
         self.request_headers: list[dict[str, str]] = []
         self.card_requests: list[str] = []
+        self.card_request_headers: list[dict[str, str]] = []
 
         self.app = Starlette(
             routes=[
@@ -78,6 +79,7 @@ class A2A10AgentStub:
 
     async def _card(self, request: Request) -> JSONResponse:
         self.card_requests.append(request.url.path)
+        self.card_request_headers.append(dict(request.headers))
         status = self.card_path_status.get(request.url.path, 200)
         if status != 200:
             return JSONResponse({"error": "not found"}, status_code=status)

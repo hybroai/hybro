@@ -72,9 +72,11 @@ async def network_api(monkeypatch, app):
     )
 
     @asynccontextmanager
-    async def bounded_client(*, timeout):
+    async def bounded_client(*, timeout, headers=None):
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=remote.app), timeout=timeout
+            transport=httpx.ASGITransport(app=remote.app),
+            timeout=timeout,
+            headers=headers,
         ) as client:
             yield client
 
