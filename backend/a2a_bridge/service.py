@@ -30,6 +30,14 @@ INVALID_PARAMS = -32602
 AGENT_NOT_FOUND = -32001
 TASK_NOT_FOUND = -32001
 
+_PROTO_STATE_BY_INTERNAL_STATE = {
+    STATE_SUBMITTED: "TASK_STATE_SUBMITTED",
+    STATE_WORKING: "TASK_STATE_WORKING",
+    STATE_COMPLETED: "TASK_STATE_COMPLETED",
+    STATE_FAILED: "TASK_STATE_FAILED",
+    STATE_CANCELED: "TASK_STATE_CANCELED",
+}
+
 
 class BridgeService:
     """JSON-RPC surface and HarnessRouter task tracking for bridged agents."""
@@ -69,17 +77,19 @@ class BridgeService:
         request_id, envelope_error, method, params = _parse_request(body)
         if envelope_error is not None:
             return _error(request_id, envelope_error[0], envelope_error[1])
-        if method == "message/send":
+        if method == "SendMessage":
             result = await self._message_send(agent_id, params)
-        elif method == "tasks/get":
+        elif method == "GetTask":
             result = await self._tasks_get(agent_id, params)
-        elif method == "tasks/cancel":
+        elif method == "CancelTask":
             result = await self._tasks_cancel(agent_id, params)
         else:
             return _error(request_id, METHOD_NOT_FOUND, "Method not found")
         if isinstance(result, tuple):
             code, message = result
             return _error(request_id, code, message)
+        if method == "SendMessage":
+            return _success(request_id, {"task": result})
         return _success(request_id, result)
 
     async def _bridge_agent(self, agent_id: str) -> dict[str, Any] | None:
@@ -105,7 +115,7 @@ class BridgeService:
         text = _extract_message_text(message)
         if text is None:
             return (INVALID_PARAMS, "Invalid params")
-        context_id = _context_id(params, message)
+        context_id = _context_id(message)
         if context_id is None:
             return (INVALID_PARAMS, "Invalid params")
         existing = await self._repository.get_context(context_id)
@@ -162,7 +172,7 @@ class BridgeService:
     async def _owned_task(
         self, agent_id: str, params: dict[str, Any]
     ) -> dict[str, Any] | tuple[int, str]:
-        task_id = params.get("id") or params.get("taskId")
+        task_id = params.get("id")
         if not isinstance(task_id, str) or not task_id:
             return (INVALID_PARAMS, "Invalid params")
         task = await self._repository.get_task(task_id)
@@ -290,10 +300,10 @@ def _truthy(value: Any) -> bool:
 
 
 def _blocking(params: dict[str, Any]) -> bool:
-    if _truthy(params.get("blocking")):
-        return True
     configuration = params.get("configuration")
-    return isinstance(configuration, dict) and _truthy(configuration.get("blocking"))
+    if not isinstance(configuration, dict):
+        return True
+    return not _truthy(configuration.get("returnImmediately"))
 
 
 def _extract_message_text(message: Any) -> str | None:
@@ -306,8 +316,6 @@ def _extract_message_text(message: Any) -> str | None:
     for part in parts:
         if not isinstance(part, dict):
             continue
-        if part.get("kind") != "text" and part.get("type") != "text":
-            continue
         text = part.get("text")
         if isinstance(text, str):
             pieces.append(text)
@@ -315,12 +323,10 @@ def _extract_message_text(message: Any) -> str | None:
     return joined if joined.strip() else None
 
 
-def _context_id(params: dict[str, Any], message: Any) -> str | None:
+def _context_id(message: Any) -> str | None:
     raw: Any = None
     if isinstance(message, dict) and message.get("contextId") is not None:
         raw = message.get("contextId")
-    elif params.get("contextId") is not None:
-        raw = params.get("contextId")
     if raw is None:
         return uuid4().hex
     if not isinstance(raw, str) or not raw.strip():
@@ -403,17 +409,20 @@ def _timestamp(task: dict[str, Any]) -> str:
 def _task_view(task: dict[str, Any]) -> dict[str, Any]:
     state = str(task.get("state") or STATE_SUBMITTED)
     task_id = str(task.get("task_id") or "")
-    status: dict[str, Any] = {"state": state, "timestamp": _timestamp(task)}
+    status: dict[str, Any] = {
+        "state": _PROTO_STATE_BY_INTERNAL_STATE.get(state, "TASK_STATE_UNSPECIFIED")
+    }
+    timestamp = _timestamp(task)
+    if timestamp:
+        status["timestamp"] = timestamp
     error = task.get("error")
     if error and state in {STATE_FAILED, STATE_CANCELED}:
         status["message"] = {
-            "kind": "message",
             "messageId": f"{task_id}-m1",
-            "role": "agent",
-            "parts": [{"kind": "text", "text": str(error)}],
+            "role": "ROLE_AGENT",
+            "parts": [{"text": str(error), "mediaType": "text/plain"}],
         }
     view: dict[str, Any] = {
-        "kind": "task",
         "id": task_id,
         "contextId": task.get("context_id"),
         "status": status,
@@ -424,7 +433,7 @@ def _task_view(task: dict[str, Any]) -> dict[str, Any]:
             {
                 "artifactId": f"{task_id}-a1",
                 "name": "response",
-                "parts": [{"kind": "text", "text": str(result)}],
+                "parts": [{"text": str(result), "mediaType": "text/plain"}],
             }
         ]
     return view

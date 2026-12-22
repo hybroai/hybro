@@ -76,7 +76,7 @@ async def test_card_routes_return_404_for_unknown_agent(suffix: str) -> None:
 
 async def test_jsonrpc_post_passes_loopback_client_host() -> None:
     bridge = FakeBridgeService()
-    body = {"jsonrpc": "2.0", "id": 7, "method": "tasks/get", "params": {"id": "t"}}
+    body = {"jsonrpc": "2.0", "id": 7, "method": "GetTask", "params": {"id": "t"}}
 
     async with _client(_app(bridge)) as client:
         response = await client.post("/api/v1/a2a/bridge/agent-1", json=body)
@@ -97,7 +97,7 @@ async def test_jsonrpc_post_returns_403_when_service_forbids_host() -> None:
     async with _client(_app(bridge), host="203.0.113.5") as client:
         response = await client.post(
             "/api/v1/a2a/bridge/agent-1",
-            json={"jsonrpc": "2.0", "id": 1, "method": "tasks/get"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "GetTask"},
         )
 
     assert response.status_code == 403

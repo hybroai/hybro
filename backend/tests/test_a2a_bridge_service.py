@@ -4,6 +4,8 @@ import asyncio
 from typing import Any
 
 import pytest
+from a2a.types import SendMessageResponse, Task, TaskState
+from google.protobuf import json_format
 
 from a2a_bridge.harnessrouter_client import HarnessRouterError
 from a2a_bridge.protocols import A2ABridgeForbiddenError
@@ -47,14 +49,17 @@ def _envelope(method: str, params: dict | None = None, request_id: Any = 1) -> d
 
 def _message_params(text: str = "hello", context_id: str | None = None) -> dict:
     message: dict[str, Any] = {
-        "kind": "message",
         "messageId": "m-1",
-        "role": "user",
-        "parts": [{"kind": "text", "text": text}],
+        "role": "ROLE_USER",
+        "parts": [{"text": text, "mediaType": "text/plain"}],
     }
     if context_id is not None:
         message["contextId"] = context_id
     return {"message": message}
+
+
+def _non_blocking(params: dict[str, Any]) -> dict[str, Any]:
+    return {**params, "configuration": {"returnImmediately": True}}
 
 
 def _service(
@@ -129,7 +134,7 @@ async def test_handle_jsonrpc_rejects_non_loopback_hosts(client_host) -> None:
 
     with pytest.raises(A2ABridgeForbiddenError):
         await service.handle_jsonrpc(
-            AGENT_ID, _envelope("tasks/get", {"id": "task-1"}), client_host=client_host
+            AGENT_ID, _envelope("GetTask", {"id": "task-1"}), client_host=client_host
         )
 
 
@@ -141,20 +146,21 @@ async def test_handle_jsonrpc_allows_loopback_hosts(client_host) -> None:
 
     response = await service.handle_jsonrpc(
         AGENT_ID,
-        _envelope("message/send", _message_params()),
+        _envelope("SendMessage", _non_blocking(_message_params())),
         client_host=client_host,
     )
 
-    assert response["result"]["status"]["state"] == "submitted"
+    assert response["result"]["task"]["status"]["state"] == "TASK_STATE_SUBMITTED"
 
 
 @pytest.mark.parametrize(
     ("body", "code"),
     [
         ({}, INVALID_REQUEST),
-        ({"jsonrpc": "1.0", "id": 1, "method": "tasks/get"}, INVALID_REQUEST),
+        ({"jsonrpc": "1.0", "id": 1, "method": "GetTask"}, INVALID_REQUEST),
         ({"jsonrpc": "2.0", "id": 1, "method": 5}, INVALID_REQUEST),
-        (_envelope("tasks/get", ["not", "a", "dict"]), INVALID_PARAMS),
+        (_envelope("GetTask", ["not", "a", "dict"]), INVALID_PARAMS),
+        (_envelope("message/send", _message_params()), METHOD_NOT_FOUND),
         (_envelope("unknown/method", {}), METHOD_NOT_FOUND),
     ],
 )
@@ -170,7 +176,7 @@ async def test_message_send_rejects_unknown_agent() -> None:
     service, _, _ = _service()
 
     response = await service.handle_jsonrpc(
-        "missing", _envelope("message/send", _message_params())
+        "missing", _envelope("SendMessage", _non_blocking(_message_params()))
     )
 
     assert response["error"]["code"] == AGENT_NOT_FOUND
@@ -180,8 +186,8 @@ async def test_message_send_rejects_unknown_agent() -> None:
     "params",
     [
         {},
-        {"message": {"parts": [{"kind": "file", "data": "abc"}]}},
-        {"message": {"parts": [{"kind": "text", "text": "   "}]}},
+        {"message": {"parts": [{"raw": "abc"}]}},
+        {"message": {"parts": [{"text": "   ", "mediaType": "text/plain"}]}},
         {"message": "not-a-message"},
         {"message": {"parts": "text"}, "contextId": "ctx-1"},
     ],
@@ -191,7 +197,7 @@ async def test_message_send_rejects_invalid_params(params: dict) -> None:
     agents.agents[AGENT_ID] = _agent_doc()
     service, _, _ = _service(agents=agents)
 
-    response = await service.handle_jsonrpc(AGENT_ID, _envelope("message/send", params))
+    response = await service.handle_jsonrpc(AGENT_ID, _envelope("SendMessage", params))
 
     assert response["error"]["code"] == INVALID_PARAMS
 
@@ -203,15 +209,17 @@ async def test_message_send_non_blocking_creates_context_and_task() -> None:
 
     response = await service.handle_jsonrpc(
         AGENT_ID,
-        _envelope("message/send", _message_params("hello", context_id="ctx-1")),
+        _envelope("SendMessage", _non_blocking(_message_params("hello", "ctx-1"))),
     )
 
-    result = response["result"]
+    result = response["result"]["task"]
     assert response["id"] == 1
-    assert result["kind"] == "task"
+    assert "kind" not in result
     assert result["contextId"] == "ctx-1"
-    assert result["status"]["state"] == "submitted"
+    assert result["status"]["state"] == "TASK_STATE_SUBMITTED"
     assert "artifacts" not in result
+    parsed = json_format.ParseDict(response["result"], SendMessageResponse())
+    assert parsed.task.id == result["id"]
     context = await service._repository.get_context("ctx-1")
     assert context["agent_id"] == AGENT_ID
     assert context["harness_id"] == HARNESS_ID
@@ -227,10 +235,10 @@ async def test_message_send_generates_context_when_missing() -> None:
     service, _, _ = _service(agents=agents)
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("message/send", _message_params())
+        AGENT_ID, _envelope("SendMessage", _non_blocking(_message_params()))
     )
 
-    context_id = response["result"]["contextId"]
+    context_id = response["result"]["task"]["contextId"]
     assert isinstance(context_id, str) and len(context_id) == 32
     assert await service._repository.get_context(context_id) is not None
 
@@ -245,7 +253,9 @@ async def test_message_send_rejects_context_owned_by_another_agent() -> None:
 
     response = await service.handle_jsonrpc(
         AGENT_ID,
-        _envelope("message/send", _message_params(context_id="ctx-shared")),
+        _envelope(
+            "SendMessage", _non_blocking(_message_params(context_id="ctx-shared"))
+        ),
     )
 
     assert response["error"]["code"] == INVALID_PARAMS
@@ -266,14 +276,19 @@ async def test_message_send_blocking_waits_for_terminal_state() -> None:
 
     finisher = asyncio.create_task(finish())
     response = await service.handle_jsonrpc(
-        AGENT_ID,
-        _envelope("message/send", {**_message_params(), "blocking": True}),
+        AGENT_ID, _envelope("SendMessage", _message_params())
     )
     await finisher
 
-    result = response["result"]
-    assert result["status"]["state"] == "completed"
-    assert result["artifacts"][0]["parts"][0]["text"] == "done"
+    result = response["result"]["task"]
+    assert result["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert result["artifacts"] == [
+        {
+            "artifactId": f"{result['id']}-a1",
+            "name": "response",
+            "parts": [{"text": "done", "mediaType": "text/plain"}],
+        }
+    ]
 
 
 async def test_message_send_blocking_returns_submitted_on_timeout() -> None:
@@ -284,12 +299,12 @@ async def test_message_send_blocking_returns_submitted_on_timeout() -> None:
     response = await service.handle_jsonrpc(
         AGENT_ID,
         _envelope(
-            "message/send",
-            {**_message_params(), "configuration": {"blocking": True}},
+            "SendMessage",
+            {**_message_params(), "configuration": {"returnImmediately": False}},
         ),
     )
 
-    assert response["result"]["status"]["state"] == "submitted"
+    assert response["result"]["task"]["status"]["state"] == "TASK_STATE_SUBMITTED"
 
 
 async def test_tasks_get_errors() -> None:
@@ -298,12 +313,12 @@ async def test_tasks_get_errors() -> None:
     service, _, _ = _service(agents=agents)
     _seed_task(service, "task-1", agent_id=OTHER_AGENT_ID)
 
-    missing_id = await service.handle_jsonrpc(AGENT_ID, _envelope("tasks/get", {}))
+    missing_id = await service.handle_jsonrpc(AGENT_ID, _envelope("GetTask", {}))
     foreign = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/get", {"id": "task-1"})
+        AGENT_ID, _envelope("GetTask", {"id": "task-1"})
     )
     unknown = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/get", {"id": "nope"})
+        AGENT_ID, _envelope("GetTask", {"id": "nope"})
     )
 
     assert missing_id["error"]["code"] == INVALID_PARAMS
@@ -327,17 +342,19 @@ async def test_tasks_get_refreshes_completed_response_into_artifact() -> None:
     _seed_task(service, "task-1")
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/get", {"id": "task-1"})
+        AGENT_ID, _envelope("GetTask", {"id": "task-1"})
     )
 
-    assert response["result"]["status"]["state"] == "completed"
+    assert response["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
     assert response["result"]["artifacts"] == [
         {
             "artifactId": "task-1-a1",
             "name": "response",
-            "parts": [{"kind": "text", "text": "hello \n\nworld"}],
+            "parts": [{"text": "hello \n\nworld", "mediaType": "text/plain"}],
         }
     ]
+    parsed = json_format.ParseDict(response["result"], Task())
+    assert parsed.status.state == TaskState.TASK_STATE_COMPLETED
 
 
 async def test_tasks_get_surfaces_failed_response_message() -> None:
@@ -353,12 +370,16 @@ async def test_tasks_get_surfaces_failed_response_message() -> None:
     _seed_task(service, "task-1")
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/get", {"id": "task-1"})
+        AGENT_ID, _envelope("GetTask", {"id": "task-1"})
     )
 
     status = response["result"]["status"]
-    assert status["state"] == "failed"
-    assert status["message"]["parts"][0]["text"] == "boom"
+    assert status["state"] == "TASK_STATE_FAILED"
+    assert status["message"]["messageId"] == "task-1-m1"
+    assert status["message"]["role"] == "ROLE_AGENT"
+    assert status["message"]["parts"] == [{"text": "boom", "mediaType": "text/plain"}]
+    parsed = json_format.ParseDict(response["result"], Task())
+    assert parsed.status.message.parts[0].text == "boom"
 
 
 async def test_refresh_task_marks_missing_response_failed() -> None:
@@ -395,10 +416,10 @@ async def test_tasks_cancel_queued_task_without_calling_harnessrouter() -> None:
     _seed_task(service, "task-1", state="submitted", response_id=None)
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/cancel", {"id": "task-1"})
+        AGENT_ID, _envelope("CancelTask", {"id": "task-1"})
     )
 
-    assert response["result"]["status"]["state"] == "canceled"
+    assert response["result"]["status"]["state"] == "TASK_STATE_CANCELED"
     assert client.canceled == []
     task = await service._repository.get_task("task-1")
     assert task["cancel_requested"] is True
@@ -411,11 +432,11 @@ async def test_tasks_cancel_in_flight_task_cancels_harnessrouter_response() -> N
     _seed_task(service, "task-1")
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/cancel", {"taskId": "task-1"})
+        AGENT_ID, _envelope("CancelTask", {"id": "task-1"})
     )
 
     assert client.canceled == ["resp-1"]
-    assert response["result"]["status"]["state"] == "canceled"
+    assert response["result"]["status"]["state"] == "TASK_STATE_CANCELED"
 
 
 async def test_tasks_cancel_keeps_task_when_cancel_call_fails() -> None:
@@ -428,10 +449,10 @@ async def test_tasks_cancel_keeps_task_when_cancel_call_fails() -> None:
     _seed_task(service, "task-1")
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/cancel", {"id": "task-1"})
+        AGENT_ID, _envelope("CancelTask", {"id": "task-1"})
     )
 
-    assert response["result"]["status"]["state"] == "working"
+    assert response["result"]["status"]["state"] == "TASK_STATE_WORKING"
     task = await service._repository.get_task("task-1")
     assert task["cancel_requested"] is True
 
@@ -443,10 +464,10 @@ async def test_tasks_cancel_terminal_task_is_noop() -> None:
     _seed_task(service, "task-1", state="completed")
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/cancel", {"id": "task-1"})
+        AGENT_ID, _envelope("CancelTask", {"id": "task-1"})
     )
 
-    assert response["result"]["status"]["state"] == "completed"
+    assert response["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
     assert client.canceled == []
 
 
@@ -456,7 +477,7 @@ async def test_tasks_cancel_unknown_task() -> None:
     service, _, _ = _service(agents=agents)
 
     response = await service.handle_jsonrpc(
-        AGENT_ID, _envelope("tasks/cancel", {"id": "nope"})
+        AGENT_ID, _envelope("CancelTask", {"id": "nope"})
     )
 
     assert response["error"]["code"] == TASK_NOT_FOUND

@@ -239,8 +239,8 @@ SDK: cards and JSON-RPC bodies are plain dicts.
   "harness_id"}`), keeps `created_at` and `call_count` on update, and marks
   bridge records whose harness disappeared inactive.
 - `repository.A2ABridgeRepository` owns the context map and the FIFO task queue.
-- `service.BridgeService` is the JSON-RPC surface: card lookup, `message/send`
-  admission, `tasks/get` refresh, and `tasks/cancel` (see
+- `service.BridgeService` is the A2A 1.0 JSON-RPC surface: card lookup,
+  `SendMessage` admission, `GetTask` refresh, and `CancelTask` (see
   [HarnessRouter A2A bridge](#harnessrouter-a2a-bridge)).
 - `worker.A2ABridgeWorker` drains submitted tasks through HarnessRouter and
   triggers the reconcile.
@@ -2856,31 +2856,35 @@ A2A 1.0 JSON-RPC agent. The endpoints under `api_prefix` (default
   returns 403 `A2A bridge is only reachable from loopback`. The route is 503
   `A2A bridge is unavailable` when the bridge is not built.
 
-Methods:
+Methods (A2A 1.0 JSON-RPC):
 
-- `message/send` takes `params.message.parts` text parts (`kind` or `type` is
-  `text`, joined with newlines) and a context id from `message.contextId` or
-  `params.contextId` (a new hex id when absent; a context owned by another
-  agent returns `-32602`). It creates a `submitted` task with the next per-context
-  `seq`. With a truthy `params.blocking` or
-  `params.configuration.blocking`, the request polls until the task is terminal
-  or `backend.a2a_bridge_blocking_timeout_seconds` elapses, then returns the task
-  view; otherwise it returns the `submitted` view immediately. A task view is
-  `{"kind": "task", "id", "contextId", "status": {"state", "timestamp",
+- `SendMessage` takes ProtoJSON `params.message` (`role: "ROLE_USER"`, `parts`
+  with `text`, joined with newlines) and the context id from
+  `message.contextId` (a new hex id when absent; a context owned by another
+  agent returns `-32602`). It creates a `submitted` task with the next
+  per-context `seq`. Unless `configuration.returnImmediately` is true, the
+  request polls until the task is terminal or
+  `backend.a2a_bridge_blocking_timeout_seconds` elapses, then returns the task
+  view; otherwise it returns the `submitted` view immediately. The result is a
+  `SendMessageResponse`: `{"task": <Task>}` where the task view is
+  `{"id", "contextId", "status": {"state": "TASK_STATE_*", "timestamp"?,
   "message"?}, "artifacts"?: [{"artifactId", "name": "response", "parts"}]}`.
-  Failed and canceled tasks carry the error text as an agent status message;
-  completed tasks put `result_text` in one text artifact.
-- `tasks/get` accepts `params.id` (or `taskId`) and refreshes the task from
-  HarnessRouter before returning its view. `tasks/cancel` cancels a `submitted`
-  task or a task with no response id immediately, otherwise sets
-  `cancel_requested`, calls `POST /v1/responses/{id}/cancel`, and marks the task
-  `canceled` (a failed cancel call falls back to a refresh).
+  Failed and canceled tasks carry the error text as a `ROLE_AGENT` status
+  message; completed tasks put `result_text` in one text artifact.
+- `GetTask` accepts `params.id` and refreshes the task from HarnessRouter
+  before returning the task view. `CancelTask` cancels a `submitted` task or a
+  task with no response id immediately, otherwise sets `cancel_requested`,
+  calls `POST /v1/responses/{id}/cancel`, and marks the task `canceled` (a
+  failed cancel call falls back to a refresh).
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method
   not found, `-32602` invalid params, and `-32001` for an unknown agent or
   task (including a task owned by another agent).
 
-Task states are `submitted`, `working`, `completed`, `failed`, and `canceled`
-(the last three are terminal). The `A2ABridgeWorker` loop reconciles harnesses
+Internal task states are `submitted`, `working`, `completed`, `failed`, and
+`canceled` (the last three are terminal); the 1.0 wire view maps them to
+`TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING`, `TASK_STATE_COMPLETED`,
+`TASK_STATE_FAILED`, and `TASK_STATE_CANCELED`. The `A2ABridgeWorker` loop
+reconciles harnesses
 on start and every `backend.a2a_bridge_reconcile_interval_seconds` (listing
 `GET /v1/harnesses` and keeping `base == "kimi"`), refreshes every `working` task via
 `GET /v1/responses/{id}`, and claims `submitted` tasks FIFO (skipping contexts
