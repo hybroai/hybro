@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -18,7 +18,7 @@ from a2a_bridge.models import (
 from a2a_bridge.protocols import A2ABridgeForbiddenError
 from a2a_bridge.repository import A2ABridgeRepository
 from common.protocols import JsonValue
-from common.utils.time import utcnow
+from common.utils.time import ensure_utc, utcnow
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
 _JSONRPC_VERSION = "2.0"
@@ -402,8 +402,17 @@ def _response_updates(task: dict[str, Any], response: dict[str, Any]) -> dict[st
 def _timestamp(task: dict[str, Any]) -> str:
     value = task.get("updated_at")
     if isinstance(value, datetime):
-        return value.isoformat()
+        return _protojson_timestamp(ensure_utc(value))
     return str(value) if value is not None else ""
+
+
+def _protojson_timestamp(value: datetime) -> str:
+    # Mongo returns naive UTC datetimes; ProtoJSON Timestamp rejects a zone-less string.
+    utc_value = value.astimezone(UTC)
+    text = utc_value.strftime("%Y-%m-%dT%H:%M:%S")
+    if utc_value.microsecond:
+        text += f".{utc_value.microsecond:06d}"
+    return text + "Z"
 
 
 def _task_view(task: dict[str, Any]) -> dict[str, Any]:

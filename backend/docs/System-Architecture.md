@@ -2871,6 +2871,8 @@ Methods (A2A 1.0 JSON-RPC):
   "message"?}, "artifacts"?: [{"artifactId", "name": "response", "parts"}]}`.
   Failed and canceled tasks carry the error text as a `ROLE_AGENT` status
   message; completed tasks put `result_text` in one text artifact.
+  `status.timestamp` is the last update as ProtoJSON RFC 3339 UTC text ending
+  in `Z` (a zone-less `isoformat()` value is rejected by the protobuf client).
 - `GetTask` accepts `params.id` and refreshes the task from HarnessRouter
   before returning the task view. `CancelTask` cancels a `submitted` task or a
   task with no response id immediately, otherwise sets `cancel_requested`,

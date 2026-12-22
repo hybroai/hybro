@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -218,6 +220,10 @@ async def test_message_send_non_blocking_creates_context_and_task() -> None:
     assert result["contextId"] == "ctx-1"
     assert result["status"]["state"] == "TASK_STATE_SUBMITTED"
     assert "artifacts" not in result
+    assert re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z",
+        result["status"]["timestamp"],
+    )
     parsed = json_format.ParseDict(response["result"], SendMessageResponse())
     assert parsed.task.id == result["id"]
     context = await service._repository.get_context("ctx-1")
@@ -305,6 +311,38 @@ async def test_message_send_blocking_returns_submitted_on_timeout() -> None:
     )
 
     assert response["result"]["task"]["status"]["state"] == "TASK_STATE_SUBMITTED"
+
+
+async def test_message_send_blocking_emits_protojson_timestamp_for_naive_datetime() -> (
+    None
+):
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents, blocking_timeout=2.0)
+
+    async def finish() -> None:
+        await asyncio.sleep(0.03)
+        # pymongo returns naive UTC datetimes unless the client is tz_aware.
+        service._repository._tasks.documents[0].update(
+            {
+                "state": "completed",
+                "result_text": "done",
+                "updated_at": datetime(2026, 12, 22, 16, 1, 48, 850123),
+            }
+        )
+
+    finisher = asyncio.create_task(finish())
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("SendMessage", _message_params())
+    )
+    await finisher
+
+    task = response["result"]["task"]
+    assert task["status"]["timestamp"] == "2026-12-22T16:01:48.850123Z"
+    parsed = json_format.ParseDict(response["result"], SendMessageResponse())
+    expected = datetime(2026, 12, 22, 16, 1, 48, 850123, tzinfo=UTC)
+    assert parsed.task.status.timestamp.seconds == int(expected.timestamp())
+    assert parsed.task.status.timestamp.nanos == 850123000
 
 
 async def test_tasks_get_errors() -> None:
