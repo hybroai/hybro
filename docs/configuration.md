@@ -274,13 +274,13 @@ Passthrough Runs (session sends, no orchestrator model turns):
 | Field | Default | Meaning |
 |---|---|---|
 | `backend.orchestrator_passthrough_deadline_seconds` | `600` | Seconds an agent may hold a step's request open, whether it streams or not; at the limit the step fails with `time_limit_exceeded`. A task the agent goes on with after that does not count (see `backend.orchestrator_call_wait_ceiling_hours`). A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`; a larger one is cut to this value. The open request also ends after 600 seconds without data from the agent, however high this is. Must be greater than 0. |
-| `backend.orchestrator_passthrough_max_transport_retries_per_call` | `2` | Transport retries for the single Agent call. Must be greater than 0. |
+| `backend.orchestrator_passthrough_max_transport_retries_per_call` | `2` | Has no effect. A later release removes it. Still checked: it must be greater than 0. |
 
 Sessions:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.session_run_start_grace_seconds` | `10` | Seconds after a send without any lifecycle event for the request before the session reports `failed` with `run_not_started`, unless this process is still running the task that starts the run. Must be greater than 0. |
+| `backend.session_run_start_grace_seconds` | `10` | Has no effect. A later release removes it. Still checked: it must be greater than 0. |
 
 Background passes:
 

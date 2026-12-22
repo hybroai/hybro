@@ -29,8 +29,7 @@ from typing import Any, Literal
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from approval import Approval, Question, call_question, visible_text
-from client.models import ClientIdentity
-from client.protocols import ClientRegistry
+from client.protocols import ClientIdentity, ClientRegistry
 from common.dto.agent import AgentInfo
 from common.dto.hitl import HITLAnswer, HITLQuestionSpec
 from common.dto.question import Decision, QuestionAnswer

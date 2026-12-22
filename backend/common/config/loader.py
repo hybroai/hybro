@@ -139,13 +139,10 @@ class Settings(BaseModel):
     # owner; None means no limit.
     approval_deadline_hours: float | None = Field(default=168.0, gt=0, le=87600)
 
-    # Sessions. A step with no lifecycle event within this grace after its
-    # send reads as not started.
+    # Accepted and without effect: a send and its call are stored in one commit.
     session_run_start_grace_seconds: float = Field(default=10.0, gt=0)
 
-    # Orchestrator canary observability (step 8). The canary job is disabled by
-    # default and reads only the existing orchestrator durable stores. Thresholds
-    # follow the suggested §8.2 initial values and are tuned before launch.
+    # Accepted and without effect: there is no canary job.
     orchestrator_canary_enabled: bool = False
     orchestrator_canary_run_failure_rate_max: float = Field(default=0.01, ge=0)
     orchestrator_canary_run_failure_window_seconds: int = Field(default=300, gt=0)

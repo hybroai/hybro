@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from client.models import ClientIdentity
+from client.protocols import ClientIdentity
 from common.dto.question import Decision
 from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
 from models.session import (

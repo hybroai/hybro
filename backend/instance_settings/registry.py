@@ -265,7 +265,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "integer",
         "Direct call transport retries",
-        "Retries of a failed connection to the mentioned agent.",
+        "Has no effect. A later release removes it.",
     ),
     _spec(
         "backend",
@@ -274,8 +274,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "number",
         "Session start grace (seconds)",
-        "How long after a send a step may show no activity before it reads "
-        "as not started.",
+        "Has no effect. A later release removes it.",
     ),
     _spec(
         "backend",

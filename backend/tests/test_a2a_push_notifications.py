@@ -95,11 +95,18 @@ def test_push_callback_base_url_rejects_unsafe_values(raw):
         validate_backend({"a2a_push_callback_base_url": raw})
 
 
-def test_the_settings_page_says_that_the_address_has_no_effect():
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend.a2a_push_callback_base_url",
+        "backend.orchestrator_passthrough_max_transport_retries_per_call",
+        "backend.session_run_start_grace_seconds",
+    ],
+)
+def test_the_settings_page_says_that_the_setting_has_no_effect(path):
     from instance_settings.registry import field_spec
 
-    spec = field_spec("backend.a2a_push_callback_base_url")
-    assert spec.description.startswith("Has no effect:")
+    assert field_spec(path).description.startswith("Has no effect")
 
 
 # -- the deprecated route ----------------------------------------------------

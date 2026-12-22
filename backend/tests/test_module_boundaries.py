@@ -24,6 +24,7 @@ DOMAIN_MODULES = frozenset(
         "agent",
         "approval",
         "chat",
+        "client",
         "conversation",
         "delivery",
         "diagnostics",
@@ -37,7 +38,6 @@ DOMAIN_MODULES = frozenset(
         "policy",
         "room_files",
         "session",
-        "source",
     }
 )
 SHARED_ROOTS = ("common", "models")

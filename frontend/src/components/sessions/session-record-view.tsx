@@ -248,11 +248,6 @@ const QUESTION_END: Partial<Record<SessionStepQuestion['outcome'], string>> = {
 // the run's own summary and is shown as it is; an unknown code is not shown.
 const FAILURE_TEXT: Record<string, string> = {
   budget_exhausted: 'The run used up its execution budget.',
-  provider_error: 'The model provider returned an error.',
-  assembly_error: 'The request could not be prepared.',
-  tool_failure: 'An agent call failed.',
-  hitl_error: 'A question could not be completed.',
-  rejected: 'The request was rejected.',
   time_limit_exceeded: 'The step ran over its time limit.',
   question_expired: 'You did not answer in time.',
   question_limit_reached: 'The agent asked too many questions.',
@@ -266,6 +261,21 @@ const FAILURE_TEXT: Record<string, string> = {
   subnet_not_found: 'The network was not found.',
   forbidden: 'Access to the network was refused.',
   internal_error: 'The run could not be completed.',
+  interrupted: 'Hybro stopped while the agent was working.',
+  record_unreadable: 'Hybro could not read this request.',
+  agent_card_transport_unavailable: 'The agent’s card could not be fetched.',
+  agent_card_invalid: 'The agent’s card is not valid.',
+  agent_address_refused: 'The agent’s card points to an address that Hybro does not allow.',
+  skill_not_found: 'The agent does not have this skill.',
+  agent_failed: 'The agent failed the task.',
+  agent_rejected: 'The agent rejected the task.',
+  agent_canceled: 'The agent canceled the task.',
+  agent_expired: 'The agent’s task expired.',
+  agent_task_unfinished: 'Hybro did not get the end of the agent’s task.',
+  delivery_uncertain: 'The connection failed during the send. The agent may have received the request.',
+  agent_error_response: 'The agent answered with an error.',
+  agent_reply_too_large: 'The agent’s reply is too long.',
+  agent_call_error: 'The agent call failed.',
 }
 
 function failureText({ reason, questions }: SessionStep): string | null {
