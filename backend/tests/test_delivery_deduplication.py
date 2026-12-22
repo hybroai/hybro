@@ -1,13 +1,15 @@
-import asyncio
-
 import pytest
 
-from common.errors import TransientError
 from delivery.config import DeliveryConfig
 from delivery.sse.deduplication import (
+    DeliveryReservation,
     DeliveryReservationStatus,
     TerminalStatusDeduplicator,
 )
+
+RESERVED = DeliveryReservationStatus.RESERVED
+IN_FLIGHT = DeliveryReservationStatus.IN_FLIGHT
+ALREADY_DELIVERED = DeliveryReservationStatus.ALREADY_DELIVERED
 
 
 class FakeTimer:
@@ -21,436 +23,95 @@ class FakeTimer:
         self.value += seconds
 
 
-class FakeRedisKV:
-    def __init__(self, *, setnx_result=True, error: Exception | None = None):
-        self.setnx_result = setnx_result
-        self.error = error
-        self.calls: list[tuple[str, str, int]] = []
-        self.values: dict[str, str] = {}
-        self.set_calls: list[tuple[str, str, int]] = []
-        self.compare_deleted: list[tuple[str, str]] = []
-        self.compare_sets: list[tuple[str, str, str, int]] = []
-
-    async def set(self, key: str, value: str, *, ttl: int) -> None:
-        self.set_calls.append((key, value, ttl))
-        if self.error is not None:
-            raise self.error
-        self.values[key] = value
-
-    async def setnx(self, key: str, value: str, ttl: int) -> bool:
-        self.calls.append((key, value, ttl))
-        if self.error is not None:
-            raise self.error
-        if self.setnx_result:
-            self.values[key] = value
-        return self.setnx_result
-
-    async def get(self, key: str) -> str | None:
-        if self.error is not None:
-            raise self.error
-        return self.values.get(key)
-
-    async def compare_set(
-        self,
-        key: str,
-        expected_value: str,
-        value: str,
-        *,
-        ttl: int,
-    ) -> bool:
-        self.compare_sets.append((key, expected_value, value, ttl))
-        if self.error is not None:
-            raise self.error
-        if self.values.get(key) != expected_value:
-            return False
-        self.values[key] = value
-        return True
-
-    async def compare_delete(self, key: str, expected_value: str) -> bool:
-        self.compare_deleted.append((key, expected_value))
-        if self.error is not None:
-            raise self.error
-        if self.values.get(key) != expected_value:
-            return False
-        self.values.pop(key)
-        return True
-
-
-async def _deliver_once(dedup: TerminalStatusDeduplicator, **kwargs) -> bool:
-    """Reserve and confirm one terminal delivery, as the publisher does."""
-    reservation = await dedup.reserve(**kwargs)
-    if reservation.status != DeliveryReservationStatus.RESERVED:
-        return False
-    return await dedup.confirm(reservation)
-
-
-class SharedNXRedisKV(FakeRedisKV):
-    def __init__(self):
-        super().__init__()
-
-    async def setnx(self, key: str, value: str, ttl: int) -> bool:
-        self.calls.append((key, value, ttl))
-        if key in self.values:
-            return False
-        self.values[key] = value
-        return True
+def _reserve(
+    dedup: TerminalStatusDeduplicator, delivery_id: str | None = None
+) -> DeliveryReservation:
+    return dedup.reserve(
+        conversation_id="room-1", message_id="msg-1", delivery_id=delivery_id
+    )
 
 
 @pytest.mark.core
-@pytest.mark.asyncio
-async def test_first_terminal_status_passes_and_second_l1_hit_suppresses():
-    redis = FakeRedisKV(setnx_result=True)
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
+def test_an_ended_message_is_delivered_once():
+    dedup = TerminalStatusDeduplicator(config=DeliveryConfig())
 
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-    assert not await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-    )
+    first = _reserve(dedup)
+    assert first.status == RESERVED
+    dedup.mark_delivered_after_acceptance(first)
 
-    assert len(redis.calls) == 1
-    assert redis.calls[0][0::2] == ("terminal:room-1:msg-1", 30)
-    assert redis.calls[0][1] != "completed"
-    assert redis.compare_sets[0][3] == 300
-    assert "room-1:msg-1" in dedup.cache
-    assert "room-1:msg-1" not in dedup.reservations
+    assert _reserve(dedup).status == ALREADY_DELIVERED
+    assert list(dedup.delivered) == ["room-1:msg-1"]
+    assert list(dedup.reservations) == []
 
 
-@pytest.mark.asyncio
-async def test_stable_delivery_id_is_the_cross_instance_dedup_key():
-    redis = SharedNXRedisKV()
-    first = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-    replay = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
+def test_a_delivery_id_is_the_key_when_there_is_one():
+    dedup = TerminalStatusDeduplicator(config=DeliveryConfig())
 
-    assert await _deliver_once(
-        first,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-        delivery_id="terminal:event-1:processing",
-    )
-    assert not await _deliver_once(
-        replay,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-        delivery_id="terminal:event-1:processing",
-    )
+    dedup.mark_delivered_after_acceptance(_reserve(dedup, "terminal:event-1:status"))
 
-    assert redis.calls[0][0] == "terminal:delivery:terminal:event-1:processing"
-    assert "delivery:terminal:event-1:processing" in first.cache
-    assert "delivery:terminal:event-1:processing" not in first.reservations
+    assert list(dedup.delivered) == ["delivery:terminal:event-1:status"]
+    assert _reserve(dedup, "terminal:event-1:status").status == ALREADY_DELIVERED
+    assert _reserve(dedup, "terminal:event-2:status").status == RESERVED
 
 
-@pytest.mark.asyncio
-async def test_crashed_reservation_is_in_flight_then_retryable_after_expiry():
-    redis = SharedNXRedisKV()
-    crashed = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-    observer = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-
-    reservation = await crashed.reserve(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-        delivery_id="terminal:event-1:processing",
-    )
-    assert reservation.status == DeliveryReservationStatus.RESERVED
-
-    in_flight = await observer.reserve(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-        delivery_id="terminal:event-1:processing",
-    )
-    assert in_flight.status == DeliveryReservationStatus.IN_FLIGHT
-
-    # Simulate Redis reservation TTL expiry after the reserving worker crashed.
-    redis.values.clear()
-    retry = await observer.reserve(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-        delivery_id="terminal:event-1:processing",
-    )
-    assert retry.status == DeliveryReservationStatus.RESERVED
-    assert await observer.confirm(retry)
-    assert redis.calls[-1][2] == 30
-    assert redis.compare_sets[-1][3] == 300
-
-    replay = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-    confirmed = await replay.reserve(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-        delivery_id="terminal:event-1:processing",
-    )
-    assert confirmed.status == DeliveryReservationStatus.ALREADY_DELIVERED
-
-
-@pytest.mark.asyncio
-async def test_l2_redis_nx_miss_suppresses_terminal_status():
-    redis = FakeRedisKV(setnx_result=False)
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-
-    assert not await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-    assert len(redis.calls) == 1
-    assert redis.calls[0][0::2] == ("terminal:room-1:msg-1", 30)
-    assert dedup.cache.get("room-1:msg-1") is None
-
-
-@pytest.mark.asyncio
-async def test_custom_terminal_prefix_and_ttl_are_used_for_l2():
-    redis = FakeRedisKV(setnx_result=True)
-    config = DeliveryConfig(
-        redis_terminal_key_prefix="termx:",
-        terminal_dedup_ttl_seconds=7,
-        terminal_reservation_ttl_seconds=3,
-    )
-    dedup = TerminalStatusDeduplicator(config=config, redis_kv=redis)
-
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-
-    assert len(redis.calls) == 1
-    assert redis.calls[0][0::2] == ("termx:room-1:msg-1", 3)
-
-
-@pytest.mark.asyncio
-async def test_failed_delivery_release_clears_owned_l1_and_l2_reservations():
-    redis = FakeRedisKV(setnx_result=True)
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-
-    reservation = await dedup.reserve(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-    assert reservation.status == DeliveryReservationStatus.RESERVED
-    await dedup.release(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-        reservation=reservation,
-    )
-
-    assert "room-1:msg-1" not in dedup.reservations
-    assert redis.compare_deleted == [("terminal:room-1:msg-1", redis.calls[0][1])]
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-
-
-@pytest.mark.asyncio
-async def test_release_does_not_delete_a_reclaimed_reservation():
-    redis = FakeRedisKV(setnx_result=True)
-    dedup = TerminalStatusDeduplicator(
-        config=DeliveryConfig(),
-        redis_kv=redis,
-        claim_id_factory=lambda: "owner-1",
-    )
-
-    reservation = await dedup.reserve(
-        conversation_id="room-1", message_id="msg-1", status="completed"
-    )
-    redis.values["terminal:room-1:msg-1"] = "owner-2"
-
-    await dedup.release(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-        reservation=reservation,
-    )
-
-    assert redis.values["terminal:room-1:msg-1"] == "owner-2"
-    assert redis.compare_deleted == [("terminal:room-1:msg-1", "owner-1")]
-
-
-@pytest.mark.asyncio
-async def test_multi_instance_loser_does_not_poison_l1_after_owner_release():
-    redis = SharedNXRedisKV()
-    owner = TerminalStatusDeduplicator(
-        config=DeliveryConfig(),
-        redis_kv=redis,
-        claim_id_factory=lambda: "owner",
-    )
-    loser = TerminalStatusDeduplicator(
-        config=DeliveryConfig(),
-        redis_kv=redis,
-        claim_id_factory=lambda: "loser",
-    )
-
-    reservation = await owner.reserve(
-        conversation_id="room-1", message_id="msg-1", status="completed"
-    )
-    assert not await _deliver_once(
-        loser, conversation_id="room-1", message_id="msg-1", status="completed"
-    )
-    assert "room-1:msg-1" not in loser.cache
-
-    await owner.release(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-        reservation=reservation,
-    )
-    assert await _deliver_once(
-        loser, conversation_id="room-1", message_id="msg-1", status="completed"
-    )
-
-
-@pytest.mark.asyncio
-async def test_l1_ttl_uses_custom_config():
+def test_an_abandoned_reservation_can_be_retried_after_its_lease():
     timer = FakeTimer()
-    redis = FakeRedisKV(setnx_result=True)
+    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), timer=timer)
+    abandoned = _reserve(dedup)
+
+    timer.advance(29)
+    assert _reserve(dedup).status == IN_FLIGHT
+    timer.advance(2)
+    retry = _reserve(dedup)
+    assert retry.status == RESERVED
+
+    # The first owner comes back late: it does not release the second one's.
+    dedup.release(abandoned)
+    assert _reserve(dedup).status == IN_FLIGHT
+    dedup.mark_delivered_after_acceptance(retry)
+    assert _reserve(dedup).status == ALREADY_DELIVERED
+
+
+def test_a_released_reservation_can_be_reserved_again():
+    dedup = TerminalStatusDeduplicator(config=DeliveryConfig())
+
+    dedup.release(_reserve(dedup))
+
+    assert _reserve(dedup).status == RESERVED
+
+
+def test_an_accepted_delivery_counts_after_its_lease_ended():
+    timer = FakeTimer()
+    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), timer=timer)
+    reservation = _reserve(dedup)
+
+    timer.advance(31)
+    dedup.mark_delivered_after_acceptance(reservation)
+
+    assert _reserve(dedup).status == ALREADY_DELIVERED
+
+
+def test_a_delivery_is_forgotten_after_the_configured_time():
+    timer = FakeTimer()
     config = DeliveryConfig(terminal_dedup_ttl_seconds=7)
-    dedup = TerminalStatusDeduplicator(config=config, redis_kv=redis, timer=timer)
+    dedup = TerminalStatusDeduplicator(config=config, timer=timer)
+    dedup.mark_delivered_after_acceptance(_reserve(dedup))
 
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-    assert not await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-
-    timer.advance(8)
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-
-    assert len(redis.calls) == 2
+    timer.advance(6)
+    assert _reserve(dedup).status == ALREADY_DELIVERED
+    timer.advance(2)
+    assert _reserve(dedup).status == RESERVED
 
 
-@pytest.mark.asyncio
-async def test_redis_failure_degrades_to_l1_only_without_escaping():
-    redis = FakeRedisKV(error=TransientError("redis down"))
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-    assert not await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-    )
-
-
-@pytest.mark.asyncio
-async def test_concurrent_redis_failures_create_only_one_l1_reservation_owner():
-    class YieldingFailedRedis(FakeRedisKV):
-        async def setnx(self, key: str, value: str, ttl: int) -> bool:
-            await asyncio.sleep(0)
-            return await super().setnx(key, value, ttl)
-
-    redis = YieldingFailedRedis(error=TransientError("redis down"))
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-
-    reservations = await asyncio.gather(
-        *(
-            dedup.reserve(
-                conversation_id="room-1",
-                message_id="msg-1",
-                status="failed",
-                delivery_id="terminal:event-1:processing",
-            )
-            for _ in range(8)
-        )
-    )
-
-    assert [item.status for item in reservations].count(
-        DeliveryReservationStatus.RESERVED
-    ) == 1
-    assert [item.status for item in reservations].count(
-        DeliveryReservationStatus.IN_FLIGHT
-    ) == 7
-    owner = next(
-        item
-        for item in reservations
-        if item.status == DeliveryReservationStatus.RESERVED
-    )
-    assert dedup.reservations[owner.dedup_key].claim_id == owner.claim_id
-
-
-@pytest.mark.asyncio
-async def test_redis_failed_l1_reservation_confirms_after_redis_recovers():
-    redis = FakeRedisKV(error=TransientError("redis down"))
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=redis)
-
-    reservation = await dedup.reserve(
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="failed",
-        delivery_id="terminal:event-1:processing",
-    )
-    assert reservation.l2_owned is False
-
-    # Redis recovers, but the L1-only reservation never owned an L2 key.
-    redis.error = None
-    assert await dedup.confirm(reservation)
-    assert redis.values == {}
-    assert "delivery:terminal:event-1:processing" in dedup.cache
-    assert "delivery:terminal:event-1:processing" not in dedup.reservations
-
-
-@pytest.mark.asyncio
-async def test_missing_redis_uses_l1_only():
-    dedup = TerminalStatusDeduplicator(config=DeliveryConfig(), redis_kv=None)
-
-    assert await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-    assert not await _deliver_once(
-        dedup,
-        conversation_id="room-1",
-        message_id="msg-1",
-        status="completed",
-    )
-
-
-def test_l1_cache_uses_configured_maxsize_and_ttl():
+def test_the_caches_use_the_configured_size_and_times():
     config = DeliveryConfig(
         terminal_dedup_cache_maxsize=2,
         terminal_dedup_ttl_seconds=7,
     )
-    dedup = TerminalStatusDeduplicator(config=config, redis_kv=None)
+    dedup = TerminalStatusDeduplicator(config=config)
 
-    assert dedup.cache.maxsize == 2
-    assert dedup.cache.ttl == 7
+    assert dedup.delivered.maxsize == 2
+    assert dedup.delivered.ttl == 7
     assert dedup.reservations.maxsize == 2
     assert dedup.reservations.ttl == 6
 

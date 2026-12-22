@@ -12,7 +12,6 @@ import pytest
 
 import container
 from common.config.loader import Settings
-from common.observability import get_instance_id
 from common.observability.logging import StructuredFormatter
 from common.observability.sinks import RingBufferSink, SinkHandler
 from container import configured_public_secret_values
@@ -96,9 +95,6 @@ class _Probe:
 
 def _fakes(**overrides) -> dict:
     delivery = SimpleNamespace(
-        refresh_health=_Probe(),
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
         room_connections={"r1": {"c1": object(), "c2": object()}, "r2": {}},
     )
 
@@ -120,66 +116,36 @@ def _fakes(**overrides) -> dict:
         ),
         "mongo": SimpleNamespace(ping=_Probe(True)),
         "delivery_facade": delivery,
-        "redis_runtime": SimpleNamespace(
-            command_client=SimpleNamespace(is_connected=True)
-        ),
-        "leader": object(),
         "agent_repository": _Agents(),
-        "settings": Settings(redis_url="redis://cache:6379/0"),
         "store_sink": None,
     }
     values.update(overrides)
     return values
 
 
-async def test_health_reads_the_flags_after_both_refreshes():
-    fakes = _fakes()
+async def test_health_reports_no_redis():
+    health = await container.build_snapshot_sources(**_fakes()).health()
 
-    health = await container.build_snapshot_sources(**fakes).health()
-
-    assert fakes["delivery_facade"].refresh_health.calls == 1
-    assert fakes["mongo"].ping.calls == 1
     assert health == HealthSection(
         mongo_connected=True,
-        redis_expected=True,
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
-        redis_runtime_connected=True,
+        redis_expected=False,
+        delivery_pubsub_connected=False,
+        delivery_kv_connected=False,
+        redis_runtime_connected=False,
         agent_search_index_ready=True,
     )
 
 
 @pytest.mark.parametrize("failure", ["raises", "hangs"])
-@pytest.mark.parametrize("subsystem", ["delivery_facade", "mongo"])
-async def test_a_failed_probe_clears_only_its_own_flags(
-    monkeypatch, failure, subsystem
-):
+async def test_a_failed_ping_is_not_connected(monkeypatch, failure):
     monkeypatch.setattr(container, "_HEALTH_PROBE_SECONDS", 0.05)
     fakes = _fakes()
-    probe = (
-        fakes[subsystem].ping
-        if subsystem == "mongo"
-        else fakes[subsystem].refresh_health
-    )
-    setattr(probe, failure, True)
+    setattr(fakes["mongo"].ping, failure, True)
 
     health = await container.build_snapshot_sources(**fakes).health()
 
-    flags = {
-        "delivery_facade": {"delivery_pubsub_connected", "delivery_kv_connected"},
-        "mongo": {"mongo_connected"},
-    }
-    all_flags = set().union(*flags.values()) | {"redis_runtime_connected"}
-    for flag in all_flags:
-        assert getattr(health, flag) is (flag not in flags[subsystem]), flag
-
-
-async def test_health_without_redis_expects_none():
-    health = await container.build_snapshot_sources(
-        **_fakes(settings=Settings(redis_url=""))
-    ).health()
-
-    assert health.redis_expected is False
+    assert health.mongo_connected is False
+    assert health.agent_search_index_ready is True
 
 
 async def test_mongo_ping_false_is_not_connected():
@@ -209,25 +175,10 @@ async def test_agents_returns_the_raw_visible_records():
     }
 
 
-@pytest.mark.parametrize(("leader", "enabled"), [(object(), True), (None, False)])
-def test_leader_section(leader, enabled):
-    section = container.build_snapshot_sources(**_fakes(leader=leader)).leader()
-
-    assert section.enabled is enabled
-    assert section.instance_id == get_instance_id()
-
-
 def test_sse_counts_rooms_and_connections():
     section = container.build_snapshot_sources(**_fakes()).sse()
 
     assert section == SseSection(rooms=2, connections=2)
-
-
-def test_no_recovery_source_or_canary_runs_in_this_build():
-    sources = container.build_snapshot_sources(**_fakes())
-
-    assert sources.recovery_run is None
-    assert sources.canary is None
 
 
 def test_store_section_with_a_sink(monkeypatch):

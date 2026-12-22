@@ -570,7 +570,7 @@ def configure_logging(
     access_logger.propagate = False
     access_logger.disabled = True
 
-    for logger_name in ("httpx", "httpcore", "pymongo", "motor", "redis"):
+    for logger_name in ("httpx", "httpcore", "pymongo", "motor"):
         logger = logging.getLogger(logger_name)
         logger.handlers.clear()
         logger.propagate = True

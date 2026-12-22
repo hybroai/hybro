@@ -7,21 +7,6 @@ import inspect
 import pytest
 
 
-def test_health_body_drops_the_legacy_redis_key():
-    from main import compute_health_status
-
-    result = compute_health_status(
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
-        redis_runtime_connected=True,
-        redis_url="redis://localhost:6379/0",
-        agent_search_index_ready=True,
-    )
-
-    assert "legacy_redis_service_connected" not in result["body"]
-    assert result["body"]["redis_service_connected"] is True
-
-
 def test_turn_notes_json_has_no_retired_provider_fallback():
     from common.utils import context_utils
 

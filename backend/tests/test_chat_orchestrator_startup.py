@@ -63,7 +63,6 @@ def test_the_lifespan_refuses_several_workers_before_anything_is_written():
         "refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)"
     )
     assert refuse < source.index("await mongo_dal.connect()")
-    assert refuse < source.index("check_multi_worker_safety(")
     assert refuse < source.index(".ensure_managed_client()")
 
 

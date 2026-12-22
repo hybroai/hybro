@@ -12,21 +12,15 @@ from common.protocols.agent_protocols import (
     AgentRegistry,
 )
 from common.protocols.dal_protocols import (
-    LeaderElector,
     MongoChangeStream,
     MongoCollection,
     MongoDAL,
-    RedisKV,
-    RedisPubSub,
 )
 from common.protocols.delivery_protocols import (
     DeliveryEventPublisher,
     EventPublisher,
     SSEConnectionLike,
     SSERouteTransport,
-)
-from common.protocols.execution_protocols import (
-    RoomDistributedLock,
 )
 from common.protocols.json_types import JsonMap, JsonScalar, JsonValue
 from common.protocols.llm_protocols import (
@@ -67,13 +61,9 @@ __all__ = [
     "LLMStreamGateway",
     "LLMStructuredGateway",
     "LLMTextGateway",
-    "LeaderElector",
     "MongoChangeStream",
     "MongoCollection",
     "MongoDAL",
-    "RedisKV",
-    "RedisPubSub",
-    "RoomDistributedLock",
     "RoomOwnershipReader",
     "RoomRepository",
     "RoomRouteRecord",

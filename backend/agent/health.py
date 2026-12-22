@@ -9,7 +9,6 @@ from common.config.loader import settings
 from common.observability import events as E
 from common.observability import get_logger, traced_create_task
 from common.observability.job_runs import job_runs
-from common.protocols import LeaderElector
 from common.types import AgentCard as CommonAgentCard
 from models.agent import (
     AGENT_CARD_HEALTH_NO_SYNC,
@@ -72,6 +71,7 @@ class AgentHealthService:
         initial_retry_delay: float = 30.0,  # First retry after 30s
         max_retry_delay: float = 120.0,  # Cap retry delay at 2 min
         backoff_multiplier: float = 2.0,  # Double delay each retry
+        job_name: str | None = None,
     ):
         """
         Initialize the health check service.
@@ -83,6 +83,7 @@ class AgentHealthService:
             initial_retry_delay: Initial retry delay in seconds
             max_retry_delay: Maximum retry delay in seconds
             backoff_multiplier: Backoff multiplier for the retry delay
+            job_name: The name its runs are recorded under
         """
         if check_interval_seconds is None:
             check_interval_seconds = settings.agent_health_check_interval
@@ -98,16 +99,8 @@ class AgentHealthService:
         self._failure_counts: dict[str, int] = {}
         # Track active retry tasks per agent to avoid duplicates
         self._retry_tasks: dict[str, asyncio.Task] = {}
-        self._leader: LeaderElector | None = None
-        self._leader_lock_name: str | None = None
+        self._job_name = job_name
         self._repository = repository
-
-    def set_leader_election(
-        self, leader: LeaderElector | None, *, lock_name: str
-    ) -> None:
-        """Attach a leader election instance and the job lock it gates on."""
-        self._leader = leader
-        self._leader_lock_name = lock_name
 
     def bind_repository(self, repository) -> None:
         self._repository = repository
@@ -446,7 +439,7 @@ class AgentHealthService:
                         self._schedule_retry(agent_id)
 
         except Exception as exc:
-            job_runs.failed(self._leader_lock_name, type(exc).__name__)
+            job_runs.failed(self._job_name, type(exc).__name__)
             logger.emit(E.AGENT_HEALTH_CYCLE_FAILED, exc=exc)
             return False
         return True
@@ -458,65 +451,45 @@ class AgentHealthService:
                 await self._run_one_iteration()
                 await asyncio.sleep(self.check_interval)
             except Exception as exc:
-                job_runs.failed(self._leader_lock_name, type(exc).__name__)
-                logger.emit(E.JOB_ITERATION_FAILED, exc=exc, job=self._leader_lock_name)
+                job_runs.failed(self._job_name, type(exc).__name__)
+                logger.emit(E.JOB_ITERATION_FAILED, exc=exc, job=self._job_name)
                 await asyncio.sleep(60)
 
     async def _run_one_iteration(self) -> None:
-        """Run a single iteration, gated by leader election if available."""
-        if self._leader:
-            ttl = self.check_interval * 2
-            acquired = await self._leader.try_acquire(self._leader_lock_name, ttl)
-            if not acquired:
-                logger.emit(
-                    E.JOB_SKIPPED_NOT_LEADER,
-                    level=job_runs.skipped(self._leader_lock_name),
-                    job=self._leader_lock_name,
-                )
-                return  # another instance is the leader
-            started = time.perf_counter()
-            try:
-                completed = await self.run_health_check_cycle()
-            finally:
-                await self._leader.release(self._leader_lock_name)
-        else:
-            started = time.perf_counter()
-            completed = await self.run_health_check_cycle()
-        if completed:
+        started = time.perf_counter()
+        if await self.run_health_check_cycle():
             self._emit_completed(started)
 
     def _emit_completed(self, started: float) -> None:
-        if self._leader_lock_name is None:
+        if self._job_name is None:
             return
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         logger.emit(
             E.JOB_RUN_COMPLETED,
-            level=job_runs.completed(self._leader_lock_name, duration_ms),
-            job=self._leader_lock_name,
+            level=job_runs.completed(self._job_name, duration_ms),
+            job=self._job_name,
             duration_ms=duration_ms,
         )
 
     async def start(self):
         """Start the health check background task."""
         if not settings.agent_health_check_enabled:
-            logger.emit(
-                E.JOB_START_SKIPPED, job=self._leader_lock_name, reason="disabled"
-            )
+            logger.emit(E.JOB_START_SKIPPED, job=self._job_name, reason="disabled")
             return
 
         if self._running:
-            logger.emit(E.JOB_ALREADY_STARTED, job=self._leader_lock_name)
+            logger.emit(E.JOB_ALREADY_STARTED, job=self._job_name)
             return
 
         self._running = True
-        job_runs.started(self._leader_lock_name, self.check_interval)
+        job_runs.started(self._job_name, self.check_interval)
         self._task = traced_create_task(
             self._health_check_loop(),
             name="agent-health-check",
         )
         logger.emit(
             E.JOB_STARTED,
-            job=self._leader_lock_name,
+            job=self._job_name,
             interval_seconds=self.check_interval,
             timeout_seconds=self.timeout,
             max_consecutive_failure_count=self.max_consecutive_failures,
@@ -541,5 +514,5 @@ class AgentHealthService:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        job_runs.stopped(self._leader_lock_name)
-        logger.emit(E.JOB_STOPPED, job=self._leader_lock_name)
+        job_runs.stopped(self._job_name)
+        logger.emit(E.JOB_STOPPED, job=self._job_name)

@@ -16,7 +16,7 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from bson import ObjectId
 
@@ -27,8 +27,6 @@ from common.utils.time import utcnow
 from diagnostics.models import (
     AgentItem,
     AgentsSection,
-    CanaryReading,
-    CanarySection,
     DiagnosticPage,
     DiagnosticRecord,
     DiagnosticsSnapshot,
@@ -38,8 +36,6 @@ from diagnostics.models import (
     LogSource,
     ProviderSection,
     RecordQuery,
-    RecoveryRun,
-    RecoverySection,
     ServiceSection,
     SnapshotError,
     SseSection,
@@ -56,8 +52,6 @@ from diagnostics.repository.mongo import (
 
 # Bound on each async snapshot source and each store query.
 SOURCE_TIMEOUT_SECONDS = 3.0
-# The canary reading scans three collections; reuse it this long.
-CANARY_CACHE = timedelta(seconds=30)
 AGENT_ITEMS_MAX = 200
 AGENT_NAME_LIMIT = 80
 # The smallest configured token ``token_matches`` accepts, in bytes.
@@ -66,21 +60,12 @@ MIN_TOKEN_BYTES = 32
 
 @dataclass(frozen=True)
 class SnapshotSources:
-    """Zero-argument readers of the runtime, one per snapshot section.
-
-    ``canary`` is None when the orchestrator runtime has no canary collector;
-    the canary and the metric-backed recovery fields are then null.
-    ``recovery_run`` is None when no recovery job runs; the recovery section
-    is then null.
-    """
+    """Zero-argument readers of the runtime, one per snapshot section."""
 
     health: Callable[[], Awaitable[HealthSection]]
     provider: Callable[[], ProviderSection]
     agents: Callable[[], Awaitable[list[dict[str, object]]]]
-    leader: Callable[[], LeaderSection]
     sse: Callable[[], SseSection]
-    recovery_run: Callable[[], RecoveryRun] | None
-    canary: Callable[[], Awaitable[CanaryReading]] | None
     store: Callable[[], StoreSection]
 
 
@@ -115,33 +100,6 @@ def _agents_section(records: list[dict[str, object]]) -> AgentsSection:
 
 def _jobs() -> list[JobRunView]:
     return [JobRunView.model_validate(asdict(state)) for state in job_runs.snapshot()]
-
-
-def _recovery_section(
-    run: RecoveryRun | None, canary: CanaryReading | None
-) -> RecoverySection | None:
-    if run is None:
-        return None
-    metrics: dict[str, int] = {}
-    if canary is not None:
-        metrics = {
-            "non_terminal_runs": canary.non_terminal_runs,
-            "agent_calls_outstanding": canary.metrics.agent_calls_outstanding,
-            "projection_outbox_pending": canary.metrics.projection_outbox_pending,
-            "projection_outbox_blocked": canary.metrics.projection_outbox_blocked,
-            "observation_conflicts_open": canary.metrics.observation_conflicts_open,
-        }
-    return RecoverySection(**run.model_dump(), **metrics)
-
-
-def _canary_section(canary: CanaryReading | None) -> CanarySection | None:
-    if canary is None:
-        return None
-    return CanarySection(
-        job_enabled=canary.job_enabled,
-        metrics=canary.metrics,
-        breaches=canary.breaches,
-    )
 
 
 def _min_level_no(query: RecordQuery) -> int | None:
@@ -258,9 +216,6 @@ class DiagnosticsService:
         self._log_level = log_level
         self._started_at = started_at
         self._now = now
-        self._canary_cache: tuple[datetime, CanaryReading] | None = None
-        # One scan at a time: concurrent snapshots wait for it and share it.
-        self._canary_lock = asyncio.Lock()
 
     # ── Authorisation ──
 
@@ -279,10 +234,9 @@ class DiagnosticsService:
     async def snapshot(self) -> DiagnosticsSnapshot:
         errors: list[SnapshotError] = []
         generated_at = self._now()
-        health, agents, canary = await asyncio.gather(
+        health, agents = await asyncio.gather(
             self._bounded("health", self._sources.health, errors),
             self._bounded("agents", self._agents, errors),
-            self._canary(generated_at, errors),
         )
         sources = self._sources
         return DiagnosticsSnapshot(
@@ -297,40 +251,17 @@ class DiagnosticsService:
             provider=self._read("provider", sources.provider, errors),
             agents=agents,
             jobs=self._read("jobs", _jobs, errors),
-            leader=self._read("leader", sources.leader, errors),
-            sse=self._read("sse", sources.sse, errors),
-            recovery=_recovery_section(
-                None
-                if sources.recovery_run is None
-                else self._read("recovery", sources.recovery_run, errors),
-                canary,
+            # Hybro runs as one process; a release has this section.
+            leader=LeaderSection(
+                enabled=False, instance_id=self._identity["instance_id"]
             ),
-            canary=_canary_section(canary),
+            sse=self._read("sse", sources.sse, errors),
             store=self._read("store", sources.store, errors),
             errors=sorted(errors, key=lambda error: error.section),
         )
 
     async def _agents(self) -> AgentsSection:
         return _agents_section(await self._sources.agents())
-
-    async def _canary(
-        self, now: datetime, errors: list[SnapshotError]
-    ) -> CanaryReading | None:
-        source = self._sources.canary
-        if source is None:
-            return None
-
-        async def shared_reading() -> CanaryReading:
-            async with self._canary_lock:
-                cached = self._canary_cache
-                if cached is not None and now - cached[0] < CANARY_CACHE:
-                    return cached[1]
-                reading = await source()
-                self._canary_cache = (now, reading)
-                return reading
-
-        # One bound covers the wait for the lock and the scan together.
-        return await self._bounded("canary", shared_reading, errors)
 
     @staticmethod
     async def _bounded[T](
@@ -399,7 +330,6 @@ class DiagnosticsService:
 
 
 __all__ = [
-    "CANARY_CACHE",
     "SOURCE_TIMEOUT_SECONDS",
     "DiagnosticsService",
     "SnapshotSources",

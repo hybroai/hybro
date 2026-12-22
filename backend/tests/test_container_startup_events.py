@@ -18,7 +18,6 @@ _SUMMARY_KEYS = {
     "auth_mode",
     "log_level",
     "log_format",
-    "redis_configured",
     "local_agent_discovery_enabled",
     "agent_health_check_enabled",
     "orchestrator_canary_enabled",
@@ -52,7 +51,6 @@ def test_startup_summary_is_an_allowlist_without_secrets():
     summary = container.startup_summary(_secret_settings())
 
     assert set(summary) == _SUMMARY_KEYS
-    assert summary["redis_configured"] is True
     assert summary["bundled_agents_configured"] is False
     rendered = json.dumps(summary)
     for secret in _SECRETS:
@@ -85,7 +83,6 @@ def test_log_startup_completed_emits_the_summary(caplog):
     assert "[REDACTED]" not in line
     for secret in _SECRETS:
         assert secret not in line
-    assert json.loads(line)["config.redis_configured"] is True
 
 
 class _Context:

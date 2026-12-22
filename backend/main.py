@@ -83,37 +83,25 @@ async def lifespan(app: FastAPI):
         await shutdown_runtime(app, runtime)
 
 
-def compute_health_status(
-    *,
-    delivery_pubsub_connected: bool,
-    delivery_kv_connected: bool,
-    redis_runtime_connected: bool,
-    redis_url: str,
-    agent_search_index_ready: bool = False,
-) -> dict:
-    redis_expected = bool(redis_url)
-    redis_degraded = redis_expected and not (
-        delivery_pubsub_connected and delivery_kv_connected and redis_runtime_connected
-    )
-    degraded = redis_degraded or not agent_search_index_ready
+def compute_health_status(*, agent_search_index_ready: bool) -> dict:
     return {
         "body": {
-            "status": "degraded" if degraded else "ok",
-            "delivery_pubsub_connected": delivery_pubsub_connected,
-            "delivery_kv_connected": delivery_kv_connected,
-            "redis_runtime_connected": redis_runtime_connected,
-            "redis_expected": redis_expected,
-            "broker_connected": delivery_pubsub_connected,
-            "broker_expected": redis_expected,
-            "redis_service_connected": redis_runtime_connected,
+            "status": "ok" if agent_search_index_ready else "degraded",
+            # Hybro uses no Redis; a release has these fields.
+            "delivery_pubsub_connected": False,
+            "delivery_kv_connected": False,
+            "redis_runtime_connected": False,
+            "redis_expected": False,
+            "broker_connected": False,
+            "broker_expected": False,
+            "redis_service_connected": False,
             "agent_search_index_ready": agent_search_index_ready,
         },
-        "status_code": 503 if degraded else 200,
+        "status_code": 200 if agent_search_index_ready else 503,
     }
 
 
 health_check_service = create_health_check_service(
-    redis_url=settings.redis_url,
     compute_health_status=compute_health_status,
 )
 

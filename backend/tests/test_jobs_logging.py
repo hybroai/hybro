@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -122,75 +123,16 @@ async def test_job_iteration_failure_emits_job_iteration_failed(
     assert state.failures >= 1
 
 
-class _Follower:
-    """A leader gate held by another instance."""
-
-    def __init__(self) -> None:
-        self.released: list[str] = []
-
-    async def try_acquire(self, name: str, ttl_seconds: int) -> bool:
-        del name, ttl_seconds
-        return False
-
-    async def release(self, name: str) -> None:
-        self.released.append(name)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("factory", "job_name", "interval"), JOBS, ids=JOB_IDS)
-async def test_job_skipped_when_not_leader(caplog, factory, job_name, interval):
-    del interval
-    caplog.set_level(logging.DEBUG)
-    job = factory(fast=False)
-    leader = _Follower()
-    job.set_leader_election(leader)
-
-    await job._run_one_iteration()
-    await job._run_one_iteration()
-
-    first, second = _events(caplog, "job_skipped_not_leader")
-    assert first.levelno == logging.INFO
-    assert second.levelno == logging.DEBUG
-    assert first.job == job_name
-    assert _events(caplog, "job_iteration_failed") == []
-    assert leader.released == []
-    assert _job_state(job_name).last_outcome == "skipped_not_leader"
-
-
-class _FailingHealthLeader:
-    async def try_acquire(self, name: str, ttl_seconds: int) -> bool:
-        del name, ttl_seconds
-        raise _DepsFailed
-
-    async def release(self, name: str) -> None:
-        del name
-
-
-@pytest.mark.asyncio
-async def test_health_loop_skipped_when_not_leader(caplog):
-    caplog.set_level(logging.DEBUG)
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(_Follower(), lock_name="agent_health_checker")
-
-    await service._run_one_iteration()
-    await service._run_one_iteration()
-
-    first, second = _events(caplog, "job_skipped_not_leader", prefix="agent.")
-    assert first.levelno == logging.INFO
-    assert second.levelno == logging.DEBUG
-    assert first.job == "agent_health_checker"
-
-
 @pytest.mark.asyncio
 async def test_health_loop_failure_emits_job_iteration_failed(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(
         "agent.health.settings", SimpleNamespace(agent_health_check_enabled=True)
     )
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(
-        _FailingHealthLeader(), lock_name="agent_health_checker"
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
     )
+    service._run_one_iteration = AsyncMock(side_effect=_DepsFailed)
 
     await service.start()
     try:
@@ -210,8 +152,9 @@ async def test_health_loop_start_and_stop_emit_lifecycle_events(caplog, monkeypa
     monkeypatch.setattr(
         "agent.health.settings", SimpleNamespace(agent_health_check_enabled=True)
     )
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(_Follower(), lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
+    )
 
     await service.start()
     await service.start()
@@ -236,8 +179,9 @@ async def test_disabled_health_loop_emits_job_start_skipped(caplog, monkeypatch)
     monkeypatch.setattr(
         "agent.health.settings", SimpleNamespace(agent_health_check_enabled=False)
     )
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
+    )
 
     await service.start()
 
@@ -264,8 +208,11 @@ def _ok_cleaner() -> OrphanedUploadCleaner:
 
 
 def _ok_health() -> AgentHealthService:
-    service = AgentHealthService(check_interval_seconds=30, repository=_NoAgents())
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30,
+        repository=_NoAgents(),
+        job_name="agent_health_checker",
+    )
     return service
 
 
@@ -316,14 +263,18 @@ class _RaisingAgents:
 
 
 def _health_failing() -> AgentHealthService:
-    service = AgentHealthService(check_interval_seconds=30, repository=_RaisingAgents())
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30,
+        repository=_RaisingAgents(),
+        job_name="agent_health_checker",
+    )
     return service
 
 
 def _health_unbound() -> AgentHealthService:
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
+    )
     return service
 
 

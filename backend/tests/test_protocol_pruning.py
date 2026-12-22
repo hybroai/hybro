@@ -117,13 +117,11 @@ def test_composition_root_only_protocols_are_inlined():
     import common.protocols as package
     import container
 
-    for name in ("AgentManagement", "AgentRegistryWriter", "RedisStreams"):
+    for name in ("AgentManagement", "AgentRegistryWriter"):
         assert not hasattr(package, name), name
     hints = inspect.get_annotations(container.AgentDeps)
     assert "AgentManagement" not in str(hints["agent_management"])
     assert "AgentRegistryWriter" not in str(hints["agent_registry_writer"])
-    redis_hints = inspect.get_annotations(container.RedisRuntimeDeps)
-    assert "RedisStreamsImpl" in str(redis_hints["streams_client"])
 
 
 def test_other_unconsumed_protocols_are_gone():

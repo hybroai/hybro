@@ -245,15 +245,11 @@ class Settings(BaseModel):
         }
     )
 
-    # Redis transport for Delivery SSE
-    redis_url: str = (
-        ""  # e.g. "redis://localhost:6379/0" - empty string disables broker
-    )
-    redis_sse_channel_prefix: str = (
-        "sse:room:"  # per-room channel: sse:room:{conversation_id}
-    )
-    redis_reconnect_delay: float = 1.0  # initial reconnect delay (seconds)
-    redis_reconnect_max_delay: float = 30.0  # max reconnect delay ceiling (seconds)
+    # Hybro uses no Redis: every redis_* setting is accepted and has no effect
+    redis_url: str = ""
+    redis_sse_channel_prefix: str = "sse:room:"
+    redis_reconnect_delay: float = 1.0
+    redis_reconnect_max_delay: float = 30.0
     redis_terminal_key_prefix: str = "terminal:"
 
     # Local room file storage

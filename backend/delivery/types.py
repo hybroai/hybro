@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -14,7 +14,6 @@ class SSETransport(Protocol):
     ) -> int: ...
     def set_draining(self, draining: bool) -> None: ...
     def active_connection_count(self) -> int: ...
-    def active_listener_count(self) -> int: ...
 
 
 class TaskRunner(Protocol):
@@ -26,16 +25,7 @@ class TaskRunner(Protocol):
     ) -> asyncio.Task: ...
 
 
-InternalEnvelopeCallback = Callable[[dict[str, Any]], Awaitable[None]]
-
-
-class RoomSubscriptionLimitExceeded(RuntimeError):
-    pass
-
-
 __all__ = [
-    "InternalEnvelopeCallback",
-    "RoomSubscriptionLimitExceeded",
     "SSETransport",
     "TaskRunner",
 ]

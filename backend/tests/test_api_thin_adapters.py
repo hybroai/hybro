@@ -1073,10 +1073,7 @@ async def test_health_check_service_fails_closed_when_index_state_is_missing():
     compute_health_status = MagicMock(
         return_value={"body": {"status": "degraded"}, "status_code": 503}
     )
-    service = RuntimeHealthCheck(
-        redis_url=None,
-        compute_health_status=compute_health_status,
-    )
+    service = RuntimeHealthCheck(compute_health_status=compute_health_status)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
 
     response = await service.check(request)
@@ -1089,35 +1086,34 @@ async def test_health_check_service_fails_closed_when_index_state_is_missing():
 
 
 @pytest.mark.asyncio
-async def test_health_with_redis_needs_no_event_bus():
-    from common.health_check import RuntimeHealthCheck
-    from main import compute_health_status
+@pytest.mark.parametrize(
+    ("index_ready", "status", "status_code"),
+    [(True, "ok", 200), (False, "degraded", 503)],
+)
+async def test_health_depends_on_the_agent_search_index(
+    index_ready, status, status_code
+):
+    from main import health_check_service
 
-    async def refresh_health():
-        return None
+    state = SimpleNamespace(agent_search_index_ready=index_ready)
 
-    service = RuntimeHealthCheck(
-        redis_url="redis://cache:6379/0",
-        compute_health_status=compute_health_status,
-    )
-    state = SimpleNamespace(
-        delivery_facade=SimpleNamespace(
-            refresh_health=refresh_health,
-            delivery_pubsub_connected=True,
-            delivery_kv_connected=True,
-        ),
-        redis_runtime=SimpleNamespace(
-            command_client=SimpleNamespace(is_connected=True)
-        ),
-        agent_search_index_ready=True,
+    response = await health_check_service.check(
+        SimpleNamespace(app=SimpleNamespace(state=state))
     )
 
-    response = await service.check(SimpleNamespace(app=SimpleNamespace(state=state)))
-
-    assert response.status_code == 200
-    body = json.loads(response.body)
-    assert body["status"] == "ok"
-    assert not [key for key in body if key.startswith("eventing")]
+    assert response.status_code == status_code
+    # A release has the Redis fields; Hybro uses no Redis.
+    assert json.loads(response.body) == {
+        "status": status,
+        "delivery_pubsub_connected": False,
+        "delivery_kv_connected": False,
+        "redis_runtime_connected": False,
+        "redis_expected": False,
+        "broker_connected": False,
+        "broker_expected": False,
+        "redis_service_connected": False,
+        "agent_search_index_ready": index_ready,
+    }
 
 
 def test_route_protocol_surfaces_are_specific():

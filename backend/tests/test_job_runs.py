@@ -35,24 +35,15 @@ def test_failure_then_completion_is_info_and_resets_consecutive_failures(recorde
     assert state.last_outcome == "ok"
 
 
-def test_skipped_is_info_on_change_then_debug(recorder):
-    assert recorder.skipped("j") == logging.INFO
-    assert recorder.skipped("j") == logging.DEBUG
-    recorder.completed("j", 1)
-    assert recorder.skipped("j") == logging.INFO
-
-
 def test_snapshot_reports_counters_and_timestamps(recorder):
     recorder.started("j", 30)
     recorder.completed("j", 12)
-    recorder.skipped("j")
     recorder.failed("j", "TimeoutError")
 
     state = _state(recorder, "j")
     assert state.running is True
     assert state.interval_seconds == 30
     assert state.runs == 1
-    assert state.skips == 1
     assert state.failures == 1
     assert state.consecutive_failures == 1
     assert state.last_outcome == "failed"
@@ -61,7 +52,6 @@ def test_snapshot_reports_counters_and_timestamps(recorder):
     assert state.last_started_at is not None
     assert state.last_started_at.tzinfo is not None
     assert state.last_completed_at is not None
-    assert state.last_skipped_at is not None
     assert state.last_failed_at is not None
 
     recorder.stopped("j")
@@ -94,7 +84,6 @@ def test_none_job_name_is_ignored(recorder):
     recorder.failed(None, "X")
     recorder.stopped(None)
     assert recorder.completed(None, 1) == logging.DEBUG
-    assert recorder.skipped(None) == logging.DEBUG
     assert recorder.snapshot() == []
 
 

@@ -19,7 +19,6 @@ dependencies = [
     # Database
     "motor>=3.7.1",
     "pymongo",
-    "redis>=5.2.0",
     # AI / LLM
     "openai>=1.86.0",
     "pillow==12.2.0",
@@ -172,10 +171,8 @@ packages = [
     "client.repository",
     "dal",
     "dal.mongo",
-    "dal.redis",
     "delivery",
     "delivery.sse",
-    "delivery.event_bus",
     "diagnostics",
     "diagnostics.repository",
     "events",

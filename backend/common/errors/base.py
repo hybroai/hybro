@@ -50,22 +50,6 @@ class ConflictError(AppError):
         super().__init__(message, code="CONFLICT", details=details)
 
 
-class TransientError(AppError):
-    retry_after: int | None
-
-    def __init__(
-        self,
-        message: str,
-        retry_after: int | None = None,
-        details: dict[str, Any] | None = None,
-    ):
-        self.retry_after = retry_after
-        error_details = dict(details or {})
-        if retry_after is not None:
-            error_details["retry_after"] = retry_after
-        super().__init__(message, code="TRANSIENT", details=error_details)
-
-
 class UpstreamError(ExternalServiceError):
     def __init__(
         self,
@@ -82,7 +66,6 @@ __all__ = [
     "ConflictError",
     "ExternalServiceError",
     "NotFoundError",
-    "TransientError",
     "UpstreamError",
     "ValidationError",
 ]

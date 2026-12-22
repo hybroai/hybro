@@ -1,9 +1,9 @@
 """Last-run state of the background jobs in this process.
 
-Each job records its runs here; ``completed`` and ``skipped`` return the level
-for the matching event: INFO when the outcome changed, DEBUG otherwise, so a
-job that repeats on a timer logs transitions at INFO and steady state at
-DEBUG. Imports only the standard library so any module may use it.
+Each job records its runs here; ``completed`` returns the level for its
+event: INFO when the outcome changed, DEBUG otherwise, so a job that repeats on
+a timer logs transitions at INFO and steady state at DEBUG. Imports only the
+standard library so any module may use it.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 
-JobOutcome = Literal["ok", "failed", "skipped_not_leader"]
+JobOutcome = Literal["ok", "failed"]
 
 
 @dataclass
@@ -73,16 +73,6 @@ class JobRunRecorder:
             state.consecutive_failures = 0
             state.last_duration_ms = duration_ms
             state.last_completed_at = datetime.now(UTC)
-            return level
-
-    def skipped(self, job: str | None) -> int:
-        if job is None:
-            return logging.DEBUG
-        with self._lock:
-            state = self._state(job)
-            level = self._transition(state, "skipped_not_leader")
-            state.skips += 1
-            state.last_skipped_at = datetime.now(UTC)
             return level
 
     def failed(self, job: str | None, error_type: str) -> None:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -59,12 +59,8 @@ from common.protocols import (
     AgentRegistry,
     EventPublisher,
     FileStorage,
-    LeaderElector,
     MongoCollection,
     MongoDAL,
-    RedisKV,
-    RedisPubSub,
-    RoomDistributedLock,
     RoomOwnershipReader,
 )
 from common.public_text import SecretValuesSource, resolve_secret_values
@@ -85,7 +81,6 @@ from conversation.repository.room_epochs import (
 )
 from conversation.retired_collections import drop_room_memory_collections
 from delivery.config import DeliveryConfig
-from delivery.event_bus import CrossInstanceEventBus
 from delivery.event_publisher import EventPublisherImpl
 from delivery.facade import DeliveryFacade
 from delivery.sse.deduplication import TerminalStatusDeduplicator
@@ -94,7 +89,6 @@ from delivery.types import SSETransport, TaskRunner
 from diagnostics import DiagnosticsService, SnapshotSources, read_token
 from diagnostics.models import (
     HealthSection,
-    LeaderSection,
     ProviderSection,
     SseSection,
     StoreSection,
@@ -108,7 +102,7 @@ from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
 )
-from jobs.constants import AGENT_HEALTH_CHECKER, ALL_JOB_NAMES
+from jobs.constants import AGENT_HEALTH_CHECKER
 from models.room import UserAttachment
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
@@ -119,9 +113,6 @@ from session import (
     copy_released_sessions,
 )
 from session.protocols import AgentCallCounter, CallRules
-
-if TYPE_CHECKING:
-    from dal.redis.streams import RedisStreamsImpl
 
 logger = get_logger(__name__)
 
@@ -145,54 +136,6 @@ def refuse_several_workers(*, is_gunicorn: bool) -> None:
             "Hybro runs as one process: the bundled orchestrator holds a token "
             "for this process only. Start one uvicorn worker."
         )
-
-
-# Pure function — trivially testable without lifespan/DB
-def check_multi_worker_safety(
-    *,
-    is_gunicorn: bool,
-    delivery_pubsub_connected: bool,
-    delivery_kv_connected: bool,
-    redis_service_connected: bool,
-    mongo_supports_transactions: bool,
-) -> None:
-    """Refuse to start under gunicorn without Redis or Mongo transactions.
-
-    Gunicorn workers are separate processes. Without Redis:
-    - SSE broadcast is local-only (cross-worker delivery fails)
-    - Background jobs run N times (no leader election)
-    - Room locks use asyncio.Lock only (no cross-process coordination)
-    Without Mongo transactions (a replica set or mongos), room events fall back
-    to a non-transactional write path that concurrent workers can interleave.
-
-    Raises:
-        RuntimeError: if gunicorn detected and any Redis service is not connected
-            or MongoDB cannot run transactions
-    """
-    if not is_gunicorn:
-        return
-
-    problems = []
-    if not delivery_pubsub_connected:
-        problems.append("Delivery Pub/Sub not connected")
-    if not delivery_kv_connected:
-        problems.append("Delivery KV not connected")
-    if not redis_service_connected:
-        problems.append("RedisService (key-value) not connected")
-    if not mongo_supports_transactions:
-        problems.append(
-            "MongoDB does not support transactions "
-            "(not a replica set or mongos, or the probe failed)"
-        )
-
-    if problems:
-        raise RuntimeError(
-            "Running under gunicorn requires all DAL Redis services and a "
-            "MongoDB replica set or mongos. Issues: " + "; ".join(problems) + ". "
-            "Fix: set REDIS_URL to a running Redis instance and run MongoDB as a "
-            "replica set, or use 'uvicorn main:app' for single-process mode."
-        )
-    logger.emit(E.MULTI_WORKER_SAFETY_CHECK_PASSED)
 
 
 @dataclass
@@ -220,7 +163,6 @@ def startup_summary(app_settings: Any) -> dict[str, Any]:
         "auth_mode": app_settings.auth_mode,
         "log_level": app_settings.log_level,
         "log_format": app_settings.log_format,
-        "redis_configured": bool(app_settings.redis_url),
         "local_agent_discovery_enabled": bool(
             app_settings.local_agent_discovery_enabled
         ),
@@ -304,13 +246,9 @@ def create_application_runtime(app_settings: Any = settings) -> ApplicationRunti
 
 def create_health_check_service(
     *,
-    redis_url: str,
     compute_health_status: Callable[..., dict[str, Any]],
 ) -> Any:
-    return RuntimeHealthCheck(
-        redis_url=redis_url,
-        compute_health_status=compute_health_status,
-    )
+    return RuntimeHealthCheck(compute_health_status=compute_health_status)
 
 
 async def drain_delivery_streams(facade: Any | None, seconds: float) -> None:
@@ -504,20 +442,15 @@ def public_secret_values_getter(
 async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C901
     """Lifespan context manager to handle startup and shutdown events.
 
-    Startup is split into two phases with a multi-worker safety guard:
-      Phase 1 — Infrastructure (DB + Redis, no background work)
-      Guard   — Fail if gunicorn without fully connected Redis
-      Phase 2 — Background services (only after guard passes)
+    Startup is split into two phases:
+      Phase 1 — Infrastructure (no background work)
+      Phase 2 — Background services
 
     Cleanup is split into two separate paths:
       Startup failure — tears down only what was opened, without entering
           the normal SSE draining path.
       Normal shutdown — full teardown including SSE draining
     """
-    _redis_runtime = None
-    _redis_service = None
-    _redis_streams_service = None
-    _leader = None
     _agent_deps = None
     _delivery_facade = None
     _delivery_config = None
@@ -532,8 +465,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     _bg_started = False
     _step_path: StepPath | None = None
     agent_health_service = None
-    redis_kv_ready = False
-    redis_streams_ready = False
     app.state.chat_orchestrator = None
     # Bound before the orchestrator is built; a deletion waits for the attach.
     chat_room_state_owner = ChatRoomStateOwner()
@@ -548,7 +479,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # Before anything is written, the managed client's token included.
         refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)
 
-        # ── Phase 1: Infrastructure (DB + Redis, no background work) ──
+        # ── Phase 1: Infrastructure (no background work) ──
 
         mongo_dal = create_mongo_dal()
         _mongo_dal = mongo_dal
@@ -623,10 +554,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
             _delivery_config = create_delivery_config(runtime.settings)
             runtime_instance_id = get_instance_id()
-            delivery_redis_kv, delivery_redis_pubsub = create_delivery_redis_clients(
-                redis_url=runtime.settings.redis_url,
-                config=_delivery_config,
-            )
             # ── Room event log + snapshot materialization ────────────────
             # (Room Stream Snapshot plan §5). The snapshot service serves the
             # per-connect snapshot and the per-connection resync provider;
@@ -653,15 +580,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     return None
 
             _delivery_facade = create_delivery_facade(
-                redis_kv=delivery_redis_kv,
-                redis_pubsub=delivery_redis_pubsub,
                 config=_delivery_config,
                 instance_id=runtime_instance_id,
                 room_events=_room_event_store,
                 snapshot_provider=_snapshot_provider,
                 room_seq_reader=_room_seq_reader,
             )
-            await _delivery_facade.start()
             _delivery_deps = create_delivery_deps(_delivery_facade)
             app.state.delivery_facade = _delivery_facade
             app.state.delivery_deps = _delivery_deps
@@ -811,7 +735,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 llm_reranker=agent_selection_llm_service,
             )
             agent_health_service = AgentHealthService(
-                repository=_agent_deps.agent_repository
+                repository=_agent_deps.agent_repository,
+                job_name=AGENT_HEALTH_CHECKER,
             )
             agent_catalog = AgentCatalogService(
                 _agent_facade,
@@ -950,62 +875,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         else:
             raise RuntimeError("MongoDAL ping failed after connect")
 
-        # Init DAL Redis subsystems before the guard. Delivery-owned
-        # Pub/Sub/KV clients are constructed through container.py above.
-        _redis_runtime = create_redis_runtime_deps(
-            redis_url=runtime.settings.redis_url,
-            instance_id=(
-                _delivery_facade.instance_id if _delivery_facade is not None else None
-            ),
-        )
-        _redis_service = _redis_runtime.command_client
-        if _redis_service:
-            redis_kv_ready = await _redis_service.ping()
-            if redis_kv_ready:
-                logger.emit(E.REDIS_KV_CONNECTED)
-            else:
-                logger.emit(E.REDIS_KV_CONNECTION_FAILED)
-        else:
-            logger.emit(E.REDIS_DISABLED)
-        app.state.redis_runtime = _redis_runtime
-
-        _redis_streams_service = _redis_runtime.streams_client
-        if _redis_streams_service:
-            redis_streams_ready = await _redis_streams_service.ping()
-            if redis_streams_ready:
-                logger.emit(E.REDIS_STREAMS_CONNECTED)
-            else:
-                logger.emit(E.REDIS_STREAMS_CONNECTION_FAILED)
-
-        # ── Guard: fail if gunicorn without fully connected Redis ──
-        check_multi_worker_safety(
-            is_gunicorn=runtime.settings.is_gunicorn,
-            delivery_pubsub_connected=bool(
-                _delivery_facade and _delivery_facade.delivery_pubsub_connected
-            ),
-            delivery_kv_connected=bool(
-                _delivery_facade and _delivery_facade.delivery_kv_connected
-            ),
-            redis_service_connected=redis_kv_ready,
-            mongo_supports_transactions=(
-                await mongo_dal.supports_transactions()
-                if runtime.settings.is_gunicorn
-                else True
-            ),
-        )
-
-        # ── Phase 2: Background services (only after guard passes) ──
-
-        if redis_kv_ready:
-            _leader = _redis_runtime.leader
-            logger.emit(E.LEADER_ELECTION_ENABLED)
+        # ── Phase 2: Background services ──
 
         if agent_health_service is None:
             raise RuntimeError("Agent health service has not been initialized")
-        agent_health_service.set_leader_election(
-            _leader, lock_name=AGENT_HEALTH_CHECKER
-        )
-        orphaned_upload_cleaner.set_leader_election(_leader)
         orphaned_upload_cleaner.set_cleanup_deps(
             OrphanedUploadCleanerDeps(
                 room_files=file_storage,
@@ -1177,10 +1050,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 app_state=app.state,
                 mongo=mongo_dal,
                 delivery_facade=_delivery_facade,
-                redis_runtime=_redis_runtime,
-                leader=_leader,
                 agent_repository=_agent_deps.agent_repository,
-                settings=runtime.settings,
                 store_sink=_diagnostics_sink,
             ),
             repository=DiagnosticsMongoRepository(mongo_dal),
@@ -1220,13 +1090,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 startup_steps.append(("provider-runtime", _provider_runtime.stop))
             if _browser_setup is not None:
                 startup_steps.append(("browser-setup", _browser_setup.aclose))
-        if _leader:
-            startup_steps.append(
-                ("leader-locks", lambda: _leader.release_all(ALL_JOB_NAMES))
-            )
-        startup_steps.append(
-            ("redis-runtime", lambda: close_redis_runtime_deps(_redis_runtime))
-        )
         if _local_agent_card_resolver is not None:
             startup_steps.append(
                 ("local-agent-card-resolver", _local_agent_card_resolver.aclose)
@@ -1294,10 +1157,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             shutdown_steps.append(("provider-runtime", _provider_runtime.stop))
         if _browser_setup is not None:
             shutdown_steps.append(("browser-setup", _browser_setup.aclose))
-        if _leader:
-            shutdown_steps.append(
-                ("leader-locks", lambda: _leader.release_all(ALL_JOB_NAMES))
-            )
 
         shutdown_steps.extend(
             [
@@ -1311,9 +1170,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             shutdown_steps.append(("step-path", lambda: stop_step_path(_step_path)))
         if _delivery_facade is not None:
             shutdown_steps.append(("delivery", _delivery_facade.stop))
-        shutdown_steps.append(
-            ("redis-runtime", lambda: close_redis_runtime_deps(_redis_runtime))
-        )
         if _diagnostics_sink is not None:
             shutdown_steps.append(("diagnostics-store", _diagnostics_sink.stop))
         if _mongo_dal is not None:
@@ -1359,61 +1215,6 @@ class RoomDeps:
 class DeliveryDeps:
     event_publisher: EventPublisher
     sse_transport: SSETransport
-
-
-@dataclass(frozen=True)
-class RedisRuntimeDeps:
-    command_client: RedisKV | None
-    streams_client: RedisStreamsImpl | None
-    leader: LeaderElector | None
-    room_lock: RoomDistributedLock | None
-
-
-def create_redis_runtime_deps(
-    *,
-    redis_url: str,
-    instance_id: str | None = None,
-) -> RedisRuntimeDeps:
-    if not redis_url:
-        return RedisRuntimeDeps(
-            command_client=None,
-            streams_client=None,
-            leader=None,
-            room_lock=None,
-        )
-
-    from dal.redis.kv import RedisKVImpl
-    from dal.redis.lock import LeaderElectorImpl, RoomRedisDistributedLock
-    from dal.redis.streams import RedisStreamsImpl
-
-    command_client = RedisKVImpl(url=redis_url)
-    shared_command_client = command_client._ensure_client()
-    streams_client = RedisStreamsImpl(url=redis_url)
-    return RedisRuntimeDeps(
-        command_client=command_client,
-        streams_client=streams_client,
-        leader=(
-            LeaderElectorImpl(client=shared_command_client, instance_id=instance_id)
-            if instance_id is not None
-            else None
-        ),
-        room_lock=RoomRedisDistributedLock(client=shared_command_client),
-    )
-
-
-async def close_redis_runtime_deps(redis_runtime: RedisRuntimeDeps | None) -> None:
-    if redis_runtime is None:
-        return
-
-    closed: set[int] = set()
-    for attr in ("streams_client", "command_client", "leader", "room_lock"):
-        client = getattr(redis_runtime, attr, None)
-        close = getattr(client, "close", None)
-        close_target = getattr(client, "_client", None) or client
-        if close is None or id(close_target) in closed:
-            continue
-        closed.add(id(close_target))
-        await close()
 
 
 def create_mongo_dal() -> MongoDAL:
@@ -1563,41 +1364,22 @@ def start_diagnostics_store(
     return sink
 
 
-# Bound on each health probe of the diagnostics snapshot. A Redis ping can
-# take 5 s when Redis is unreachable; that must not hold the whole snapshot.
+# Bound on the diagnostics snapshot's database probe.
 _HEALTH_PROBE_SECONDS = 2.0
 
 
-async def _probe[T](awaitable: Awaitable[T]) -> tuple[bool, T | None]:
-    """Whether the call finished in time, and its result."""
+async def _health_section(*, app_state: Any, mongo: MongoDAL) -> HealthSection:
     try:
-        return True, await asyncio.wait_for(awaitable, _HEALTH_PROBE_SECONDS)
+        pinged = await asyncio.wait_for(mongo.ping(), _HEALTH_PROBE_SECONDS)
     except Exception:
-        return False, None
-
-
-async def _health_section(
-    *,
-    app_state: Any,
-    mongo: MongoDAL,
-    delivery_facade: DeliveryFacade,
-    redis_runtime: RedisRuntimeDeps,
-    settings: Any,
-) -> HealthSection:
-    """The flags ``/health`` reads, each probe bounded on its own."""
-    (delivery_ok, _), (_, pinged) = await asyncio.gather(
-        _probe(delivery_facade.refresh_health()),
-        _probe(mongo.ping()),
-    )
-    command_client = redis_runtime.command_client
+        pinged = False
     return HealthSection(
         mongo_connected=pinged is True,
-        redis_expected=bool(settings.redis_url),
-        delivery_pubsub_connected=delivery_ok
-        and bool(delivery_facade.delivery_pubsub_connected),
-        delivery_kv_connected=delivery_ok
-        and bool(delivery_facade.delivery_kv_connected),
-        redis_runtime_connected=bool(command_client and command_client.is_connected),
+        # Hybro uses no Redis; a release has these fields.
+        redis_expected=False,
+        delivery_pubsub_connected=False,
+        delivery_kv_connected=False,
+        redis_runtime_connected=False,
         agent_search_index_ready=bool(
             getattr(app_state, "agent_search_index_ready", False)
         ),
@@ -1618,10 +1400,6 @@ async def _agent_records(
     return await agent_repository.list_visible(
         query={"agent_status": {"$ne": "deleted"}}
     )
-
-
-def _leader_section(leader: LeaderElector | None) -> LeaderSection:
-    return LeaderSection(enabled=leader is not None, instance_id=get_instance_id())
 
 
 def _sse_section(delivery_facade: DeliveryFacade) -> SseSection:
@@ -1658,29 +1436,15 @@ def build_snapshot_sources(
     app_state: Any,
     mongo: MongoDAL,
     delivery_facade: DeliveryFacade,
-    redis_runtime: RedisRuntimeDeps,
-    leader: LeaderElector | None,
     agent_repository: AgentRepository,
-    settings: Any,
     store_sink: StoreSink | None,
 ) -> SnapshotSources:
     """The diagnostics snapshot's readers over this runtime's objects."""
     return SnapshotSources(
-        health=partial(
-            _health_section,
-            app_state=app_state,
-            mongo=mongo,
-            delivery_facade=delivery_facade,
-            redis_runtime=redis_runtime,
-            settings=settings,
-        ),
+        health=partial(_health_section, app_state=app_state, mongo=mongo),
         provider=partial(_provider_section, app_state),
         agents=partial(_agent_records, agent_repository),
-        leader=partial(_leader_section, leader),
         sse=partial(_sse_section, delivery_facade),
-        # No recovery job or canary runs in this build.
-        recovery_run=None,
-        canary=None,
         store=partial(_store_section, store_sink),
     )
 
@@ -1845,30 +1609,8 @@ def create_delivery_config(app_settings: Any = settings) -> DeliveryConfig:
     return DeliveryConfig(**values)
 
 
-def create_delivery_redis_clients(
-    *,
-    redis_url: str,
-    config: DeliveryConfig,
-) -> tuple[RedisKV | None, RedisPubSub | None]:
-    if not redis_url:
-        return None, None
-
-    from dal.redis.kv import RedisKVImpl
-    from dal.redis.pubsub import RedisPubSubImpl
-
-    return (
-        RedisKVImpl(url=redis_url),
-        RedisPubSubImpl(
-            url=redis_url,
-            max_connections=config.redis_max_connections,
-        ),
-    )
-
-
 def create_delivery_facade(
     *,
-    redis_kv: RedisKV | None = None,
-    redis_pubsub: RedisPubSub | None = None,
     config: DeliveryConfig | None = None,
     now: Callable[[], Any] | None = None,
     id_factory: Callable[[], str] | None = None,
@@ -1887,15 +1629,7 @@ def create_delivery_facade(
     )
     resolved_task_runner = task_runner or traced_create_task
 
-    event_bus = CrossInstanceEventBus(
-        redis_pubsub=redis_pubsub,
-        config=resolved_config,
-        instance_id=resolved_instance_id,
-        task_runner=resolved_task_runner,
-        now=resolved_now,
-    )
     sse_transport = SSETransportImpl(
-        event_bus=event_bus,
         config=resolved_config,
         now=resolved_now,
         id_factory=resolved_id_factory,
@@ -1906,27 +1640,20 @@ def create_delivery_facade(
         snapshot_provider=snapshot_provider,
     )
     deduplicator = TerminalStatusDeduplicator(
-        redis_kv=redis_kv,
         config=resolved_config,
     )
     event_publisher = EventPublisherImpl(
         sse_transport=sse_transport,
-        event_bus=event_bus,
         deduplicator=deduplicator,
         config=resolved_config,
         now=resolved_now,
-        instance_id=resolved_instance_id,
         metrics=metrics,
         room_events=room_events,
-        single_instance=redis_pubsub is None,
     )
-    event_bus.set_sse_callback(sse_transport.broadcast_frame_to_room)
 
     return DeliveryFacade(
         event_publisher=event_publisher,
         sse_transport=sse_transport,
-        event_bus=event_bus,
-        redis_kv=redis_kv,
         config=resolved_config,
         instance_id=resolved_instance_id,
     )

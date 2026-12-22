@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import inspect
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,99 +21,11 @@ RETIRED_CANCELLATION_SETTINGS = {
 }
 
 
-def _guard_kwargs(**overrides):
-    kwargs = {
-        "is_gunicorn": True,
-        "delivery_pubsub_connected": True,
-        "delivery_kv_connected": True,
-        "redis_service_connected": True,
-        "mongo_supports_transactions": True,
-    }
-    kwargs.update(overrides)
-    return kwargs
-
-
 def test_cancellation_marker_module_is_gone():
     # A leftover __pycache__ directory makes the bare package name importable as
     # an empty namespace package, so check a module that held code.
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("common.utils.cancellation")
-
-
-def test_multi_worker_guard_requires_mongo_transactions():
-    from container import check_multi_worker_safety
-
-    with pytest.raises(RuntimeError, match="replica set or mongos"):
-        check_multi_worker_safety(**_guard_kwargs(mongo_supports_transactions=False))
-
-
-def test_multi_worker_guard_passes_with_redis_and_transactions():
-    from container import check_multi_worker_safety
-
-    check_multi_worker_safety(**_guard_kwargs())
-
-
-def test_multi_worker_guard_is_inactive_outside_gunicorn():
-    from container import check_multi_worker_safety
-
-    check_multi_worker_safety(
-        **_guard_kwargs(is_gunicorn=False, mongo_supports_transactions=False)
-    )
-
-
-def test_multi_worker_guard_no_longer_takes_a_change_stream_flag():
-    from container import check_multi_worker_safety
-
-    assert (
-        "change_stream_connected"
-        not in inspect.signature(check_multi_worker_safety).parameters
-    )
-
-
-def test_health_status_has_no_change_stream_key():
-    from main import compute_health_status
-
-    assert (
-        "change_stream_connected"
-        not in inspect.signature(compute_health_status).parameters
-    )
-    result = compute_health_status(
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
-        redis_runtime_connected=True,
-        redis_url="redis://localhost:6379/0",
-        agent_search_index_ready=True,
-    )
-
-    assert result["status_code"] == 200
-    assert "change_stream_connected" not in result["body"]
-
-
-@pytest.mark.asyncio
-async def test_health_check_reads_delivery_pubsub_without_cancellation_runtime():
-    from common.health_check import RuntimeHealthCheck
-
-    compute_health_status = MagicMock(
-        return_value={"body": {"status": "ok"}, "status_code": 200}
-    )
-    delivery = SimpleNamespace(
-        refresh_health=AsyncMock(),
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
-    )
-    service = RuntimeHealthCheck(
-        redis_url="redis://localhost:6379/0",
-        compute_health_status=compute_health_status,
-    )
-    request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(delivery_facade=delivery))
-    )
-
-    await service.check(request)
-
-    kwargs = compute_health_status.call_args.kwargs
-    assert kwargs["delivery_pubsub_connected"] is True
-    assert "change_stream_connected" not in kwargs
 
 
 @pytest.mark.asyncio

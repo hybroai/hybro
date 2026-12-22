@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Protocol
 
 from common.observability import events as E
 from common.observability import get_logger, traced_create_task
@@ -28,12 +27,6 @@ def _emit_completed(job: str, started: float) -> None:
     )
 
 
-class LeaderGate(Protocol):
-    async def try_acquire(self, name: str, ttl_seconds: int) -> bool: ...
-
-    async def release(self, name: str) -> None: ...
-
-
 @dataclass(frozen=True)
 class OrphanedUploadCleanerDeps:
     room_files: object
@@ -44,12 +37,7 @@ class OrphanedUploadCleaner:
         self.interval_hours = interval_hours
         self._running = False
         self._task: asyncio.Task | None = None
-        self._leader: LeaderGate | None = None
         self._deps: OrphanedUploadCleanerDeps | None = None
-
-    def set_leader_election(self, leader: LeaderGate | None) -> None:
-        """Attach a LeaderElection instance for distributed leader gating."""
-        self._leader = leader
 
     def set_cleanup_deps(self, deps: OrphanedUploadCleanerDeps) -> None:
         self._deps = deps
@@ -105,25 +93,8 @@ class OrphanedUploadCleaner:
                 break
 
     async def _run_one_iteration(self) -> None:
-        """Run a single iteration, gated by leader election if available."""
-        if self._leader:
-            ttl = int(self.interval_hours * 3600 * 2)
-            acquired = await self._leader.try_acquire(ORPHANED_UPLOAD_CLEANER, ttl)
-            if not acquired:
-                logger.emit(
-                    E.JOB_SKIPPED_NOT_LEADER,
-                    level=job_runs.skipped(ORPHANED_UPLOAD_CLEANER),
-                    job=ORPHANED_UPLOAD_CLEANER,
-                )
-                return  # another instance is the leader
-            started = time.perf_counter()
-            try:
-                await self._cleanup()
-            finally:
-                await self._leader.release(ORPHANED_UPLOAD_CLEANER)
-        else:
-            started = time.perf_counter()
-            await self._cleanup()
+        started = time.perf_counter()
+        await self._cleanup()
         _emit_completed(ORPHANED_UPLOAD_CLEANER, started)
 
     async def _cleanup(self) -> None:

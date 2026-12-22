@@ -12,7 +12,6 @@ from common.dto import (
 )
 from tests.fakes.room_events import InMemoryRoomEventStore
 from tests.test_delivery_event_publisher import (
-    FakeDeduplicator,
     FakeTransport,
     make_publisher,
 )
@@ -88,10 +87,12 @@ async def test_final_message_retry_reuses_one_durable_room_event():
         delivery_id="orchestrator:run-1:final:assistant-1",
     )
 
+    transport.error = RuntimeError("transport down")
     first_status, first_id = await publisher.emit_checked_identified(event)
+    transport.error = None
     second_status, second_id = await publisher.emit_checked_identified(event)
 
-    assert first_status == DeliveryEmitStatus.DELIVERED
+    assert first_status == DeliveryEmitStatus.FAILED
     assert second_status == DeliveryEmitStatus.DELIVERED
     assert first_id == second_id
     assert await store.latest_seq("room-1") == 1
@@ -101,12 +102,11 @@ async def test_final_message_retry_reuses_one_durable_room_event():
 
 
 @pytest.mark.asyncio
-async def test_failed_final_fanout_still_returns_persisted_identity():
+async def test_a_failed_final_broadcast_still_returns_persisted_identity():
     store = InMemoryRoomEventStore()
     transport = FakeTransport()
-    transport.delivered_count = 0
+    transport.error = RuntimeError("transport down")
     publisher = make_publisher(transport=transport, room_events=store)
-    publisher.event_bus.sse_accepted = False
 
     status, room_event_id = await publisher.emit_checked_identified(
         AgentMessageFinal(
@@ -128,23 +128,19 @@ async def test_dedup_short_circuits_skip_persistence():
     # IN_FLIGHT / ALREADY_DELIVERED outcomes must not append
     # room_events docs: those events already have their persisted doc.
     store = InMemoryRoomEventStore()
-    publisher = make_publisher(
-        transport=FakeTransport(),
-        room_events=store,
-        dedup=FakeDeduplicator(result=False),
+    publisher = make_publisher(transport=FakeTransport(), room_events=store)
+    ended = ProcessingStatusEvent(
+        conversation_id="room-1",
+        message_id="msg-1",
+        status="completed",
+        delivery_id="terminal:evt-1:processing",
     )
+    await publisher.emit_checked_identified(ended)
 
-    status, _ = await publisher.emit_checked_identified(
-        ProcessingStatusEvent(
-            conversation_id="room-1",
-            message_id="msg-1",
-            status="completed",
-            delivery_id="terminal:evt-1:processing",
-        )
-    )
+    status, _ = await publisher.emit_checked_identified(ended)
 
     assert status == DeliveryEmitStatus.ALREADY_DELIVERED
-    assert await store.latest_seq("room-1") == 0
+    assert await store.latest_seq("room-1") == 1
 
 
 @pytest.mark.asyncio
