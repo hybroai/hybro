@@ -127,7 +127,7 @@ class SessionAccess(Protocol):
 
 class OwnerSessionAccess(Protocol):
     """The owner's views in the Panel, the answer to a rule's question, and the
-    close of any Session."""
+    close and delete of any Session."""
 
     async def list_sessions(
         self, *, client_ids: list[str] | None
@@ -144,6 +144,8 @@ class OwnerSessionAccess(Protocol):
     ) -> SessionQuestionAnswered: ...
 
     async def close(self, session_id: str) -> SessionClosed: ...
+
+    async def delete(self, session_id: str) -> SessionDeleted: ...
 
 
 class SessionRepository(Protocol):

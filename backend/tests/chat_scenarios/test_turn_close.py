@@ -1,4 +1,4 @@
-"""A Session that closes under a turn, and the Client API's refusals, on the
+"""A Session that the owner closes or deletes under a turn, and the Client API's refusals, on the
 real app (B4 plan 2.5, 2.6)."""
 
 from __future__ import annotations
@@ -19,6 +19,9 @@ pytestmark = [
 
 MESSAGES = "/api/v1/sessions/messages"
 EVENTS = r"/api/v1/sessions/[^/]+/events"
+
+# How the owner ends a Session in the Panel; chat treats both alike.
+ENDED = pytest.mark.parametrize("end", ["close_session", "delete_session"])
 
 
 async def _room(rig, name: str, **options: Any) -> tuple[str, Any]:
@@ -50,7 +53,8 @@ async def _faulted(rig, room_id: str, fault: Fault, tag: str):
         rig.proxy.clear()
 
 
-async def test_a_close_after_a_step_was_accepted_fails_the_turn(rig):
+@ENDED
+async def test_a_close_after_a_step_was_accepted_fails_the_turn(rig, end):
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "ClosedAfterStepAgent", gate=gate)
     tag = marker("one_call")
@@ -62,7 +66,7 @@ async def test_a_close_after_a_step_was_accepted_fails_the_turn(rig):
     try:
         await _until(called)
         turn = await rig.turn(room_id, request_id)
-        await rig.close_session(turn["session_id"])
+        await getattr(rig, end)(turn["session_id"])
         done = await finished(rig, room_id, request_id, tag)
     finally:
         gate.set()
@@ -74,14 +78,15 @@ async def test_a_close_after_a_step_was_accepted_fails_the_turn(rig):
     assert (link["state"], link["session_id"]) == ("closed", turn["session_id"])
 
 
-async def test_an_idle_close_moves_the_next_turn_to_session_two(rig):
+@ENDED
+async def test_an_idle_close_moves_the_next_turn_to_session_two(rig, end):
     room_id, agent = await _room(rig, "IdleCloseAgent", reply="second session")
     first_tag = marker("one_call")
     first = await finished(
         rig, room_id, await _send(rig, room_id, first_tag), first_tag
     )
     assert first.turn["status"] == "completed"
-    await rig.close_session(first.turn["session_id"])
+    await getattr(rig, end)(first.turn["session_id"])
 
     tag = marker("one_call")
     done = await finished(rig, room_id, await _send(rig, room_id, tag), tag)

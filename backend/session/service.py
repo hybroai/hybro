@@ -763,10 +763,13 @@ class SessionService:
     async def delete(
         self, session_id: str, *, client: ClientIdentity
     ) -> SessionDeleted:
-        """Delete the Session and every record of it, then stop its calls and
-        delete its Files' bytes."""
         async with _reading(session_id, "delete"):
             await self._owned(session_id, client)
+        return await self._delete(session_id)
+
+    async def _delete(self, session_id: str) -> SessionDeleted:
+        """Delete the Session and every record of it, then stop its calls and
+        delete its Files' bytes."""
 
         async def write(
             change: Change,
@@ -819,6 +822,11 @@ class SessionService:
         async with _reading(session_id, "owner_close"):
             record = await self._any(session_id)
         return await self._close(record)
+
+    async def delete_for_owner(self, session_id: str) -> SessionDeleted:
+        async with _reading(session_id, "owner_delete"):
+            await self._any(session_id)
+        return await self._delete(session_id)
 
     async def _list_for_owner(
         self, client_ids: list[str] | None

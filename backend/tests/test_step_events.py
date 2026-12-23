@@ -413,7 +413,8 @@ async def test_a_follow_reads_the_last_seq_before_the_session(make_rig):
         await reader.close()
 
 
-async def test_a_delete_ends_the_stream_and_frees_its_slot(make_rig):
+@pytest.mark.parametrize("by", ["", "/record"], ids=["client", "owner"])
+async def test_a_delete_ends_the_stream_and_frees_its_slot(make_rig, by):
     rig = await make_rig()
     async with rig.client() as client:
         session_id = (await rig.send(client, "a")).json()["session_id"]
@@ -422,7 +423,7 @@ async def test_a_delete_ends_the_stream_and_frees_its_slot(make_rig):
         await _events_until_ended(reader, {"a"})
         slots = rig.step_path.sessions._slots
         assert slots._open == 1
-        assert (await client.delete(f"/sessions/{session_id}")).is_success
+        assert (await client.delete(f"/sessions/{session_id}{by}")).is_success
         assert await _rest(reader) == [_end("deleted")]
         await reader.close()
         assert slots._open == 0

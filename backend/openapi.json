@@ -2597,6 +2597,95 @@
             "description": "The owner is not known yet, or the step store is unavailable (step_store_unavailable); retry"
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Delete Session Record",
+        "description": "Delete any client's session and all its data as the owner, permanently.\n\nWorks like the client's delete: all of it goes at once, or nothing does, and\nHybro then stops the call of each step that had not ended. A second delete is\n`session_not_found`. After a 503 `step_store_unavailable` a retry is safe.",
+        "operationId": "delete_session_record_api_v1_sessions__session_id__record_delete",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "503": {
+            "description": "The owner is not known yet, or the step store is unavailable (step_store_unavailable); retry"
+          }
+        }
       }
     },
     "/api/v1/sessions/{session_id}/steps": {

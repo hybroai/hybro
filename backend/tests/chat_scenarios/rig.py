@@ -685,6 +685,15 @@ class Rig:
         )
         response.raise_for_status()
 
+    async def delete_session(self, session_id: str) -> None:
+        """The owner deletes a Session, as the Panel does."""
+
+        assert self.owner is not None
+        response = await self.owner.delete(
+            f"{self.api_url}/sessions/{session_id}/record"
+        )
+        response.raise_for_status()
+
     async def delete_room(self, room_id: str) -> int:
         """Delete a room through the owner's route; the HTTP status."""
 

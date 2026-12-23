@@ -1537,7 +1537,7 @@ stands behind it. `SessionService`, `BoundSessionAccess`,
   [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
 - Exposes: `SessionAccess` (the client's open, send, reads, answer, cancel, close,
   delete, and add and read of a file), `OwnerSessionAccess` (the owner's list,
-  record, Steps, answer and close) and `SessionService` to `api_gateway`; declares
+  record, Steps, answer, close and delete) and `SessionService` to `api_gateway`; declares
   `SessionRepository`, `StepRepository` and `CallRules` (implemented by
   `PolicyService`).
 - Consumes: `EventLog`, `Execution`, `Approval`, `Files`, `CallRules`,
@@ -3612,7 +3612,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and `question` while it waits for the client (below) |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
-| DELETE | `/sessions/{session_id}` | closes the session, then deletes it and all its data (below); returns `session_id`, `status` (`deleted`) |
+| DELETE | `/sessions/{session_id}` | deletes the session and all its data (below), an open one too; returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | the client's answer to its agent's question, body exactly one of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}` and `{"answer": "approve" \| "refuse"}` (a permission question); returns `session_id`, `question_id`, `answer` (for an approval or a refusal), `status` (`accepted`) (see [Waiting for the client](#waiting-for-the-client)) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: first the sessions that wait for the owner and are not among the 100 most recently active (from the 100 oldest pending Questions), then those 100, and `has_more` (true when more sessions match than the 100). Optional query `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`: only those clients' sessions, and only their waiting sessions are added; an unknown id lists none. The filter reads the `core_session_client_activity` index. A bad `client_id` is 422 `invalid_request` with `fields: ["client_id"]` and fixed text, never the input |
@@ -3620,6 +3620,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
 | POST | `/sessions/{session_id}/record/questions/{question_id}/answer` | the owner's answer to a check rule's question, body `{"answer": "approve" \| "refuse"}`: `session_id`, `question_id`, `answer`, `status` (`accepted`); 404 `session_not_found` or `question_not_found`, 409 `question_not_pending`, 503 `step_store_unavailable` |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
+| DELETE | `/sessions/{session_id}/record` | the owner's delete of any of their sessions, as the client's delete (below): `session_id`, `status` (`deleted`) |
 
 `POST /sessions/messages` is limited to 64 KiB bodies and sixteen concurrent
 requests per worker; a full pool is 429 with `Retry-After: 1` and no Step
@@ -3748,7 +3749,8 @@ follows the commit. The rules a client can rely on:
   `execution` stops the running calls and tells the agents, once, best effort.
 - Delete removes the Session, its Steps, Agent calls, Questions, Files and Events in
   one commit, then stops its calls and deletes the bytes in the background. A session
-  already deleted is `session_not_found`.
+  already deleted is `session_not_found`. The owner's delete does the same to any
+  client's session.
 
 Agent call counts. When the commit that ends a call is stored and a message of the call
 may have reached the agent (`_was_sent`: it named a task, or a send mode was chosen and

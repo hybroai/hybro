@@ -256,11 +256,12 @@ curl http://localhost:8000/api/v1/sessions/<session_id>/steps/turn-2
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/steps/turn-2/cancel
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/close
 
-# The owner's list, record and close (signed in as the owner); they include
-# the conversation id and the client (client_id, name, has_token).
+# The owner's list, record, close and delete (signed in as the owner); the list and
+# the record include the conversation id and the client (client_id, name, has_token).
 curl http://localhost:8000/api/v1/sessions
 curl http://localhost:8000/api/v1/sessions/<session_id>/record
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/close
+curl --request DELETE http://localhost:8000/api/v1/sessions/<session_id>/record
 ```
 
 `POST /sessions/{session_id}/files` adds one file (multipart part `file`, at
@@ -358,7 +359,8 @@ characters. A step's `files` name files of its session: one added with
 earlier request's, returns that request's receipt without sending it again.
 
 The owner-only routes (`GET /sessions`, `GET /sessions/{session_id}/record`,
-`POST /sessions/{session_id}/record/close`) and the room routes behind
+`POST /sessions/{session_id}/record/close`,
+`DELETE /sessions/{session_id}/record`) and the room routes behind
 `conversation_id` need the owner's sign-in. The MCP adapter
 calls only the client routes. A step is one call to the named agent, with no
 model turns, in a fresh A2A context (the agent does not receive the session

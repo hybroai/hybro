@@ -384,14 +384,16 @@ async def test_a_new_id_runs_in_an_open_session_only(start, store):
         assert rig.stub.send_count == sent
 
 
-async def test_a_deleted_session_does_not_come_back(start, store):
+@pytest.mark.parametrize("by", ["", "/record"], ids=["client", "owner"])
+async def test_a_deleted_session_does_not_come_back(start, store, by):
     rig = await start(store)
     done, failed = store.ids["done"], store.ids["failed"]
     async with rig.client() as client:
         assert (await client.post(f"/sessions/{done}/close")).status_code == 200
         assert (await _get(client, f"/sessions/{done}"))["state"] == "closed"
         for session_id in (done, failed):
-            assert (await client.delete(f"/sessions/{session_id}")).status_code == 200
+            deleted = await client.delete(f"/sessions/{session_id}{by}")
+            assert deleted.status_code == 200, deleted.text
         await rig.restart()
         for session_id in (done, failed):
             assert (await client.get(f"/sessions/{session_id}")).status_code == 404

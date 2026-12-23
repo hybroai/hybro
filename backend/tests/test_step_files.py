@@ -631,7 +631,8 @@ async def test_an_answer_to_the_agents_question_sends_no_file_again(make_rig):
 # -- delete ---------------------------------------------------------------------
 
 
-async def test_a_delete_takes_the_records_and_then_the_bytes(make_rig):
+@pytest.mark.parametrize("by", ["", "/record"], ids=["client", "owner"])
+async def test_a_delete_takes_the_records_and_then_the_bytes(make_rig, by):
     rig = await make_rig()
     async with rig.client() as client:
         session_id = await rig.open(client, "one")
@@ -639,7 +640,7 @@ async def test_a_delete_takes_the_records_and_then_the_bytes(make_rig):
         for _ in range(3):
             await _added(client, session_id)
         other = await _added(client, kept)
-        response = await client.delete(f"/sessions/{session_id}")
+        response = await client.delete(f"/sessions/{session_id}{by}")
         assert response.status_code == 200, response.text
         assert [row["file_id"] for row in await _rows(rig)] == [other["file_id"]]
         await rig.settle()

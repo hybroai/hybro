@@ -175,6 +175,7 @@ EXPECTED_METHODS = {
         "OwnerSessionAccess": {
             "answer_question",
             "close",
+            "delete",
             "get_record",
             "get_steps",
             "list_sessions",

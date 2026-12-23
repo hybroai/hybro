@@ -236,16 +236,25 @@ async def test_owner_routes_need_the_signed_in_owner(make_rig, monkeypatch):
     from tests.fakes.account import sign_out
 
     rig = await make_rig()
-    async with rig.client() as client:
-        session_id = (await rig.send(client, "a")).json()["session_id"]
+    robot = await rig.clients.create("Robot")
+    async with rig.client() as client, rig.client(token=robot.token) as other:
+        session_id = (await rig.send(other, "a")).json()["session_id"]
+        await rig.settle()
         sign_out(rig.app, monkeypatch)
-        for path in (
-            "/sessions",
-            f"/sessions/{session_id}/record",
-            f"/sessions/{session_id}/steps",
+        record = f"/sessions/{session_id}/record"
+        for method, path in (
+            ("GET", "/sessions"),
+            ("GET", record),
+            ("GET", f"/sessions/{session_id}/steps"),
+            ("POST", f"{record}/close"),
+            ("DELETE", record),
         ):
-            response = await client.get(path)
-            assert response.status_code == 401, path
+            # A client token, also the one that opened the Session, is no sign-in.
+            for caller in (client, other):
+                response = await caller.request(method, path)
+                assert response.status_code == 401, (method, path)
+        (left,) = await rig.mongo.collection("core_sessions").find({})
+        assert (left["session_id"], left["closed_at"]) == (session_id, None)
 
 
 async def test_client_routes_refuse_a_revoked_token(make_rig):
