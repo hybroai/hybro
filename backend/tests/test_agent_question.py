@@ -1198,10 +1198,11 @@ async def test_an_end_while_waiting_tells_the_agent_once(make_rig, end):
     assert rig.stub.send_count == 1
 
 
-async def test_the_timer_ends_the_step(make_rig):
-    rig = await make_rig(stub=_agent(_ask()), ask_deadline_hours=100 / 3_600_000)
+async def test_the_timer_ends_the_step(make_rig, pass_the_limit):
+    rig = await make_rig(stub=_agent(_ask()), ask_deadline_hours=1.0)
     async with rig.client() as client:
         session_id, _question = await rig.asked(client)
+        pass_the_limit()
         async with asyncio.timeout(5):
             while _reads(await rig.step(client, session_id, "req-1")) == WAITING:
                 await asyncio.sleep(0.005)

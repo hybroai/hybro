@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from pymongo.errors import PyMongoError
+
 from common.dto import AgentRouteResponse
 from common.protocols import AgentNetworkTargetResolver
 from common.protocols.json_types import JsonValue
@@ -63,8 +65,18 @@ class AgentCapabilityIssueStore(Protocol):
     ) -> AgentCapabilityIssue | None: ...
 
 
+class AgentGroupsUnavailable(PyMongoError):
+    """The read of a saved agent group failed; the app answers 503.
+
+    Still a ``PyMongoError``: a step's send answers any failed store read with
+    ``step_store_unavailable``.
+    """
+
+
 @runtime_checkable
 class AgentGroupStore(Protocol):
+    """The two reads raise ``AgentGroupsUnavailable`` when the store fails."""
+
     async def add_agent_group(self, group: AgentGroup) -> bool: ...
     async def delete_agent_group(self, group_id: str) -> bool: ...
     async def get_agent_group_by_id(self, group_id: str) -> AgentGroup | None: ...
@@ -140,6 +152,7 @@ __all__ = [
     "AgentCapabilityIssueStore",
     "AgentCatalog",
     "AgentGroupStore",
+    "AgentGroupsUnavailable",
     "AgentInspection",
     "AgentNetworkAccess",
     "AgentSuggestion",

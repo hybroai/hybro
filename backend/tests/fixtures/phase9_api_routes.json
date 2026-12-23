@@ -284,7 +284,8 @@
     "name": "list_agent_groups",
     "openapi_response_codes": [
       "200",
-      "422"
+      "422",
+      "503"
     ],
     "owning_protocol": "agent.protocols.AgentGroupStore",
     "path": "/api/v1/agentGroups",
@@ -307,7 +308,8 @@
     "module": "api_gateway.routes.agent_group_routes",
     "name": "create_agent_group",
     "openapi_response_codes": [
-      "200"
+      "200",
+      "503"
     ],
     "owning_protocol": "agent.protocols.AgentGroupStore",
     "path": "/api/v1/agentGroups",
@@ -331,7 +333,8 @@
     "name": "delete_agent_group",
     "openapi_response_codes": [
       "200",
-      "422"
+      "422",
+      "503"
     ],
     "owning_protocol": "agent.protocols.AgentGroupStore",
     "path": "/api/v1/agentGroups/{group_id}",
@@ -355,7 +358,8 @@
     "name": "get_agent_group",
     "openapi_response_codes": [
       "200",
-      "422"
+      "422",
+      "503"
     ],
     "owning_protocol": "agent.protocols.AgentGroupStore",
     "path": "/api/v1/agentGroups/{group_id}",
@@ -379,7 +383,8 @@
     "name": "update_agent_group",
     "openapi_response_codes": [
       "200",
-      "422"
+      "422",
+      "503"
     ],
     "owning_protocol": "agent.protocols.AgentGroupStore",
     "path": "/api/v1/agentGroups/{group_id}",
@@ -1094,7 +1099,8 @@
     "name": "create_new_room",
     "openapi_response_codes": [
       "200",
-      "422"
+      "422",
+      "503"
     ],
     "owning_protocol": "chat.protocols.ChatRooms",
     "path": "/api/v1/rooms",
@@ -1399,7 +1405,8 @@
     "name": "send_message",
     "openapi_response_codes": [
       "200",
-      "422"
+      "422",
+      "503"
     ],
     "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/messages",

@@ -9,7 +9,7 @@ This module provides:
 - Centralized patch targets for maintainability
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -34,6 +34,7 @@ from tests.fakes import config_bootstrap as _config_bootstrap  # noqa: F401
 # isort: split
 from common.auth import ClerkUser
 from common.observability import events as _observability_events
+from common.utils.time import utcnow
 from models.agent import Agent, AgentStatus
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
 
@@ -645,6 +646,19 @@ async def make_rig(monkeypatch):
     yield make
     for rig in rigs:
         await rig.stop()
+
+
+@pytest.fixture
+def pass_the_limit(monkeypatch):
+    """Move the clock of the Questions' timers two hours on. A limit of real time
+    could pass during a test's own steps on a slow machine."""
+    monkeypatch.setattr("approval.service.TIMER_SECONDS", 0.01)
+
+    def move() -> None:
+        later = utcnow() + timedelta(hours=2)
+        monkeypatch.setattr("approval.service.utcnow", lambda: later)
+
+    return move
 
 
 @pytest.fixture
