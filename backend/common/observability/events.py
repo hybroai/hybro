@@ -707,8 +707,8 @@ SESSION_EVENTS_STREAM_FAILED = define(
     "session_events_stream_failed", WARNING, required={"session_id"}
 )
 
-# The step path. A call's end names its code; ``error_class`` only for
-# ``agent_call_error``. A dropped write names its change (``open``, ``send``,
+# The step path. A call's end names its code, and ``error_class`` when an exception
+# is behind it. A dropped write names its change (``open``, ``send``,
 # ``cancel``, ``close``, ``delete``, ``task_id``, ``end``, ``start_pass``) and why
 # (``lost`` or ``failed``); a cancel's, a task id's, an end's and a start pass's also
 # name ``step_id`` and ``call_id``.

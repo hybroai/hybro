@@ -375,8 +375,8 @@ async def run_call(
         return CallEnd(failed("agent_file_unusable", progress, task_open=True), exc)
     except AddressRefusedError:
         return CallEnd(failed("agent_address_refused", progress))
-    except UNCERTAIN:
-        return CallEnd(failed("delivery_uncertain", progress), left_open=True)
+    except UNCERTAIN as exc:
+        return CallEnd(failed("delivery_uncertain", progress), exc, left_open=True)
     except Exception as exc:
         # The mode is chosen last before the send.
         sent = progress.mode is not None

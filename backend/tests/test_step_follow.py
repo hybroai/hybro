@@ -326,15 +326,24 @@ async def test_what_is_no_answer_of_the_agent_is_read_again(make_rig, answer):
     assert len(rig.stub.reads) == 3
 
 
-async def test_what_ended_a_followed_exchange_is_logged(make_rig, caplog):
+@pytest.mark.parametrize(
+    ("row", "code", "error_class"),
+    [
+        ("malformed", "agent_call_error", "ValidationError"),
+        ("broke", "delivery_uncertain", "A2AClientError"),
+    ],
+)
+async def test_what_ended_a_followed_exchange_is_logged(
+    make_rig, caplog, row, code, error_class
+):
     """The read's own end takes its place, so nothing else says it."""
     caplog.set_level(logging.INFO)
-    await _followed(make_rig, "malformed", completed_task_payload(text="the report"))
+    await _followed(make_rig, row, completed_task_payload(text="the report"))
     (line,) = [r for r in caplog.records if r.getMessage() == "step_call_followed"]
-    assert (line.code, line.error_class) == ("agent_call_error", "ValidationError")
+    assert (line.code, line.error_class) == (code, error_class)
     assert _ended_line(caplog).state == "done"
-    # Never what the agent sent.
-    assert "secret" not in caplog.text
+    # Never what the agent sent, or the error's text.
+    assert "secret" not in caplog.text and "reset" not in caplog.text
 
 
 async def test_a_read_of_a_refused_address_is_the_last(make_rig, caplog):
