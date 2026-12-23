@@ -463,8 +463,7 @@ class SessionService:
         resolver: AgentNetworkTargetResolver,
     ) -> SessionMessageResponse:
         step_id = request.client_request_id
-        fingerprint = request_fingerprint(request)
-        prior = await self._prior(request, client, fingerprint)
+        prior = await self._prior(request, client)
         if prior is not None:
             return prior
         new = request.session_id is None
@@ -522,7 +521,7 @@ class SessionService:
                 skill_id=request.skill_id,
                 skill_name=skill_name,
                 time_limit_seconds=request.time_limit_seconds,
-                fingerprint=fingerprint,
+                fingerprint=request_fingerprint(request),
                 state=state,
                 sent_at=at,
                 call_id=call_id if state == "running" else None,
@@ -537,7 +536,7 @@ class SessionService:
             record, step, question = await self._events.commit(session_id, write)
         except DuplicateKeyError:
             self._forget(call)
-            return await self._sent_first(session_id, step_id, client, fingerprint)
+            return await self._sent_first(session_id, request, client)
         except Lost:
             self._forget(call)
             raise self._closed() from None
@@ -566,13 +565,15 @@ class SessionService:
         return tuple(files)
 
     async def _sent_first(
-        self, session_id: str, step_id: str, client: ClientIdentity, fingerprint: str
+        self, session_id: str, request: SessionMessageRequest, client: ClientIdentity
     ) -> SessionMessageResponse:
         """The receipt of the send with this request id that committed first."""
         async with _reading(session_id, "send"):
-            stored = await self._steps.get_for_client(client.client_id, step_id)
+            stored = await self._steps.get_for_client(
+                client.client_id, request.client_request_id
+            )
             if stored is not None:
-                return await self._retried(stored, fingerprint)
+                return await self._retried(stored, request)
         raise self._dropped(session_id, "send", "failed")
 
     async def add_file(
@@ -1543,10 +1544,7 @@ class SessionService:
             after_seq = page[-1].seq
 
     async def _prior(
-        self,
-        request: SessionMessageRequest,
-        client: ClientIdentity,
-        fingerprint: str,
+        self, request: SessionMessageRequest, client: ClientIdentity
     ) -> SessionMessageResponse | None:
         """The stored Step's receipt for a retried request id; else ``None``
         once the Session the send names is the caller's."""
@@ -1555,15 +1553,21 @@ class SessionService:
                 client.client_id, request.client_request_id
             )
             if stored is not None:
-                return await self._retried(stored, fingerprint)
+                return await self._retried(stored, request)
             if request.session_id is not None:
                 await self._owned(request.session_id, client)
         return None
 
     async def _retried(
-        self, stored: StepRecord, fingerprint: str
+        self, stored: StepRecord, request: SessionMessageRequest
     ) -> SessionMessageResponse:
-        if stored.fingerprint != fingerprint:
+        """The stored Step's receipt. The retry names its Session; it may leave it
+        out when the Step opened it."""
+        if request.session_id is None:
+            same_session = stored.opened_session
+        else:
+            same_session = request.session_id == stored.session_id
+        if not same_session or stored.fingerprint != request_fingerprint(request):
             raise _error("request_conflict", FINGERPRINT_CONFLICT_ERROR)
         record = await self._sessions.get(stored.session_id)
         if record is None:

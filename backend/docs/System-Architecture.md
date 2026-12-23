@@ -3728,8 +3728,10 @@ follows the commit. The rules a client can rely on:
   Step's id, unique per client (`core_step_client_request`), and the request's
   fingerprint is on the Step. A retry returns the stored Step's receipt and asks the
   rules and the agent nothing; a different body under the same id is
-  `request_conflict`. An open's id is unique per client on its own
-  (`core_session_open_request_unique`), so an open and a send may use the same one.
+  `request_conflict`. The fingerprint leaves the Session out, which is compared on its
+  own: a retry names the Step's Session, or none when the Step opened it. An open's id
+  is unique per client on its own (`core_session_open_request_unique`), so an open and
+  a send may use the same one.
 - Text is required, at most 10,000 characters; `data` and inline files are not
   accepted. `client_label` is required to open a session without a client token, and
   optional with one; a session without a label shows the client's name. The title is

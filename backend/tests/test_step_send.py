@@ -201,6 +201,74 @@ async def test_the_same_id_with_another_body_is_a_conflict(make_rig, change):
         assert rig.stub.send_count == 1
 
 
+async def _is_conflict(response) -> None:
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "request_conflict"
+
+
+async def test_a_retry_of_an_opening_send_may_name_the_session_it_opened(make_rig):
+    rig = await make_rig()
+    async with rig.client() as client:
+        first = (await rig.send(client, "req-1")).json()
+        session_id = first["session_id"]
+        await rig.ended(client, session_id, "req-1")
+        other = await rig.open(client)
+
+        unnamed = await rig.send(client, "req-1")
+        named = await rig.send(client, "req-1", session_id=session_id)
+        assert named.status_code == 200, named.text
+        assert named.json() == unnamed.json()
+        assert named.json()["status"] == "created"
+        # Another body or another Session is another request.
+        await _is_conflict(
+            await rig.send(client, "req-1", session_id=session_id, text="other")
+        )
+        await _is_conflict(await rig.send(client, "req-1", session_id=other))
+        assert rig.stub.send_count == 1
+
+
+async def test_a_retry_of_a_later_send_names_its_session(make_rig):
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = await rig.open(client, "one")
+        other = await rig.open(client, "two")
+        await rig.send(client, "req-1", session_id=session_id)
+        await rig.ended(client, session_id, "req-1")
+
+        named = await rig.send(client, "req-1", session_id=session_id)
+        assert named.status_code == 200, named.text
+        assert named.json()["session_id"] == session_id
+        assert named.json()["status"] == "accepted"
+        await _is_conflict(await rig.send(client, "req-1"))
+        await _is_conflict(await rig.send(client, "req-1", session_id=other))
+        assert rig.stub.send_count == 1
+
+
+async def test_racing_sends_with_one_request_id_and_two_sessions_conflict(make_rig):
+    """The one that commits second compares the Sessions too."""
+    rig = await make_rig()
+    duplicates = _count_duplicates(rig)
+    barrier = _Barrier()
+    listed = rig.registry.list_visible_agents
+
+    async def held(**kwargs):
+        await barrier.wait()
+        return await listed(**kwargs)
+
+    async with rig.client() as client:
+        session_id = await rig.open(client)
+        rig.registry.list_visible_agents = held
+        responses = await asyncio.gather(
+            rig.send(client, "req-1"),
+            rig.send(client, "req-1", session_id=session_id),
+        )
+        await rig.settle()
+        assert sorted(r.status_code for r in responses) == [200, 409]
+        await _is_conflict(max(responses, key=lambda r: r.status_code))
+        assert len(duplicates) == 1
+        assert rig.stub.send_count == 1
+
+
 async def test_another_client_with_the_same_request_id_gets_its_own_session(
     make_rig,
 ):

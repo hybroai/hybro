@@ -305,7 +305,6 @@ def _step(
                     client_request_id=request_id,
                     agent_id=agent_id,
                     text=prompt,
-                    session_id=None if opened else session.session_id,
                 )
             ),
         )

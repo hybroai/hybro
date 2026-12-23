@@ -19,6 +19,8 @@ def whole_ms(at: datetime) -> datetime:
 
 
 def request_fingerprint(request: SessionMessageRequest) -> str:
+    """The hash of what a send asks for. Its Session is not part of it: a retry of
+    the send that opened one may name it."""
     fields: dict[str, Any] = {
         "text": request.text,
         "agent_id": request.agent_id,
@@ -27,8 +29,6 @@ def request_fingerprint(request: SessionMessageRequest) -> str:
         "time_limit_seconds": request.time_limit_seconds,
         "files": list(request.files or []),
     }
-    if request.session_id is not None:
-        fields["session_id"] = request.session_id
     canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 

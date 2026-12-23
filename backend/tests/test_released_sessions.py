@@ -339,6 +339,23 @@ async def test_a_retry_gets_the_receipt_and_sends_nothing(start, store):
     assert rig.stub.requests == []
 
 
+async def test_a_retry_may_name_the_session_and_a_later_request_must(start, store):
+    rig = await start(store)
+    session_id, other = store.ids["done"], store.ids["failed"]
+    async with rig.client() as client:
+        opening = _request(store, "done", 0)
+        unnamed = await _post(client, opening)
+        assert unnamed[0] == 200
+        assert await _post(client, opening | {"session_id": session_id}) == unnamed
+        assert await _post(client, opening | {"session_id": other}) == CONFLICT
+        later = _request(store, "done", 1)
+        assert (await _post(client, later))[0] == 200
+        assert await _post(client, later | {"session_id": other}) == CONFLICT
+        del later["session_id"]
+        assert await _post(client, later) == CONFLICT
+    assert rig.stub.requests == []
+
+
 async def test_another_request_under_a_copied_id_is_refused(start, store):
     rig = await start(store)
     async with rig.client() as client:
