@@ -561,23 +561,6 @@ class MessageMongoRepository:
     async def get_agent_message_by_id(self, message_id: str) -> dict | None:
         return await self._agent_messages.find_one({"message_id": message_id})
 
-    async def update_user_message(self, message_id: str, updates: dict) -> bool:
-        candidate = dict(updates)
-        for immutable_field in (
-            "message_id",
-            "room_id",
-            "message_created_at",
-            "timeline_sort_us",
-            "client_request_id",
-            "idempotency_fingerprint",
-            "idempotency_fingerprint_version",
-        ):
-            candidate.pop(immutable_field, None)
-        return await self._user_messages.update_one(
-            {"message_id": message_id},
-            {"$set": candidate},
-        )
-
     async def delete_for_room(self, conversation_id: str) -> dict[str, int]:
         user_count = await self._user_messages.delete_many({"room_id": conversation_id})
         agent_count = await self._agent_messages.delete_many(

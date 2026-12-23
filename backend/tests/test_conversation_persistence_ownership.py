@@ -44,7 +44,6 @@ def test_message_document_helpers_live_in_conversation():
         "_safe_parse_agent_message",
         "_safe_parse_user_message",
         "_safe_parse_room",
-        "_strip_file_urls",
     ):
         assert callable(getattr(message_documents, name)), name
 

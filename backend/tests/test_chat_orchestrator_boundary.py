@@ -5,10 +5,15 @@ shared roots, ``chat``, ``conversation``, ``dal``, ``llm_gateway``,
 ``models`` and ``room_files``. Nothing outside the package, the tests and the
 composition root imports it. Only its facade
 imports ``answers``, and nothing in the package imports the facade.
+
+Room chat as a whole (``ROOM_CHAT``) knows agents and their groups only
+through the Client API: it imports no core module and names no ``agent``
+collection. ``test_container_store_ports.py`` holds what it is handed.
 """
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from tests.test_module_boundaries import (
@@ -23,6 +28,9 @@ PACKAGE_DIR = "chat/orchestrator"
 ALLOWED = frozenset(
     {"chat", "common", "conversation", "dal", "llm_gateway", "models", "room_files"}
 )
+ROOM_CHAT = ("chat", "conversation", "delivery", "room_files")
+ROOM_CHAT_ALLOWED = frozenset({*ROOM_CHAT, "common", "dal", "llm_gateway", "models"})
+AGENT_COLLECTIONS = frozenset({"agents", "agent_groups"})
 # The one file outside the package that may import it: it wires the modules.
 COMPOSITION_FILES = frozenset({"container.py"})
 SKIPPED_PARTS = frozenset({".venv", "build", "__pycache__"})
@@ -96,6 +104,49 @@ def answers_violations(root: Path = ROOT) -> set[tuple[str, str]]:
     return violations
 
 
+def room_chat_import_violations(root: Path = ROOT) -> set[tuple[str, str]]:
+    """Room chat's imports of a first-party module it may not know."""
+    first_party = _first_party_tops(root)
+    return {
+        (path.relative_to(root).as_posix(), module)
+        for top in ROOM_CHAT
+        for path in _source_files(root, top)
+        for module in imported_modules(path, root=root)
+        if module.split(".", 1)[0] in first_party - ROOM_CHAT_ALLOWED
+    }
+
+
+def _collection_names(tree: ast.AST) -> set[str]:
+    """The texts given to a ``collection(...)`` call or a ``*COLLECTION*``
+    constant."""
+    named: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if called == "collection":
+                named += [*node.args, *(keyword.value for keyword in node.keywords)]
+        elif isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any("COLLECTION" in getattr(target, "id", "") for target in targets):
+                named.append(node.value)
+    return {
+        part.value
+        for value in named
+        for part in ast.walk(value)
+        if isinstance(part, ast.Constant) and isinstance(part.value, str)
+    }
+
+
+def agent_collection_violations(root: Path = ROOT) -> set[tuple[str, str]]:
+    return {
+        (path.relative_to(root).as_posix(), name)
+        for top in ROOM_CHAT
+        for path in _source_files(root, top)
+        for name in _collection_names(ast.parse(path.read_text()))
+        if name in AGENT_COLLECTIONS
+    }
+
+
 # -- the rules on the real tree ---------------------------------------------------
 
 
@@ -109,6 +160,14 @@ def test_nothing_outside_the_package_imports_it():
 
 def test_answers_are_reached_only_from_the_facade():
     assert answers_violations() == set()
+
+
+def test_room_chat_imports_no_core_module():
+    assert room_chat_import_violations() == set()
+
+
+def test_room_chat_reads_no_agent_collection():
+    assert agent_collection_violations() == set()
 
 
 # -- scanner self-tests -----------------------------------------------------------
@@ -205,4 +264,33 @@ def test_answers_rule_allows_only_the_facade_and_refuses_importing_it(tmp_path):
         ("chat/orchestrator/steps.py", ANSWERS),
         ("chat/orchestrator/steps.py", FACADE),
         ("chat/orchestrator/loop/host.py", ANSWERS),
+    }
+
+
+def test_room_chat_rules_refuse_the_agent_module_and_its_collections(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            **_PACKAGE_INIT,
+            "agent/__init__.py": "",
+            "common/__init__.py": "",
+            "conversation/__init__.py": "",
+            "conversation/scope.py": (
+                "from agent import AgentFacade\n"
+                "from common import dto\n"
+                "GROUPS_COLLECTION: str = 'agent_groups'\n"
+            ),
+            "delivery/__init__.py": "",
+            "room_files/__init__.py": (
+                "def read(mongo):\n"
+                "    mongo.collection('room_files')\n"
+                "    return mongo.collection('agents'), {'agents': 1}\n"
+            ),
+        },
+    )
+
+    assert room_chat_import_violations(root) == {("conversation/scope.py", "agent")}
+    assert agent_collection_violations(root) == {
+        ("conversation/scope.py", "agent_groups"),
+        ("room_files/__init__.py", "agents"),
     }

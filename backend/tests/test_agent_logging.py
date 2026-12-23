@@ -14,7 +14,7 @@ from agent.catalog import AgentCatalogService
 from agent.health import AgentHealthService
 from agent.inspection import AgentInspectionService
 from agent.liveness import AgentLivenessService
-from agent.repository.documents import _safe_parse_agent, _safe_parse_agent_group
+from agent.repository.documents import _safe_parse_agent_group
 from agent.repository.runtime_store import AgentRuntimeStore
 from agent.selection_service import AgentSelectionService
 from common.dto import AgentInfo
@@ -434,20 +434,15 @@ async def test_inspection_without_url_emits_request_rejected(caplog):
 # ── repository ──
 
 
-def test_invalid_documents_emit_agent_document_parse_failed(caplog):
+def test_an_invalid_group_emits_agent_document_parse_failed(caplog):
     caplog.set_level(logging.DEBUG)
 
-    assert _safe_parse_agent({"agent_id": "a1", "agent_card": SECRET}) is None
     assert _safe_parse_agent_group({"group_id": "g1", "name": None}) is None
 
-    records = _events(caplog, "agent_document_parse_failed")
-    assert [(r.document_kind, r.levelno) for r in records] == [
-        ("agent", logging.WARNING),
-        ("agent_group", logging.WARNING),
-    ]
-    assert records[0].agent_id == "a1"
-    assert records[1].group_id == "g1"
-    assert {r.error_type for r in records} == {"ValidationError"}
+    record = _one(caplog, "agent_document_parse_failed")
+    assert (record.document_kind, record.levelno) == ("agent_group", logging.WARNING)
+    assert record.group_id == "g1"
+    assert record.error_type == "ValidationError"
     _assert_no_secret(caplog)
 
 

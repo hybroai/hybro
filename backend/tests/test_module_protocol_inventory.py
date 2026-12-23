@@ -291,7 +291,6 @@ CONSUMER_PORT_METHODS = {
         "delete_inactive_ownerless",
         "find_by_normalized_url",
         "get_by_id",
-        "get_by_ids",
         "get_by_provider",
         "get_by_source",
         "get_public",
@@ -334,7 +333,6 @@ CONSUMER_PORT_METHODS = {
         "insert_user_message_idempotently",
         "save_agent_message",
         "save_user_message",
-        "update_user_message",
     },
     ("delivery.types", "SSETransport"): {
         "active_connection_count",

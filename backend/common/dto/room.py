@@ -23,7 +23,6 @@ class MembershipSeed(FrozenDTO):
     mode: Literal["manual", "saved_group", "all_current_agents"]
     agent_ids: list[str] | None = None
     group_id: str | None = None
-    requesting_user_id: str | None = None
 
 
 class RoomMembers(FrozenDTO):

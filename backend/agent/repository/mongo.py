@@ -44,9 +44,6 @@ class AgentMongoRepository:
     async def get_by_id(self, agent_id: str) -> dict | None:
         return await self._agents.find_one({"agent_id": agent_id})
 
-    async def get_by_ids(self, agent_ids: list[str]) -> list[dict]:
-        return await self._agents.find({"agent_id": {"$in": agent_ids}})
-
     async def get_by_provider(self, provider_id: str) -> list[dict]:
         return await self._agents.find({"provider_id": provider_id})
 

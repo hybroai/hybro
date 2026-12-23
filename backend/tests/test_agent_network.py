@@ -102,6 +102,17 @@ async def test_saved_group_scopes_active_members_and_empty_group_never_expands()
 
 
 @pytest.mark.asyncio
+async def test_a_stored_agent_without_a_skills_list_is_offered():
+    # Registration stores cards via ProtoJSON, which omits an empty skills list.
+    stored = _doc("no-skills", "No skills")
+    del stored["agent_card"]["skills"]
+
+    discovered = await _network([stored]).discover()
+
+    assert [agent.agent_id for agent in discovered.agents] == ["no-skills"]
+
+
+@pytest.mark.asyncio
 async def test_target_resolution_distinguishes_missing_and_inactive_agents():
     network = _network(
         [

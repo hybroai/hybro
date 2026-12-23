@@ -67,12 +67,3 @@ def _safe_parse_user_message(doc: dict | None) -> RoomUserMessage | None:
     except Exception as exc:
         _log_message_parse_failure("room_user_message", doc, exc)
         return None
-
-
-def _strip_file_urls(doc: dict) -> None:
-    target = doc.get("$set", doc)
-    content = target.get("message_content")
-    if not content:
-        return
-    for attachment in content.get("attachments") or []:
-        attachment.pop("file_url", None)

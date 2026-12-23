@@ -132,7 +132,6 @@ class ChatService:
     @staticmethod
     def _membership_seed(
         *,
-        owner_id: str,
         membership_seed_input: str | None,
         room_agent_ids: list[str] | None,
         seed_group_id: str | None,
@@ -143,14 +142,10 @@ class ChatService:
                 mode=membership_seed_input,
                 agent_ids=room_agent_ids,
                 group_id=seed_group_id,
-                requesting_user_id=owner_id,
             )
         if seed_all_current_agents:
-            return MembershipSeed(
-                mode="all_current_agents",
-                requesting_user_id=owner_id,
-            )
-        return MembershipSeed(mode="manual", requesting_user_id=owner_id)
+            return MembershipSeed(mode="all_current_agents")
+        return MembershipSeed(mode="manual")
 
     def _room_list_response(
         self, infos: list[RoomInfo]
@@ -217,7 +212,6 @@ class ChatService:
         try:
             membership = await self._require_member_resolver()(
                 self._membership_seed(
-                    owner_id=owner_id,
                     membership_seed_input=membership_seed_input,
                     room_agent_ids=room_agent_ids,
                     seed_group_id=seed_group_id,

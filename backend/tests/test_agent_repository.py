@@ -130,7 +130,7 @@ async def test_get_by_id_queries_agent_id():
 
 
 @pytest.mark.asyncio
-async def test_get_by_ids_and_provider_keep_dict_outputs():
+async def test_get_by_provider_keeps_dict_outputs():
     repo, collection = _repo(
         [
             {"agent_id": "a1", "provider_id": "u1"},
@@ -138,13 +138,8 @@ async def test_get_by_ids_and_provider_keep_dict_outputs():
         ]
     )
 
-    assert await repo.get_by_ids(["a2", "a1"]) == [
-        {"agent_id": "a1", "provider_id": "u1"},
-        {"agent_id": "a2", "provider_id": "u2"},
-    ]
     assert await repo.get_by_provider("u1") == [{"agent_id": "a1", "provider_id": "u1"}]
-    assert collection.find_calls[0][0] == {"agent_id": {"$in": ["a2", "a1"]}}
-    assert collection.find_calls[1][0] == {"provider_id": "u1"}
+    assert collection.find_calls[0][0] == {"provider_id": "u1"}
 
 
 @pytest.mark.asyncio

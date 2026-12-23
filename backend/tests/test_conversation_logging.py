@@ -87,7 +87,6 @@ def _failing() -> MagicMock:
         "get_agent_message_by_id",
         "save_agent_message",
         "save_user_message",
-        "update_user_message",
         "find_one",
         "find_one_and_update",
         "update_one",
@@ -139,12 +138,6 @@ _STORE_CASES = [
         "add_room_agent_message",
         lambda s: s.add_room_agent_message(_agent_message()),
         {"conversation_id": "room-1", "message_id": "msg-1", "agent_id": "agent-1"},
-        False,
-    ),
-    (
-        "update_room_user_message_by_message_id",
-        lambda s: s.update_room_user_message_by_message_id("msg-1", _user_message()),
-        {"message_id": "msg-1"},
         False,
     ),
 ]

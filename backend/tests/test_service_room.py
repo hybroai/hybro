@@ -458,7 +458,6 @@ async def test_idempotency_row_without_fingerprint_is_conflict():
     assert response.success is False
     assert response.status_code == 409
     assert response.message_id is None
-    facade.update_user_message.assert_not_awaited()
 
 
 def _release_reasons(caplog) -> list[str]:
