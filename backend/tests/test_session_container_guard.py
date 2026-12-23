@@ -28,16 +28,14 @@ from api_gateway.routes.room_routes import (
 from api_gateway.routes.sse_routes import cancel_message
 from common.auth import ClerkUser
 from common.dto import (
-    AgentInfo,
     CreateRoomRequest,
-    MembershipSeed,
     RoomInfo,
 )
 from conversation.repository.mongo import RoomMongoRepository
 from conversation.translators import create_room_doc, room_info_from_doc
 from models.room import MessageContent, Room, RoomUserMessage
 from tests.conftest import FakeChatOrchestrator
-from tests.test_room_facade import NOW, _facade
+from tests.test_room_facade import NOW, _facade, manual_members
 
 OWNER = "owner-1"
 
@@ -89,7 +87,7 @@ def test_models_default_to_chat_product():
             owner_id="o",
             owner_name="O",
             room_name="r",
-            membership_seed=MembershipSeed(mode="manual"),
+            membership=manual_members(),
         ).owner_product
         == "chat"
     )
@@ -121,8 +119,7 @@ def test_create_room_doc_and_room_info_thread_owner_product():
 
 @pytest.mark.asyncio
 async def test_conversation_facade_creates_session_container():
-    facade, rooms, _, _, _ = _facade(
-        agents=[AgentInfo(agent_id="a1", name="Agent One")],
+    facade, rooms, _ = _facade(
         ids=["room-session"],
     )
 
@@ -131,7 +128,7 @@ async def test_conversation_facade_creates_session_container():
             owner_id=OWNER,
             owner_name="Owner",
             room_name="Client: plan a trip",
-            membership_seed=MembershipSeed(mode="manual", agent_ids=["a1"]),
+            membership=manual_members({"a1": "Agent One"}),
             owner_product="session",
         )
     )

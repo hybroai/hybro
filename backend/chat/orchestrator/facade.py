@@ -52,9 +52,11 @@ from common.dto import (
     CancellationAck,
     ExecutionAck,
     ExecutionRequest,
+    MembershipSeed,
     MessageRecord,
     ProcessingStatusEvent,
     RoomInfo,
+    RoomMembers,
     RunInfo,
     RunState,
 )
@@ -142,6 +144,11 @@ class ChatOrchestrator:
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
         return await accept(request, self._accept)
+
+    async def resolve_members(self, seed: MembershipSeed) -> RoomMembers:
+        """A new room's members (``AgentLookup.resolve_members``)."""
+
+        return await self._accept.agents.resolve_members(seed)
 
     async def cancel(
         self,

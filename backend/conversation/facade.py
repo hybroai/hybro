@@ -17,7 +17,7 @@ from common.dto import (
 from common.dto.base import to_stored_conversation_keys
 from common.observability import NoopTracingProvider, log_id
 from common.observability import events as E
-from common.protocols import AgentRegistry, RoomRepository
+from common.protocols import RoomRepository
 from common.utils.a2a_helpers import sanitize_task_dict
 from common.utils.logger import get_logger
 from conversation.dto import (
@@ -30,7 +30,6 @@ from conversation.idempotency import (
     IdempotencyConflictError,
     UserMessagePersistenceError,
 )
-from conversation.membership import RoomMembershipSeedSource, resolve_membership_seed
 from conversation.translators import (
     agent_message_doc_from_input,
     create_room_doc,
@@ -118,8 +117,6 @@ class ConversationFacade:
         *,
         repository: RoomRepository,
         message_repository: MessageRepository,
-        agent_registry: AgentRegistry,
-        membership_source: RoomMembershipSeedSource,
         quote_repository: Any | None = None,
         id_factory: Callable[[], str],
         now: Callable[[], datetime],
@@ -128,8 +125,6 @@ class ConversationFacade:
     ) -> None:
         self._repository = repository
         self._message_repository = message_repository
-        self._agent_registry = agent_registry
-        self._membership_source = membership_source
         self._quote_repository = quote_repository
         self._id_factory = id_factory
         self._now = now
@@ -153,12 +148,7 @@ class ConversationFacade:
 
     async def create_room(self, request: CreateRoomRequest) -> RoomInfo:
         self._validate_create_room_request(request)
-        resolved = await resolve_membership_seed(
-            seed=request.membership_seed,
-            owner_id=request.owner_id,
-            agent_registry=self._agent_registry,
-            membership_source=self._membership_source,
-        )
+        membership = request.membership
         if self._epoch_store is None:
             raise RuntimeError("Room epoch store is not bound")
         epoch_store = self._epoch_store
@@ -169,12 +159,12 @@ class ConversationFacade:
             owner_id=request.owner_id,
             owner_name=request.owner_name,
             room_name=request.room_name,
-            agent_set=resolved.agent_set,
+            agent_set=membership.agent_set,
             created_at=self._now(),
-            membership_origin=resolved.membership_origin,
-            membership_origin_status=resolved.membership_origin_status,
-            source_group_id=resolved.source_group_id,
-            source_group_name=resolved.source_group_name,
+            membership_origin=membership.membership_origin,
+            membership_origin_status=membership.membership_origin_status,
+            source_group_id=membership.source_group_id,
+            source_group_name=membership.source_group_name,
             extend_info=request.extend_info,
             owner_product=request.owner_product,
         )

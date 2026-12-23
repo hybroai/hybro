@@ -156,8 +156,6 @@ async def test_concurrent_send_requests_create_one_message():
     room_facade = ConversationFacade(
         repository=MagicMock(),
         message_repository=message_repository,
-        agent_registry=MagicMock(),
-        membership_source=MagicMock(),
         id_factory=lambda: f"message-{next(ids)}",
         now=MagicMock(),
     )

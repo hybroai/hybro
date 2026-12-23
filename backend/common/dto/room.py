@@ -60,7 +60,7 @@ class CreateRoomRequest(FrozenDTO):
     owner_id: str
     owner_name: str
     room_name: str
-    membership_seed: MembershipSeed
+    membership: RoomMembers
     extend_info: dict[str, Any] | None = None
     owner_product: str = "chat"
 

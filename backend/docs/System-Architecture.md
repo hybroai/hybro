@@ -1996,7 +1996,6 @@ port, or facade port, update the exact method inventory in
 | `CanonicalAgentCallReader` | `conversation.facade` | `conversation.agent_call_detail.CanonicalAgentCallDetailService` | internal to `conversation` |
 | `MessageRepository` | `conversation.facade` | `conversation.repository.mongo.MessageMongoRepository` | internal to `conversation` |
 | `AsyncMongoCollection` | `conversation.repository.room_epochs` | the raw Motor collection (`MongoCollectionAdapter.raw_collection`, third-party) | crosses to `dal` |
-| `RoomMembershipSeedSource` | `conversation.membership` | `conversation.membership_source.RepositoryRoomMembershipSeedSource` | crosses to composition root |
 | `ClientRequestIdResolver` | `conversation.protocols` | `conversation.repository.client_request_ids.ClientRequestIdStore` | internal to `conversation` |
 | `ConversationMessageWriter` | `conversation.protocols` | `conversation.repository.messages.ConversationMessageStore` | crosses to `chat`; composition root |
 | `HITLProjectionReader` | `conversation.timeline_projection` | SimpleNamespace port in `container` | crosses to composition root |
@@ -2904,8 +2903,8 @@ tabs; creation without a preset key keeps random IDs.
 
 When MongoDB fails while a saved group is read, the store logs it and raises
 `AgentGroupsUnavailable`, which the app answers with 503
-`agent_groups_unavailable` on every route that reads one: `/agentGroups`, the
-agent-network routes, and a room's creation from a saved group. A
+`agent_groups_unavailable` on every route that reads one: `/agentGroups` and the
+agent-network routes. A
 step's send or approval answers `step_store_unavailable` instead, as for its
 other store reads.
 

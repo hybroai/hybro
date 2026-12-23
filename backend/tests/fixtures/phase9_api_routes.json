@@ -1099,8 +1099,7 @@
     "name": "create_new_room",
     "openapi_response_codes": [
       "200",
-      "422",
-      "503"
+      "422"
     ],
     "owning_protocol": "chat.protocols.ChatRooms",
     "path": "/api/v1/rooms",

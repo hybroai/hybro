@@ -9,12 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from common.dto import CreateRoomRequest, MembershipSeed
+from common.dto import CreateRoomRequest
 from common.observability import get_log_context
 from conversation import ConversationFacade
 from conversation.deletion import RoomDeletionService
 from conversation.idempotency import UserMessagePersistenceError
-from conversation.membership_source import RepositoryRoomMembershipSeedSource
 from conversation.message_reads import RoomMessageReader
 from conversation.message_sending import RoomMessageSender
 from conversation.repository.indexes import (
@@ -33,6 +32,7 @@ from models.quote import QuoteSourceKind
 from models.request import RoomCenterRoomMessageRequest, RoomCenterUserMessageRequest
 from models.response import RoomCenterUserMessageResponse
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
+from tests.test_room_facade import manual_members
 from tests.test_room_timeline_projection import _hitl_message, _projector
 from tests.test_room_user_message_persistence import (
     _command,
@@ -267,8 +267,6 @@ def _facade(
     return ConversationFacade(
         repository=repository or _failing(),
         message_repository=message_repository or _failing(),
-        agent_registry=AsyncMock(),
-        membership_source=MagicMock(),
         quote_repository=quote_repository,
         id_factory=lambda: next(id_iter),
         now=lambda: NOW,
@@ -334,7 +332,7 @@ async def test_room_epoch_activation_failure_emits_and_compensation_failure(capl
                 owner_id="owner-1",
                 owner_name="Owner",
                 room_name=SECRET,
-                membership_seed=MembershipSeed(mode="manual"),
+                membership=manual_members(),
             )
         )
 
@@ -761,39 +759,6 @@ async def test_the_send_path_carries_bound_correlation(bound_context):
         "client_request_id": "request-1",
     }
     assert get_log_context() == {}
-
-
-# ── membership ──
-
-
-async def test_membership_registry_failure_emits_fallback_selected(caplog):
-    caplog.set_level(logging.DEBUG)
-    source = RepositoryRoomMembershipSeedSource(
-        membership_store=SimpleNamespace(
-            get_all_active_agents=AsyncMock(return_value=[])
-        ),
-        agent_registry=SimpleNamespace(
-            list_visible_agents=AsyncMock(side_effect=_Failed(SECRET))
-        ),
-    )
-
-    assert await source.list_current_agents("user-1") == []
-
-    record = _one(caplog, "membership_agents_fallback_selected")
-    _assert_failure(record, logging.DEBUG)
-    assert record.user_id == "user-1"
-    _assert_no_secret(caplog)
-
-
-def test_membership_agent_without_card_emits_fields_not_found(caplog):
-    caplog.set_level(logging.DEBUG)
-    agent = SimpleNamespace(agent_id="a1", agent_card=None, is_public=True)
-
-    RepositoryRoomMembershipSeedSource.agent_info_from_record(agent)
-
-    record = _one(caplog, "membership_agent_fields_not_found")
-    assert record.levelno == logging.WARNING
-    _assert_ids(record, {"agent_id": "a1", "missing_agent_fields": ["name", "status"]})
 
 
 # ── indexes ──

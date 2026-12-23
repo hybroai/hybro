@@ -603,6 +603,54 @@ async def test_an_agent_switched_off_is_not_offered_and_its_mention_is_refused(r
     assert rig.proxy.seen("GET", "/api/v1/agents/discovery") == listings + 1
 
 
+async def _create(rig, **seed) -> dict:
+    response = await rig.owner.post(
+        f"{rig.api_url}/rooms",
+        json={"room_name": "Seeded", "room_owner_name": "Rig Owner", **seed},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_new_room_takes_its_members_from_the_listing(rig):
+    on_id, _on = await rig.add_agent(name="Member")
+    off_id, _off = await rig.add_agent(name="Off")
+    created = await rig.owner.post(
+        f"{rig.api_url}/agentGroups", json={"name": "Seed", "agents": [off_id, on_id]}
+    )
+    group = created.json()
+    group_id = group.get("group_id") or group["group"]["group_id"]
+    await rig.update(
+        "agents",
+        {"agent_id": off_id},
+        {"$set": {"agent_status": "inactive", "inactive_reason": "rig"}},
+    )
+
+    from_group = await _create(
+        rig, membership_seed_input="saved_group", seed_group_id=group_id
+    )
+    from_all = await _create(rig, membership_seed_input="all_current_agents")
+    manual = await _create(rig, membership_seed_input="manual", room_agent_ids=[on_id])
+    refused = await _create(
+        rig, membership_seed_input="manual", room_agent_ids=[on_id, off_id]
+    )
+    no_group = await _create(
+        rig, membership_seed_input="saved_group", seed_group_id="no-such-group"
+    )
+
+    assert from_group["room"]["room_agent_set"] == {on_id: "Member"}
+    assert from_group["room"]["source_group_name"] == "Seed"
+    assert from_all["room"]["room_agent_set"][on_id] == "Member"
+    assert off_id not in from_all["room"]["room_agent_set"]
+    assert manual["room"]["room_agent_set"] == {on_id: "Member"}
+    assert (refused["success"], refused["status_code"], refused["error"]) == (
+        False,
+        400,
+        f"These agents are not available: {off_id}",
+    )
+    assert (no_group["success"], no_group["status_code"]) == (False, 404)
+
+
 # -- history and quotes ----------------------------------------------------------------
 
 

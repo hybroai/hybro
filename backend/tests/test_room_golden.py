@@ -2,17 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from common.dto import AgentInfo, CreateRoomRequest, MembershipSeed, UserMessageInput
-from tests.test_room_facade import NOW, _facade
+from common.dto import CreateRoomRequest, UserMessageInput
+from tests.test_room_facade import NOW, _facade, manual_members
 
 
 @pytest.mark.asyncio
 async def test_golden_room_create_membership_provenance_cases():
-    facade, _, _, _, _ = _facade(
-        agents=[
-            AgentInfo(agent_id="a1", name="Agent One"),
-            AgentInfo(agent_id="a2", name="Agent Two"),
-        ],
+    facade, _, _ = _facade(
         ids=["room-1"],
     )
 
@@ -21,7 +17,7 @@ async def test_golden_room_create_membership_provenance_cases():
             owner_id="owner",
             owner_name="Owner",
             room_name="Golden Room",
-            membership_seed=MembershipSeed(mode="manual", agent_ids=["a1", "a2"]),
+            membership=manual_members({"a1": "Agent One", "a2": "Agent Two"}),
         )
     )
 
@@ -34,7 +30,7 @@ async def test_golden_room_create_membership_provenance_cases():
 
 @pytest.mark.asyncio
 async def test_golden_user_message_dispatch_root_matches_message_id():
-    facade, _, messages, _, _ = _facade(
+    facade, _, messages = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -65,7 +61,7 @@ async def test_golden_user_message_dispatch_root_matches_message_id():
 
 @pytest.mark.asyncio
 async def test_golden_delete_and_ownership_behaviors():
-    facade, _, messages, _, _ = _facade(
+    facade, _, messages = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -75,7 +71,6 @@ async def test_golden_delete_and_ownership_behaviors():
                 "room_agent_set": {"a1": "Agent One"},
             }
         ],
-        agents=[AgentInfo(agent_id="a1", name="Agent One")],
     )
     messages.user_messages["u1"] = {
         "room_id": "r1",

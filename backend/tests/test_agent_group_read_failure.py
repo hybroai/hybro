@@ -13,11 +13,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from agent.repository import AgentRuntimeStore
 from api_gateway.dependencies import get_api_gateway_deps
-from chat import ChatFacade
-from chat.service import ChatService
 from client import ClientService
-from conversation import ConversationFacade
-from conversation.membership_source import RepositoryRoomMembershipSeedSource
 from tests.fakes.account import build_service, store_with_owner
 from tests.fakes.client import store_with_requirement
 
@@ -84,22 +80,10 @@ async def client(app, collection, monkeypatch, make_api_gateway_deps):
         ),
         match_agents=AsyncMock(return_value=[]),
     )
-    source = RepositoryRoomMembershipSeedSource(membership_store=store)
-    conversation = ConversationFacade(
-        repository=MagicMock(),
-        message_repository=MagicMock(),
-        agent_registry=registry,
-        membership_source=source,
-        id_factory=MagicMock(),
-        now=MagicMock(),
-    )
-    rooms = ChatService()
-    rooms.bind_facade(ChatFacade(conversation=conversation, repository=MagicMock()))
     deps = make_api_gateway_deps(
         agent_service=registry,
         agent_matcher=registry,
         agent_group_store=store,
-        chat_rooms=rooms,
     )
     monkeypatch.setattr(app, "dependency_overrides", app.dependency_overrides.copy())
     app.dependency_overrides[get_api_gateway_deps] = lambda: deps
@@ -130,16 +114,6 @@ async def client(app, collection, monkeypatch, make_api_gateway_deps):
         ("POST", "/agentGroups", {"name": "Team", "preset_key": "p"}),
         ("PUT", "/agentGroups/team", {"name": "New"}),
         ("DELETE", "/agentGroups/team", None),
-        (
-            "POST",
-            "/rooms",
-            {
-                "room_name": "Room",
-                "room_owner_name": "Owner",
-                "membership_seed_input": "saved_group",
-                "seed_group_id": "team",
-            },
-        ),
     ],
 )
 async def test_a_failed_group_read_is_a_logged_503(

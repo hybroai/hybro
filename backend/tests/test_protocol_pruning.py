@@ -88,10 +88,6 @@ MOVED_TO_CONSUMER = {
         "common.protocols.repository_protocols",
         "conversation.facade",
     ),
-    "RoomMembershipSeedSource": (
-        "common.protocols.room_protocols",
-        "conversation.membership",
-    ),
     "RoomStateOwner": ("common.protocols.room_protocols", "room_files.service"),
     "SSETransport": ("common.protocols.delivery_protocols", "delivery.types"),
 }

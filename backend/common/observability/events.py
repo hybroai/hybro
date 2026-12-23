@@ -474,14 +474,6 @@ QUOTE_DISPLAY_FIELDS_DISCARDED = define(
     DEBUG,
     required={"conversation_id", "client_request_id", "field_names"},
 )
-MEMBERSHIP_AGENTS_FALLBACK_SELECTED = define(
-    "membership_agents_fallback_selected", DEBUG, required={"user_id"}
-)
-MEMBERSHIP_AGENT_FIELDS_NOT_FOUND = define(
-    "membership_agent_fields_not_found",
-    WARNING,
-    required={"agent_id", "missing_agent_fields"},
-)
 USER_MESSAGE_PERSIST_STARTED = define(
     "user_message_persist_started",
     INFO,

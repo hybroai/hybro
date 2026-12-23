@@ -6,7 +6,6 @@ from conversation.agent_call_detail import (
 )
 from conversation.deletion import RoomDeletionService
 from conversation.facade import ConversationFacade
-from conversation.membership_source import RepositoryRoomMembershipSeedSource
 from conversation.repository import (
     MessageMongoRepository,
     RoomMongoRepository,
@@ -22,7 +21,6 @@ __all__ = [
     "ConversationFacade",
     "ConversationRuntime",
     "MessageMongoRepository",
-    "RepositoryRoomMembershipSeedSource",
     "RoomDeletionService",
     "RoomMongoRepository",
     "RoomQuoteMongoRepository",
