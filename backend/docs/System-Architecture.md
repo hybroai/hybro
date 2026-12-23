@@ -70,7 +70,7 @@ flowchart TD
 | Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion, target scope. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
-| Core | `approval` | Questions (`core_questions`): what a Step waits on the owner for, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
+| Core | `approval` | Questions (`core_questions`): what a check rule asks the owner and what an agent asks the Step's client, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, Room chat's event log and SSE, its files, and model access. |
 | Support | `events` | The Session event log: one MongoDB transaction per state change, holding the conditional record write and its numbered Event; the per-Session counter; deleting a Session's log; waking readers. `session` commits every state change through it. |
@@ -728,8 +728,9 @@ parts so far:
   timed read: the turn writes one `tool_execution_update` `suspended` with
   the fixed text "Waiting for the owner's decision.", and one `running` with
   no text once the Step no longer waits, whatever the owner decided. The entry's `owner_wait` says which was
-  written, stored before the frame, so a repeated read or a restart writes
-  no second one. A batch's returned
+  written. It is stored before the frame, so a repeated read writes no second
+  one; when the app stops between the two, the recovery's repair writes the
+  missing frame. A batch's returned
   files join the run's `artifact_refs`, and the host's
   `artifact_metadata_reader` adds them to the manifest before the next
   model turn. The core gives a Step `closed` only
@@ -761,7 +762,9 @@ parts so far:
     and one that names files `invalid_tool_call`, since an answer carries
     text only;
   - it shows the person the question with `surface_agent_questions`, which
-    queues a card from the parked entry, with no request to the core;
+    queues a card from the parked entry, with no request to the core. That
+    call ends with the Step, or when the Step asks the model again; a later
+    permission or sign-in card of the Step leaves it open, so the batch waits;
   - it answers without the question: the Step is canceled, the agent told,
     and its entry closed `interaction_abandoned`;
   - or it asks the person with `request_user_input` (refused while a
@@ -782,7 +785,8 @@ parts so far:
   information card's answer is sent as the question's items, or as `text`
   for a question with no items. The port sends a card's answer
   (`answers._deliver`): a 429 means nothing was done; after no response or a
-  5xx one read decides, and the card keeps the attempt's pin until its
+  5xx a read decides (read again while the Step waits with no question: the
+  question ended between the core's two reads), and the card keeps the attempt's pin until its
   outcome is definite, so after "try again" only the same answer is taken.
   The port writes an accepted answer's frames; if that write fails, the
   turn writes the missing ones when it applies the answer. A
@@ -1051,14 +1055,19 @@ registered on `events.CATALOG`. Code logs through
   without an exception (a JSON-RPC error) carries only `error_type` and
   `error_code`.
 - `execution` reports each ended call as `step_call_ended`, a call that ended
-  before it was sent as `step_call_not_started`, and an agent it could not tell
-  of a stop as `step_agent_not_told`.
+  before it was sent as `step_call_not_started`, one whose task it goes on
+  reading as `step_call_followed`, and an agent it could not tell of a stop as
+  `step_agent_not_told`.
 - `main.lifespan` emits `startup_completed` once startup bindings are verified,
   with `startup_duration_ms`, `provider_state`, `auth_mode` and `config`
   (`container.startup_summary`: an allowlist of flags, numbers and enumerated
   names such as `log_level` and `bundled_agents_configured`, never a
   URL, path, key or id). `container.shutdown_runtime` emits `shutdown_started`
   (`uptime_seconds`) before cleanup begins.
+- `delivery.event_publisher` emits `delivery_failed` at WARNING
+  (`conversation_id` through `log_id`, `event_type`, `stage` `persist` or
+  `broadcast`, and the error class) for a room frame that was not stored or not
+  sent to the open streams.
 - `delivery.sse.manager` emits `sse_subscription_refused` (`conversation_id`,
   `reason` `draining`, at INFO) when it refuses a stream during shutdown. The
   stream route ends such a stream without also logging `sse_connection_failed`.
@@ -2998,12 +3007,14 @@ agent_network_routes
 
 The repository-root `MCP/server.py` is a standalone API client, not another
 execution owner. It serves Streamable HTTP on `127.0.0.1:8001`, which Caddy
-publishes as `/mcp` on the app's port, and exposes eight tools: `list_subnets` (`agents/groups`), `find_agents`
+publishes as `/mcp` on the app's port, and exposes ten tools: `list_subnets` (`agents/groups`), `find_agents`
 (`agents/search`), `get_agent` (`agents/{agent_id}/profile`), `discover_agents`
 (`agents/discovery`), `send_message` (`sessions/messages`), `check_session`
-(`sessions/{id}`), `close_session` (`sessions/{id}/close`), and
-`answer_question` (`sessions/{id}/questions/{question_id}/answer`), all Client
-API routes. Tool arguments
+(`sessions/{id}`), `answer_question`
+(`sessions/{id}/questions/{question_id}/answer`), `cancel_step`
+(`sessions/{id}/steps/{step_id}/cancel`), `close_session`
+(`sessions/{id}/close`), and `delete_session` (`DELETE sessions/{id}`), all
+Client API routes. Tool arguments
 call saved groups subnets (`subnet_id`) and translate to `group_id`;
 `list_subnets` strips the app's `[hybro-use-case:<id>]` preset tag. It runs
 from the backend environment with the `mcp` extra of `backend/pyproject.toml`
@@ -3615,8 +3626,8 @@ sees the sessions that clients opened; another signed-in user is 403.
 | DELETE | `/sessions/{session_id}` | deletes the session and all its data (below), an open one too; returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | the client's answer to its agent's question, body exactly one of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}` and `{"answer": "approve" \| "refuse"}` (a permission question); returns `session_id`, `question_id`, `answer` (for an approval or a refusal), `status` (`accepted`) (see [Waiting for the client](#waiting-for-the-client)) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
-| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id`, times: first the sessions that wait for the owner and are not among the 100 most recently active (from the 100 oldest pending Questions), then those 100, and `has_more` (true when more sessions match than the 100). Optional query `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`: only those clients' sessions, and only their waiting sessions are added; an unknown id lists none. The filter reads the `core_session_client_activity` index. A bad `client_id` is 422 `invalid_request` with `fields: ["client_id"]` and fixed text, never the input |
-| GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id`, `opened_at`, `last_activity_at`, `closed_at`, and `waiting_question` (`question_id`, `step_id`, `asked_at`, `text`), the oldest Question that waits for the owner, or null |
+| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `conversation_id` (always null), times: first the sessions that wait for the owner and are not among the 100 most recently active (from the 100 oldest pending Questions), then those 100, and `has_more` (true when more sessions match than the 100). Optional query `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`: only those clients' sessions, and the added ones are the at most 100 of theirs that wait longest; an unknown id lists none. The filter reads the `core_session_client_activity` index. A bad `client_id` is 422 `invalid_request` with `fields: ["client_id"]` and fixed text, never the input |
+| GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id` (always null), `opened_at`, `last_activity_at`, `closed_at`, and `waiting_question` (`question_id`, `step_id`, `asked_at`, `text`), the oldest Question that waits for the owner, or null |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
 | POST | `/sessions/{session_id}/record/questions/{question_id}/answer` | the owner's answer to a check rule's question, body `{"answer": "approve" \| "refuse"}`: `session_id`, `question_id`, `answer`, `status` (`accepted`); 404 `session_not_found` or `question_not_found`, 409 `question_not_pending`, 503 `step_store_unavailable` |
 | POST | `/sessions/{session_id}/record/close` | the owner's close of any of their sessions: `session_id`, `status` |
@@ -3697,7 +3708,8 @@ parts of a completed reply's artifacts become Files of the session, and the Step
 `reply_files`. The artifacts' data parts follow the reply's text, each as compact
 JSON on its own line. Inline bytes are decoded; an `http(s)` URI is fetched with
 `artifact_storage.fetch_remote_file`, from public addresses only, whatever the
-agent's own address is. Each fetch request ends after 60 seconds. When the open
+agent's own address is. Each fetch request ends after 60 seconds, and the files of one
+reply have 5 minutes together. When the open
 request gave the reply, the Step's time limit covers the fetches too; when Hybro read
 it from a followed task, it does not. A reply holds at most 20 files,
 50 MiB each and 100 MiB together. A file Hybro cannot keep (a limit, a refused or
@@ -3811,7 +3823,8 @@ A Session's delete deletes its Questions.
   Question with a limit, from its commit (`watch`) and, at start, for each
   pending one; one that is already late expires then. There is no sweep. After a
   failed expiry commit (`step_write_dropped`) the Question stays pending until
-  something else ends it, or the next start. `stop` cancels the timers.
+  something else ends it, or the next start. A commit that ends the Question before
+  drops its timer (`unwatch`); `stop` cancels them all.
 - Reads. The client reads `waiting_on_owner` and then what follows, never the
   Question. Both `denied` codes are one stored state: `denied_by_rule` reads
   `denied`, with the rule in `reason`, and `refused_by_owner` reads `rejected`.
@@ -3902,7 +3915,10 @@ task at work, the code is `agent_task_unfinished` in every row.
 - Hybro gives up at once when the agent does not know the task, after 20 failed
   reads in a row, and when a read shows the task still at work
   `orchestrator_call_wait_ceiling_hours` after the last message was sent
-  (`sent_at`).
+  (`sent_at`). It also gives up at once, with `agent_address_refused`, when a read
+  finds that the agent's address is no longer allowed; that agent is not told.
+- Log. `step_call_followed` has the code and the exception's class of the exchange
+  that Hybro follows, which the task's own end then replaces.
 - Telling the agent. When Hybro ends a call whose task may still run (a give-up
   except for an unknown task, the time limit, a reply over a limit, a question it
   cannot use), `session` asks the agent to cancel it, once, after the commit that

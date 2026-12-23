@@ -257,7 +257,8 @@ curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/steps/tur
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/close
 
 # The owner's list, record, close and delete (signed in as the owner); the list and
-# the record include the conversation id and the client (client_id, name, has_token).
+# the record include the client (client_id, name, has_token). Their conversation_id
+# is always null: a session has no room.
 curl http://localhost:8000/api/v1/sessions
 curl http://localhost:8000/api/v1/sessions/<session_id>/record
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/close
@@ -419,7 +420,7 @@ PYTHONPATH=backend uv run --project backend --frozen --extra mcp --no-env-file p
 ```
 
 The adapter runs from the backend environment with its `mcp` extra (one lock,
-`backend/uv.lock`) and exposes nine tools. Backend
+`backend/uv.lock`) and exposes ten tools. Backend
 saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
 
 - `list_subnets()`: the caller's subnets with active member counts, from

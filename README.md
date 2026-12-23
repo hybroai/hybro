@@ -393,8 +393,9 @@ opens a session before its first step; it reads `open` until then.
 its data, and stops its running steps.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
-`send_message`, and `check_session`; `cancel_step` cancels one step,
-and `delete_session` deletes a session.
+`send_message`, and `check_session`; `answer_question` answers an agent's
+question, `cancel_step` cancels one step, and `delete_session` deletes a
+session.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when
@@ -619,7 +620,7 @@ port:
 - `backend/`: The FastAPI platform backend using MongoDB for persistence, plus the image entrypoint (`runtime_entrypoint.py`) that writes each service's configuration and starts the processes.
 - `frontend/`: A Next.js 16 application for chat, local agent discovery, agent management, and inspection.
 - `default_agents/`: Ready-to-use A2A agents, each running as a process in the container. The backend registers them at startup from `default_agents/agents.yaml`.
-- `MCP/`: An adapter exposing eight backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, three for opening, checking, and closing sessions, and one for answering an agent's question.
+- `MCP/`: An adapter exposing ten backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, five for sending, checking, and canceling steps and closing and deleting sessions, and one for answering an agent's question.
 - `scripts/hybro`: The POSIX shell CLI that starts the container; `install.sh` installs it.
 
 For module boundaries, data flow, and streaming, see
