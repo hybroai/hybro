@@ -101,7 +101,9 @@ async def test_an_idle_close_moves_the_next_turn_to_session_two(rig, end):
 
 
 async def test_a_cursor_ahead_reconnects_from_zero_and_writes_the_link_down(rig):
-    room_id, _ = await _room(rig, "CursorAheadAgent")
+    # The Step is still open when the turn reads it after the refusal; an ended
+    # one needs no second connection.
+    room_id, _ = await _room(rig, "CursorAheadAgent", delay=0.5)
     first_tag = marker("one_call")
     first = await finished(
         rig, room_id, await _send(rig, room_id, first_tag), first_tag
