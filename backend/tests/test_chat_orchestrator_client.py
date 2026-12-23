@@ -846,6 +846,27 @@ async def test_discover_gets_the_catalog_with_and_without_a_group():
     await api.aclose()
 
 
+async def test_groups_lists_the_saved_groups():
+    clock = ManualClock()
+    group = {
+        "group_id": "group-1",
+        "name": "Research",
+        "description": None,
+        "agent_count": 2,
+    }
+    server = Server(ok({"groups": [group]}))
+    api = make_api(server, clock)
+
+    found = await api.groups(waits=InstantWaits(clock), deadline=10.0)
+
+    assert [item.model_dump() for item in found.groups] == [group]
+    (request,) = server.requests
+    assert request.method == "GET"
+    assert request.url.path == "/api/v1/agents/groups"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    await api.aclose()
+
+
 async def test_read_step_retries_and_maps_errors_as_a_send_does():
     clock = ManualClock()
     server = Server(httpx.ConnectError("refused"), coded(503, "x"), ok(STEP))

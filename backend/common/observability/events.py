@@ -239,6 +239,12 @@ CHAT_TURN_ACCEPTED = define("chat_turn_accepted", INFO, required={"turn_id", "ro
 CHAT_ROOM_EPOCH_LOOKUP_FAILED = define(
     "chat_room_epoch_lookup_failed", WARNING, required={"conversation_id"}
 )
+# The agent lookup of a chat send or of a new room failed: nothing is stored.
+# error_class is the exception's class name, status the core's last one; a send
+# adds its room_id and client_request_id through log_id.
+CHAT_AGENT_LOOKUP_FAILED = define(
+    "chat_agent_lookup_failed", WARNING, required={"error_class", "status"}
+)
 # A turn could not start: no run frame exists, so the room shows a failed send.
 CHAT_TURN_START_FAILED = define(
     "chat_turn_start_failed", ERROR, required={"turn_id", "error_class"}

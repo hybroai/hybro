@@ -26,6 +26,17 @@ class MembershipSeed(FrozenDTO):
     requesting_user_id: str | None = None
 
 
+class RoomMembers(FrozenDTO):
+    """The agents a new room starts with (id to name), and where they came
+    from."""
+
+    agent_set: dict[str, str]
+    membership_origin: str
+    membership_origin_status: str
+    source_group_id: str | None = None
+    source_group_name: str | None = None
+
+
 class RoomInfo(FrozenDTO):
     conversation_id: str
     room_name: str
@@ -97,6 +108,7 @@ __all__ = [
     "MembershipSeed",
     "MessageRecord",
     "RoomInfo",
+    "RoomMembers",
     "RoomMessageInfo",
     "SavedUserMessage",
     "UserMessageInput",
