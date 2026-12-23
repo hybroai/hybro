@@ -220,6 +220,18 @@ async def test_send_message_has_no_busy_status():
     assert not hasattr(server, "BUSY_NEXT_ACTION")
 
 
+async def test_send_message_says_how_far_a_request_id_is_unique():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    fields = tools["send_message"].input_schema["properties"]
+    text = fields["client_request_id"]["description"]
+
+    assert "within the session" not in text
+    assert "across all of this client's sessions" in text
+    assert "a different message with it is refused" in text
+
+
 async def test_instructions_say_steps_of_one_session_run_at_once():
     async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
         instructions = create_server(http).instructions

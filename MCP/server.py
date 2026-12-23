@@ -1047,9 +1047,10 @@ def create_server(
             Field(
                 max_length=128,
                 description=(
-                    "Idempotency key for this message within the session. A retry "
-                    "with the same value returns the earlier outcome. Generated "
-                    "when omitted."
+                    "Idempotency key for this message, unique across all of this "
+                    "client's sessions. A retry of the same message with the same "
+                    "value returns the earlier outcome; a different message with "
+                    "it is refused. Generated when omitted."
                 ),
             ),
         ] = None,
