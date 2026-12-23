@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from a2a_adapter import artifact_storage, bounded_http, remote_task, step_call
 from a2a_adapter.address_policy import AddressRefusedError
@@ -270,6 +271,59 @@ async def test_a_task_that_cannot_be_read(make_rig, caplog, row):
     assert rig.stub.canceled_task_ids == ["task-1"]
     if row != "refused":
         assert _ended_line(caplog).error_class == "MethodNotFoundError"
+
+
+# Completed tasks that hold a good answer and something Hybro cannot parse: its
+# own model refuses the first, the SDK the second.
+UNREADABLE = {
+    "ValidationError": completed_task_payload(
+        text="the report",
+        artifacts=[
+            {
+                "artifactId": "a",
+                "parts": [{"text": "the report"}, {"url": "", "filename": "secret"}],
+            }
+        ],
+    ),
+    "ParseError": completed_task_payload(text="the report") | {"secret": True},
+}
+
+
+@pytest.mark.parametrize("error_class", UNREADABLE)
+@pytest.mark.parametrize("row", ROWS)
+async def test_a_task_that_cannot_be_parsed_is_read_once(
+    make_rig, caplog, row, error_class
+):
+    """The next read would show the same task."""
+    caplog.set_level(logging.INFO)
+    rig, step = await _followed(make_rig, row, UNREADABLE[error_class])
+    assert (_reads(step), step["reply"]) == (("failed", ROWS[row]), None)
+    assert len(rig.stub.reads) == 1
+    # What the task does is not known, so its agent is told.
+    assert rig.stub.canceled_task_ids == ["task-1"]
+    if row != "refused":
+        assert _ended_line(caplog).error_class == error_class
+    assert "secret" not in caplog.text + str(step)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        HTMLResponse("<html>busy</html>"),
+        HTMLResponse("<html>busy</html>", 502),
+        Response(b"{", media_type="application/json"),
+        Response(b""),
+        JSONResponse({"detail": "busy"}),
+    ],
+    ids=["html", "502", "cut", "empty", "not-an-answer"],
+)
+async def test_what_is_no_answer_of_the_agent_is_read_again(make_rig, answer):
+    """A proxy in front of the agent, for example, while the agent starts."""
+    done = completed_task_payload(text="the report")
+    rig = await make_rig(stub=_leaves_open("send", answer, answer, done))
+    step = await _ran(rig)
+    assert (_reads(step), step["reply"]) == (COMPLETED, "the report")
+    assert len(rig.stub.reads) == 3
 
 
 async def test_what_ended_a_followed_exchange_is_logged(make_rig, caplog):

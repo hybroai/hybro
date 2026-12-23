@@ -54,8 +54,8 @@ class A2A10AgentStub:
     the agent got.
 
     ``task_answers`` has for a task id what each ``GetTask`` of it answers, in order,
-    the last one again and again: a task, a JSON-RPC ``{"error": ...}`` or an
-    exception. ``task_payload`` answers for the other tasks. ``read_gate``, when set,
+    the last one again and again: a task, a JSON-RPC ``{"error": ...}``, a whole
+    HTTP response or an exception. ``task_payload`` answers for the other tasks. ``read_gate``, when set,
     holds every ``GetTask`` that arrived. ``reads`` has the parameters of each.
     """
 
@@ -163,6 +163,8 @@ class A2A10AgentStub:
             answer = answers.pop(0) if len(answers) > 1 else answers[0]
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, Response):
+            return answer
         if answer is None:
             return self._error(request_id, -32001, "TASK_NOT_FOUND")
         if "error" not in answer:

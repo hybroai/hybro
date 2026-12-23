@@ -162,6 +162,18 @@ async def test_a_task_that_ended_while_hybro_was_down(make_held, make_rig, mongo
     assert not rig.step_path.execution._running
 
 
+async def test_a_task_that_cannot_be_parsed_after_a_restart(make_held):
+    parts = [{"text": "the report"}, {"url": "", "filename": "out.csv"}]
+    done = completed_task_payload(artifacts=[{"artifactId": "a", "parts": parts}])
+    rig, agent = await make_held(done)
+    async with rig.client() as client:
+        session_id = await _at_work(rig, client)
+        await rig.restart()
+        assert await _ended(rig, client, session_id) == INTERRUPTED
+    assert len(agent.stub.reads) == 1
+    assert agent.stub.canceled_task_ids == ["task-1"]
+
+
 async def test_a_task_still_at_work_over_two_restarts(make_held):
     sleep = HeldSleep()
     rig, agent = await make_held(AT_WORK, REPORT, sleep=sleep)

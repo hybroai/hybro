@@ -18,6 +18,8 @@ from typing import Any, Literal
 
 import httpx
 from a2a.client.errors import A2AClientError
+from google.protobuf.json_format import ParseError
+from pydantic import ValidationError
 
 from a2a_adapter import step_call
 from a2a_adapter.address_policy import AddressRefusedError
@@ -75,6 +77,12 @@ MESSAGES = {
 
 # What the SDK and httpx raise when a send may have reached the agent.
 UNCERTAIN = (httpx.TransportError, ConnectionError, TimeoutError, A2AClientError)
+
+# What a read raises for a task that does not fit the SDK's model, or Hybro's own.
+# A few bad values, as broken base64 from a 0.3 agent, raise other errors. A body
+# that is not JSON is an ``A2AClientError``, as a lost connection is; over HTTP+JSON,
+# where the body is the task, any other JSON object is a ``ParseError`` too.
+TASK_UNREADABLE = (ParseError, ValidationError)
 
 SecretValues = Callable[[], Iterable[str]]
 Sleep = Callable[[float], Awaitable[None]]
@@ -391,12 +399,13 @@ async def follow(
 
     Giving up fails the call with the code of ``left``, or with
     ``agent_task_unfinished`` once a read has shown the task at work: at once when
-    the agent does not know the task, or still shows the answered question after it
-    refused the answer; after ``FAILED_READS`` failed reads in a row; and at the
-    first read at or after ``ceiling`` that shows the task still at work. A read whose
-    address is refused ends it at once, as ``agent_address_refused``.
+    the agent does not know the task, its answer is ``TASK_UNREADABLE``, or it still
+    shows the answered question after it refused the answer; after ``FAILED_READS``
+    failed reads in a row; and at the first read at or after ``ceiling`` that shows
+    the task still at work. A read whose address is refused ends it at once, as
+    ``agent_address_refused``.
     """
-    code, exc = left.outcome.error.code, left.exc
+    code = left.outcome.error.code
     failed_reads, wait = 0, FIRST_WAIT_SECONDS
     while True:
         await task_named()
@@ -417,8 +426,11 @@ async def follow(
         except Exception as failure:
             exc = failure
             failed_reads += 1
-            refused = left.refused and isinstance(failure, AnswerNotTaken)
-            if failed_reads < FAILED_READS and not refused:
+            # The next read would show the same task.
+            last_read = isinstance(failure, TASK_UNREADABLE) or (
+                left.refused and isinstance(failure, AnswerNotTaken)
+            )
+            if failed_reads < FAILED_READS and not last_read:
                 continue
         else:
             if reply.state in QUESTION_STATES or reply.state in TERMINAL_STATES:

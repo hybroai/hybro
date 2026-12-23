@@ -3912,11 +3912,14 @@ task at work, the code is `agent_task_unfinished` in every row.
   (`asked_message_id`); a question from the same message, or one with no id when the
   call has asked before, is not asked again and counts as a failed read. After an
   answer that the agent refused with an error, it ends the call at once.
-- Hybro gives up at once when the agent does not know the task, after 20 failed
-  reads in a row, and when a read shows the task still at work
-  `orchestrator_call_wait_ceiling_hours` after the last message was sent
-  (`sent_at`). It also gives up at once, with `agent_address_refused`, when a read
-  finds that the agent's address is no longer allowed; that agent is not told.
+- Hybro gives up at once when the agent does not know the task or answers a task
+  that does not fit the A2A model, after 20 failed reads in a row, and when a read
+  shows the task still at work `orchestrator_call_wait_ceiling_hours` after the last
+  message was sent (`sent_at`). It also gives up at once, with
+  `agent_address_refused`, when a read finds that the agent's address is no longer
+  allowed; that agent is not told. One part that does not fit, as a file with an
+  empty `url`, fails the whole task: its other parts are not kept. A body that is not
+  JSON, as a proxy's error page, is a failed read.
 - Log. `step_call_followed` has the code and the exception's class of the exchange
   that Hybro follows, which the task's own end then replaces.
 - Telling the agent. When Hybro ends a call whose task may still run (a give-up
